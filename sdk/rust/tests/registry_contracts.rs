@@ -10043,6 +10043,11 @@ fn erasure_status() {
         "erasure.status:held_derived"
     );
     assert_eq!(
+        encoded["mirror_lines"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:mirror_lines"
+    );
+    assert_eq!(
         encoded["added_rows"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:added_rows"

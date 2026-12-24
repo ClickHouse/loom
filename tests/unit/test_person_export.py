@@ -870,3 +870,123 @@ def test_a_person_export_takes_the_request_form_with_its_preview() -> None:
             ErasureExportInput(
                 org=ORG, scope_type="speaker", scope_value=scope_value, requester="ops@x"
             )
+
+
+# ============================================================
+# Per-item rows: stored in a mirror, or with a label that carries items
+# ============================================================
+
+MIRROR = "acl-0123456789abcdef01234567"
+PLAIN = ("sales", "bot", "-", "-", "plain")
+IN_MIRROR = (MIRROR, "bot", "-", "-", "copied")
+SHADOW_OPEN = ("sales~derived", "bot", "-", "-", "open")  # a label the scope admits
+SHADOW_ITEMS = ("sales~derived", "bot", "-", "-", "items")  # one whose items it does not
+MIRROR_DECISION = (MIRROR, "loom-decisions", "-", "-", "decision-9")
+
+
+async def _export_rows(
+    record: Record, monkeypatch: pytest.MonkeyPatch, *, hidden: bool
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The `derived_rows` and `decisions` a requester whose every namespace check passes
+    (as a platform admin's does) is served, with the per-item rows recorded or not."""
+    from server.core import label_scope
+    from server.knowledge.store.documents import DocumentRow
+
+    def put(key: str, kind: str, stored: str) -> None:
+        value = {"kind": kind, "basis": "quotes", "namespace": stored, "path": "p"}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+
+    put(derived_rows.memory_key_text("memory", PLAIN), "memory", "sales")
+    put(derived_rows.memory_key_text("shadow", SHADOW_OPEN), "shadow", "sales~derived")
+    if hidden:
+        put(derived_rows.memory_key_text("memory", IN_MIRROR), "memory", MIRROR)
+        put(derived_rows.memory_key_text("shadow", SHADOW_ITEMS), "shadow", "sales~derived")
+        put(derived_rows.document_key(MIRROR, "drive://acme/copy"), "document", MIRROR)
+        decision = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
+        record.put(
+            speaker_items.PREVIEW_DERIVED,
+            "sales",
+            speaker_items.key_text(MIRROR_DECISION),
+            decision,
+        )
+    labels = {SHADOW_OPEN: 3, SHADOW_ITEMS: 9}
+
+    async def heads_at(org, keys, **_k):
+        return {
+            k: derived_rows.MemoryHead(
+                *k[:4],
+                memory_key=k[4],
+                memory_id=f"id-{k[4]}",
+                version=2,
+                value=f'"{k[4]}"',
+                label_set_id=labels.get(k, 0),
+                gone=False,
+            )
+            for k in keys
+        }
+
+    async def doc_heads(org, ns, uris):
+        return {
+            u: DocumentRow(
+                org=org,
+                namespace=ns,
+                source_uri=u,
+                doc_id="d",
+                title="t",
+                content="c",
+                version=1,
+                revision=1,
+                ingested_at=SAID,
+            )  # fmt: skip
+            for u in uris
+        }
+
+    async def scope(org, targets):
+        # The label scope's per-item check admits label set 3 and leaves out 9.
+        return SimpleNamespace(shadows={"sales~derived": (3,)})
+
+    async def admin(org, ns, role):
+        return True
+
+    monkeypatch.setattr(pe.pg, "enabled", lambda: False)
+    monkeypatch.setattr(derived_rows, "memory_heads_at", heads_at)
+    monkeypatch.setattr(pe.docs, "derived_heads", doc_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(pe.authz, "row_in_scope", admin)
+    p = await pe.person(ORG, _scope(), _auth(Role.PLATFORM_ADMIN))
+    derived, _ = await pe.page(p, "derived_rows", None, 10)
+    decisions, _ = await pe.page(p, "decisions", None, 10)
+    return derived, decisions
+
+
+async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
+    record: Record, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row stored in a mirror, a shadow row whose label's items the requester's lists do
+    not admit, and a decision in a mirror are absent: the sections read exactly as for a
+    person with none of them."""
+    derived, decisions = await _export_rows(record, monkeypatch, hidden=True)
+    assert [(r["namespace"], r["key"]) for r in derived] == [
+        ("sales", "plain"),
+        ("sales", "open"),
+    ]
+    assert decisions == []
+    record.rows.clear()
+    assert await _export_rows(record, monkeypatch, hidden=False) == (derived, decisions)
+
+
+async def test_added_rows_in_a_mirror_or_a_shadow_are_never_exported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorded added row the identifier search could not have resolved, as a forged
+    record would hold it, is served to no one."""
+
+    async def reach(org, ns, role):
+        return True
+
+    monkeypatch.setattr(speaker_added.authz, "row_reach", reach)
+    rows = [
+        (MIRROR, "drive://acme/copy", {"kind": "document", "label": ""}),
+        ("sales~derived", "dddddddd-0000-4000-8000-000000000009", {"kind": "memory"}),
+    ]
+    assert await speaker_added.exported(ORG, rows, {}) == []

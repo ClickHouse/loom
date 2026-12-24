@@ -876,7 +876,9 @@ async def _derived(
     """Each answered block's derived rows and their record rows, once every block has
     ended (`speaker_derived.finish_blocks`): the person's own listed documents are those
     of every block, and the erasure's reach is the one the request will carry, the org for
-    an org admin, else the namespaces answered here."""
+    an org admin, else the namespaces answered here. The per-item rows the caller may not
+    see are counted on the mirror lines of the answered blocks, every one in reach, and
+    each line carries its figure (`derived`) for a platform admin only."""
     blocks = {b.namespace: b for b in answered}
     rows = await speaker_derived.finish_blocks(
         ctx.input.org,
@@ -884,7 +886,9 @@ async def _derived(
         {(b.namespace, d.source_uri) for b in answered for d in b.documents},
         in_reach=lambda ns: org_reach or ns in blocks,
         may_admin=ctx.may_admin,
+        lines={m.code for b in answered for m in b.mirrors},
     )
+    behind: dict[str, int] = {}  # mirror code -> the rows counted on its line
     for ns, found in sorted(rows.items()):
         b = blocks[ns]
         b.derived_rows, b.derived_more, b.derived_outside_scope = (
@@ -892,7 +896,13 @@ async def _derived(
             found.more,
             found.outside,
         )
+        for code, n in found.lines.items():
+            behind[code] = behind.get(code, 0) + n
         await ctx.record.add(found.record)
+    if ctx.counts_mirrors:
+        for b in answered:
+            for m in b.mirrors:
+                m.derived = behind.get(m.code, 0)
 
 
 def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitable[bool]]:

@@ -12,8 +12,10 @@ found, and writes every row found to the preview record (`preview_derived`) with
 items it records as its sources, whatever its state: `listed`, `past_cap`, `hidden` (in
 the erasure's reach, where the caller may not read it: a namespace it does not
 administer, or a shadow row whose label it cannot read), `outside` the erasure's reach,
-or `kept` (it quotes and names nobody now). The extractor's decisions are their own kind
-and never a derived row here.
+`per_item` (stored in a mirror, or with a label that carries items, and not admitted by
+the request's per-item check: in no figure but its mirror line's), or `kept` (it quotes
+and names nobody now). The extractor's decisions are their own kind and never a derived
+row here.
 
 **Confirmation** (`speaker.derived`, after `speaker.decisions`). Each recorded row is
 judged against the person's words in those of its sources the confirmation erases, as the
@@ -29,7 +31,8 @@ left, recorded with the runs it was judged on (`speaker_outside`); the rows earl
 erasures left that this reach holds are judged the same way against the runs they
 recorded, and marked once the step's writes are done. A held document is left for its
 hold: a wait row (`speaker_derived` with the judged revision, or `speaker_derived_scrub`
-with the revisions to delete) that the release leg runs here.
+with the revisions to delete) that the release leg runs here. A per-item row is judged
+and erased as any other, and counted only on its mirror line (`LINE_COUNT`).
 """
 
 from __future__ import annotations
@@ -43,12 +46,15 @@ from dataclasses import dataclass, field
 from typing import Any, Final, cast
 
 from server.auth import context as auth_context
+from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.ch import decision_reads
-from server.core.naming import is_shadow, shadow_of, target_of
+from server.core.label_scope import RETIRED_ITEM, ItemRef
+from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
 from server.erasure.api.models_speaker import SpeakerDerivedRow
 from server.erasure.app import hold_waits, speaker_outside
 from server.erasure.app import speaker_saga as saga
+from server.erasure.domain import per_item_rows
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import Basis, DerivedKind
@@ -76,6 +82,10 @@ BATCH: Final = 200  # not a setting: recorded rows one judgement or apply takes
 # judged; a later run takes it up again
 REJUDGE_TRIES: Final = 3
 ITEM: Final = "derived"  # the saga's item kind of each judged row
+# The key a recorded or judged row's value sets true when the row is per-item, beside its
+# mirror line (`LINE`, '' for none).
+PER_ITEM: Final = "per_item"
+LINE: Final = "line"
 WAIT_ERASE, WAIT_SCRUB = waits_store.DERIVED_SCOPES
 # A wait row's revisions, in its `decision_keys`: the judged head of an erase, or the
 # revisions a scrub deletes.
@@ -83,6 +93,12 @@ REVISION_KEY: Final = "revision:"
 # On a done erase wait row: its document was revised during the hold, so the release
 # deleted only the revisions up to the one judged and the receipt counts it nowhere.
 KEPT_KEY: Final = "kept"
+# On a wait row of a per-item document: the receipt neither names it nor counts its
+# release, as it counts the row only on its mirror line.
+PER_ITEM_KEY: Final = "per_item"
+# A saga count of the per-item rows erased, scrubbed or left outside on one mirror line:
+# this prefix and the mirror's code.
+LINE_COUNT: Final = "mirror_derived:"
 
 Source = tuple[str, str]  # (item namespace, address) of one of the person's listed items
 
@@ -153,6 +169,9 @@ class _Found:
     quoting: bool = False
     naming: bool = False
     sources: set[Source] = field(default_factory=set)
+    # The items whose lists decide who sees it (`per_item_rows.row_items`): none unless
+    # it is per-item.
+    per_item: tuple[ItemRef, ...] = ()
 
     @property
     def basis(self) -> Basis | None:
@@ -172,6 +191,8 @@ class BlockRows:
     more: int = 0
     outside: int = 0
     record: list[Item] = field(default_factory=list)
+    # mirror code -> the per-item rows the caller may not see counted on its line
+    lines: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -306,6 +327,43 @@ class _Labels:
         return label_set_id in ids
 
 
+async def _with_items(org: str, rows: Iterable[_Found]) -> None:
+    """Each of `rows` with its items (`_Found.per_item`): a mirror's row its mirror, a
+    shadow row whose label set carries items those items, read once for every row. A set
+    that does not load as many items as it counts, or holds the retired marker, and a
+    label set the read does not find, carry the retired marker too: no list admits it."""
+
+    def labelled(f: _Found) -> bool:
+        target = target_of(f.namespace)
+        return is_shadow(f.namespace) and bool(f.label_set_id) and not is_mirror_name(target)
+
+    rows = list(rows)
+    shadows = sorted({f.namespace for f in rows if labelled(f)})
+    held = await namespace_labels.shadow_sets(org, shadows) if shadows else {}
+    sets = {(shadow, s.label_set_id): s for shadow, of in held.items() for s in of}
+    loaded = await namespace_labels.item_sets(
+        org, {s.item_set_id for s in sets.values() if s.item_set_id}
+    )
+    for f in rows:
+        items: tuple[ItemRef, ...] = ()
+        if labelled(f):
+            s = sets.get((f.namespace, f.label_set_id))
+            items = loaded.get(s.item_set_id, ()) if s is not None else (RETIRED_ITEM,)
+            if s is not None and s.item_set_id and len(items) != s.item_count:
+                items = (*items, RETIRED_ITEM)
+        if per_item_rows.is_per_item(f.namespace, items):
+            f.per_item = per_item_rows.row_items(f.namespace, items)
+
+
+async def _items_admitted(org: str, rows: Iterable[_Found]) -> frozenset[ItemRef]:
+    """The items of `rows` the request's per-item check admits, checked in one call; none
+    under a `none` ceiling, where no item is checked."""
+    wanted = per_item_rows.distinct_items(list(rows))
+    if not wanted or not label_scope.lets_in_per_item():
+        return frozenset()
+    return await namespace_labels.items_admitted(org, wanted)
+
+
 async def finish_blocks(
     org: str,
     finders: Sequence[PreviewFinder],
@@ -313,16 +371,21 @@ async def finish_blocks(
     *,
     in_reach: Callable[[str], bool],
     may_admin: Callable[[str], Awaitable[bool]],
+    lines: Collection[str] = (),
 ) -> dict[str, BlockRows]:
     """Every block's derived rows, once every block has ended, by block namespace. A
     document that is one of the person's listed items in any block (`own`) is rewritten,
     never erased as derived, and a decision any block found is left to the decision step:
     both are dropped. A row several blocks found is judged on all their sources, listed and
     counted in the first of them by namespace, and recorded in each, so a confirmation that
-    leaves one of their namespaces out still judges it. A row with a basis is `outside`
-    when its namespace is outside the erasure's reach (`in_reach`, the reach the request
-    will carry), `hidden` (counted in `more`) where the caller may not read it, and listed
-    up to LISTED_MAX of each kind a block, the rest `past_cap`."""
+    leaves one of their namespaces out still judges it. A per-item row with a basis that
+    the request's per-item check does not admit (`per_item_rows`: one stored in a mirror
+    never is) is `per_item`: in no figure of a block, counted only on the mirror line
+    `line_of` picks of `lines` (the mirror codes in reach), and on none when none holds
+    its items. Any other row with a basis is `outside` when its namespace is outside the
+    erasure's reach (`in_reach`, the reach the request will carry), `hidden` (counted in
+    `more`) where the caller may not read it, and listed up to LISTED_MAX of each kind a
+    block, the rest `past_cap`. Every per-item row is recorded with its line."""
     decisions = set().union(*(f.decisions for f in finders))
     merged: dict[str, _Found] = {}
     blocks_of: dict[str, list[str]] = defaultdict(list)  # record key -> block namespaces
@@ -337,6 +400,8 @@ async def finish_blocks(
                 merged[key].merge(f)
             else:
                 merged[key] = dataclasses.replace(f, sources=set(f.sources))
+    await _with_items(org, merged.values())
+    checked = await _items_admitted(org, (f for f in merged.values() if f.basis is not None))
     labels = _Labels(org)
     out = {f.namespace: BlockRows() for f in finders}
     per_kind: dict[tuple[str, str], int] = defaultdict(int)
@@ -345,8 +410,13 @@ async def finish_blocks(
         target = target_of(f.namespace)
         reach = in_reach(target)
         basis = f.basis
+        line = per_item_rows.line_of(f.per_item, lines)
         if basis is None:
             state = "kept"
+        elif f.per_item and not per_item_rows.admitted(f.per_item, checked):
+            state = "per_item"
+            if line:
+                first.lines[line] = first.lines.get(line, 0) + 1
         elif not reach:
             state, first.outside = "outside", first.outside + 1
         elif not await may_admin(target) or (
@@ -369,17 +439,18 @@ async def finish_blocks(
             )
         else:
             state, first.more = "past_cap", first.more + 1
-        value = dumps(
-            {
-                "kind": f.kind,
-                "basis": basis or "",
-                "state": state,
-                "reach": reach,
-                "namespace": f.namespace,
-                "sources": sorted(f.sources),
-                "path": _path(f.sources),
-            }
-        )
+        recorded: dict[str, Any] = {
+            "kind": f.kind,
+            "basis": basis or "",
+            "state": state,
+            "reach": reach,
+            "namespace": f.namespace,
+            "sources": sorted(f.sources),
+            "path": _path(f.sources),
+        }
+        if f.per_item:
+            recorded |= {PER_ITEM: True, LINE: line}
+        value = dumps(recorded)
         for ns in blocks_of[key]:
             out[ns].record.append((speaker_items.PREVIEW_DERIVED, ns, key, value))
     return out
@@ -399,6 +470,19 @@ async def holds_derived(org: str, preview_id: str, namespaces: Sequence[str]) ->
     )
 
 
+async def holds_per_item(org: str, preview_id: str, namespaces: Sequence[str]) -> bool:
+    """Whether the preview record holds a per-item derived row, in any state, in any of
+    `namespaces`: one statement."""
+    return await speaker_items.preview_holds(
+        org,
+        preview_id,
+        speaker_items.PREVIEW_DERIVED,
+        namespaces,
+        sm.DERIVED_KINDS,
+        flag=PER_ITEM,
+    )
+
+
 def _value(raw: str) -> dict[str, Any]:
     try:
         v = json.loads(raw or "{}")
@@ -415,13 +499,29 @@ def _value(raw: str) -> dict[str, Any]:
 @dataclass
 class _Pending:
     """A recorded derived row of the preview and the items it records as its sources, or
-    one an earlier erasure left outside its reach with the runs it recorded (`runs`)."""
+    one an earlier erasure left outside its reach with the runs it recorded (`runs`);
+    whether it is per-item, and the mirror line it counts on ('' for none)."""
 
     kind: DerivedKind
     namespace: str
     key: str
     sources: set[Source]
     runs: frozenset[str] = frozenset()
+    per_item: bool = False
+    line: str = ""
+
+    def marks(self) -> dict[str, Any]:
+        """What a judged value of the row records of it being per-item: nothing unless
+        it is."""
+        return {PER_ITEM: True, LINE: self.line} if self.per_item else {}
+
+
+def _marked(kind: DerivedKind, ns: str, key: str, v: Mapping[str, Any], **kw: Any) -> _Pending:
+    """A row as a recorded value (`v`) names it, per-item or not."""
+    sources = {(str(n), str(u)) for n, u in v.get("sources") or ()}
+    per_item = bool(v.get(PER_ITEM))
+    line = str(v.get(LINE) or "") if per_item else ""
+    return _Pending(kind, ns, key, sources, per_item=per_item, line=line, **kw)
 
 
 def _pending(rows: Iterable[Item]) -> dict[str, list[_Pending]]:
@@ -434,8 +534,7 @@ def _pending(rows: Iterable[Item]) -> dict[str, list[_Pending]]:
         if kind not in sm.DERIVED_KINDS:
             continue
         stored = str(v.get("namespace") or "")
-        sources = {(str(ns), str(uri)) for ns, uri in v.get("sources") or ()}
-        out[stored].append(_Pending(kind, stored, key, sources))
+        out[stored].append(_marked(kind, stored, key, v))
     return out
 
 
@@ -450,6 +549,7 @@ async def _held(run: saga.SpeakerRun) -> dict[tuple[str, str], _Pending]:
             kind = cast(DerivedKind, r.kind)
             p = out.setdefault((stored, r.row_key), _Pending(kind, stored, r.row_key, set()))
             p.runs |= frozenset(r.runs_sha256)
+            p.per_item |= r.per_item
     return out
 
 
@@ -563,7 +663,7 @@ async def _judge(run: saga.SpeakerRun) -> None:
             for stored, page in pending.items():
                 for p in page:
                     if (h := held.pop((stored, p.key), None)) is not None:
-                        p.runs = h.runs
+                        p.runs, p.per_item = h.runs, p.per_item or h.per_item
             await _judge_page(run, pending, test)
     left: dict[str, list[_Pending]] = defaultdict(list)
     for (stored, _key), p in sorted(held.items()):
@@ -622,7 +722,7 @@ async def _judged(
         **await judge.documents([p for p in rows if p.kind == "document"]),
         **await judge.memories([p for p in rows if p.kind != "document"]),
     }
-    return [(ITEM, ns, p.key, dumps(values[p.key])) for p in rows], judge.left
+    return [(ITEM, ns, p.key, dumps(values[p.key] | p.marks())) for p in rows], judge.left
 
 
 @dataclass(frozen=True, slots=True)
@@ -644,7 +744,11 @@ class _Judge:
         again; else `outside` the reach, left with the runs it was judged against."""
         if not self.reach:
             runs = self.runs[p.key] or frozenset()
-            self.left.append(outside_rows.Left(target_of(self.ns), p.key, p.kind, basis, runs))
+            self.left.append(
+                outside_rows.Left(
+                    target_of(self.ns), p.key, p.kind, basis, runs, per_item=p.per_item
+                )
+            )
             return {"action": "outside"}
         value: dict[str, Any] = {"action": "erase", **head, "sources": sorted(p.sources)}
         if p.runs:
@@ -826,12 +930,12 @@ async def _rejudge(
     """The rows of `moved` judged again as stored now, against the sources their erase
     named, and the new decisions recorded before any write."""
     pending = [
-        _Pending(
+        _marked(
             cast(DerivedKind, v["kind"]),
             ns,
             key,
-            {(str(n), str(u)) for n, u in v.get("sources") or ()},
-            frozenset(str(h) for h in v.get("runs") or ()),
+            v,
+            runs=frozenset(str(h) for h in v.get("runs") or ()),
         )
         for key, v in moved
     ]
@@ -984,7 +1088,11 @@ async def _wait(
         {u: on_hold[u] for u in uris},
         reference=run.reference,
         decision_keys={
-            str(v["uri"]): [f"{REVISION_KEY}{r}" for r in _wait_revisions(v)] for _k, v in group
+            str(v["uri"]): [
+                *(f"{REVISION_KEY}{r}" for r in _wait_revisions(v)),
+                *([PER_ITEM_KEY] if v.get(PER_ITEM) else []),
+            ]
+            for _k, v in group
         },
     )
 
@@ -1024,13 +1132,20 @@ async def _purge_revisions(
 async def _counts(run: saga.SpeakerRun) -> tuple[dict[str, int], set[str]]:
     """The step's counts, read from its record: rows erased and scrubbed by kind (a held
     document is counted erased only at its release, by `status_fields`), and those outside
-    the reach; and the namespaces where it erased or scrubbed a row, held ones included."""
+    the reach; and the namespaces where it erased or scrubbed a row, held ones included. A
+    per-item row is in none of them: one erased, scrubbed or left outside is counted on
+    its mirror line alone (`LINE_COUNT`), and on none when it has none."""
     out = dict.fromkeys(sm.DERIVED_COUNT_KEYS, 0)
     reached: set[str] = set()
     async for rows in run.recorded(ITEM, None, limit=BATCH):
         for _k, ns, _key, value in rows:
             v = _value(value)
             action, kind = v.get("action"), str(v.get("kind") or "")
+            if v.get(PER_ITEM):
+                line = str(v.get(LINE) or "")
+                if line and action in ("erase", "scrub", "outside"):
+                    out[LINE_COUNT + line] = out.get(LINE_COUNT + line, 0) + 1
+                continue
             if action == "outside":
                 out["derived_outside_scope"] += 1
             elif action in ("erase", "scrub"):
@@ -1106,6 +1221,13 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
 STEP: Final = "speaker.derived"
 
 
+def line_counts(counts: Mapping[str, int]) -> dict[str, int]:
+    """mirror code -> the per-item rows a saga's `counts` count on its line."""
+    return {
+        k.removeprefix(LINE_COUNT): int(n) for k, n in counts.items() if k.startswith(LINE_COUNT)
+    }
+
+
 def ran(steps_completed: Collection[str]) -> bool:
     """Whether a person saga ran `speaker.derived`: one a build before the step ran, or
     one that has not reached it yet, answers no derived field."""
@@ -1160,6 +1282,8 @@ async def status_fields(
         for r in rows:
             eid, ns = str(r["erasure_id"]), str(r["namespace"])
             if readable is None or ns not in readable:
+                continue
+            if PER_ITEM_KEY in (r.get("decision_keys") or ()):
                 continue
             if r["state"] != hold_waits.DONE:
                 held[eid].append((ns, str(r["source_uri"])))
@@ -1268,7 +1392,10 @@ hold_waits.RELEASE_RUNNERS[WAIT_SCRUB] = hold_waits.ReleaseRunner(run=release_sc
 __all__ = [
     "ITEM",
     "KEPT_KEY",
+    "LINE",
     "LISTED_MAX",
+    "PER_ITEM",
+    "PER_ITEM_KEY",
     "STEP",
     "WAIT_ERASE",
     "WAIT_SCRUB",
@@ -1277,6 +1404,8 @@ __all__ = [
     "PreviewFinder",
     "finish_blocks",
     "holds_derived",
+    "holds_per_item",
+    "line_counts",
     "ran",
     "release_erase",
     "release_scrub",

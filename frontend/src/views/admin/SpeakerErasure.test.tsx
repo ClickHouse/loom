@@ -24,6 +24,7 @@ import {
   foundLine,
   groupsOf,
   listed,
+  mirrorDerived,
   mirrorLine,
   namingLabel,
   narrowedSelection,
@@ -705,6 +706,16 @@ describe("SpeakerErasure", () => {
     expect(mirrorLine({ sources: ["Team Drive"] })).toBe(
       "Team Drive keeps per-item copies in a mirror: this erasure does not change them. Removing the source or erasing the namespace removes them.",
     );
+  });
+
+  // Fails when a platform admin's mirror line loses the derived rows behind it that the
+  // preview does not list, or a line without the figure (anyone else's) says any.
+  it("says how many derived rows sit behind a mirror only when the line carries the figure", () => {
+    expect(mirrorDerived(2)).toBe(" 2 derived rows built from this person's items behind this mirror are not listed.");
+    expect(mirrorDerived(1)).toBe(" 1 derived row built from this person's items behind this mirror is not listed.");
+    expect(mirrorDerived(0)).toBe(" 0 derived rows built from this person's items behind this mirror are not listed.");
+    expect(mirrorDerived(null)).toBe("");
+    expect(mirrorDerived(undefined)).toBe("");
   });
 
   // Fails when a member ID found from the email that is another person's (a reused email)

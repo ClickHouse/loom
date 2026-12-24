@@ -396,6 +396,7 @@ def test_the_journal_files() -> None:
         "365_person_added_rows_gate.sql",
         "376_derived_label_columns.sql",
         "377_label_item_sets.sql",
+        "400_person_erasure_per_item_rows.sql",
     ]
 
 

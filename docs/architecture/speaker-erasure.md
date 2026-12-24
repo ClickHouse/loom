@@ -626,6 +626,48 @@ A held document is recorded `held` and left with a wait row of its own scope typ
 erased and scrubbed by kind (`derived_erased`, `derived_scrubbed`) and
 `derived_outside_scope`, and `erasure.list` the same three counts.
 
+### Per-item rows
+
+A derived row is per-item when it is stored in a mirror, or when it is a shadow row whose
+label set carries items ([labels](labels.md)). Every surface of a person erasure shows such
+a row only to a requester whom every item's list admits; any other reader learns nothing of
+it, not even a count. `server/erasure/domain/per_item_rows.py` holds the rule:
+
+- A row's items are its label set's items, read once for every row the blocks found
+  (`namespace_labels.shadow_sets`, then `item_sets`). A set that loads fewer items than it
+  counts or holds the retired marker, and a label set the read does not find, carry the
+  retired marker, which no list admits. A row stored in a mirror has one item, its mirror
+  with no address, which no list admits either: no preview lists a mirror's row.
+- Once every block has ended, the preview runs the request's per-item check once over the
+  distinct items of the rows with a basis (`namespace_labels.items_admitted`, as a read
+  does, with the caller's token). A check that cannot verify admits none. A platform
+  admin's role admits no item: the check alone decides.
+- A per-item row the check admits follows the rules above. One it does not admit is
+  recorded with the state `per_item` and is in no figure of a block: not in
+  `derived_rows`, `derived_more`, `derived_outside_scope` or `truncated`. It counts on one
+  mirror line, the first by code among the answered blocks' lines whose mirror holds one
+  of its items, and on none when no line does. A mirror line carries that figure in
+  `derived` for a platform admin only, as it carries `count`; for anyone else the line
+  reads the same whether it hides no row or forty. The preview's hash covers no mirror
+  line figure, which moves with writes the requester cannot see.
+
+Every per-item row is recorded with `per_item` and its line, and `speaker.derived`
+judges it as any other: an in-reach row that meets the test is erased or scrubbed whether
+or not the requester's lists admit it, since erasing shows nothing. Its decision counts on
+its line alone (`mirror_derived:<code>` in the saga's counts), never in `derived_erased`,
+`derived_scrubbed`, `derived_outside_scope`, the step's row count or the namespaces
+reached. One left outside the reach is recorded with `per_item` = 1, which a later preview
+neither lists nor counts and a later confirmation still judges. A held per-item document's
+wait row carries `per_item`, so the receipt neither names it in `held_derived` nor counts
+its release. `erasure.status` and `erasure.list` answer `mirror_lines`, each mirror's
+`code` with its `derived` figure, to a platform admin alone.
+
+The person export serves a derived row, a decision or an added row only as a read serves
+it to the requester: never a row stored in a mirror, and a shadow row only when the label
+scope admits its label, items included. A row left out is in no figure of the export.
+The identifier search's added keys never resolve to a per-item row: a key in a mirror or
+a shadow answers `missing`, as a key that does not exist.
+
 ## Copies left outside
 
 A namespace admin's confirmation reaches only its namespaces, so a decision or derived row
@@ -1193,6 +1235,16 @@ hashes the record without its `+added` part, so for a preview whose record holds
 row, even rows the erasure leaves (`covered_by_selection`, `not_erased_outside`,
 `matched_name_only`), it answers 422 `preview_mismatch` and erases nothing; the same
 request succeeds on N once the rollout ends.
+
+A confirmation whose preview record holds a per-item derived row, in any state, is
+accepted only once every live replica runs migration 400
+(`per_item_rows.PERSON_PER_ITEM_MIGRATION`, `handlers.require_per_item_rollout`): a
+replica below it would count the row in the receipt's derived figures and record it
+outside its reach with `per_item` = 0, for any admin of its namespace to list. Until then
+it answers the same 503 `rollout_incomplete`, erasing nothing; the preview is served
+meanwhile, and a replica below it reads no `per_item` key of the record. Migration 400
+adds `per_item` to `loom.speaker_outside_rows` with a default of 0, which N-1 writes and
+never reads ([rolling upgrades](rolling-upgrades.md), rule 601).
 
 Migration 364 adds `loom.speaker_outside_rows`, which only build N reads and writes. A
 build N-1 records no copy left outside and lists none; a saga it resumes leaves the rows N

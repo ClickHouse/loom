@@ -5534,6 +5534,9 @@ type SpeakerPreviewNamespace = wire.SpeakerPreviewNamespace
 // SpeakerQuotingDecision is a model used by Loom operations.
 type SpeakerQuotingDecision = wire.SpeakerQuotingDecision
 
+// SpeakerReceiptMirror is a model used by Loom operations.
+type SpeakerReceiptMirror = wire.SpeakerReceiptMirror
+
 // SpeakerResolved is a model used by Loom operations.
 type SpeakerResolved = wire.SpeakerResolved
 
@@ -15022,8 +15025,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"entity.decide":                          {{"audience", "audience"}},
 	"entity.history":                         {{"audience", "audience"}},
 	"erasure.export":                         {{"audience", "audience"}},
-	"erasure.list":                           {{"person_email", ""}},
+	"erasure.list":                           {{"person_email", ""}, {"audience", "audience"}},
 	"erasure.speaker_preview":                {{"audience", "audience"}},
+	"erasure.status":                         {{"audience", "audience"}},
 	"experiment.record":                      {{"audience", "audience"}},
 	"facts.list":                             {{"audience", "audience"}},
 	"facts.path":                             {{"audience", "audience"}},

@@ -222,6 +222,38 @@ async def test_a_preview_lists_the_rows_where_its_caller_administers_and_counts_
     )
 
 
+async def test_a_per_item_row_is_judged_later_and_never_listed_or_counted(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row stored in a mirror or whose label carries items is shown only to a requester
+    its lists admit, which this table cannot check: a later confirmation reads it, a
+    preview neither lists nor counts it, and a mark keeps it per-item."""
+    monkeypatch.setattr(outside_rows, "_default_client", lambda: ch)
+    shadow = derived_rows.memory_key_text("shadow", ("wiki~derived", "bot", "-", "-", "s"))
+    per_item = Left("wiki", shadow, "shadow", "quotes", RUNS, per_item=True)
+    await outside_rows.record(ORG, E1, [per_item, _left("wiki", DOC_KEY, "document")], ANA, ch=ch)
+    found = {r.row_key: r.per_item for r in await _found(ch, ANA)}
+    assert found == {shadow: True, DOC_KEY: False}
+    assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {"wiki": 1}
+    assert [r.row_key for r in await outside_rows.listed(ORG, ["wiki"], ANA, limit=9, ch=ch)] == [
+        DOC_KEY
+    ]
+    person = sm.ClearPerson.of([sw.EMAIL], [], [])
+
+    async def may_admin(ns: str) -> bool:
+        return True
+
+    shown = await speaker_outside.preview(ORG, person, None, may_admin)
+    assert ([r.key for r in shown.rows], shown.more) == (["wiki://acme/notes"], 0)
+    await outside_rows.mark_removed(ORG, [("wiki", shadow, E1)], E2, ch=ch)
+    [marked] = await ch.query_all(
+        "SELECT per_item, removed_by FROM loom.speaker_outside_rows FINAL"
+        " WHERE row_key = {k:String}",
+        {"k": shadow},
+    )
+    assert (marked["per_item"], marked["removed_by"]) == (1, E2)
+
+
 async def test_a_later_confirmation_purges_a_decision_its_sources_rewrite_emptied(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

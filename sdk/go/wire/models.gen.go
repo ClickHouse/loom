@@ -7631,28 +7631,29 @@ type ErasureListOutput struct {
 
 // ErasureListRow is a model used by Loom operations.
 type ErasureListRow struct {
-	ErasureID           string                     `json:"erasure_id"`
-	ScopeType           string                     `json:"scope_type"`
-	ScopeValue          string                     `json:"scope_value"`
-	Requester           string                     `json:"requester"`
-	Status              string                     `json:"status"`
-	RequestedAt         string                     `json:"requested_at"`
-	CompletedAt         Optional[string]           `json:"completed_at,omitempty"`
-	FailureReason       *string                    `json:"failure_reason,omitempty"`
-	StepsCompletedCount *int64                     `json:"steps_completed_count,omitempty"`
-	ReversalsCount      *int64                     `json:"reversals_count,omitempty"`
-	ResidueCount        *int64                     `json:"residue_count,omitempty"`
-	VerifiedAt          Optional[string]           `json:"verified_at,omitempty"`
-	HeldSkipped         Optional[int64]            `json:"held_skipped,omitempty"`
-	WaitingOnHolds      Optional[[]WaitingOnHold]  `json:"waiting_on_holds,omitempty"`
-	HoldsPartial        Optional[bool]             `json:"holds_partial,omitempty"`
-	Reference           *string                    `json:"reference,omitempty"`
-	DocumentsRewritten  Optional[int64]            `json:"documents_rewritten,omitempty"`
-	TurnsRemoved        Optional[int64]            `json:"turns_removed,omitempty"`
-	DecisionsPurged     Optional[int64]            `json:"decisions_purged,omitempty"`
-	DerivedErased       Optional[map[string]int64] `json:"derived_erased,omitempty"`
-	DerivedScrubbed     Optional[map[string]int64] `json:"derived_scrubbed,omitempty"`
-	DerivedOutsideScope Optional[int64]            `json:"derived_outside_scope,omitempty"`
+	ErasureID           string                           `json:"erasure_id"`
+	ScopeType           string                           `json:"scope_type"`
+	ScopeValue          string                           `json:"scope_value"`
+	Requester           string                           `json:"requester"`
+	Status              string                           `json:"status"`
+	RequestedAt         string                           `json:"requested_at"`
+	CompletedAt         Optional[string]                 `json:"completed_at,omitempty"`
+	FailureReason       *string                          `json:"failure_reason,omitempty"`
+	StepsCompletedCount *int64                           `json:"steps_completed_count,omitempty"`
+	ReversalsCount      *int64                           `json:"reversals_count,omitempty"`
+	ResidueCount        *int64                           `json:"residue_count,omitempty"`
+	VerifiedAt          Optional[string]                 `json:"verified_at,omitempty"`
+	HeldSkipped         Optional[int64]                  `json:"held_skipped,omitempty"`
+	WaitingOnHolds      Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
+	HoldsPartial        Optional[bool]                   `json:"holds_partial,omitempty"`
+	Reference           *string                          `json:"reference,omitempty"`
+	DocumentsRewritten  Optional[int64]                  `json:"documents_rewritten,omitempty"`
+	TurnsRemoved        Optional[int64]                  `json:"turns_removed,omitempty"`
+	DecisionsPurged     Optional[int64]                  `json:"decisions_purged,omitempty"`
+	DerivedErased       Optional[map[string]int64]       `json:"derived_erased,omitempty"`
+	DerivedScrubbed     Optional[map[string]int64]       `json:"derived_scrubbed,omitempty"`
+	DerivedOutsideScope Optional[int64]                  `json:"derived_outside_scope,omitempty"`
+	MirrorLines         Optional[[]SpeakerReceiptMirror] `json:"mirror_lines,omitempty"`
 }
 
 // ErasureRequestInput is the request to erasure.request.
@@ -7747,58 +7748,59 @@ type ErasureStatusInput struct {
 
 // ErasureStatusOutput is the response from erasure.status.
 type ErasureStatusOutput struct {
-	IgnoredArgs                   *[]string                       `json:"ignored_args,omitempty"`
-	DidYouMean                    *map[string]string              `json:"did_you_mean,omitempty"`
-	Mirrored                      *bool                           `json:"mirrored,omitempty"`
-	Degraded                      *[]string                       `json:"degraded,omitempty"`
-	Found                         bool                            `json:"found"`
-	ErasureID                     string                          `json:"erasure_id"`
-	Org                           Optional[string]                `json:"org,omitempty"`
-	ScopeType                     Optional[string]                `json:"scope_type,omitempty"`
-	ScopeValue                    Optional[string]                `json:"scope_value,omitempty"`
-	Requester                     Optional[string]                `json:"requester,omitempty"`
-	Status                        Optional[string]                `json:"status,omitempty"`
-	CurrentStep                   Optional[int64]                 `json:"current_step,omitempty"`
-	RequestedAt                   Optional[string]                `json:"requested_at,omitempty"`
-	CompletedAt                   Optional[string]                `json:"completed_at,omitempty"`
-	FailureReason                 Optional[string]                `json:"failure_reason,omitempty"`
-	ResidueCount                  *int64                          `json:"residue_count,omitempty"`
-	Residue                       *map[string]int64               `json:"residue,omitempty"`
-	VerifiedAt                    Optional[string]                `json:"verified_at,omitempty"`
-	Census                        Optional[map[string]int64]      `json:"census,omitempty"`
-	StorageClearAt                Optional[string]                `json:"storage_clear_at,omitempty"`
-	Purge                         *bool                           `json:"purge,omitempty"`
-	SourcesWithoutReader          Optional[[]SourceWithoutReader] `json:"sources_without_reader,omitempty"`
-	SourcesWithoutReaderTruncated *bool                           `json:"sources_without_reader_truncated,omitempty"`
-	MemoriesWrittenLeft           Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
-	MemoriesWrittenLeftTruncated  *bool                           `json:"memories_written_left_truncated,omitempty"`
-	HeldSkipped                   Optional[int64]                 `json:"held_skipped,omitempty"`
-	WaitingOnHolds                Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
-	HoldsPartial                  Optional[bool]                  `json:"holds_partial,omitempty"`
-	Reference                     *string                         `json:"reference,omitempty"`
-	DocumentsRewritten            Optional[int64]                 `json:"documents_rewritten,omitempty"`
-	TurnsRemoved                  Optional[int64]                 `json:"turns_removed,omitempty"`
-	TitlesRewritten               Optional[int64]                 `json:"titles_rewritten,omitempty"`
-	TitlesKept                    Optional[int64]                 `json:"titles_kept,omitempty"`
-	DecisionsPurged               Optional[int64]                 `json:"decisions_purged,omitempty"`
-	DecisionsOutsideScope         Optional[int64]                 `json:"decisions_outside_scope,omitempty"`
-	FoundAfterPreview             Optional[int64]                 `json:"found_after_preview,omitempty"`
-	NameOnlyNotErased             Optional[int64]                 `json:"name_only_not_erased,omitempty"`
-	DeletedDocumentsPurged        Optional[int64]                 `json:"deleted_documents_purged,omitempty"`
-	DerivedErased                 Optional[map[string]int64]      `json:"derived_erased,omitempty"`
-	DerivedScrubbed               Optional[map[string]int64]      `json:"derived_scrubbed,omitempty"`
-	DerivedOutsideScope           Optional[int64]                 `json:"derived_outside_scope,omitempty"`
-	HeldDerived                   Optional[[]HeldDerived]         `json:"held_derived,omitempty"`
-	AddedRows                     Optional[[]AddedOutcome]        `json:"added_rows,omitempty"`
-	AddedRowsTotal                Optional[int64]                 `json:"added_rows_total,omitempty"`
-	AddedErased                   Optional[map[string]int64]      `json:"added_erased,omitempty"`
-	AddedNamespaces               Optional[[]string]              `json:"added_namespaces,omitempty"`
-	AddedNamespacesLabel          Optional[string]                `json:"added_namespaces_label,omitempty"`
-	HeldSentence                  Optional[string]                `json:"held_sentence,omitempty"`
-	DerivedLine                   Optional[string]                `json:"derived_line,omitempty"`
-	ReachedNamespaces             Optional[[]string]              `json:"reached_namespaces,omitempty"`
-	OutsideLeft                   Optional[int64]                 `json:"outside_left,omitempty"`
-	OutsideLine                   Optional[string]                `json:"outside_line,omitempty"`
+	IgnoredArgs                   *[]string                        `json:"ignored_args,omitempty"`
+	DidYouMean                    *map[string]string               `json:"did_you_mean,omitempty"`
+	Mirrored                      *bool                            `json:"mirrored,omitempty"`
+	Degraded                      *[]string                        `json:"degraded,omitempty"`
+	Found                         bool                             `json:"found"`
+	ErasureID                     string                           `json:"erasure_id"`
+	Org                           Optional[string]                 `json:"org,omitempty"`
+	ScopeType                     Optional[string]                 `json:"scope_type,omitempty"`
+	ScopeValue                    Optional[string]                 `json:"scope_value,omitempty"`
+	Requester                     Optional[string]                 `json:"requester,omitempty"`
+	Status                        Optional[string]                 `json:"status,omitempty"`
+	CurrentStep                   Optional[int64]                  `json:"current_step,omitempty"`
+	RequestedAt                   Optional[string]                 `json:"requested_at,omitempty"`
+	CompletedAt                   Optional[string]                 `json:"completed_at,omitempty"`
+	FailureReason                 Optional[string]                 `json:"failure_reason,omitempty"`
+	ResidueCount                  *int64                           `json:"residue_count,omitempty"`
+	Residue                       *map[string]int64                `json:"residue,omitempty"`
+	VerifiedAt                    Optional[string]                 `json:"verified_at,omitempty"`
+	Census                        Optional[map[string]int64]       `json:"census,omitempty"`
+	StorageClearAt                Optional[string]                 `json:"storage_clear_at,omitempty"`
+	Purge                         *bool                            `json:"purge,omitempty"`
+	SourcesWithoutReader          Optional[[]SourceWithoutReader]  `json:"sources_without_reader,omitempty"`
+	SourcesWithoutReaderTruncated *bool                            `json:"sources_without_reader_truncated,omitempty"`
+	MemoriesWrittenLeft           Optional[[]MemoriesWrittenLeft]  `json:"memories_written_left,omitempty"`
+	MemoriesWrittenLeftTruncated  *bool                            `json:"memories_written_left_truncated,omitempty"`
+	HeldSkipped                   Optional[int64]                  `json:"held_skipped,omitempty"`
+	WaitingOnHolds                Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
+	HoldsPartial                  Optional[bool]                   `json:"holds_partial,omitempty"`
+	Reference                     *string                          `json:"reference,omitempty"`
+	DocumentsRewritten            Optional[int64]                  `json:"documents_rewritten,omitempty"`
+	TurnsRemoved                  Optional[int64]                  `json:"turns_removed,omitempty"`
+	TitlesRewritten               Optional[int64]                  `json:"titles_rewritten,omitempty"`
+	TitlesKept                    Optional[int64]                  `json:"titles_kept,omitempty"`
+	DecisionsPurged               Optional[int64]                  `json:"decisions_purged,omitempty"`
+	DecisionsOutsideScope         Optional[int64]                  `json:"decisions_outside_scope,omitempty"`
+	FoundAfterPreview             Optional[int64]                  `json:"found_after_preview,omitempty"`
+	NameOnlyNotErased             Optional[int64]                  `json:"name_only_not_erased,omitempty"`
+	DeletedDocumentsPurged        Optional[int64]                  `json:"deleted_documents_purged,omitempty"`
+	DerivedErased                 Optional[map[string]int64]       `json:"derived_erased,omitempty"`
+	DerivedScrubbed               Optional[map[string]int64]       `json:"derived_scrubbed,omitempty"`
+	DerivedOutsideScope           Optional[int64]                  `json:"derived_outside_scope,omitempty"`
+	HeldDerived                   Optional[[]HeldDerived]          `json:"held_derived,omitempty"`
+	MirrorLines                   Optional[[]SpeakerReceiptMirror] `json:"mirror_lines,omitempty"`
+	AddedRows                     Optional[[]AddedOutcome]         `json:"added_rows,omitempty"`
+	AddedRowsTotal                Optional[int64]                  `json:"added_rows_total,omitempty"`
+	AddedErased                   Optional[map[string]int64]       `json:"added_erased,omitempty"`
+	AddedNamespaces               Optional[[]string]               `json:"added_namespaces,omitempty"`
+	AddedNamespacesLabel          Optional[string]                 `json:"added_namespaces_label,omitempty"`
+	HeldSentence                  Optional[string]                 `json:"held_sentence,omitempty"`
+	DerivedLine                   Optional[string]                 `json:"derived_line,omitempty"`
+	ReachedNamespaces             Optional[[]string]               `json:"reached_namespaces,omitempty"`
+	OutsideLeft                   Optional[int64]                  `json:"outside_left,omitempty"`
+	OutsideLine                   Optional[string]                 `json:"outside_line,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -23453,6 +23455,7 @@ type SpeakerMirrorLine struct {
 	Sources  []string        `json:"sources"`
 	Retiring *[]string       `json:"retiring,omitempty"`
 	Count    Optional[int64] `json:"count,omitempty"`
+	Derived  Optional[int64] `json:"derived,omitempty"`
 }
 
 // SpeakerNameSuggestion is a model used by Loom operations.
@@ -23531,6 +23534,12 @@ type SpeakerQuotingDecision struct {
 	Frozen    bool    `json:"frozen"`
 	FrozenBy  *string `json:"frozen_by,omitempty"`
 	SourceURI *string `json:"source_uri,omitempty"`
+}
+
+// SpeakerReceiptMirror is a model used by Loom operations.
+type SpeakerReceiptMirror struct {
+	Code    string          `json:"code"`
+	Derived Optional[int64] `json:"derived,omitempty"`
 }
 
 // SpeakerResolved is a model used by Loom operations.

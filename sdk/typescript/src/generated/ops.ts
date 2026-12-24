@@ -6040,6 +6040,7 @@ export interface ErasureListRow {
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
+  mirror_lines?: SpeakerReceiptMirror[] | null;
 }
 
 export interface WaitingOnHold {
@@ -6047,6 +6048,11 @@ export interface WaitingOnHold {
   namespace: string;
   documents: number;
   turns?: number;
+}
+
+export interface SpeakerReceiptMirror {
+  code: string;
+  derived?: number | null;
 }
 
 export interface ErasureListOutput {
@@ -6269,6 +6275,7 @@ export interface SpeakerMirrorLine {
   sources: string[];
   retiring?: string[];
   count?: number | null;
+  derived?: number | null;
 }
 
 export interface SpeakerDerivedRow {
@@ -6407,6 +6414,7 @@ export interface ErasureStatusOutput {
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
   held_derived?: HeldDerived[] | null;
+  mirror_lines?: SpeakerReceiptMirror[] | null;
   added_rows?: AddedOutcome[] | null;
   added_rows_total?: number | null;
   added_erased?: Record<string, number> | null;
@@ -25157,10 +25165,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000, appliedFields: {"audience": "audience"} },
-  { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"person_email": ""} },
+  { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"person_email": "", "audience": "audience"} },
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.speaker_preview", group: "erasure", method: "speakerPreview", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 20000, audit: true, readOnly: false, clientTimeoutMs: 60000, replays: false, appliedFields: {"audience": "audience"} },
-  { name: "erasure.status", group: "erasure", method: "status", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 25, audit: false, readOnly: true },
+  { name: "erasure.status", group: "erasure", method: "status", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 25, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "erasure.suppressions_list", group: "erasure", method: "suppressionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "erasure.suppressions_remove", group: "erasure", method: "suppressionsRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "experiment.record", group: "experiment", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

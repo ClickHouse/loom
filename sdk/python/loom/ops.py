@@ -8319,8 +8319,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "entity.decide": {"audience": "audience"},
     "entity.history": {"audience": "audience"},
     "erasure.export": {"audience": "audience"},
-    "erasure.list": {"person_email": ""},
+    "erasure.list": {"person_email": "", "audience": "audience"},
     "erasure.speaker_preview": {"audience": "audience"},
+    "erasure.status": {"audience": "audience"},
     "experiment.record": {"audience": "audience"},
     "facts.list": {"audience": "audience"},
     "facts.path": {"audience": "audience"},
@@ -17001,6 +17002,7 @@ class ErasureListRow(TypedDict, total=False):
     derived_erased: NotRequired[Optional[dict[str, int]]]
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
+    mirror_lines: NotRequired[Optional[list["SpeakerReceiptMirror"]]]
 
 
 class WaitingOnHold(TypedDict, total=False):
@@ -17008,6 +17010,13 @@ class WaitingOnHold(TypedDict, total=False):
     namespace: Required[str]
     documents: Required[int]
     turns: NotRequired[int]
+
+
+class SpeakerReceiptMirror(TypedDict, total=False):
+    "A mirror line of a person erasure's receipt, for a platform admin only."
+
+    code: Required[str]
+    derived: NotRequired[Optional[int]]
 
 
 class ErasureRequestInput(TypedDict, total=False):
@@ -17279,6 +17288,7 @@ class SpeakerMirrorLine(TypedDict, total=False):
     sources: Required[list[str]]
     retiring: NotRequired[list[str]]
     count: NotRequired[Optional[int]]
+    derived: NotRequired[Optional[int]]
 
 
 class SpeakerDerivedRow(TypedDict, total=False):
@@ -17392,6 +17402,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
     held_derived: NotRequired[Optional[list["HeldDerived"]]]
+    mirror_lines: NotRequired[Optional[list["SpeakerReceiptMirror"]]]
     added_rows: NotRequired[Optional[list["AddedOutcome"]]]
     added_rows_total: NotRequired[Optional[int]]
     added_erased: NotRequired[Optional[dict[str, int]]]

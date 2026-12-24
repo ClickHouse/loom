@@ -587,6 +587,7 @@ class World:
                     r.basis,
                     tuple(sorted(person)),
                     tuple(sorted(r.runs_sha256)),
+                    per_item=r.per_item,
                 )
 
         async def for_person(

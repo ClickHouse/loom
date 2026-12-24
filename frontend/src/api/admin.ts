@@ -794,6 +794,18 @@ export interface ErasureListRow extends ErasureHoldFields {
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
+  /** Its derived rows behind each mirror, as `ErasureStatus` answers them: for a platform
+   *  admin only. */
+  mirror_lines?: SpeakerReceiptMirror[] | null;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::SpeakerReceiptMirror`: a mirror line of a
+ *  person receipt, for a platform admin only. */
+export interface SpeakerReceiptMirror {
+  code: string;
+  /** The rows derived from the person's items behind the mirror that the erasure erased,
+   *  scrubbed or left outside its reach, which no other figure counts. */
+  derived?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -946,6 +958,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   derived_outside_scope?: number | null;
   /** Held derived documents still waiting for their hold's release, where you administer. */
   held_derived?: { namespace: string; source_uri: string }[] | null;
+  /** Its derived rows behind each mirror: for a platform admin only. */
+  mirror_lines?: SpeakerReceiptMirror[] | null;
   /** The same words on every person receipt. */
   held_sentence?: string | null;
   derived_line?: string | null;

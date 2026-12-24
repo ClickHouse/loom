@@ -12,8 +12,10 @@ exported, as the requester reads it now:
   narrows them;
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
-  requester administers (a shadow row only where it reads every namespace of its label),
-  with their current text, each once however many namespaces' items it was found from. A
+  requester administers (a shadow row only where it reads every namespace of its label
+  and, for a label that carries items, every item's list admits it; never a row stored in
+  a mirror), with their current text, each once however many namespaces' items it was
+  found from. A row left out is in no figure of the export. A
   memory's text is its head in the memory authority (`_memory_heads`), and a
   high-sensitivity one comes with its version beside its key and id, so the page audits
   it as a read by key;
@@ -47,7 +49,7 @@ from server.auth import aliases, authz
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, pg
 from server.core.errors import PreconditionFailedError, ValidationError
-from server.core.naming import is_shadow, shadow_of, target_of
+from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_preview
 from server.erasure.domain.keep_out import FormKind
@@ -409,7 +411,7 @@ async def _derived(
     for start in range(0, len(reached), LOAD_PAGE):
         chunk = reached[start : start + LOAD_PAGE]
         if section == "decisions":
-            rows = await _decision_rows(p, chunk)
+            rows = await _decision_rows(p, chunk, shadows)
         else:
             rows = await _derived_rows(p, chunk, shadows)
         for served in rows:
@@ -424,7 +426,7 @@ def _target(key: str, v: Mapping[str, Any]) -> str:
 
 
 async def _decision_rows(
-    p: Person, reached: Sequence[_Reached]
+    p: Person, reached: Sequence[_Reached], shadows: _Shadows
 ) -> list[tuple[int, dict[str, Any]]]:
     # person-only: an admin's export of a person serves the decisions that quote them
     keys = [key_of(key) for _i, key, _v in reached]
@@ -432,7 +434,7 @@ async def _decision_rows(
     out: list[tuple[int, dict[str, Any]]] = []
     for (i, _key, v), k in zip(reached, keys, strict=True):
         h = heads.get(k)
-        if h is None:
+        if h is None or not await shadows.serves(h.namespace, h.label_set_id):
             continue
         row = {
             "namespace": k[0],
@@ -450,8 +452,8 @@ async def _decision_rows(
 async def _derived_rows(
     p: Person, reached: Sequence[_Reached], shadows: _Shadows
 ) -> list[tuple[int, dict[str, Any]]]:
-    """Each reached derived row with its current text; a shadow row only where the
-    requester reads every namespace of its label, one gone since never."""
+    """Each reached derived row with its current text, as `_Shadows.serves` admits it;
+    one gone since never."""
     # person-only: an admin's export of a person serves the derived rows that quote them
     parsed = [(i, derived_rows.parse_key(key)[1], v) for i, key, v in reached]
     memories = [cast(MemoryKey, parts) for _i, parts, v in parsed if v.get("kind") != "document"]
@@ -470,15 +472,13 @@ async def _derived_rows(
         }
         if v.get("kind") == "document":
             row = documents.get(parts[0], {}).get(parts[1])
-            if row is None:
+            if row is None or not await shadows.serves(parts[0], int(row.label_set_id or 0)):
                 continue
             served = {"namespace": parts[0], "key": parts[1], "title": row.title}
             out.append((i, {**common, **served, "text": row.content}))
             continue
         h = heads.get(cast(MemoryKey, parts))
-        if h is None:
-            continue
-        if is_shadow(h.namespace) and not await shadows.reads(h.namespace, h.label_set_id):
+        if h is None or not await shadows.serves(h.namespace, h.label_set_id):
             continue
         served = {"namespace": target_of(h.namespace), "key": h.memory_key}
         out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value, **_high(h)}))
@@ -528,11 +528,21 @@ def _high(h: derived_rows.MemoryHead) -> dict[str, Any]:
 
 class _Shadows:
     """Whether the requester reads every namespace of a shadow row's label: its label set
-    is one the request may read in the target's shadow, read once a target."""
+    is one the request may read in the target's shadow, read once a target. A label that
+    carries items is one only when every item's list admits the request (the label
+    scope's per-item check)."""
 
     def __init__(self, org: str) -> None:
         self._org = org
         self._ids: dict[str, frozenset[int]] = {}
+
+    async def serves(self, namespace: str, label_set_id: int) -> bool:
+        """Whether the export serves a row stored in `namespace` with `label_set_id`: never
+        one stored in a mirror, whose lists the export does not check, a shadow row only
+        where `reads` admits its label, and any other row."""
+        if is_mirror_name(target_of(namespace)):
+            return False
+        return not is_shadow(namespace) or await self.reads(namespace, label_set_id)
 
     async def reads(self, shadow: str, label_set_id: int) -> bool:
         target = target_of(shadow)

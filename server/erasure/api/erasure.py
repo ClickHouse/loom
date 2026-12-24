@@ -203,6 +203,16 @@ class WaitingOnHold(BaseModel):
     turns: int = 0
 
 
+class SpeakerReceiptMirror(BaseModel):
+    """A mirror line of a person erasure's receipt, for a platform admin only."""
+
+    code: str  # the mirror's namespace
+    # The rows derived from the person's items behind this mirror that the erasure erased,
+    # scrubbed of the person's words or left outside its reach: rows stored in a mirror,
+    # or whose label carries items, which no other figure of the receipt counts.
+    derived: int | None = None
+
+
 class HeldDerived(BaseModel):
     # A document built from the person's items that the erasure erases whole once the
     # legal hold that keeps it is released.
@@ -425,6 +435,9 @@ class ErasureStatusOutput(BaseModel):
     # The derived documents a legal hold keeps from this erasure, in namespaces you
     # administer, until the hold is released.
     held_derived: list[HeldDerived] | None = None
+    # A `speaker` erasure's mirror lines that count its derived rows behind a mirror: for
+    # a platform admin only, None for anyone else and for other scopes.
+    mirror_lines: list[SpeakerReceiptMirror] | None = None
     # A `speaker` erasure's rows its requester added from the identifier search (None
     # for other scopes): each one you read (500 at most), how many it kept,
     # those erased by kind (`document`, `memory`; a held document once its hold is
@@ -676,6 +689,9 @@ class ErasureListRow(BaseModel):
     derived_scrubbed: dict[str, int] | None = None
     # Its derived rows that quote or name the person outside its reach, left in place.
     derived_outside_scope: int | None = None
+    # Its mirror lines that count its derived rows behind a mirror, as `erasure.status`
+    # answers them: for a platform admin only.
+    mirror_lines: list[SpeakerReceiptMirror] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

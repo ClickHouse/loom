@@ -13127,6 +13127,31 @@ in ClickHouse as before.
      and `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
      not check this rule.
 
+601. **A person erasure shows a per-item row only to a requester every item's list
+     admits, once every process tells such rows apart**
+     (`400_person_erasure_per_item_rows.sql`; `per_item_rows.PERSON_PER_ITEM_MIGRATION`).
+     The migration adds `per_item` to `loom.speaker_outside_rows` with a default of 0. N's
+     preview records each derived row stored in a mirror or whose label carries items
+     with `per_item` and its mirror line, keeps the ones the requester's lists do not
+     admit out of every figure but the line's, and N's saga counts every such row on its
+     line alone and records one it leaves outside its reach with `per_item` = 1, which
+     N's preview neither lists nor counts. N-1 reads no `per_item` key of the record: its
+     saga would count the row in `derived_erased`, `derived_scrubbed` or
+     `derived_outside_scope` and record it outside its reach with `per_item` = 0, for any
+     admin of the namespace to list. So N answers a confirmation whose preview record
+     holds a per-item row, in any state, with 503 `OVERLOADED`, reason
+     `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
+     seconds, erasing nothing, until `machines.fleet_at` says every live process runs
+     migration 400 (`handlers.require_per_item_rollout`); the preview is served
+     meanwhile. A writer of per-item label entries waits for this migration too, so no
+     row whose label carries items exists while N-1 runs; a row stored in a mirror can,
+     and N-1 has no gate: a confirmation sent to an N-1 replica counts such a row as any
+     derived row. The new answer and status fields (`mirrors[].derived`,
+     `mirror_lines`) are additions an N-1 client ignores. A rollback keeps the column,
+     which N-1 writes as 0 and never reads.
+     `tests/unit/test_speaker_derived_step.py` checks the gate; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

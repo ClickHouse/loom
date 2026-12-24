@@ -210,6 +210,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
 | `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place. |
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
+| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | A `speaker` erasure's mirror lines that count its derived rows behind a mirror: for a platform admin only, None for anyone else and for other scopes. |
 | `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): each one you read (500 at most), how many it kept, those erased by kind (`document`, `memory`; a held document once its hold is released)… |
 | `added_rows_total` | `int \| None` |  |
 | `added_erased` | `dict[str, int] \| None` |  |

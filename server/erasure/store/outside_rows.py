@@ -36,13 +36,17 @@ COLUMNS: Final = (
     "recorded_at",
     "removed_by",
     "version",
+    "per_item",
 )
 _INSERT_SETTINGS: Final = {"async_insert": 0, "wait_for_async_insert": 1}
 _MARK_BATCH: Final = 500  # not a setting: rows one read and one insert of a mark carry
 _READ: Final = (
     "namespace, row_key, erasure_id, kind, basis, person_sha256, runs_sha256, recorded_at,"
-    " removed_by"
+    " removed_by, per_item"
 )
+# What a preview lists and counts: never a per-item row, which only a requester every one
+# of its items' lists admits may see, and whose items the table does not keep.
+_LISTABLE: Final = " AND per_item = 0"
 
 
 def _found(namespaces: str) -> str:
@@ -56,13 +60,15 @@ def _found(namespaces: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Left:
     """A row a confirmation leaves outside its reach: where it is, its kind and basis,
-    and the keyed runs of the person's words in its own sources."""
+    the keyed runs of the person's words in its own sources, and whether it is per-item
+    (stored in a mirror, or with a label that carries items)."""
 
     namespace: str
     row_key: str
     kind: str
     basis: str
     runs_sha256: frozenset[str]
+    per_item: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +84,7 @@ class OutsideRow:
     runs_sha256: tuple[str, ...]
     recorded_at: datetime | None = None
     removed_by: str = ""
+    per_item: bool = False
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -108,6 +115,7 @@ def _row(org: str, r: OutsideRow, version: int) -> dict[str, Any]:
         "recorded_at": r.recorded_at or naive_utc_now_ms(),
         "removed_by": r.removed_by,
         "version": version,
+        "per_item": int(r.per_item),
     }
 
 
@@ -140,6 +148,7 @@ async def record(
                     person_sha256=person,
                     runs_sha256=tuple(r.runs_sha256),
                     recorded_at=now,
+                    per_item=r.per_item,
                 ),
                 version,
             )
@@ -167,6 +176,7 @@ def _of(r: dict[str, Any]) -> OutsideRow:
         runs_sha256=tuple(r["runs_sha256"]),
         recorded_at=r.get("recorded_at"),
         removed_by=str(r.get("removed_by") or ""),
+        per_item=bool(r.get("per_item")),
     )
 
 
@@ -215,11 +225,12 @@ async def counts(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """namespace -> how many of the person's rows no confirmation judged yet it holds,
-    each row once whichever erasures left it: what a preview lists or counts."""
+    each row once whichever erasures left it, per-item ones left out: what a preview
+    lists or counts."""
     if not person_sha256 or (namespaces is not None and not namespaces):
         return {}
     params: dict[str, Any] = {"org": org, "person": sorted(person_sha256)}
-    where = _found(_scope(namespaces, params))
+    where = _found(_scope(namespaces, params)) + _LISTABLE
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT namespace, uniqExact(row_key) AS n FROM {TABLE} FINAL WHERE {where}"
@@ -238,11 +249,11 @@ async def listed(
     ch: _CHClient | None = None,
 ) -> list[Listed]:
     """The person's rows no confirmation judged yet in `namespaces`, each once in key
-    order, at most `limit`: what a preview lists."""
+    order, per-item ones left out, at most `limit`: what a preview lists."""
     if not person_sha256 or not namespaces:
         return []
     params: dict[str, Any] = {"org": org, "person": sorted(person_sha256), "lim": int(limit)}
-    where = _found(_scope(namespaces, params))
+    where = _found(_scope(namespaces, params)) + _LISTABLE
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT namespace, row_key, any(kind) AS kind,"

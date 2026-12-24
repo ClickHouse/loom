@@ -3011,8 +3011,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("entity.decide", &[("audience", "audience")]),
     ("entity.history", &[("audience", "audience")]),
     ("erasure.export", &[("audience", "audience")]),
-    ("erasure.list", &[("person_email", "")]),
+    (
+        "erasure.list",
+        &[("person_email", ""), ("audience", "audience")],
+    ),
     ("erasure.speaker_preview", &[("audience", "audience")]),
+    ("erasure.status", &[("audience", "audience")]),
     ("experiment.record", &[("audience", "audience")]),
     ("facts.list", &[("audience", "audience")]),
     ("facts.path", &[("audience", "audience")]),
@@ -38293,6 +38297,14 @@ pub struct WaitingOnHold {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SpeakerReceiptMirror {
+    pub code: String,
+    #[serde(default = "default_speaker_receipt_mirror_derived")]
+    pub derived: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureListRow {
     pub erasure_id: String,
     pub scope_type: String,
@@ -38332,6 +38344,8 @@ pub struct ErasureListRow {
     pub derived_scrubbed: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_list_row_derived_outside_scope")]
     pub derived_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_mirror_lines")]
+    pub mirror_lines: Option<Vec<SpeakerReceiptMirror>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38857,6 +38871,8 @@ pub struct SpeakerMirrorLine {
     pub retiring: Vec<String>,
     #[serde(default = "default_speaker_mirror_line_count")]
     pub count: Option<Integer>,
+    #[serde(default = "default_speaker_mirror_line_derived")]
+    pub derived: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39521,6 +39537,8 @@ pub struct ErasureStatusOutput {
     pub derived_outside_scope: Option<Integer>,
     #[serde(default = "default_erasure_status_output_held_derived")]
     pub held_derived: Option<Vec<HeldDerived>>,
+    #[serde(default = "default_erasure_status_output_mirror_lines")]
+    pub mirror_lines: Option<Vec<SpeakerReceiptMirror>>,
     #[serde(default = "default_erasure_status_output_added_rows")]
     pub added_rows: Option<Vec<AddedOutcome>>,
     #[serde(default = "default_erasure_status_output_added_rows_total")]
@@ -126395,6 +126413,12 @@ fn default_erasure_list_row_derived_scrubbed() -> Option<std::collections::HashM
 fn default_erasure_list_row_derived_outside_scope() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_speaker_receipt_mirror_derived() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_mirror_lines() -> Option<Vec<SpeakerReceiptMirror>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -126516,6 +126540,9 @@ fn default_speaker_mirror_line_retiring() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_speaker_mirror_line_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_mirror_line_derived() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_speaker_preview_namespace_mirrors() -> Vec<SpeakerMirrorLine> {
@@ -126710,6 +126737,9 @@ fn default_erasure_status_output_derived_outside_scope() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_held_derived() -> Option<Vec<HeldDerived>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_mirror_lines() -> Option<Vec<SpeakerReceiptMirror>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_added_outcome_repo_file() -> bool {

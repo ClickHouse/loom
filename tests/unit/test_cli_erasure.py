@@ -658,6 +658,23 @@ def test_a_mirror_line_says_a_switched_sources_copies_need_no_action() -> None:
     ]
 
 
+def test_a_mirror_line_prints_its_derived_figure_only_when_it_carries_one() -> None:
+    """Fails when a platform admin's line loses the rows behind its mirror, or a line
+    without the figure (anyone else's, or an older server's) prints one."""
+    code = "acl-0123456789abcdef0123abcd"
+    shown = {"code": code, "sources": ["Team Drive"], "count": 2, "derived": 1}
+    block = _block(mirrors=[shown])
+    assert cli_erasure._mirror_line(block, shown).startswith(
+        f"eng: mirror {code} (2 documents of theirs, 1 derived row) keeps per-item copies"
+    )
+    alone = {**shown, "count": None, "derived": 3}
+    assert cli_erasure._mirror_line(block, alone).startswith(
+        f"eng: mirror {code} (3 derived rows) keeps"
+    )
+    hidden = {"code": code, "sources": ["Team Drive"], "count": None, "derived": None}
+    assert cli_erasure._mirror_line(block, hidden).startswith(f"eng: mirror {code} keeps")
+
+
 def test_a_preview_names_the_person_and_where_to_look(capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(capsys, "--email", "ana@acme.com")[0] == 2
     assert _run(capsys, "--namespace", "eng")[0] == 2
@@ -1095,6 +1112,29 @@ def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() ->
         "A derived record is judged against the person's words in its sources.",
     ]
     assert cli_erasure_saga._derived_lines({"scope_type": "speaker"}) == []
+
+
+def test_status_prints_the_derived_rows_behind_mirrors_only_when_a_line_carries_them() -> None:
+    """Fails when a platform admin's receipt hides the rows behind its mirrors, or another
+    reader's receipt, which carries no line, prints the row."""
+    from loom import cli_erasure_saga
+
+    status: dict[str, Any] = {
+        "scope_type": "speaker",
+        "derived_erased": {"document": 0, "memory": 0, "shadow": 0},
+        "mirror_lines": [
+            {"code": "acl-0123456789abcdef0123abcd", "derived": 2},
+            {"code": "acl-fedcba9876543210fedcba98", "derived": 1200},
+        ],
+    }
+    behind = [x for x in cli_erasure_saga._derived_lines(status) if "behind mirrors" in x]
+    assert behind == [
+        "Derived rows behind mirrors: acl-0123456789abcdef0123abcd 2, "
+        "acl-fedcba9876543210fedcba98 1,200"
+    ]
+    for lines in (None, [], [{"code": "acl-0123456789abcdef0123abcd", "derived": None}]):
+        printed = cli_erasure_saga._derived_lines({**status, "mirror_lines": lines})
+        assert not any("behind mirrors" in x for x in printed)
 
 
 def test_preview_lines_list_the_derived_rows_and_the_fixed_line() -> None:
