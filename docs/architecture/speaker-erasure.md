@@ -1196,4 +1196,4 @@ A first page N-1 answers holds no `as_of` and no `read_receipts`, and cuts a sec
 either answer as not applied, a first page with no `as_of` even when it cut nothing: they
 write none of its rows and discard the file, so no file holds a page twice or misses the
 rows past a cut or the read receipts, and the export is started again once the rollout
-ends.
+ends ([rolling upgrades](rolling-upgrades.md), rule 598).

@@ -21,9 +21,8 @@ SAGA_EVENTS = (
 )
 _SCOPE_TYPE = "JSONExtractString(subject, 'scope_type')"
 _SCOPE_VALUE = "JSONExtractString(subject, 'scope_value')"
-# `erasure.started` keeps a saga's namespaces in its `scope_value`, and a person export's
-# record those of the request it exported.
-_STARTED_NAMES = f"JSONExtract({_SCOPE_VALUE}, 'namespaces', 'Array(String)')"
+# The namespaces in `scope_value`: a saga's on `erasure.started`, a person export's on its record.
+_SCOPE_VALUE_NAMES = f"JSONExtract({_SCOPE_VALUE}, 'namespaces', 'Array(String)')"
 # A speaker request's own row keeps its scope's summary under `scope`; a speaker preview's
 # row names its namespaces at the top.
 _REQUEST_NAMES = "JSONExtract(JSONExtractString(subject, 'scope'), 'namespaces', 'Array(String)')"
@@ -85,11 +84,11 @@ def erasure_rows_shown(
             terms.append(unreadable(names))
         return f"({' OR '.join(terms)})" if terms else "0"
 
-    started = f"NOT {unshown(_STARTED_NAMES, speaker=False)}"
+    started = f"NOT {unshown(_SCOPE_VALUE_NAMES, speaker=False)}"
     if collections is not None:
         params["erasure_col_prefix"] = COLLECTION_PREFIX
         params["erasure_col_readable"] = list(collections)
-        started += f" AND NOT ({_SCOPE_TYPE} = 'speaker' AND {unreadable(_STARTED_NAMES)})"
+        started += f" AND NOT ({_SCOPE_TYPE} = 'speaker' AND {unreadable(_SCOPE_VALUE_NAMES)})"
     # Each kind: (the condition that selects its rows, the condition under which one shows).
     kinds = [
         (
@@ -105,7 +104,7 @@ def erasure_rows_shown(
         ("event_type = 'erasure.speaker_preview'", f"NOT {unshown(_PREVIEW_NAMES, speaker=True)}"),
         (
             f"event_type = 'erasure.exported' AND {_SCOPE_TYPE} = 'speaker'",
-            f"NOT {unshown(_STARTED_NAMES, speaker=True)}",
+            f"NOT {unshown(_SCOPE_VALUE_NAMES, speaker=True)}",
         ),
         (
             f"event_type = 'erasure.exported' AND {_SCOPE_TYPE} = 'namespace_list'",

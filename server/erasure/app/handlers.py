@@ -522,32 +522,34 @@ async def _export_memory(
     return _page(rows, limit, erasure_exports.MEMORY_KEY)
 
 
-_MEMORY_SUBJECT = ("memory_key", "memory_id", "version")
 # Conversation rows carry no label; their text decides, as for raw evidence.
 _CONVERSATION_TEXT = ("content", "reasoning", "metadata")
-_CONVERSATION_SUBJECT = ("agent", "thread_id", "msg_id")
 _THREAD_TEXT = ("title", "metadata")
-_THREAD_SUBJECT = ("agent", "thread_id")
+_MEMORY_SUBJECT = {"memory_key": "memory_key", "memory_id": "memory_id", "version": "version"}
 # The sections whose rows can be high: memories (a person's derived memories, quoting
-# decisions and added rows too) and conversation text.
-_HIGH_SECTIONS = (
-    "memory",
-    "derived_rows",
-    "decisions",
-    "added_rows",
-    "conversations",
-    "conversation_threads",
-)
+# decisions and added rows too) and conversation text. Each maps the fields of a high
+# row's `memory.sensitive_read` subject to the row's fields that hold them: a person's
+# derived rows and quoting decisions hold the memory's key as `key`.
+_HIGH_SUBJECTS: dict[str, Mapping[str, str]] = {
+    "memory": _MEMORY_SUBJECT,
+    "derived_rows": _MEMORY_SUBJECT | {"memory_key": "key"},
+    "decisions": _MEMORY_SUBJECT | {"memory_key": "key"},
+    "added_rows": _MEMORY_SUBJECT,
+    "conversations": {"agent": "agent", "thread_id": "thread_id", "msg_id": "msg_id"},
+    "conversation_threads": {"agent": "agent", "thread_id": "thread_id"},
+}
 
 
 async def _audit_high_rows(
-    org: str, rows: list[dict[str, object]], subject: tuple[str, ...] = _MEMORY_SUBJECT
+    org: str, rows: list[dict[str, object]], subject: Mapping[str, str]
 ) -> None:
-    """The export serves high rows on purpose; each one it serves is audited as a key read is."""
+    """The export serves high rows on purpose; each one it serves is audited as a key read
+    is, its subject's fields read from the row's fields `subject` names."""
     by_ns: dict[str, list[dict[str, object]]] = {}
     for r in rows:
         if r.get("sensitivity") == "high":
-            by_ns.setdefault(str(r["namespace"]), []).append({k: r[k] for k in subject})
+            audited = {name: r[field] for name, field in subject.items()}
+            by_ns.setdefault(str(r["namespace"]), []).append(audited)
     for ns, subjects in by_ns.items():
         await audit.emit_many(
             "memory.sensitive_read",
@@ -833,9 +835,8 @@ async def _section_page(export: _Export, section: str, after: Mapping[str, Any] 
         page: _Page = (cast(list[dict[str, object]], rows), nxt)
     else:
         page = await _user_page(export, section, after)
-    subject = {"conversations": _CONVERSATION_SUBJECT, "conversation_threads": _THREAD_SUBJECT}
-    if section in _HIGH_SECTIONS:
-        await _audit_high_rows(export.org, page[0], subject.get(section, _MEMORY_SUBJECT))
+    if subject := _HIGH_SUBJECTS.get(section):
+        await _audit_high_rows(export.org, page[0], subject)
     return page
 
 

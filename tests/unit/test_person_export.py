@@ -603,6 +603,9 @@ async def test_a_person_exports_page_audits_its_high_derived_rows_as_reads_by_ke
     assert out.derived_rows is not None and out.decisions is not None
     [decision] = out.decisions.rows
     assert decision["text"] == '"decision-7 v2"' and decision["sensitivity"] == "high"
+    assert sorted(decision) == [
+        "basis", "key", "memory_id", "namespace", "sensitivity", "sources", "text", "version"
+    ]  # fmt: skip
     assert [r["key"] for r in out.derived_rows.rows] == ["moved", DERIVED[4]]
     derived = [
         {"memory_key": k[4], "memory_id": i, "version": 2}
@@ -623,16 +626,16 @@ async def test_under_postgres_a_derived_row_serves_the_authoritys_head(
     id now heads another key are left out."""
     _record_derived(record)
 
-    def head(key: tuple[str, ...], value: str, sensitivity: str, **kw: Any) -> SimpleNamespace:
-        fields = {"status": "active", "tombstoned_at": None, "redacted_at": None, **kw}
+    def head(key: tuple[str, ...], value: str, sensitivity: str) -> SimpleNamespace:
         return SimpleNamespace(
             agent=key[1], user_id=key[2], session_id=key[3], memory_key=key[4], version=5,
-            value_text=value, value=value, label_set_id=0, sensitivity=sensitivity, **fields,
+            value_text=value, value=value, label_set_id=0, sensitivity=sensitivity,
+            status="active", redacted_at=None,
         )  # fmt: skip
 
+    # The decision, deleted there, has no live head for its id.
     authority = {
         DERIVED_ID: head(DERIVED, '"revised"', ""),
-        DECISION_ID: head(DECISION, '"gone"', "high", tombstoned_at=SAID),
         MOVED_ID: head((*MOVED[:4], "elsewhere"), '"other"', ""),
     }
     asked: list[tuple[str, list[str]]] = []
