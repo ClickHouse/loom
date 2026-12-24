@@ -1205,24 +1205,26 @@ def _matched(
 async def _saga_decisions(
     run: SpeakerRun,
     ns: str,
-    sel: Mapping[str, tuple[str, ...]],
     loaded: Mapping[str, LoadedDoc],
     below: Mapping[str, int | None],
 ) -> list[speaker_decisions.FoundDecision]:
-    """`_judged_decisions` for the saga: at each head of `loaded` by its plan, and below
-    the heads of `below` by `_below_the_head`."""
-    at_heads = [
-        (d, p.m) for d in loaded.values() if (p := plan_document(run, ns, d, sel)) is not None
-    ]
-    return await _judged_decisions(
-        run.org,
-        ns,
-        run.person,
-        include_naming=run.scope.include_naming_decisions,
-        at_heads=at_heads,
-        below=below,
-        theirs=_below_the_head(run.person, sel, await run.shown(ns)),
-    )
+    """`_judged_decisions` for the saga: at each head of `loaded` by its plan under the
+    namespace's selection, and below the heads of `below` by `_below_the_head`. The
+    selection and the labels the preview showed are decision reads too."""
+    with decision_reads():
+        sel = await run.selection(ns)
+        at_heads = [
+            (d, p.m) for d in loaded.values() if (p := plan_document(run, ns, d, sel)) is not None
+        ]
+        return await _judged_decisions(
+            run.org,
+            ns,
+            run.person,
+            include_naming=run.scope.include_naming_decisions,
+            at_heads=at_heads,
+            below=below,
+            theirs=_below_the_head(run.person, sel, await run.shown(ns)),
+        )
 
 
 def _below_the_head(
@@ -1254,7 +1256,7 @@ async def _purge_quoting_below(run: SpeakerRun, ns: str, below: Mapping[str, int
     and the step that recorded a document may be one that judged its decisions at the
     head alone (a build N-1, or `speaker.rewrite` after `speaker.decisions` ran)."""
     if below:
-        found = await _saga_decisions(run, ns, await run.selection(ns), {}, below)
+        found = await _saga_decisions(run, ns, {}, below)
         await _purge_found(run, ns, found)
 
 
@@ -1279,7 +1281,6 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
     deleted ones, and in either namespace every document past them any stored version of
     which names the person by email, upstream id or Slack id (`version_pages`), so a
     decision mined from a version below a head that no longer holds them is judged too."""
-    sel = await run.selection(ns)
     outside: set[MemoryKey] = set()
 
     async def record(keys: Collection[MemoryKey]) -> None:
@@ -1291,7 +1292,7 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
         # Each loaded head and the versions below it, every version of one with none.
         below: dict[str, int | None] = {u: d.row.revision for u, d in loaded.items()}
         below.update(dict.fromkeys(headless))
-        found = await _saga_decisions(run, ns, sel, loaded, below)
+        found = await _saga_decisions(run, ns, loaded, below)
         await record({f.key for f in found if _wanted(f, run.scope.include_naming_decisions)})
 
     # The step records and purges what these reads answer.
@@ -1625,7 +1626,7 @@ async def _rewrite_page(
     await _record_gone(run, ns, left, deleted=False)
     await run.record(titles)
     await _hold_waits(run, ns, waits, wait_turns, {u: loaded[u].source_name for u in waits})
-    await _late_quoting(run, ns, sel, {d.source_uri: d for d, _ in plans})
+    await _late_quoting(run, ns, {d.source_uri: d for d, _ in plans})
     await run.record([("document", ns, d.source_uri, p.value(d)) for d, p in plans])
     results = await bounded_gather(
         REWRITE_CONCURRENCY, [_rewrite_retrying(run, ns, sel, d, p) for d, p in plans]
@@ -1678,16 +1679,14 @@ async def _rewrite_retrying(
     return Rewritten(False, True, r.revision, 0, 0, False) if r.conflict else r
 
 
-async def _late_quoting(
-    run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], docs: Mapping[str, LoadedDoc]
-) -> None:
+async def _late_quoting(run: SpeakerRun, ns: str, docs: Mapping[str, LoadedDoc]) -> None:
     """The decisions mined from the current text of the documents a page is about to
     rewrite since `speaker.decisions` ran: recorded and purged before the rewrites take
     source claims. Those of the versions below go before their purge
     (`_purge_quoting_below`). A purged decision serves no edge, so the read finds only
     those still stored."""
     if docs:
-        await _purge_found(run, ns, await _saga_decisions(run, ns, sel, docs, {}))
+        await _purge_found(run, ns, await _saga_decisions(run, ns, docs, {}))
 
 
 async def _purge_found(
