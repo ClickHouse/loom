@@ -260,8 +260,8 @@ Then it writes from each build and reads from the other, and checks:
   build that knows the field, and is named in `ignored_args` by one that does
   not;
 - a `knowledge.search` and a `search.query` reply N cuts to its reply budget name a page
-  of the hits they left out. A base build that reads reference lists serves the same
-  chunks in the same order as N. A version 2 reader answers both ops with
+  of the hits they left out. A base build that reads version 3 reference lists serves
+  the same chunks in the same order as N. A version 2 reader answers both ops with
   `page_expired` and no hits. N's `search.query` serves the memory page a
   base build's `search.query` names (all but N's own checks skipped where N-1 has no
   reply budget, so names `page` on `knowledge.search` in `ignored_args`: a rolling
@@ -1064,7 +1064,8 @@ def _hits_at(answer: dict[str, Any], path: str) -> list[Any]:
 
 
 def _page_chunks(answer: dict[str, Any], path: str) -> list[tuple[str, int]]:
-    """The documents in this check share a namespace. Their scores can differ by build."""
+    """Each hit's `(source_uri, chunk_idx)` in order: the check's documents share a
+    namespace, and scores can differ by build."""
     return [(hit["source_uri"], hit["chunk_idx"]) for hit in _hits_at(answer, path)]
 
 
