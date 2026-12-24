@@ -23,10 +23,10 @@ from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.record_kinds import state_value
+from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_memory, protection_gate
-from server.memory.store.rows import stored_value_text
+from server.memory.store import pg_memory, protection_gate, refusals
 
 log = logging.getLogger(__name__)
 
@@ -122,18 +122,8 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     stamp = naive_utc_now()
     held: list[Held] = []
     for start in range(0, len(covered), _INSERT_BATCH):
-        part = covered[start : start + _INSERT_BATCH]
-        # The version read answers in its own order; the answer keeps the plan's.
-        place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(part)}
-        reinstated = sorted(
-            (
-                (h, head)
-                for h, head in await _reinstated(org, namespace, part, ch=ch)
-                if head is not None  # erased since the plan: the apply leaves it too
-            ),
-            key=lambda pair: place[
-                (pair[0].agent, pair[0].user_id, pair[0].session_id, pair[0].memory_key)
-            ],
+        reinstated = await _reinstated_in_plan_order(
+            org, namespace, covered[start : start + _INSERT_BATCH], ch=ch
         )
         held += await suite_holds.held_now(
             [_reinstate_row(h, head, stamp) for h, head in reinstated],
@@ -186,18 +176,27 @@ async def apply_rollback(
     from server.memory.domain.memory_types import is_embedded
     from server.memory.domain.trust import attests
 
-    # Check every slice before any write, retaining only one slice's full rows. The
-    # apply pass reads current heads afresh and holds this single captured policy.
+    # Check every slice before any write, retaining only one slice's full rows and the
+    # identities of the refused ones. The apply pass reads current heads afresh and holds
+    # this single captured policy.
     policy = await blacklist_guard.capture_policy(org) if plan.reinstate else {}
+    blacklisted, forgotten = blacklist_guard.Blacklisted(), RefusedRows()
     for start in range(0, len(plan.reinstate), _INSERT_BATCH):
-        values = (
-            {"org": org, "namespace": namespace, "value": stored_value_text(historical)}
-            for historical, head in await _reinstated(
+        # The rows the apply writes, so the refusal ledger reads what its fence reads, in
+        # the plan's order, which the refusal lists them in.
+        rows = [
+            _reinstate_row(historical, head, applied_at)
+            for historical, head in await _reinstated_in_plan_order(
                 org, namespace, plan.reinstate[start : start + _INSERT_BATCH], ch=ch
             )
-            if head is not None and historical.tombstoned_at is None
-        )
-        await blacklist_guard.enforce_rows(values, policy=policy)
+        ]
+        await blacklist_guard.enforce_rows(rows, policy=policy, refused=blacklisted)
+        _, gone = await refusals.without_forgotten(ch, rows, rows)
+        for row in gone:
+            forgotten.add(row)
+    blacklisted.refuse()
+    if forgotten.total:
+        raise forgotten.forgotten()
     embedder = get_embedder()
     # Empty: the insert gives it the width its coded column takes.
     stub_vector: list[float] = []
@@ -456,6 +455,27 @@ async def _reinstated(
         include_tombstoned=True,
     )
     return [(h, heads.get(store.identity_key(h))) for h in historical]
+
+
+async def _reinstated_in_plan_order(
+    org: str, namespace: str, actions: list[svc.RollbackAction], *, ch: Any
+) -> list[tuple[store.MemoryRow, store.MemoryRow]]:
+    """`_reinstated` for an answer that lists rows: the historical rows whose key has a
+    head now, each with that head, in the order of `actions`. The version read answers
+    in its own order. A key erased since the plan has no head, and the apply leaves it
+    too."""
+    place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(actions)}
+    found = [
+        (h, head)
+        for h, head in await _reinstated(org, namespace, actions, ch=ch)
+        if head is not None
+    ]
+    return sorted(
+        found,
+        key=lambda pair: place[
+            pair[0].agent, pair[0].user_id, pair[0].session_id, pair[0].memory_key
+        ],
+    )
 
 
 def _reinstate_event(historical: store.MemoryRow, head: store.MemoryRow) -> EventType:

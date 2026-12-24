@@ -58,10 +58,24 @@ ENTITY_RECORDS_MIGRATION: Final = 325
 # schemas/migrations/379_entity_pairs.sql: no suggestion or decision on an entity address is
 # written until every live replica runs it.
 ENTITY_PAIRS_MIGRATION: Final = 379
+# schemas/migrations/391_entity_person_erasure.sql: no record of a person kind is written
+# until every live replica runs it, and so erases a person's entity rows.
+ENTITY_PERSON_MIGRATION: Final = 391
 # not a setting: a verified key held by more records is a shared address, not one identity
 VERIFIED_HOLDERS_MAX: Final = 8
 # The owner of an alias a decision on an entity address writes: `decision:<id>`.
 DECISION_OWNER: Final = "decision:"
+# A stored record, `(namespace, kind, key)`: the records table's sort key after the org.
+RecordRef = tuple[str, str, str]
+# What a person erasure finds the person's entity rows by, in SQL; its plan, its deletes and
+# the user census bind these texts alone, so the three never drift. A record or pair row
+# holding a person key of one of `{contact_keys}`; a record written under `{uid}`; and the
+# namespaces a confirmation reaches. The user id branch keeps the records table under the
+# rule every user census follows, a row filed under the user's id is theirs, though
+# `put_records` files a record under none.
+PERSON_KEYS_SQL: Final = "hasAny(person_keys, {contact_keys:Array(String)})"
+USER_RECORD_SQL: Final = "user_id = {uid:String}"
+REACH_SQL: Final = "namespace IN {reach:Array(String)}"
 FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _FIELD: Final = f"^{FIELD_NAME.pattern}$"
 # Each bounds one record's row; the writer checks a built record against them again.
@@ -538,6 +552,10 @@ class EntityRecord:
     @property
     def address(self) -> str:
         return address_of(self.kind, self.key)
+
+    @property
+    def ref(self) -> RecordRef:
+        return (self.namespace, self.kind, self.key)
 
 
 def pair_ends(a: str, b: str) -> tuple[str, str]:

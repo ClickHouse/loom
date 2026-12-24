@@ -48,7 +48,7 @@
   {"op": "knowledge.ingest", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.ingest_retry", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "new"},
   {"op": "knowledge.links.audit", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "new"},
-  {"op": "knowledge.links.confirm", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "NOT_YET_IN_DASHBOARD", "doc_page": "docs/features/memory/writing.md", "kind": "new"},
+  {"op": "knowledge.links.confirm", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/memory/writing.md", "kind": "new"},
   {"op": "knowledge.list", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.query", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "AGENT_STEP", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.query_history.add", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},

@@ -25,6 +25,7 @@ from typing import Any
 
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
+from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
 
 LANG_GO = "go"
@@ -162,15 +163,19 @@ KIND_VAR = "var"
 
 def go_dir_scope(directory: str) -> str:
     """The dotted scope of a repository directory: `svc/internal/handler` →
-    `svc.internal.handler`; the root directory → `root`. Dotted, never a path separator,
-    because the name gate classes a Go definition by the shape of its scope — a `/`
-    would make it native."""
-    return directory.strip("/").replace("/", ".") if directory.strip("/") else "root"
+    `svc.internal.handler`; the top level → the top level's name (`TOP_LEVEL_SCOPE`), which
+    no directory's scope holds, so a top-level package (`/.main`) and the package of a
+    top-level `root/` directory (`root.main`) never share a scope. No path separator past
+    the top level's name, because the name gate classes a Go definition by the shape of its
+    scope: a `/` would make it native, and only a leading top-level name before a `.` is no
+    mark (`name_scope.qualified_name_class`)."""
+    d = directory.strip("/")
+    return d.replace("/", ".") if d else TOP_LEVEL_SCOPE
 
 
 def go_scope(path: str, package_name: str = "") -> str:
     """A Go symbol is qualified by its PACKAGE — the dotted repository directory plus
-    the package clause's name (`svc.internal.handler.handler`, `root.main`) — never by
+    the package clause's name (`svc.internal.handler.handler`, `/.main`) — never by
     its file. The methods of a type split across files, its `_test.go` and its build-tag
     variants fold under one scope, the way `go build` sees them; an external test
     package (`package store_test`) is its own scope, as in Go. The compiler tier's

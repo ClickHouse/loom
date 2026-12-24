@@ -546,6 +546,7 @@ def _saga_over(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> list[str]:
     monkeypatch.setattr(saga.erasure_backends, "all_backends", lambda: backends)
     monkeypatch.setattr(saga_steps.held_steps, "scope_holders", no_holds)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", nothing)
+    monkeypatch.setattr(saga, "pin_person_hashes", nothing)  # no directory to read
     return ran
 
 

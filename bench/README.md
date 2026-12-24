@@ -303,7 +303,10 @@ External harnesses with loom plugged in live in their own folders:
   benchmark's own judge. `--control` asks again with the old fact still true
   and reports `doubted_valid`, the share of answers that doubt it.
   `--answer ask|search`, `--sessions evidence|full`; `--max-usd` caps a paid
-  run and `--dry` runs with no network.
+  run and `--dry` runs with no network. `--second-url` asks a second server
+  about the same stored sessions and `--again` asks one about those an earlier
+  run kept; both report the paired counts. `--later-session` gives the control
+  a later memory that does not contradict the fact.
 
 ## Agents, operations and cost
 

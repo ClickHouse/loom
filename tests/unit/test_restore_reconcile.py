@@ -4311,12 +4311,13 @@ def test_a_clickhouse_replay_sends_each_document_statement_under_the_hold_filter
     sent: dict[str, list[str]] = {}
     execute = run.ch.execute
 
-    async def recording(sql: str, params: Any = None, **kw: Any) -> None:
+    async def recording(sql: str, params: Any = None, **kw: Any) -> int:
         # A rewrite of the saga's name rewrite runs under a name of its own, the step's
         # then `#` and the run: the statement is the step's.
         step = mutations.current_saga()[1].split("#")[0]
         sent.setdefault(step, []).append(sql)
-        await execute(sql, params, **kw)
+        # The rows written: the entity pair scrub fails unless they are the rows it read.
+        return await execute(sql, params, **kw)
 
     monkeypatch.setattr(run.ch, "execute", recording)
 
@@ -4426,6 +4427,7 @@ async def _saga_steps_run(monkeypatch: pytest.MonkeyPatch, scope_type: str, scop
     monkeypatch.setattr(ledger, "insert_request_checkpoint", none)
     monkeypatch.setattr(pg_ledger, "reopen", none)
     monkeypatch.setattr(namespace_write_marks, "bump", none)
+    monkeypatch.setattr(saga, "pin_person_hashes", none)  # no directory to read
     row: Any = {"org": "o", "id": _open([])["id"], "scope_type": scope_type}
     if scope_type == "user_id":
         await saga._saga_user_id("o", scope, completed=set(), row=row, verify={})

@@ -1336,6 +1336,10 @@ async def _after_registered(
     if not pg.enabled():
         # The claim cap reads which accounts tie a person's spellings from this table.
         await grant_cache.changed(input.org)
+        if existing is not None and bool(existing.get("active")) != bool(row["active"]):
+            # Brought back or soft-deleted: an op by memory id here counts it a holder of
+            # its ids, or no longer one, at once.
+            namespace_kinds.forget(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # Drop this process's class for the name; `note_registered` says when it keeps the row's.
