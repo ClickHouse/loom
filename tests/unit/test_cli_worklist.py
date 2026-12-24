@@ -779,8 +779,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Seventeen kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 17
+    # Eighteen kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 18
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
