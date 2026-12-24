@@ -4016,3 +4016,66 @@ def test_n_records_no_run_read_while_a_base_build_without_the_table_serves(
     assert read[3] == {"X-Loom-Run-Id": "r1"}
     begun = next(c for c in calls if c[0] == "N-1")
     assert begun[1] == "run.begin" and begun[2]["parent_run"] == "r1"
+
+
+_FACET_FIELDS = ["facets", "facet_counts", "facet_values"]
+
+
+@pytest.mark.parametrize(
+    ("base_knows", "older", "applied_raised", "failures"),
+    [
+        pytest.param(False, {"results": [], "ignored_args": _FACET_FIELDS}, True, 0, id="older"),
+        pytest.param(True, None, True, 0, id="both-know-the-fields"),
+        pytest.param(False, {"results": []}, True, 1, id="silent"),
+        pytest.param(
+            False,
+            {"results": [], "facet_counts": {}, "ignored_args": _FACET_FIELDS},
+            True,
+            1,
+            id="counts-beside-ignored",
+        ),
+        pytest.param(
+            False, {"results": [], "ignored_args": _FACET_FIELDS}, False, 1, id="sdk-silent"
+        ),
+    ],
+)
+def test_n_refuses_an_undeclared_facet_and_a_base_build_names_the_facet_fields(
+    tmp_path,
+    base_knows: bool,
+    older: dict[str, object] | None,
+    applied_raised: bool,
+    failures: int,
+) -> None:
+    """Fails when N serves a facet no source declares, when a base build that does not
+    know the fields drops one silently or answers counts, or when the Python SDK does not
+    raise for the counts it did not apply."""
+    models = tmp_path / "server" / "knowledge" / "api"
+    models.mkdir(parents=True)
+    known = "    facet_counts: list[str] | None = None\n" if base_knows else "\n"
+    (models / "models_knowledge.py").write_text(known)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    refused: list[str] = []
+    served: list[dict[str, object]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        refused.append(build)
+        return 422, {"code": "VALIDATION_FAILED", "reason": "unknown_facet"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        served.append(body)
+        return dict(older or {})
+
+    async def not_applied(field: str, _send: object) -> bool:
+        return applied_raised and field == "facet_counts"
+
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.facets_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert refused == (["N-1", "N"] if base_knows else ["N"])
+    for body in served:
+        assert body["facets"] == {"component": "A"} and body["facet_counts"] == ["component"]

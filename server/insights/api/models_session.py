@@ -17,6 +17,7 @@ from server.core.naming import named
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.insights.domain.session_receipt import MemoryRead, ReadTotals, SessionCost
 from server.operations.arguments import PerItemInput
+from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
 _ID = re.compile(ID_RE)
@@ -139,6 +140,11 @@ class SessionListInput(ReplyResume):
     )
     branch: str = Field(default="", max_length=256, description="A branch, by its exact name.")
     limit: int = Field(default=20, ge=1, le=100, description="Sessions per page.")
+    fields: list[str] | None = Field(
+        default=None,
+        fail_fast=True,
+        description="Session fields to return beside session_id; default all.",
+    )
     cursor: str = Field(
         default="", description="next_cursor of the previous page, sent with the same filters."
     )
@@ -149,7 +155,7 @@ class SessionListInput(ReplyResume):
         return named(v) or ""
 
 
-class SessionListRow(BaseModel):
+class SessionListRow(ProjectedRow):
     session_id: str = Field(description="Pass to session.receipt.")
     client: str = Field(description="The client of its latest run.")
     own: bool = Field(description="Its latest run is the caller's own.")

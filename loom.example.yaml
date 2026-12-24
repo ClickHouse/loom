@@ -4741,6 +4741,20 @@ settings:
   # listed in its skipped properties. [live]
   # knowledge_frontmatter_properties_max: 32
 
+  # The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with
+  # 422 `limit_exceeded` naming this setting. [live]
+  # knowledge_facet_count_max_fields: 8
+
+  # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
+  # the rest sum in `other_count`. A larger `facet_values` is served at this value.
+  # [live]
+  # knowledge_facet_count_max_values: 50
+
+  # The distinct access lists of mirrored items one facet count checks, 64 to 20,000;
+  # the items of the rest are left out, and coverage names leg `facet_counts` partial.
+  # [live]
+  # knowledge_facet_count_access_lists_max: 1000
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its

@@ -55,6 +55,10 @@ class SourceSelection:
         homes = sorted({home(s) for s in chosen if has_home(s)})
         return cls(chosen, tuple(homes), frozenset(s.namespace for s in chosen), tuple(key_kinds))
 
+    def named(self) -> frozenset[tuple[str, str]]:
+        """The `(namespace, name)` of each source selected."""
+        return frozenset((s.namespace, s.name) for s in self.sources)
+
     def within(self, namespaces: Iterable[str]) -> SourceSelection:
         """The selection less its sources registered outside `namespaces`, the ones a
         search reads: a source past its namespace limit binds no home and is not judged
