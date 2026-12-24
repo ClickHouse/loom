@@ -205,13 +205,14 @@ async def test_run_coordination_loop_stops_only_on_a_dismissed_question(
 # ---- onboarding_walkthrough -------------------------------------------------
 
 
-def _walkthrough_loom(*, found: bool = False, refuse_register: bool = False) -> Handler:
-    """A Loom that serves the walk's ops; `found` answers that the namespace is registered,
-    and `refuse_register` refuses its registration as a server that requires a token
-    refuses an owner who is nobody in the org."""
+def _walkthrough_loom(*, refuse_register: bool = False) -> Handler:
+    """A Loom that serves the walk's ops; `refuse_register` refuses the registration as a
+    server that requires a token refuses an owner who is nobody in the org."""
     from loom.reference_client import ARCHETYPES
 
-    # The client sends an op only the request fields the catalogue lists for it.
+    # The client sends an op only the request fields the catalogue lists for it. The
+    # catalogue lists `namespace.get`, as a server does, so a read of the namespace before
+    # its registration would be sent.
     fields = {
         "namespace.get": ["org", "namespace"],
         "namespace.register": ["org", "namespace", "owner_email", "kind", "traffic_class"],
@@ -222,8 +223,6 @@ def _walkthrough_loom(*, found: bool = False, refuse_register: bool = False) -> 
             names = dict.fromkeys([*ARCHETYPES["memory_app"], *fields])
             listed = [{"name": n, "request_fields": fields.get(n, [])} for n in names]
             return {"ops": listed, "build_commit": "t"}
-        if op == "namespace.get":
-            return {"found": found, "namespace": body["namespace"]}
         if op == "namespace.register":
             if refuse_register:
                 detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
@@ -242,7 +241,7 @@ def _walkthrough_loom(*, found: bool = False, refuse_register: bool = False) -> 
     return handler
 
 
-WALK = ["--org", "dev", "--namespace", "examples", "--owner", "you@example.com"]
+WALK = ["--org", "dev", "--namespace", "examples", "--owner", "my-bot"]
 
 
 async def test_onboarding_walkthrough_reaches_a_correct_answer(
@@ -252,18 +251,21 @@ async def test_onboarding_walkthrough_reaches_a_correct_answer(
     assert await load("onboarding_walkthrough").main(WALK) == 0
     assert "correct" in capsys.readouterr().out
     (register,) = [body for op, body in calls if op == "namespace.register"]
-    assert register["owner_email"] == "you@example.com"
+    assert (register["namespace"], register["owner_email"]) == ("examples", "my-bot")
     assert ops(calls).count("memory.outcome") == 2
 
 
-async def test_onboarding_walkthrough_leaves_a_registered_namespace_as_it_is(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+async def test_onboarding_walkthrough_names_the_namespace_first_in_its_registration(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = serve(monkeypatch, _walkthrough_loom(found=True))
+    """No request names the namespace before its registration: a row under an
+    unregistered name, such as the telemetry row a slow read leaves, makes it a name only
+    an admin registers."""
+    calls = serve(monkeypatch, _walkthrough_loom())
     assert await load("onboarding_walkthrough").main(WALK) == 0
-    assert "namespace.register" not in ops(calls)
-    assert "skipped: examples is registered already" in capsys.readouterr().out
-    assert ops(calls).count("memory.outcome") == 2
+    first = ops(calls).index("namespace.register")
+    assert first > 0
+    assert all("namespace" not in body for _, body in calls[:first])
 
 
 async def test_onboarding_walkthrough_stops_when_the_registration_is_refused(
@@ -271,7 +273,7 @@ async def test_onboarding_walkthrough_stops_when_the_registration_is_refused(
 ) -> None:
     calls = serve(monkeypatch, _walkthrough_loom(refuse_register=True))
     assert await load("onboarding_walkthrough").main(WALK) == 1
-    assert ops(calls) == ["ops.capabilities", "namespace.get", "namespace.register"]
+    assert ops(calls) == ["ops.capabilities", "namespace.register"]
     assert "failed [" in capsys.readouterr().out
 
 
@@ -282,7 +284,9 @@ def test_onboarding_walkthrough_help(capsys: pytest.CaptureFixture[str]) -> None
     with pytest.raises(SystemExit) as ei:
         asyncio.run(example.main(["--help"]))
     assert ei.value.code == 0
-    assert '"" for none' in " ".join(capsys.readouterr().out.split())
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "Name a namespace of its own" in shown
+    assert "your own subject" in shown
 
 
 # ---- claude_agent_loop ------------------------------------------------------

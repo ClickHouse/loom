@@ -135,4 +135,11 @@ describe("examples/session-resume", () => {
     expect(registers(calls)).toEqual([]);
     expect(calls.length).toBeGreaterThan(0);
   });
+
+  it("registers ts-session-resume when LOOM_NAMESPACE is empty", async () => {
+    vi.stubEnv("LOOM_NAMESPACE", "");
+    const calls = serve((op) => (op === "namespace.register" ? json(REFUSED, 422) : undefined));
+    expect(await run("session-resume")).toBeInstanceOf(ValidationError);
+    expect(registers(calls)).toMatchObject([{ namespace: "ts-session-resume", owner_email: "" }]);
+  });
 });
