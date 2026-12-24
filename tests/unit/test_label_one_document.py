@@ -586,6 +586,29 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     assert (stored.label_set_id, stored.auto_anchors_off) == (0, 0)
 
 
+async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    previous = _doc(SHADOW, 1)
+    newer = _doc(SHADOW, 2)
+    calls: list[str] = []
+
+    async def moved(org: str, docs: list[DocumentRow]) -> None:
+        assert org == ORG and docs == [previous]
+        calls.append("remove")
+        raise HeadMoved(URI)
+
+    async def read(org: str, namespace: str, uri: str, *, include_superseded: bool) -> DocumentRow:
+        assert (org, namespace, uri, include_superseded) == (ORG, SHADOW, URI, True)
+        calls.append("read")
+        return newer
+
+    monkeypatch.setattr(writes, "_remove_unserved", moved)
+    monkeypatch.setattr(documents_repo, "get_one", read)
+    assert await writes._past_unserved(ORG, SHADOW, URI, previous) is newer
+    assert calls == ["remove", "read"]
+
+
 async def test_a_capped_shadow_serves_the_document_its_request_holds(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
