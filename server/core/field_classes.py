@@ -32,9 +32,9 @@ MAX_GRANT_CLASSES: Final = 32  # not a setting: the classes one grant lists
 # not a setting: a value shorter than this masks its own cell and never the text around it,
 # where it would replace parts of ordinary words
 MIN_TERM_CHARS: Final = 3
-# schemas/migrations/384_grant_field_classes.sql: no class is written until every live
+# schemas/migrations/389_grant_field_classes.sql: no class is written until every live
 # replica runs it, so no older build drops or serves one.
-FIELD_CLASSES_MIGRATION: Final = 384
+FIELD_CLASSES_MIGRATION: Final = 389
 # The prefix of a person facet value, and the scheme of an address value.
 _PERSON: Final = "entity:person/"
 _ENTITY: Final = "entity:"
