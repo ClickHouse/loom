@@ -61,6 +61,8 @@ ACTIVE: Final = frozenset({"previewing", "queued", "running", "undo_queued", "un
 OPEN: Final = ACTIVE | {"cancelling"}
 # An undo the worker has yet to end, which nothing stops.
 UNDOING: Final = frozenset({"undo_queued", "undoing"})
+# The states a cancel stops; any other is answered as it is.
+STOPPABLE: Final = frozenset({"previewing", "previewed", "queued", "running"})
 # The states whose upload parts the blob sweep keeps.
 HOLDING: Final = frozenset({"previewing", "previewed", "queued", "running", "cancelling"})
 # The states that read `stalled` once the job is unchanged for JOB_STALL.

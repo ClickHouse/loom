@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from server.core import leases, pg
+from server.core import leases, naming, pg
 from server.core.errors import PreconditionFailedError
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.repo_base import _CHClient
@@ -27,8 +27,18 @@ from server.observability import degradations, provider_health
 def lock_name(
     org: str, namespace: str, agent: str, user_id: str, session_id: str, memory_key: str
 ) -> str:
-    ident = "\x1f".join((org, namespace, agent, user_id, session_id, memory_key))
+    """The lock of a key, one for its target and the target's derived shadow: a key has
+    one current version across both names, so their writers serialize on one name."""
+    target = naming.target_of(namespace)
+    ident = "\x1f".join((org, target, agent, user_id, session_id, memory_key))
     return "memory_key/" + hashlib.sha256(ident.encode()).hexdigest()[:40]
+
+
+def record_lock_name(org: str, namespace: str, schema_name: str, memory_key: str) -> str:
+    """The lock of a record key, one for its target and the target's derived shadow, as
+    `lock_name` is for a memory key."""
+    ident = "\x1f".join((org, naming.target_of(namespace), schema_name, memory_key))
+    return "memory_record/" + hashlib.sha256(ident.encode()).hexdigest()[:40]
 
 
 class KeyBusy(PreconditionFailedError):
@@ -80,6 +90,12 @@ class KeyWriteLocks:
         wait by default). KeyBusy when another holder keeps it past the wait. Under the
         Postgres authority it takes no lease: the commit holds the write to its head."""
         name = lock_name(org, namespace, agent, user_id, session_id, memory_key)
+        async with self.hold_name(name, wait_s=wait_s):
+            yield
+
+    @asynccontextmanager
+    async def hold_name(self, name: str, *, wait_s: float | None = None) -> AsyncIterator[None]:
+        """`hold` for a lock named `name` (`lock_name`, `record_lock_name`)."""
         until = time.monotonic() + (self._wait_s if wait_s is None else wait_s)
         async with self._process_lock(name, until):
             if pg.enabled():
@@ -207,4 +223,5 @@ __all__ = [
     "key_lock_for",
     "key_write_locks",
     "lock_name",
+    "record_lock_name",
 ]

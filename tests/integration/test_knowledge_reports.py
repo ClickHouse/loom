@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from server.core import pg  # noqa: E402
+from server.core import label_scope, pg  # noqa: E402
 from server.core.ch import CHClient, get_client  # noqa: E402
 from server.core.errors import LoomServerError, ValidationError  # noqa: E402
 from server.erasure.store import steps_ledgers  # noqa: E402
@@ -102,6 +102,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "source_class": "asserted",
         "created_at": T0,
         "updated_at": T0,
+        **label_scope.head_defaults(),
         **kw,
     }
 

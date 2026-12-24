@@ -23,8 +23,8 @@ from typing import Any
 
 import pytest
 
-from server.core import org_quota
-from server.core.errors import ValidationError
+from server.core import naming, org_quota
+from server.core.errors import DerivationPendingError, ValidationError
 from server.memory.api.models_admin import ConsolidationsListInput, MemoryConsolidateInput
 from server.memory.app import consolidate
 from server.memory.app.consolidate import (
@@ -54,6 +54,7 @@ _NAME_ID = "11111111-1111-1111-1111-111111111111"
 def _cand(key: str, mid: str, *, age_days: int, emb: list[float], **over: Any) -> dict[str, Any]:
     row: dict[str, Any] = {
         "memory_id": mid,
+        "namespace": "n",
         "memory_key": key,
         "memory_type": "semantic",
         "value": f"value of {key}",
@@ -127,6 +128,7 @@ def test_canonical_row_unions_facets_and_takes_earliest_anchors() -> None:
         version=1,
         now=_T0,
         sensitivity=_summary_sensitivity(cluster, "Bowie eats Acana."),
+        label=None,
     )
     assert row["tags"] == ["pet", "food"]
     assert row["entities"] == ["bowie", "acana"]
@@ -158,6 +160,7 @@ def test_canonical_row_overwriting_a_merged_key_keeps_its_identity() -> None:
         version=1,
         now=_T0,
         sensitivity=_summary_sensitivity(cluster, "v"),
+        label=None,
     )
     assert row["memory_id"] == "22222222-2222-2222-2222-222222222222"
     assert row["created_at"] == cluster[1]["created_at"]
@@ -303,6 +306,16 @@ def _existing(mid: str, key: str) -> MemoryRow:
     )
 
 
+def _key_heads(head_of: Any) -> Any:
+    """A `live_heads_of_key` reading the one head `head_of(identity, memory_key=)` gives."""
+
+    async def _heads(identity: Any, memory_key: str, **kw: Any) -> list[Any]:
+        head = await head_of(identity, memory_key=memory_key, **kw)
+        return [] if head is None else [head]
+
+    return _heads
+
+
 def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = False) -> None:
     import server.core.ch as chmod
     import server.embedding as embmod
@@ -337,6 +350,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = 
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _get_by_key)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_get_by_key))
 
 
 def _two_row_cluster() -> list[dict[str, Any]]:
@@ -817,6 +831,7 @@ def test_canonical_row_inherits_the_most_sensitive_source() -> None:
         version=1,
         now=_T0,
         sensitivity=_summary_sensitivity(cluster, "Owner prefers email."),
+        label=None,
     )
     assert row["sensitivity"] == "medium" and "sensitivity:medium" in row["tags"]
     # unlabelled sources, but the merged text itself carries a contact detail
@@ -831,6 +846,7 @@ def test_canonical_row_inherits_the_most_sensitive_source() -> None:
         version=1,
         now=_T0,
         sensitivity=_summary_sensitivity(cluster, "Owner: ops@example.com"),
+        label=None,
     )
     assert row["sensitivity"] == "medium"
     row = _consolidation_canonical_row(
@@ -842,6 +858,7 @@ def test_canonical_row_inherits_the_most_sensitive_source() -> None:
         version=1,
         now=_T0,
         sensitivity=_summary_sensitivity(cluster, "Owner prefers email."),
+        label=None,
     )
     assert row["sensitivity"] == ""
 
@@ -984,7 +1001,7 @@ async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
     async def _insert(rows, *a, **k):
         inserted.extend(rows)
 
-    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_head))
     monkeypatch.setattr("server.memory.store.insert_memory_versions", _insert)
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _insert)
     with pytest.raises(consolidate._HeldSince):
@@ -1035,7 +1052,7 @@ def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict
     async def _linked(**link):
         commits.append({"lineage": link["memory_links"]})
 
-    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_head))
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _commit)
     monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", _linked)
     return commits
@@ -1102,6 +1119,43 @@ async def test_a_key_holding_a_head_the_merge_never_read_gives_way_to_the_cluste
     assert claimed == {own}  # the model's key was another's row: left unclaimed
 
 
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.asyncio
+async def test_a_key_live_under_the_other_name_is_taken_unless_the_merge_read_it(
+    monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    """A key keeps one current version across a namespace and its derived shadow: a live
+    row the merge never read under the other name than the summary's, whatever its label,
+    takes the model's key as one under the summary's own name does. A merged row there
+    goes with the merge and leaves the key free."""
+    cluster = _two_row_cluster()
+    other = _existing("33333333-3333-3333-3333-333333333333", "pets").model_copy(
+        update={"namespace": "n~derived", "label_set_id": 7}
+    )
+    if merged:
+        cluster[0] = {
+            **cluster[0],
+            "memory_id": str(other.memory_id),
+            "memory_key": "pets",
+            "namespace": "n~derived",
+        }
+    read: list[tuple[str, str, bool, bool]] = []
+
+    async def _heads(identity: Any, memory_key: str, **kw: Any) -> list[Any]:
+        read.append((identity.namespace, memory_key, kw["strong"], kw["include_tombstoned"]))
+        return [other] if memory_key == "pets" else []
+
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _heads)
+    claimed: set[str] = set()
+    key, head = await consolidate._summary_target(
+        _input(), cluster, "pets", claimed, high=False, namespace="n"
+    )
+    own = consolidate._cluster_key("pets", cluster)
+    assert (key, head) == ("pets" if merged else own, None)
+    assert claimed == {key}
+    assert read == [("n", k, True, True) for k in (["pets"] if merged else ["pets", own])]
+
+
 @pytest.mark.asyncio
 async def test_a_key_another_cluster_of_the_pass_claimed_is_not_read_again(
     monkeypatch: pytest.MonkeyPatch,
@@ -1114,8 +1168,10 @@ async def test_a_key_another_cluster_of_the_pass_claimed_is_not_read_again(
     async def _head(identity, *, memory_key, **_):
         read.append(memory_key)
 
-    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
-    key, head = await consolidate._summary_target(_input(), cluster, "pets", {"pets"}, high=False)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_head))
+    key, head = await consolidate._summary_target(
+        _input(), cluster, "pets", {"pets"}, high=False, namespace=_input().namespace
+    )
     assert (key, head, read) == (consolidate._cluster_key("pets", cluster), None, [key])
 
 
@@ -1266,9 +1322,9 @@ async def _retire(
 
     batches = _patch_retire(monkeypatch, contended=contended, erased=erased, held=held, gone=gone)
     retired = await consolidate._retire_merged(
-        _CH([]), _input(), cluster, canonical_key=canonical_key, now_naive=_T0
+        _CH([]), _input(), cluster, canonical_key=canonical_key, now_naive=_T0, namespace="n"
     )
-    kept = consolidate._canonical_member(cluster, canonical_key)
+    kept = consolidate._canonical_member(cluster, canonical_key, "n")
     if contended >= settings.pg_admission_rounds:
         assert retired.ids == []  # no round wrote
         assert retired.left_live == [r["memory_key"] for r in cluster if r is not kept]
@@ -1330,6 +1386,8 @@ async def test_the_merged_row_a_summary_writes_over_loses_its_chunks_not_its_row
         ("_HeldSince", "held_since_read", "a merged row changed since the read"),
         ("_Forgotten", "forgotten", "the summary repeats a forgotten value"),
         ("_KeyTaken", "key_taken", "no key was free for the summary"),
+        ("_LabelPending", "label_pending", "the summary's label could not be stored"),
+        ("_LabelTooWide", "label_too_wide", "the summary's label names too many namespaces"),
     ],
 )
 @pytest.mark.asyncio
@@ -1374,7 +1432,12 @@ async def test_merged_rows_left_live_are_recorded_beside_a_written_summary(
     dropped: list[tuple[str, str, int]] = []
 
     async def _written(*_a, **_k):
-        return {"memory_key": "dog_food", "memory_type": "semantic", "memory_id": _FOOD_ID}
+        return {
+            "memory_key": "dog_food",
+            "memory_type": "semantic",
+            "memory_id": _FOOD_ID,
+            "namespace": "n",
+        }
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     monkeypatch.setattr(
@@ -1522,7 +1585,7 @@ async def test_a_summary_over_a_deleted_head_goes_above_it_on_clickhouse(
         return ahead
 
     commits = _canonical_writes(monkeypatch)
-    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_head))
     monkeypatch.setattr(pg, "enabled", lambda: False)
     row = await consolidate._write_canonical(
         _CH([]),
@@ -1585,7 +1648,12 @@ async def test_the_key_a_summary_gave_way_to_is_the_one_reported_and_kept(
     kept: list[str] = []
 
     async def _written(*_a, **_k):
-        return {"memory_key": "dog_food", "memory_type": "semantic", "memory_id": _FOOD_ID}
+        return {
+            "memory_key": "dog_food",
+            "memory_type": "semantic",
+            "memory_id": _FOOD_ID,
+            "namespace": "n",
+        }
 
     async def _retire(*_a, canonical_key, **_k):
         kept.append(canonical_key)
@@ -1647,9 +1715,11 @@ async def test_a_high_summary_with_its_own_key_taken_too_is_refused(
         read.append(memory_key)
         return unread if memory_key == own else None
 
-    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_head))
     with pytest.raises(consolidate._KeyTaken):
-        await consolidate._summary_target(_input(), cluster, "dog_food", set(), high=True)
+        await consolidate._summary_target(
+            _input(), cluster, "dog_food", set(), high=True, namespace=_input().namespace
+        )
     assert read == [own]  # the merged row's key is skipped before any read
 
 
@@ -1720,6 +1790,66 @@ async def test_a_cluster_that_cannot_be_embedded_leaves_its_key_to_the_other(
     summaries = [r["memory_key"] for r in written if r.get("tombstoned_at") is None]
     assert embedded == ["a merged", "b merged"]  # the failing cluster went first
     assert (out.clusters_failed, summaries) == (1, ["pets"])
+
+
+@pytest.mark.asyncio
+async def test_a_label_that_cannot_be_stored_fails_its_cluster_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the label store's refusal of one summary escapes its cluster: the call
+    fails while the other cluster of the pass writes its summary."""
+    from server.memory.domain.labels import LabelSet
+
+    rows = [
+        _cand(f"{topic}{i}", f"{n}{i}" * 8, age_days=i, emb=emb, entities=[topic])
+        for n, (topic, emb) in enumerate([("a", [1.0, 0, 0, 0]), ("b", [0, 1.0, 0, 0])])
+        for i in (1, 2)
+    ]
+    labelled = LabelSet(entries=("team#1",), reach_removed=(), writer_rule="", writer_kind="")
+
+    class _ByTopic(_LLM):
+        async def complete(self, system, user, max_tokens=256):
+            topic = next(t for t in "ab" if f"{t}1" in user)
+            self.text = json.dumps({"canonical_key": f"{topic}_pets", "canonical_value": "v"})
+            return await super().complete(system, user, max_tokens)
+
+    async def unstored(*_: Any, **__: Any) -> None:
+        raise DerivationPendingError("the label state could not be written")
+
+    ch = _CH(rows)
+    _wire(monkeypatch, ch, _ByTopic(""))
+    monkeypatch.setattr(
+        consolidate,
+        "_merged_label",
+        lambda cluster: labelled if cluster[0]["memory_key"].startswith("a") else None,
+    )
+    monkeypatch.setattr(consolidate.labels, "record_write", unstored)
+    out = await handle_memory_consolidate(_input())
+    written = [r for t, batch in ch.inserts if t == "loom.memory" for r in batch]
+    summaries = [r["memory_key"] for r in written if r.get("tombstoned_at") is None]
+    assert (out.clusters_failed, summaries) == (1, ["b_pets"])
+    runs = [r for t, rs in ch.inserts if t == "loom.consolidation_runs" for r in rs]
+    failed = [r["failure_reason"] for r in runs if r["status"] == "failed"]
+    assert failed == ["the summary's label could not be stored"]
+
+
+def test_a_summary_label_wider_than_the_limit_and_each_merged_row_fails_its_cluster(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a summary stores the union of its merged rows' labels past the limit a
+    write's label is refused at: a merge would widen labels no single write may."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 2)
+    cluster = [
+        {"input_namespaces": ["r1#1", "r2#1"], "reach_removed": []},
+        {"input_namespaces": ["r3#1"], "reach_removed": []},
+    ]
+    with pytest.raises(consolidate._LabelTooWide):
+        consolidate._merged_label(cluster)
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 3)
+    label = consolidate._merged_label(cluster)
+    assert label is not None and label.entries == ("r1#1", "r2#1", "r3#1")
 
 
 # ---------------------------------------------------------------- a required suite
@@ -1925,7 +2055,12 @@ async def _retired_run(
     summary_id = "99999999-9999-9999-9999-999999999999"
 
     async def _written(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {"memory_key": "dog", "memory_type": "semantic", "memory_id": summary_id}
+        return {
+            "memory_key": "dog",
+            "memory_type": "semantic",
+            "memory_id": summary_id,
+            "namespace": "n",
+        }
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     _patch_retire(monkeypatch, held=held, gone=gone)
@@ -2110,7 +2245,7 @@ async def test_a_cluster_at_the_size_cap_records_every_id(monkeypatch: pytest.Mo
     kept = rows[0]["memory_id"]
 
     async def _written(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {"memory_key": "k0", "memory_type": "semantic", "memory_id": kept}
+        return {"memory_key": "k0", "memory_type": "semantic", "memory_id": kept, "namespace": "n"}
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     _patch_retire(monkeypatch)
@@ -2181,3 +2316,49 @@ def test_a_row_scoped_since_the_read_is_held() -> None:
     assert consolidate._held_since(scoped, read_sha)
     provenance = row.model_copy(update={"tags": ["branch:feat/x", "lineage:abc"]})
     assert not consolidate._held_since(provenance, read_sha)
+
+
+@pytest.mark.asyncio
+async def test_a_merged_row_of_the_derived_shadow_is_retired_under_its_own_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a cluster member the caller reads in the namespace's derived shadow is
+    tombstoned, or its vectors and chunks retired, under the namespace: its version under
+    the shadow stays live beside the summary."""
+    named: list[tuple[str, list[str]]] = []
+
+    async def _write(org, ids, build, *, namespace, skip, **_):
+        named.append((namespace, list(ids)))
+        for mid in ids:
+            build(_existing(mid, "k").model_copy(update={"namespace": namespace}))
+
+    async def _search_rows(org, namespace, *_a, **_k):
+        named.append((namespace, ["search rows"]))
+        return 0
+
+    async def _chunks(*, namespace, memory_key, **_):
+        named.append((namespace, ["chunks", memory_key]))
+
+    monkeypatch.setattr("server.memory.store.write_versions_by_ids", _write)
+    monkeypatch.setattr("server.memory.store.tombstone_embeddings_for_key", _search_rows)
+    monkeypatch.setattr("server.memory.app.set_chunks.tombstone_set_chunks_fail_open", _chunks)
+    shadow = naming.shadow_of("n")
+    cluster = [
+        {**_two_row_cluster()[0], "namespace": "n"},
+        {**_two_row_cluster()[1], "namespace": shadow},
+    ]
+    retired = await consolidate._retire_merged(
+        _CH([]), _input(), cluster, canonical_key="summary", now_naive=_T0, namespace="n"
+    )
+    assert sorted(retired.ids) == sorted([_FOOD_ID, _NAME_ID])
+    assert retired.left_live == []
+    assert sorted(named) == sorted(
+        [
+            ("n", [_FOOD_ID]),
+            ("n", ["search rows"]),
+            ("n", ["chunks", "dog_food"]),
+            (shadow, [_NAME_ID]),
+            (shadow, ["search rows"]),
+            (shadow, ["chunks", "dog_name"]),
+        ]
+    )

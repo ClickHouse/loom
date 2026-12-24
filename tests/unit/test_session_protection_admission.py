@@ -268,6 +268,34 @@ async def test_a_connection_lost_mid_proof_refuses_retryably_and_admits_after(
     assert world.counts["barrier"] == 3 and not world.leases
 
 
+async def test_a_stored_mirror_read_answers_an_undeclared_client_flagged_while_latched(
+    monkeypatch,
+):
+    """Fails when, while mirrored sources are on, the transport gate refuses an undeclared
+    client's `knowledge.get`, which is no session-content op, or admits its
+    `knowledge.search`, which is one; or when the marked `knowledge.get` answer goes out
+    without `mirrored: true` first."""
+    from server.core import request_work
+    from server.settings import settings
+    from server.transport import arg_check
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_latch, "enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(mirror_latch, "ensure", AsyncMock())
+    get = OPERATIONS_BY_NAME["knowledge.get"]
+    with request_declaration({"headers": []}):
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(OPERATIONS_BY_NAME["knowledge.search"], None, {})
+        await gates.session_content(get, None, {})
+        answer = get.output_model(found=True, source_uri="gdrive:doc", content="private")
+        with request_work.bind(request_work.RequestWork()):
+            # The mirror leg marks the request it reads a mirror for.
+            assert request_work.mark_mirrored()
+            body = arg_check.response_body(get, {}, answer)
+    assert next(iter(body)) == "mirrored" and body["mirrored"] is True
+    assert body["content"] == "private"
+
+
 async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
     from server.settings import settings
 

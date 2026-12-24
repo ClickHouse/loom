@@ -31,7 +31,7 @@ register which kind is in [credentials](#credentials). `add` on an inactive name
 answers `NAMESPACE_INACTIVE`, and `add` and `update` answer `ERASURE_RUNNING` (409,
 retryable) while an erasure that will still run names the namespace, so no source writes
 into a mirror the erasure is clearing. A source on a repository's trunk code namespace
-still tags each document `repo:<id>`, so the repository's `code.context` and
+still tags each document `repo:<id>`, so the repository's `code.context_pack` and
 `loom_search` legs read them as today; on any other namespace, a branch namespace
 included, it does not. A person's own place (a `col-me-…` collection, a `personal-…` or
 `u-…` namespace, a namespace claimed at sign-up) holds no source (`PERSONAL_NAMESPACE`):
@@ -2592,7 +2592,7 @@ the public fallback. No reranking provider receives the provisional pools.
 - **Legs with the check:** `knowledge.search`, `get`, `outline`, `list`, `download`,
   `synthesize`, `knowledge.inspect` (titles), `knowledge.source.inspect` (a mirrored
   source's documents), the `search.query` knowledge and repository-docs legs,
-  `code.context`'s docs section, `context.pack`, `memory.stack`, `memory.ask` and the
+  `code.context_pack`'s docs section, `context.pack`, `memory.stack`, `memory.ask` and the
   assistant (which calls the same handlers under its answer token, delegated from the
   caller's). A `get`, `outline` or `download` of a mirrored address the reader may not
   see answers `found=false`, as for an absent one.
@@ -2646,10 +2646,33 @@ the public fallback. No reranking provider receives the provisional pools.
   and the chat route, `POST /v1/assistant/chat/completions`, which carries the flag in
   its stream's first event or its response's first field) is marked and flagged, since
   its answer is model text written from tool results and need not carry the field the
-  tools answered. A mirror leg answers nothing to a client that does not declare it
-  honours the flag. The declaration is a promise that text of a private source reaches
-  nothing the client sends later on its own, so each client declares only where that
-  holds:
+  tools answered. While mirrored sources are on, both transports refuse every
+  session-content op of a client that does not declare that it honours the flag, with
+  409 `SESSION_PROTECTION_REQUIRED` before the op runs ([the refusal](#the-session-rule);
+  `gates.session_content`, `session_admission.require`). Two legs with the check are
+  session-content ops, `knowledge.search` and `context.pack`, so such a client reads
+  nothing through them. Every other stored mirror leg answers any signed-in client and
+  flags the answer, whether it declares or not: the other legs with the check above, and
+  the reads that count a source's copies in the mirror for an administrator (the
+  `reads_as` and `group_evidence: org` dry runs of `knowledge.source.update`, and
+  `knowledge.source.worker_assign_preview`). The legs themselves ask for the declaration
+  only of an assistant answer token (`source_access._reads_mirrors`).
+  Three more reads answer a client that does not declare no mirrored text:
+  - a live search of the caller's connected sources, which `search.query` answers
+    `not_declared` (`live_search._refusal`); on `knowledge.search` the 409 comes first;
+  - `knowledge.source.live` and the source worker setup operations
+    (`knowledge.source.worker_profiles`, `worker_approve`, `worker_accounts`,
+    `worker_enroll`, `worker_preview`, `worker_register`, `worker_resources`,
+    `worker_capabilities`, `worker_link`, `worker_unlink` and `worker_disconnect`),
+    which answer `denied` (`mcp_worker_protected`, `mcp_worker_approval`);
+  - the assistant, whose answer token reads mirrors only when its caller declared
+    (`server/assistant/app/runtime.py`).
+
+  The refusal keeps a client that does not declare from passing on by itself what it
+  read; what its agent chooses to write is that reader's own write ([threat
+  model](#threat-model)). The declaration is a promise that text of a private source
+  reaches nothing the client sends later on its own, so each client declares only where
+  that holds:
   - The `loom` commands of the server package declare when standard output is a terminal
     and the command does not run as a workload agent (`LOOM_CLIENT_ID` with a workload
     token): a person reads the output and the process ends with nothing left to send. A
@@ -3019,19 +3042,19 @@ latch absent sends five statements with two KeeperMap writes; under the Postgres
 a proof is one Postgres read, or for `ensure` one transaction. The window bounds them per
 process.
 
-A latch another process sets is read by every request that arrives 5 seconds or more
-after the write was acknowledged, and a latch the mirror-erase command deletes refuses
-for up to 5 seconds more. The window lets no mirrored content reach a client that does
-not declare protection. The first mirrored `add` waits until every live process reports
-the switch on, so a process with the switch off that is live beside mirrored content
-started after that `add`, and its proofs read the row the processes with the switch on
-wrote. Only a lost row, or a restore of a copy without it, lets such a process read an
-absence beside mirrored content. A process with the switch on repairs the row at its
-startup and heartbeat, and for its requests at most once in 5 seconds, so a repair by
-requests can come up to 5 seconds after the first request that follows the loss. A process
-with the switch off keeps an absence it read for up to 5 seconds after any repair. The
-window thus adds up to 10 seconds to a repair by requests, and at most 5 seconds to a
-repair at startup or heartbeat.
+A latch another process sets is read by every request that arrives 5 seconds or more after
+the write was acknowledged, and a latch the mirror-erase command deletes refuses for up to
+5 seconds more. The window admits no session-content op of a client that does not declare
+protection beside mirrored content. The first mirrored `add` waits until every live
+process reports the switch on, so a process with the switch off that is live beside
+mirrored content started after that `add`, and its proofs read the row the processes with
+the switch on wrote. Only a lost row, or a restore of a copy without it, lets such a
+process read an absence beside mirrored content. A process with the switch on repairs the
+row at its startup and heartbeat, and for its requests at most once in 5 seconds, so a
+repair by requests can come up to 5 seconds after the first request that follows the loss.
+A process with the switch off keeps an absence it read for up to 5 seconds after any
+repair. The window thus adds up to 10 seconds to a repair by requests, and at most 5
+seconds to a repair at startup or heartbeat.
 
 The proof runs in a task of its own that carries no request's context: no request's
 traffic class, quota key or cancellation reaches it. A request that disconnects leaves
@@ -4202,7 +4225,15 @@ A previewed job writes nothing until a namespace admin confirms its preview; the
 turns then import it, writing each planned document at the address live sync writes. The
 op writes a job, and a turn reads one, only once every live process runs the migration
 that brings the job table, the rule that reads a job's state, the hold on a job's upload
-parts and the guard that keeps live sync off an imported copy.
+parts and the guard that keeps live sync off an imported copy. The server CLI's
+`loom knowledge source import-archive` runs the whole flow for a person
+([guide](../guides/slack-channels.md#import-older-history)): it reads the source's kind
+and jobs from `knowledge.source.inspect` and stops on the source's open job, as the dry
+run checks it before the org's job cap that the job counts toward, then reads the limits
+and that cap from the op's probe, all before it uploads anything; it then uploads the
+export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
+source's name with the job's own `preview_sha256`. Its `--job`, `--cancel` and `--undo`
+pick up, stop and undo a job.
 
 **The op.** `server/knowledge/app/archive_import.py` serves four modes, `dry_run` with
 `upload_ids`, `confirm` with `preview_sha256`, `cancel_job`, and `undo_job` with `dry_run`
@@ -4248,13 +4279,18 @@ principal and the hash, asks the source for a turn and audits
 `knowledge.source.archive_import.confirm` with the preview's documents and messages. The
 job reads `queued`, and the answer carries `confirmed_by` and `confirmed_at`. A confirm of
 a hash already confirmed, two sent at once included, answers the job again with no row,
-turn or audit. `knowledge.source.inspect` lists a chat source's newest five jobs in
-`archive_imports` to the namespace's admins, and `[]` to anyone else. A source's removal
-writes a `cancel` with reason `source_removed` on each of its open and previewed jobs
-under the sources lease. A job in a state this build knows then reads ended at once and
-frees its parts (a job whose undo waits or runs reads the ended state under the undo); a
-job in a later build's state is ended by that build. A failure there is logged and the
-removal goes on, and a job it left open stalls after seven days.
+turn or audit. `knowledge.source.inspect` lists up to five of a chat source's jobs in
+`archive_imports`, newest first, to the namespace's admins, and `[]` to anyone else: of
+the 20 newest, which the open-job check reads too, its open job, a preview waiting for its
+confirm and those that last moved (their row, a confirm or an undo). An older job an undo
+moves stays listed while the undo runs and once it ends, so whoever follows it, and an
+import that checks for an open job before it uploads, finds it; undos of older jobs never
+push out a preview that can still be confirmed. A source's removal writes a `cancel` with
+reason `source_removed` on each of its open and previewed jobs under the sources lease. A
+job in a state this build knows then reads ended at once and frees its parts (a job whose
+undo waits or runs reads the ended state under the undo); a job in a later build's state
+is ended by that build. A failure there is logged and the removal goes on, and a job it
+left open stalls after seven days.
 
 **The preview.** After its live legs, a source's turn runs the archive leg
 (`server/knowledge/app/archive_leg.py`) on the source's oldest `previewing` job, with the
@@ -5759,9 +5795,10 @@ suppression first:
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
   `knowledge.source.import_archive` records a chat source's archive import as a dry run
-  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP or
-  an SDK, and `inspect` lists the source's jobs to its admins
-  ([archive import](#archive-import)).
+  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP, an
+  SDK or the server CLI's `loom knowledge source import-archive`, and `inspect` lists the
+  source's jobs to its admins ([archive import](#archive-import)), which
+  `loom knowledge source inspect` prints.
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
@@ -6025,11 +6062,15 @@ statements and census keys against these, and its tests pin each one:
 
 ## Rolling upgrades
 
-- **Clients.** A client built before `mirrored: true` declares nothing, so a mirror leg
-  answers it nothing until it is upgraded, and [the refusal](#the-session-rule) refuses
-  its session-content ops; a third-party MCP client is refused the same way. Mirrored
-  sources stay off (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`) until the operator has
-  rolled out the plugins, CLI, SDKs and hooks that honour the flag.
+- **Clients.** A client built before `mirrored: true` declares nothing. While mirrored
+  sources are on, [the refusal](#the-session-rule) refuses its session-content ops,
+  `knowledge.search` and `context.pack` included, so it cannot pass on by itself what it
+  read ([threat model](#threat-model)). Every other stored mirror leg answers it with the
+  flag it does not read, and a live search, `knowledge.source.live` and the assistant
+  answer it no mirrored text until it declares. A third-party MCP client, which cannot
+  declare, is answered and refused the same way. Mirrored sources stay off
+  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`) until the operator has rolled out the
+  plugins, CLI, SDKs and hooks that honour the flag.
 - **N-1 cannot operate on a source it must not.** N-1 reads `kind`, unseals
   `credential_enc` and reads `config_json`, and knows none of the new columns. A source
   stored with `kind` empty is one N-1 cannot use: its `check`, `rotate` and sync turn
@@ -6483,8 +6524,10 @@ Each implementing pull request lists its own; these pin the model:
     request.
   - The dashboard's `knowledge.get` and the assistant's `memory.ask` of an admitted
     mirrored document answered with `mirrored: true`.
-  - A later turn of a session that saw `mirrored: true` not captured, and a client
-    that does not declare the flag answered nothing by a mirror leg.
+  - A later turn of a session that saw `mirrored: true` not captured; a client that
+    does not declare the flag refused `knowledge.search` with 409 while mirrored
+    sources are on, and answered `knowledge.get` with `mirrored: true` all the same;
+    and `knowledge.source.live` refusing it without the declaration.
   - A capture hook recording no turn whose answer carries `mirrored: true`.
   - A plugin session over a collection with an active mirrored source and no admitted
     hit flagged all the same, its next turn not captured.
