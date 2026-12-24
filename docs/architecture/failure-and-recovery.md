@@ -945,7 +945,8 @@ So:
   serving loop roughly doubled request p90: `memory.get` 148 ms against 74–79 ms during
   a `code_ingest` pass). The child runs the
   supervisor and what its workers use (the ClickHouse client, the provider configuration,
-  the event emitter, the tracker and repository registries), not the serving lifespan.
+  the event emitter, the tracker and repository registries, the revocation list and the
+  signing keyring), not the serving lifespan.
   It reads the lease deadline from its parent every second; the deadline stops moving
   once the lease is not fresh. The child is gone by that deadline plus T/6: it exits by
   itself then, its parent kills it then, and the kernel kills it when the parent dies

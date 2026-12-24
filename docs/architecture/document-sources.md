@@ -2249,7 +2249,11 @@ Registration, update and rotation require a current org administrator who also
 administers the source namespace. Each approval binds the signing-key lifecycle,
 canonical registrant, exact selectors, items, credential hash, verified Workspace
 customer and source generation. Workers recheck that authority after provider and
-model waits and under the source lease. An indexed read uses the same local approval
+model waits and under the source lease. The process that runs the workers reads the
+signing keyring and the revocation list at its start and keeps both current, whether it
+also serves requests or is the workers' own process; a turn that starts while either is
+unread or older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` is refused, and the next
+pass tries again. An indexed read uses the same local approval
 without opening a credential or contacting Google. Only a complete union listing stamped
 with the source generation admits copies; updating a registration cannot reuse its old
 listing. A check reports delegation standing without document titles or counts.

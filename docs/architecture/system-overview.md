@@ -489,7 +489,8 @@ The `lifespan` in `server/main.py` runs in every process, in this order (its ste
    configured tracker namespaces.
 8. **Token state and overrides.** Load the revoked-token snapshot
    (`server/auth/revocation.py`) and the signing keyring (`server/auth/keyring.py`); every
-   process refreshes both on its own timer. Start adopting the admin runtime overrides
+   process refreshes both on its own timer. The workers child process reads both at its
+   start and refreshes them on the same timers. Start adopting the admin runtime overrides
    (`loom.runtime_overrides`: rate limits, latency budgets and live settings) every
    `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; the workers child process adopts them too. A
    live setting's override is laid over the process's own `settings`, so code reads it as

@@ -1483,7 +1483,10 @@ and the keyring commands refuse when the keyring cannot be read. `/v1/health` re
 server that never read the keyring (`keyring_not_loaded`), one whose root differs
 (`keyring_root_mismatch`), keys it cannot unseal (`signing_keys_unsealable`) and a
 keyring that leaves it nothing to sign with (`no_signing_key`; sign-ins answer 503
-`NO_SIGNING_KEY`); `loom doctor`'s `signing_keyring` line names the kid that signs.
+`NO_SIGNING_KEY`); `loom doctor`'s `signing_keyring` line names the kid that signs. A
+workers process answers no `/v1/health`: its log names each failed read of the keyring
+and, with metrics exported, its `loom.health.problems{code="keyring_not_loaded"}` series
+is 1 until its first read lands.
 
 Replacing `LOOM_JWT_SECRET` itself re-keys everything: tokens signed as `default`, every
 keyring key and every stored credential sealed with the old value stop opening. Then run

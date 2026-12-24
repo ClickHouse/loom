@@ -1690,26 +1690,44 @@ async def reopen_sealed_snapshots() -> None:
     from server.code.app.index import repo_registry
     from server.tracker.app import registry_sources
 
-    if keyring.loaded():  # a process that verifies tokens
+    if keyring.loaded():  # a process that holds the keyring
         await keyring.refresh()
     await registry_sources.refresh_db_sources(force=True)
     await repo_registry.read_registry(whole=True)
 
 
-async def start_token_state() -> list[asyncio.Task[None]]:
-    """Every process that verifies tokens loads the revocation snapshot, the
-    signing keyring and the grant watermark at boot and re-reads them on their cadence,
-    and installs the loader of its reads' label scope. An issuer's keys are fetched at
-    their first use (`server.auth.issuer_keys`)."""
-    from server.auth import keyring, namespace_labels, revocation
-    from server.core import grant_cache, pg, pg_listen
+async def start_token_snapshots() -> list[asyncio.Task[None]]:
+    """The two snapshots a token or a stored authority is judged against, the revocation
+    list and the signing keyring: each read once now, then on its cadence by the loop
+    returned. A read that fails leaves its snapshot unread, its loop reads again, and
+    what is judged against it refuses meanwhile. The serving process starts here
+    (`start_token_state`) and so does the workers child (`worker_main._start_services`),
+    whose passes judge a stored registration and sign for themselves."""
+    from server.auth import keyring, revocation
     from server.core.ch import query_tag
 
-    namespace_labels.install()
     with query_tag("revocation.refresh"):
         await revocation.load_at_boot()
     with query_tag("auth.keyring_refresh"):
         await keyring.refresh()
+    return [
+        revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds),
+        keyring.start_refresh_loop(),
+    ]
+
+
+async def start_token_state() -> list[asyncio.Task[None]]:
+    """Every process that verifies tokens holds the two token snapshots
+    (`start_token_snapshots`) and adds what a request needs: the loader of its reads'
+    label scope, installed first, and the grant watermark, read at boot and followed on
+    its cadence. An issuer's keys are fetched at their first use
+    (`server.auth.issuer_keys`)."""
+    from server.auth import namespace_labels
+    from server.core import grant_cache, pg, pg_listen
+    from server.core.ch import query_tag
+
+    namespace_labels.install()
+    snapshots = await start_token_snapshots()
     # Under Postgres the grant watermark is the cache generations' listener.
     if pg.enabled():
         await pg_listen.poll()
@@ -1718,11 +1736,7 @@ async def start_token_state() -> list[asyncio.Task[None]]:
         with query_tag("grant_cache.poll"):
             await grant_cache.poll()
         watermark = grant_cache.start_poll_loop(settings.acl_watermark_poll_seconds)
-    return [
-        revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds),
-        keyring.start_refresh_loop(),
-        watermark,
-    ]
+    return [*snapshots, watermark]
 
 
 # Set once the runtime overrides were adopted in this process (readiness).

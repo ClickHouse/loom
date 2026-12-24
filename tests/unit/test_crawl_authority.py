@@ -14,7 +14,7 @@ import httpx
 import jwt
 import pytest
 
-from server.auth import revocation, scim
+from server.auth import keyring, revocation, scim
 from server.auth import source_registration as registration
 from server.auth.gateway import effective_auth
 from server.auth.jwt import verify_token
@@ -34,10 +34,14 @@ from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 from tests.unit.test_crawl_registration import _token
 from tests.unit.test_crawl_signing_authority import key_view as key_view
 from tests.unit.test_google_workspace import account as account
+from tests.unit.test_workers_child import _KeyringStore, _stop, _unread_keyring
+from tests.unit.test_workers_child import child_stubs as child_stubs
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap, pytest.mark.usefixtures("draw_scope")]
 _BOUNDS = crawl_expansion.Limits(16384, 10, 10)
 _NATIVE_SCIM_READ = scim.any_deactivated
+# The keyring's own answers: `key_view` stands both in.
+_NATIVE_KEYRING_LOADED, _NATIVE_KEYRING_STALE = keyring.loaded, keyring.stale
 # An org admin's own token administers every standard namespace of its org whatever its
 # grant there (`authz.org_reach`); a third-party client's sign-in session is held to it.
 _HELD_TO_GRANT = {"sid": "client-session"}
@@ -324,6 +328,44 @@ async def test_an_org_the_registry_refuses_makes_zero_provider_calls(
             crawl_world.source, deadline=time.monotonic() + 10, bounds=_BOUNDS
         )
     assert not crawl_world.native_requests
+
+
+@pytest.mark.usefixtures("child_stubs")
+async def test_a_crawl_authority_resolves_on_the_keyring_the_workers_child_read_and_refuses_on_a_stale_one(
+    crawl_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the workers child starts without reading the signing keyring, or when a
+    registration validates on a keyring this process read too long ago or never read."""
+    from server import worker_main
+
+    source = crawl_world.source
+    assert source is not None
+    monkeypatch.setattr(keyring, "loaded", _NATIVE_KEYRING_LOADED)
+    monkeypatch.setattr(keyring, "stale", _NATIVE_KEYRING_STALE)
+    _unread_keyring(monkeypatch, _KeyringStore())
+
+    async def resolve() -> crawl_authority.Authority:
+        return await crawl_authority.resolve(source, deadline=time.monotonic() + 10, bounds=_BOUNDS)
+
+    tasks = await worker_main._start_services(object())
+    try:
+        authority = await resolve()
+        await authority.validate()
+        past_the_bound = float(settings.jwt_revocation_max_stale_seconds) + 1
+        monkeypatch.setattr(
+            keyring,
+            "_view",
+            dataclasses.replace(keyring._view, read_at=time.monotonic() - past_the_bound),
+        )
+        with pytest.raises(registration.Refused):
+            await authority.validate()
+        with pytest.raises(registration.Refused):
+            await resolve()
+        monkeypatch.setattr(keyring, "_view", keyring._View())
+        with pytest.raises(registration.Refused):
+            await resolve()
+    finally:
+        await _stop(tasks)
 
 
 async def test_modified_selection_without_new_approval_makes_zero_provider_calls(

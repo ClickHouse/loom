@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import gc
 import os
 import signal
@@ -14,11 +15,16 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import keyring
 from server.workers import child
+
+# The keyring's read as the module has it: `child_stubs` stands it in.
+_KEYRING_READ = keyring.refresh
 
 # A stand-in child: writes the first deadline it reads to a file, then waits
 # for SIGTERM.
@@ -573,6 +579,10 @@ def child_stubs(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(
         revocation, "start_refresh_loop", lambda _s: asyncio.create_task(asyncio.sleep(3600))
     )
+    monkeypatch.setattr(keyring, "refresh", _noop)
+    monkeypatch.setattr(
+        keyring, "start_refresh_loop", lambda: asyncio.create_task(asyncio.sleep(3600))
+    )
     monkeypatch.setattr(repo_registry, "start_refresher", _refresher)
     monkeypatch.setattr(egress_hosts, "start_refresher", _refresher)
     monkeypatch.setattr(boot, "calibrate_similarity_gates", _noop)
@@ -586,6 +596,27 @@ async def _stop(tasks: list[asyncio.Task[None]]) -> None:
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class _KeyringStore:
+    """The store a keyring read reaches: it holds no row, so the root secret signs as
+    kid `default`, or it cannot answer. `reads` counts the reads it was sent."""
+
+    def __init__(self, *, fails: bool = False) -> None:
+        self.fails = fails
+        self.reads = 0
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.reads += 1
+        if self.fails:
+            raise ConnectionError("the store did not answer")
+        return []
+
+
+def _unread_keyring(monkeypatch, store: _KeyringStore) -> None:
+    """A process that has read no keyring yet, whose reads go to `store`."""
+    monkeypatch.setattr(keyring, "_view", keyring._View())
+    monkeypatch.setattr(keyring, "refresh", functools.partial(_KEYRING_READ, ch=store))
 
 
 @pytest.mark.asyncio
@@ -645,6 +676,103 @@ async def test_the_child_holds_the_revocation_list_before_its_workers_start(monk
         assert "revocation-refresh" in {t.get_name() for t in tasks}
     finally:
         await _stop(tasks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("child_stubs")
+async def test_the_child_holds_the_signing_keyring_before_its_workers_start(monkeypatch) -> None:
+    """Fails when the child starts its workers without reading the signing keyring, or
+    without keeping it current: a crawl turn judges its registration's signing authority
+    on this process's keyring, and the security canary signs its round's tokens with it."""
+    from server import worker_main
+    from server.core.ch import current_query_tag
+
+    seen: list[tuple[str, ...]] = []
+
+    async def _read() -> bool:
+        seen.append(("read", current_query_tag()))
+        return True
+
+    def _loop() -> asyncio.Task[None]:
+        seen.append(("loop",))
+        return asyncio.create_task(asyncio.sleep(3600), name="keyring-refresh")
+
+    monkeypatch.setattr(keyring, "refresh", _read)
+    monkeypatch.setattr(keyring, "start_refresh_loop", _loop)
+    tasks = await worker_main._start_services(object())
+    try:
+        assert seen == [("read", "auth.keyring_refresh"), ("loop",)]
+        # The loop is one of the services the child cancels when it stops.
+        assert "keyring-refresh" in {t.get_name() for t in tasks}
+    finally:
+        await _stop(tasks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("child_stubs")
+@pytest.mark.parametrize("read", ["lands", "fails"])
+async def test_the_child_signs_on_the_keyring_it_read_and_refuses_on_one_it_could_not_read(
+    monkeypatch, read: str
+) -> None:
+    """Fails when the child's start leaves the keyring unread while its store answers, when
+    a read that failed stops the start, or when an unread keyring signs: nothing marks it
+    loaded but a read, and the health problems the child's gauge reads name an unread one."""
+    from server import health, worker_main
+    from server.core.errors import BackendUnavailableError
+
+    store = _KeyringStore(fails=read == "fails")
+    _unread_keyring(monkeypatch, store)
+    tasks = await worker_main._start_services(object())
+    try:
+        codes = {problem["code"] for problem in health.health_problems()}
+        if read == "lands":
+            assert keyring.loaded()
+            # The key a canary round's tokens are signed with.
+            assert keyring.signing_key().kid == "default"
+            assert "keyring_not_loaded" not in codes
+        else:
+            assert not keyring.loaded()
+            with pytest.raises(BackendUnavailableError):
+                keyring.signing_key()
+            assert "keyring_not_loaded" in codes
+        assert store.reads == 1
+    finally:
+        await _stop(tasks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("child_stubs")
+async def test_the_child_starts_no_grant_watermark_and_no_label_scope_loader(monkeypatch) -> None:
+    """Fails when the child's start installs the label scope loader or reads or follows the
+    grant watermark: it serves no request, and its caches live on their own bounds."""
+    from server import worker_main
+    from server.auth import namespace_labels
+    from server.core import grant_cache, pg_listen
+
+    called: list[str] = []
+
+    def _spy(name: str) -> Callable[..., None]:
+        return lambda *_a, **_k: called.append(name)
+
+    monkeypatch.setattr(namespace_labels, "install", _spy("namespace_labels.install"))
+    monkeypatch.setattr(grant_cache, "poll", _spy("grant_cache.poll"))
+    monkeypatch.setattr(grant_cache, "start_poll_loop", _spy("grant_cache.start_poll_loop"))
+    monkeypatch.setattr(pg_listen, "poll", _spy("pg_listen.poll"))
+    monkeypatch.setattr(pg_listen, "start", _spy("pg_listen.start"))
+    tasks = await worker_main._start_services(object())
+    await _stop(tasks)
+    assert called == []
+
+
+def test_the_child_is_not_the_keyrings_root_recorder(monkeypatch) -> None:
+    """Fails when the child's view of its parent's lease counts as holding it: only the
+    deployment's lease holder records the root on a keyring without it."""
+    from server.settings import settings
+    from server.workers import leader
+
+    monkeypatch.setattr(leader, "_CURRENT", child.ChildLease())
+    monkeypatch.setattr(settings, "deployment", True)
+    assert keyring._is_leader() is False
 
 
 @pytest.mark.asyncio

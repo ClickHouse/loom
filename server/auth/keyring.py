@@ -733,7 +733,7 @@ async def _announce_refresh() -> None:
 
 async def slowest_refresh_s(*, ch: _CHClient) -> float | None:
     """The longest refresh interval a process recorded within two announce
-    periods; None when none did (no process serves yet, or a read-only user)."""
+    periods; None when none did (no process has recorded one yet, or a read-only user)."""
     row = await ch.query_one(
         f"SELECT max(refresh_seconds) AS s FROM {READERS_TABLE} "
         "WHERE seen_at > now64(3) - toIntervalSecond({age:UInt32})",
@@ -751,7 +751,7 @@ _LATEST_ACTIVATION = datetime(2299, 12, 31, tzinfo=UTC)
 
 async def too_soon(activate_in_s: float, *, ch: _CHClient) -> str | None:
     """Why a key activating in `activate_in_s` could sign before every process
-    loaded it, or None: it must wait twice the slowest refresh interval a serving
+    loaded it, or None: it must wait twice the slowest refresh interval a
     process recorded, else twice this host's. The recorded intervals are
     advisory: when they cannot be read, this host's interval stands in. An activation
     on or after `_LATEST_ACTIVATION` is refused too."""
