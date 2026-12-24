@@ -24,7 +24,7 @@ import {
   type WhoAmI,
 } from "../../api";
 import { ApiError } from "../../lib/errors";
-import { humanizeError } from "../../lib/errorWords";
+import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { useStore } from "../../lib/state";
@@ -372,7 +372,7 @@ function ReadsAs({ bot, page, platform }: { bot: AdminBotRow; page: AdminBotsPag
       )}
       {error !== null && (
         <p role="alert" className="text-sm text-danger">
-          Couldn't count what {bot.name} reads as: {humanizeError(error, { read: true, bare: true })}
+          Couldn't count what {bot.name} reads as: {errorLine(error, { read: true })}
         </p>
       )}
     </div>
