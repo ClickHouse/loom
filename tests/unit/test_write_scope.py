@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,21 +26,24 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
 )
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
+from server.memory.store.rows import MemoryRow
 
-_V_ROW = SimpleNamespace(
+# A stored row, as the store reads it: the write path reads its columns by name.
+_V_ROW = MemoryRow(
     memory_id="00000000-0000-0000-0000-00000000000v",
-    memory_key="k",
+    org="o",
     namespace="n",
-    evidence_count=1,
     agent="bot",
     user_id="V",
     session_id="-",
+    memory_key="k",
+    memory_type="semantic",
     value="V's secret",
+    confidence=1,
+    version=1,
     pinned=False,
-    lock_mode="",
-    lock_until=None,
-    status="active",
-    sensitivity="",
+    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    expires_at=None,
 )
 
 
@@ -172,7 +176,7 @@ def test_if_match_probe_does_not_disclose_another_users_hash(store) -> None:
         value="x",
         if_match_sha256="0" * 64,
     )
-    w = SimpleNamespace(input=inp, existing=None)
+    w = SimpleNamespace(input=inp, existing=None, head=None, target_head=None)
     with pytest.raises(HTTPException) as exc:
         _run_as(_pinned("U"), lambda: _set_check_if_match(w))
     assert exc.value.status_code == 409
@@ -191,8 +195,13 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
 
     async def checked(input):
         read = await write._set_fetch_existing(input, None)
+        # As `_memory_set_phases` builds the write: the caller's own live head is `existing`.
+        own = write._own_head(input, read.head)
+        existing = own if own is not None and own.tombstoned_at is None else None
         await write._set_check_if_match(
-            SimpleNamespace(input=input, existing=read.head, target_head=read.target_head)
+            SimpleNamespace(
+                input=input, existing=existing, head=read.head, target_head=read.target_head
+            )
         )
 
     monkeypatch.setattr(write, "_memory_set_phases", checked)
