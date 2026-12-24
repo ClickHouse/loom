@@ -561,18 +561,31 @@ async def test_a_page_number_link_asked_at_its_own_size_is_sent_as_it_is(
         assert str(fake.requests[0].url) == url
 
 
-@pytest.mark.parametrize("page", ["\u00b2", "9" * 10, "9" * 5000], ids=["other", "ten", "5000"])
-async def test_a_page_number_link_whose_page_is_no_count_is_sent_as_it_is(
-    fake: FakeGitHub, page: str
+@pytest.mark.parametrize(
+    ("page", "per_page"),
+    [
+        ("\u00b2", "100"),
+        ("9" * 10, "100"),
+        ("9" * 5000, "100"),
+        ("-1", "100"),
+        ("", "100"),
+        ("3", "\u00b2"),
+        ("3", "9" * 10),
+    ],
+    ids=["other", "ten", "5000", "signed", "empty", "size-other", "size-ten"],
+)
+async def test_a_page_number_link_whose_page_or_size_is_no_count_is_sent_as_it_is(
+    fake: FakeGitHub, page: str, per_page: str
 ) -> None:
-    """Fails when a next link's `page` is converted at any length or from digits `int`
-    refuses: the client raises, or asks a page it computed from a number no listing has."""
+    """Fails when a next link's `page` or `per_page` is converted at any length, from a
+    sign or from digits `int` refuses: the client raises, or asks a page it computed
+    from a number no listing has."""
     # An answer of its own: the listing stand-in converts the page it is asked.
     fake.queue("/repositories/1000/issues", httpx.Response(200, json=_entries(1, 1)))
-    url = f"https://api.github.com/repositories/1000/issues?per_page=100&page={page}"
+    url = f"https://api.github.com/repositories/1000/issues?per_page={per_page}&page={page}"
     await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=12)
     [request] = fake.requests
-    assert dict(request.url.params) == {"per_page": "100", "page": page}
+    assert dict(request.url.params) == {"per_page": per_page, "page": page}
 
 
 def test_a_count_is_ascii_digits_of_at_most_nine() -> None:
