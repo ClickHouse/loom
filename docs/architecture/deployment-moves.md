@@ -793,17 +793,17 @@ merge`.
   ClickHouse and a newer Postgres major. After each step the target serves, the scenario
   verifies, a sample of the memories and the event count read back, and the stores moved
   away from refuse to boot. A Loom Lite installation moves to ClickHouse and Postgres in
-  one command, once CI installs the chDB engine Lite pins. Team deployments are then
-  absorbed into a central one that serves an org of its own: on ClickHouse, one by a pass
-  while it serves and a last one once it stopped, one org at a time from a team that keeps
-  serving its other org, which then refuses the absorbed one, and a third merged in by its
-  address under another org name; on ClickHouse and Postgres, a team whose queues drained
-  before it stopped. A team that started on the newest release is refused until it is
-  upgraded in place (on ClickHouse and Postgres, the upgrade of that type). The teams keep
-  their originals in buckets of their own or under prefixes of their own, which they empty
-  once absorbed. Every org reads back on the central deployment without a restart, an
-  absorbed one whole with its code index and original files, and each source left empty
-  refuses to boot.
+  one command (`loom lite --move`), in a stage of its own, on the newest chdb-core at or
+  above Lite's floor. Team deployments are then absorbed into a central one that serves an
+  org of its own: on ClickHouse, one by a pass while it serves and a last one once it
+  stopped, one org at a time from a team that keeps serving its other org, which then
+  refuses the absorbed one, and a third merged in by its address under another org name;
+  on ClickHouse and Postgres, a team whose queues drained before it stopped. A team that
+  started on the newest release is refused until it is upgraded in place (on ClickHouse
+  and Postgres, the upgrade of that type). The teams keep their originals in buckets of
+  their own or under prefixes of their own, which they empty once absorbed. Every org
+  reads back on the central deployment without a restart, an absorbed one whole with its
+  code index and original files, and each source left empty refuses to boot.
 - `tests/unit/test_absorb_tables.py`, `tests/unit/test_absorb_postgres.py`: each table an
   absorb copies, leaves behind or derives, the refusals, the source's fence, and the order
   of the Postgres copy. `tests/unit/test_instance_absorb_op.py`: `instance.absorb`'s
