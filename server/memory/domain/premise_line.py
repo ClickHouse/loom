@@ -71,7 +71,8 @@ _PREMISE_OUTDATED_RE = re.compile(
     r"(?:\([^()]*\))?\s*\**\s*(?:[.,;—:\-–]+\s*(.*))?$",
     re.IGNORECASE,
 )
-# A first word that takes a capital letter: `user_events` and `main.py` are names and keep theirs.
+# A plain first word, which takes a capital letter. Names such as `user_events` and `main.py`
+# do not match.
 _PLAIN_WORD_RE = re.compile(r"[a-z]+(?:['’][a-z]+)?(?=[\s,])")
 _CITED_RE = re.compile(r"\[([^\[\]]+)\]")
 # Where an answer can stop: after a sentence and the keys cited behind it, or at a line's

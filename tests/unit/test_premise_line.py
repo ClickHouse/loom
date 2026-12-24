@@ -180,7 +180,7 @@ def test_an_outdated_premise_opens_the_answer_with_the_later_memory(line: str) -
     ("written", "served"),
     [
         ("on 2024-05-02 you took a job [new_job].", "On 2024-05-02 you took a job [new_job]."),
-        ("the user's office moved [new_job].", "The user's office moved [new_job]."),
+        ("you've taken an office job [new_job].", "You've taken an office job [new_job]."),
         ("user_events is split by month [new_job].", "user_events is split by month [new_job]."),
         ("main.py moved [new_job].", "main.py moved [new_job]."),
         ("[new_job] records a job.", "[new_job] records a job."),
