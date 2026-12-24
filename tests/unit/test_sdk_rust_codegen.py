@@ -691,3 +691,21 @@ def test_a_union_of_models_keeps_each_model_as_a_variant() -> None:
     assert em.wire_type(union, "Either") == "Either"
     assert "Variant0(Named)" in em.declarations["Either"]
     assert "Variant1(Counted)" in em.declarations["Either"]
+
+
+def test_a_union_keeps_a_large_model_unboxed_and_allows_clippys_size_lint() -> None:
+    em = gen.Emitter()
+    fields = [f"f{i}" for i in range(20)]
+    em.defs = {
+        "Small": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]},
+        "Large": {
+            "type": "object",
+            "properties": {name: {"type": "string"} for name in fields},
+            "required": fields,
+        },
+    }
+    union = {"anyOf": [{"$ref": "#/$defs/Small"}, {"$ref": "#/$defs/Large"}]}
+    assert em.wire_type(union, "Extractor") == "Extractor"
+    text = em.declarations["Extractor"]
+    assert "#[allow(clippy::large_enum_variant)]\n#[serde(untagged)]\npub enum Extractor {" in text
+    assert "Variant1(Large)," in text

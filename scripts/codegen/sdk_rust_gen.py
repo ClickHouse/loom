@@ -687,8 +687,11 @@ class Emitter:
             for i, ty in enumerate(types)
         )
         # Serde's untagged buffer loses arbitrary-precision decimal JSON tokens.
+        # Each variant holds its wire type as is: boxing a large model to quiet clippy's
+        # size lint would change the variant's public type.
         return (
             "#[derive(Debug, Clone, PartialEq, Serialize)]\n"
+            "#[allow(clippy::large_enum_variant)]\n"
             f"#[serde(untagged)]\npub enum {hint} {{\n{variants}\n}}\n"
             f"impl<'de> Deserialize<'de> for {hint} {{\n"
             "fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) "
