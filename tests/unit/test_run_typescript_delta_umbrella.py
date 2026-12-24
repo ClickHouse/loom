@@ -2545,6 +2545,74 @@ def test_a_config_no_build_reads_runs_no_indexer_beside_a_member_whose_config_do
     assert not (tmp_path / "calls").exists()  # no indexer and no converter ran
 
 
+_EXTENDS_SRC = json.dumps({"extends": "../tsconfig.base.json", "include": ["src"]})
+
+
+def test_an_extended_member_config_edit_rebuilds_that_member_beside_a_shared_errored_project(
+    tmp_path: Path,
+) -> None:
+    """The root names `m1`, `m2` and `m3`; `m1` and `m2` reference `shared`, whose config
+    names an option tsc 5.9.3 rejects (TS5025), and `m3` extends the root's
+    `tsconfig.base.json`, which names no files, and includes `src`. The window edits m3's
+    config: read at the base with the config it extends, it lists `m3/src` alone, so it
+    gives no project a file, and the pass rebuilds `m3` alone and exits 0, where rebuilding
+    `shared` beside `m1` and `m2` would fail the pass on that shared project."""
+    references = [{"path": "m1"}, {"path": "m2"}, {"path": "m3"}]
+    shared = {"compilerOptions": {"strictt": True}, "include": ["."]}
+    leaf = json.dumps({"include": ["."], "references": [{"path": "../shared"}]})
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "tsconfig.base.json": json.dumps({"compilerOptions": {"strict": True}}),
+            "m1/tsconfig.json": leaf,
+            "m1/a.ts": "export const a = 1;\n",
+            "m2/tsconfig.json": leaf,
+            "m2/b.ts": "export const b = 1;\n",
+            "shared/tsconfig.json": json.dumps(shared),
+            "shared/s.ts": "export const s = 1;\n",
+            "m3/tsconfig.json": _EXTENDS_SRC,
+            "m3/src/c.ts": "export const c = 1;\n",
+        },
+    )
+    m3 = {"extends": "../tsconfig.base.json", "include": ["src"], "compilerOptions": {}}
+    (repo / "m3/tsconfig.json").write_text(json.dumps(m3))
+    head = _commit(repo, "m3's config changes")
+    proc = _compiled_status(tmp_path, repo, base, head)
+    assert proc.returncode == 0, proc.stderr
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["m3"]
+
+
+def test_a_deleted_member_with_an_extended_config_rebuilds_no_errored_member(
+    tmp_path: Path,
+) -> None:
+    """The root names `app` and `bad`, whose config names an option tsc 5.9.3 rejects
+    (TS5025); `app` extends the root's `tsconfig.base.json`, which names no files, and
+    includes `src`. The window deletes `app` and keeps the root's reference: app's config,
+    read at the base with the config it extends, lists `app/src` alone, which no project
+    lists at the head, so the pass rebuilds no member and exits 0, where rebuilding `bad`
+    alone would end it with every member failed."""
+    references = [{"path": "app"}, {"path": "bad"}]
+    bad = {"compilerOptions": {"strictt": True}, "include": ["."]}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "tsconfig.base.json": json.dumps({"compilerOptions": {"strict": True}}),
+            "app/tsconfig.json": _EXTENDS_SRC,
+            "app/src/a.ts": "export const a = 1;\n",
+            "bad/tsconfig.json": json.dumps(bad),
+            "bad/b.ts": "export const b = 1;\n",
+        },
+    )
+    _git(repo, "rm", "-rq", "app")
+    head = _commit(repo, "app goes")
+    proc = _compiled_status(tmp_path, repo, base, head)
+    assert proc.returncode == 0, proc.stderr
+    calls = tmp_path / "calls"
+    assert _runs(calls.read_text() if calls.exists() else "") == []
+
+
 def test_a_file_a_config_drops_takes_its_document_from_the_project_that_owns_it_now(
     tmp_path: Path,
 ) -> None:

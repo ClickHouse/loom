@@ -674,8 +674,9 @@ def test_a_config_no_build_reads_selects_no_project(
 
 def _e2e_packages(root: Path, p1_config: dict[str, Any]) -> list[str]:
     """`packages/p1`, `p2` and `p3`, each listing its own `src` and `e2e/<name>`, outside
-    every package's directory, but `p1`, whose config is `p1_config`; `base.json` beside
-    it includes `src` and `../../e2e/p2`."""
+    every package's directory, but `p1`, whose config is `p1_config`. `base.json` beside it
+    includes `src` and `../../e2e/p2`, `packages/shared.json` includes the same below
+    `${configDir}`, and the root's `tsconfig.base.json` sets an option alone."""
     members = [f"packages/p{i}" for i in (1, 2, 3)]
     _write(
         root,
@@ -690,6 +691,9 @@ def _e2e_packages(root: Path, p1_config: dict[str, Any]) -> list[str]:
         _write(root, f"{member}/src/i.ts", "export const i = 1;\n")
         _write(root, f"e2e/{name}/t.ts", "export const t = 1;\n")
     _write(root, "packages/p1/base.json", json.dumps({"include": ["src", "../../e2e/p2"]}))
+    shared = {"include": ["${configDir}/src", "${configDir}/../../e2e/p2"]}
+    _write(root, "packages/shared.json", json.dumps(shared))
+    _write(root, "tsconfig.base.json", json.dumps({"compilerOptions": {"strict": True}}))
     _write(root, "packages/p1/tsconfig.json", json.dumps(p1_config))
     return members
 
@@ -701,25 +705,46 @@ def _e2e_packages(root: Path, p1_config: dict[str, Any]) -> list[str]:
         ({"include": ["src", "../../e2e/p1"]}, ["packages/p1"]),
         # it listed e2e/p2 too, which it owned, its name first: `p2` owns it now
         ({"include": ["src", "../../e2e/p1", "../../e2e/p2"]}, ["packages/p1", "packages/p2"]),
-        # its include came from `base.json`, which names e2e/p2: an `extends` entry that
-        # gives a config its `files` or `include` is not followed, so any file counts
-        ({"extends": "./base.json"}, ["packages/p1", "packages/p2", "packages/p3"]),
+        # its own include, beside an `extends` that names neither `files` nor `include`
+        (
+            {"extends": "../../tsconfig.base.json", "include": ["src", "../../e2e/p1"]},
+            ["packages/p1"],
+        ),
+        # its include came from `base.json`, which names e2e/p2 from its own directory
+        ({"extends": "./base.json"}, ["packages/p1", "packages/p2"]),
+        # or from `shared.json`, whose entries resolve from p1's directory
+        ({"extends": "../shared.json"}, ["packages/p1", "packages/p2"]),
+        # a package name is not followed, so the `files` it can give count anywhere
+        (
+            {"extends": "@x/tsconfig/base.json", "include": ["src", "../../e2e/p1"]},
+            ["packages/p1", "packages/p2", "packages/p3"],
+        ),
         # `linked`, a link to e2e/p2, lies in a directory it lists: the link can lead
         # anywhere, so any file it could list counts
         ({"include": ["src", "linked"]}, ["packages/p1", "packages/p2", "packages/p3"]),
     ],
-    ids=["own directories", "another's file", "extended include", "linked directory"],
+    ids=[
+        "own directories",
+        "another's file",
+        "own include beside an extends",
+        "extended include",
+        "extended include from configDir",
+        "package extends",
+        "linked directory",
+    ],
 )
 def test_a_changed_config_gives_away_only_files_its_base_config_could_list(
     tmp_path: Path, base_config: dict[str, Any], selected: list[str]
 ) -> None:
     """`p1`, `p2` and `p3` each list their own `e2e/<name>`, outside every package, and the
     window edits p1's config to name `src` and `../../e2e/p1` under `strict`. The base's
-    config of `p1` is read: where it names files only below its own directories, the files
-    `p2` and `p3` own outside theirs were never p1's, and the filter rebuilds `p1` alone;
-    where it named e2e/p2, by its own include, through the `extends` that gave its include,
-    or through a directory link, `p1` owned e2e/p2/t.ts, its name first, and `p2`
-    rebuilds, beside `p3` where the paths it could list are unknown."""
+    config of `p1` is read, and its relative `extends` chain there: where they name files
+    only below its own directories, the files `p2` and `p3` own outside theirs were never
+    p1's, and the filter rebuilds `p1` alone; where they named e2e/p2, by its own include,
+    by the include an extended config gives it, resolved from that config's directory or
+    from p1's under `${configDir}`, or through a directory link, `p1` owned e2e/p2/t.ts,
+    its name first, and `p2` rebuilds, beside `p3` where the paths it could list are
+    unknown."""
     members = _e2e_packages(tmp_path, base_config)
     (tmp_path / "packages/p1/linked").symlink_to("../../e2e/p2")
     _commit(tmp_path, "base")
@@ -730,14 +755,35 @@ def test_a_changed_config_gives_away_only_files_its_base_config_could_list(
     assert _selected(tmp_path, members, changed, base=f"{head}~1") == selected
 
 
-@pytest.mark.parametrize("shape", ["large", "link out of the tree"])
+def test_an_include_entry_reads_its_directory_up_to_a_star_or_a_question_mark(
+    tmp_path: Path,
+) -> None:
+    """tsc 5.9.3 reads an `include` entry's directory up to its first `*` or `?`
+    (`getIncludeBasePath`), and lists `x/[id]/a.ts` for `../x/[id]/**/*` and no file of
+    `x/i`: a `[` or a `{` is no wildcard there, so the entry names `x/[id]`, and a
+    `files` entry its directory."""
+    spec = {"include": ["src", "../x/[id]/**/*", "../y/{a,b}/*.ts"], "files": ["../z/c.ts"]}
+    _write(tmp_path, "pkg/tsconfig.json", json.dumps(spec))
+    config = tmp_path / "pkg"
+    assert _MOD._included_elsewhere(config, config / "tsconfig.json", tmp_path, {}) == [
+        tmp_path / "x" / "[id]",
+        tmp_path / "y" / "{a,b}",
+        tmp_path / "z",
+    ]
+
+
+@pytest.mark.parametrize(
+    "shape", ["large", "link out of the tree", "dangling link", "looping link", "syntax error"]
+)
 def test_a_base_config_that_is_not_read_gives_away_any_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
-    """The base's `app/tsconfig.json` is past the read limit (3 MiB of whitespace), or a
-    link that leads out of the tree: its references there are unknown, and any project
-    they named could have owned any file, so `taken_over` names every project of the pool,
-    and reads no blob past the limit."""
+    """The base's `app/tsconfig.json` is past the read limit (3 MiB of whitespace), a link
+    that leads out of the tree, to nothing or round in a loop, or a config whose syntax
+    error (a missing comma) leaves no JSON, though tsc 5.9.3 reads what it parses of it
+    (TS1005): its references there are unknown, and any project they named could have
+    owned any file, so `taken_over` names every project of the pool, and reads no blob past
+    the limit."""
     references = [{"path": "app"}, {"path": "lib"}]
     _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
     _write(tmp_path, "lib/tsconfig.json", json.dumps({"files": ["l.ts"]}))
@@ -745,9 +791,17 @@ def test_a_base_config_that_is_not_read_gives_away_any_file(
     _write(tmp_path, "lib/l.ts", "export const l = 1;\n")
     if shape == "large":
         _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts"]}) + " " * (3 << 20))
+    elif shape == "syntax error":
+        broken = '{"files": ["a.ts", "../shared/s.ts"] "compilerOptions": {}}'
+        _write(tmp_path, "app/tsconfig.json", broken)
     else:
+        target = {
+            "link out of the tree": "../../outside/tsconfig.json",
+            "dangling link": "missing.json",
+            "looping link": "tsconfig.json",
+        }[shape]
         (tmp_path / "app").mkdir(exist_ok=True)
-        (tmp_path / "app/tsconfig.json").symlink_to("../../outside/tsconfig.json")
+        (tmp_path / "app/tsconfig.json").symlink_to(target)
     base = _commit(tmp_path, "base")
     (tmp_path / "app/tsconfig.json").unlink()
     _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts"], "compilerOptions": {}}))

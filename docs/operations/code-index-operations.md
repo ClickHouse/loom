@@ -1333,23 +1333,25 @@ memory the workers process has. The full index of such a tree takes about an hou
   each live document the new index lacks but a failed member's files, which stay marked
   stale. A member whose config is gone owns nothing. A file it named belongs to the most
   specific member above it if one is, such as `app` for `app/worker/build.json`, and to the
-  project whose compiler file list holds it. A config the window changes or deletes, a
-  tsconfig, a jsconfig or a member's own config whatever it is named, of a project a
-  member's reference walk reaches, can so leave a file it listed to another project that
-  lists it, as `app` leaves `app/x.ts` to `lib`, which lists `../app/x.ts`, when x.ts
-  leaves app's `files`, and so can a reference it names no longer, for the files of each
-  project the reference reached at the base that no walk reaches now. A config no walk
-  reaches, such as a `tools/tsconfig.json` nothing references, gives no file away. The
-  config is read at the base, its references followed there, and the window rebuilds each
-  member whose run emits a project that owns a file at the head that such a project would
-  own if it listed the file (an error-free project before one with a config diagnostic,
-  then one whose directory holds the file, then the most specific, then the first by
-  name), among the files below the paths its `files` and `include` name up to a wildcard,
-  or any file where those can lie anywhere: an `extends` that gives the config either, a
-  rooted entry, or a link the base holds at, below or above one of them. A config the
-  base does not hold owned nothing, and one past 1 MiB, or one whose links lead out of
-  the tree, is not read and rebuilds every member. The window keeps the file's document
-  while one of them compiles it. A rebuild, of every member or of
+  project whose compiler file list holds it. A config the window changes or deletes can
+  so leave a file it listed to another project that lists it, as `app` leaves `app/x.ts`
+  to `lib`, which lists `../app/x.ts`, when x.ts leaves app's `files`. The window then
+  rebuilds each member whose run emits the project that owns such a file at the head. The
+  config counts when it is a tsconfig, a jsconfig or a member's own config of a project a
+  member's reference walk reaches; a `tools/tsconfig.json` nothing references gives no
+  file away. A reference the config named at the base and names no longer counts too, for
+  each project it reached there that no walk reaches now. A file counts where the config's
+  project would own it if it listed it: an error-free project comes before one with a
+  config diagnostic, then one whose directory holds the file, then the most specific, then
+  the first by name. The config at the base bounds the files to those below the paths its
+  `files` and `include` name, up to a wildcard (`*` or `?`). An entry a relative `extends`
+  gives it resolves from the extended config's directory, or from the changed config's
+  under `${configDir}`, as the compiler reads the chain. Any file counts under an `extends`
+  of a package, an extended config the base holds unread, or a link the base holds at,
+  below or above one of the paths. A config the base does not hold owned nothing. One past
+  1 MiB, one whose links lead out of the tree, to nothing or round in a loop, or one whose
+  syntax error leaves no JSON object is not read, and every member rebuilds. The window
+  keeps the file's document while one of them compiles it. A rebuild, of every member or of
   fewer, lists a file no member is left to own as deleted itself, and an upload retires
   its rows too. A member a rebuild selects brings each member whose config shares its directory
   (`app/build.json` and `app/test.json`): a file there may be either's, so a file one

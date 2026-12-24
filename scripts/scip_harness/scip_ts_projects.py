@@ -2909,12 +2909,7 @@ def _included_elsewhere(
     named: set[Path] = set()
     for key, (entries, declared) in specs.items():
         for entry in (e for e in entries if isinstance(e, str)):
-            directory, path = _spec_path(entry, declared, config)
-            if key == "files":
-                path = os.path.dirname(path)
-            elif (head := _WILDCARD.split(path, maxsplit=1)[0]) != path:
-                path = os.path.dirname(head)
-            named.add(Path(os.path.normpath(directory / path)))
+            named.add(_spec_directory(key, entry, declared, config))
     top = f"{config}{os.sep}"
     return sorted(
         d for d in named if d != config and (not str(d).startswith(top) or _hidden(config, d))
@@ -2926,8 +2921,10 @@ def _hidden(top: Path, directory: Path) -> bool:
     return any(part.startswith(".") for part in directory.relative_to(top).parts)
 
 
-# the characters that begin a wildcard in an `include` entry
-_WILDCARD = re.compile(r"[*?{\[]")
+# the characters that begin a wildcard in an `include` entry, as the compiler reads its
+# base path (`getIncludeBasePath`, `wildcardCharCodes`): `*` and `?`, a `[` or `{` being
+# part of a name there (tsc 5.9.3 lists `x/[id]/a.ts` for `x/[id]/**/*`)
+_WILDCARD = re.compile(r"[*?]")
 
 # the options that name a project's files, which a config's `extends` chain passes on
 _FILE_SPECS = ("include", "files")
@@ -2937,7 +2934,10 @@ _CONFIG_DIR = "${configDir}"
 
 
 def _file_specs(
-    config_file: Path, seen: frozenset[Path], memo: _ParentReads
+    config_file: Path,
+    seen: frozenset[Path],
+    memo: _ParentReads,
+    at_base: _BaseConfigs | None = None,
 ) -> dict[str, tuple[Any, Path]] | None:
     """The `include` and `files` the compiler reads for the config file `config_file`, each
     with the directory of the config that sets it, which its entries resolve from
@@ -2948,11 +2948,17 @@ def _file_specs(
     nothing on, as the compiler's resolution stack skips it, nor does an entry that names
     no file (`_extended_files`, each node_modules read once for all of one check's configs
     into `memo`). None where the config, or one its chain reads while an option is unset,
-    cannot be read, or where the file an entry names is unknown."""
-    try:
-        data = load_tsconfig(config_file)
-    except (OSError, ValueError):
-        return None
+    cannot be read, or where the file an entry names is unknown. With `at_base`, the configs
+    are those a window's base holds (`_BaseConfigs`), each read there as each entry's file
+    is found there."""
+    if at_base is not None:
+        if (data := at_base.data(config_file)) is None:
+            return None
+    else:
+        try:
+            data = load_tsconfig(config_file)
+        except (OSError, ValueError):
+            return None
     own = {key: (data[key], config_file.parent) for key in _FILE_SPECS if _truthy(data.get(key))}
     if len(own) == len(_FILE_SPECS):
         return own
@@ -2962,11 +2968,17 @@ def _file_specs(
     for spec in specs if isinstance(specs, list) else []:
         if not isinstance(spec, str):
             continue
-        if (targets := _extended_files(config_file, spec, memo)) is None:
+        targets = (
+            _extended_files(config_file, spec, memo)
+            if at_base is None
+            else at_base.extended(config_file, spec)
+        )
+        if targets is None:
             return None
         for target in targets:
             if target not in seen:
-                if (inherited := _file_specs(target, seen | {target}, memo)) is None:
+                inherited = _file_specs(target, seen | {target}, memo, at_base)
+                if inherited is None:
                     return None
                 found |= inherited
     return found | own
@@ -3005,6 +3017,18 @@ def _spec_path(entry: str, declared: Path, config: Path) -> tuple[Path, str]:
     if entry[: len(_CONFIG_DIR)].lower() == _CONFIG_DIR.lower():
         return config, os.path.normpath(entry.replace(_CONFIG_DIR, "./", 1))
     return declared, os.path.normpath(entry)
+
+
+def _spec_directory(key: str, entry: str, declared: Path, config: Path) -> Path:
+    """The directory an `include` or `files` entry names files in or below, as `_spec_path`
+    resolves it: a `files` entry's own directory, an `include` entry up to the directory
+    before its first wildcard (`_WILDCARD`)."""
+    directory, path = _spec_path(entry, declared, config)
+    if key == "files":
+        path = os.path.dirname(path)
+    elif (head := _WILDCARD.split(path, maxsplit=1)[0]) != path:
+        path = os.path.dirname(head)
+    return Path(os.path.normpath(directory / path))
 
 
 def _taken_through_links(
@@ -4020,13 +4044,16 @@ def taken_over(
     references they name there reach that the pool no longer holds counts too, as it took
     the files it owned out of the pool. A file counts where such a project, as a clean
     holder, comes before the file's owner at the head (`_owner_rank`), among the files
-    below the paths its base config can list them under; where those are unknown, as
-    without `base`, any file: each file of an errored owner, and each file outside its
-    directory that its owner's does not hold either and whose owner `_holder_order` puts
-    after it. A config the base holds that is not read there names every project of the
-    pool, as the references it named are unknown. The owned files are sorted once, so each
-    such project reads the files below its own paths and the owners of a file their own
-    directory does not hold."""
+    below the paths its base config, with the configs its relative `extends` entries name
+    there, can list them under (`_base_paths`); where those are unknown, as without `base`
+    or behind an `extends` of a package, any file: each file of an errored owner, and each
+    file outside its directory that its owner's does not hold either and whose owner
+    `_holder_order` puts after it. A config the base holds that is not read there names
+    every project of the pool, as the references it named are unknown. Where the paths are
+    known, an errored project is taken only for a file the changed project could have
+    owned, as `bad` is for `bad/x.ts` once `app`, which listed it, is deleted. The owned
+    files are sorted once, so each such project reads the files below its own paths and the
+    owners of a file their own directory does not hold."""
     stops = {_member_stop_config(project) for project in projects}
     configs = [
         path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
@@ -4052,7 +4079,7 @@ def taken_over(
     taken: set[str] = set()
     for giver, below in listed.items():
         for directory in [project_scope(giver)] if below is None else below:
-            for path in _paths_below(paths, directory):
+            for path in paths if directory == "." else _in_or_below(paths, directory):
                 owner = owner_of[path]
                 held = _owner_rank(owner, path, owner in errored)
                 if owner != giver and _owner_rank(giver, path, False) < held:
@@ -4066,15 +4093,6 @@ def taken_over(
     return taken
 
 
-def _paths_below(paths: list[str], directory: str) -> list[str]:
-    """The checkout-relative paths of the sorted `paths` that are `directory` or lie below
-    it, each one for the checkout root `.`."""
-    if directory == ".":
-        return paths
-    low, high = (bisect.bisect_left(paths, f"{directory}{end}") for end in ("", "0"))
-    return [path for path in paths[low:high] if path == directory or path[len(directory)] == "/"]
-
-
 def _listed_at(
     checkout: Path, base: str, configs: dict[str, str], names: dict[str, str]
 ) -> dict[str, list[str] | None] | None:
@@ -4082,30 +4100,23 @@ def _listed_at(
     and each project the `references` of those configs there reach that `names`, the
     head's ownership pool, does not hold, the paths below which its config at the base
     lists files (`_base_paths`), None where they can lie anywhere: a project the pool
-    still holds keeps what it owned, unless its own config changed. Each config is read
-    through the links on its way (`_followed_at`), as TypeScript reads it, and one that
-    holds no JSON reads as `{}`, as the compiler reads it. A directory a project's paths
-    lie in, or that lies in one of them, that the base holds as a link, can lead anywhere,
-    so its paths are None. None for all where one such config is past the read limit
-    (`_BASE_CONFIG_LIMIT`), or its links lead out of the tree: the references it named are
-    unknown."""
+    still holds keeps what it owned, unless its own config changed. A directory a
+    project's paths lie in, or that lies in one of them, that the base holds as a link,
+    can lead anywhere, so its paths are None. None for all where such a config is not read
+    there (`_BaseConfigs`): the references it named are unknown."""
+    at_base = _BaseConfigs(checkout, base)
     listed: dict[str, list[str] | None] = {}
     level, seen = dict(configs), set(configs.values())
     while level:
-        found, unread = _followed_at(checkout, base, sorted(set(level.values())))
-        sizes = _sizes_at(checkout, list(dict.fromkeys(found.values())))
-        if unread or any(size > _BASE_CONFIG_LIMIT for size in sizes.values()):
+        at_base.read(level.values())
+        if any(config in at_base.unknown for config in level.values()):
             return None
-        blobs = dict(_read_blobs(checkout, list(sizes)))
+        at_base.read_extended(level.values())
         following: dict[str, str] = {}
         for project, config in level.items():
-            if config not in found:  # no config there, so the project owned nothing
+            if (data := at_base.held.get(config)) is None:  # the project owned nothing
                 continue
-            try:
-                data = load_tsconfig(Path(config), blobs[found[config]])
-            except ValueError:
-                data = {}
-            listed[project] = _base_paths(config, data)
+            listed[project] = _base_paths(checkout, config, at_base)
             references = data.get("references")
             for item in references if isinstance(references, list) else []:
                 if (rel := _reference_path(item)) is None:
@@ -4124,7 +4135,7 @@ def _listed_at(
         held = set(links)
         for project, below in listed.items():
             if below and any(
-                _paths_below(links, path)
+                (links if path == "." else _in_or_below(links, path))
                 or held.intersection(map(str, PurePosixPath(path).parents))
                 for path in below
             ):
@@ -4132,42 +4143,122 @@ def _listed_at(
     return listed
 
 
-# what `include` reads as a wildcard
-_WILDCARD = re.compile(r"[*?]")
+class _BaseConfigs:
+    """The configs a window's base holds, as `_listed_at` reads them, each read once and
+    in batches, through the links on its way (`_followed_at`), as TypeScript reads one:
+    `held`, the JSON object of each read; `unknown`, each not read, one past the read limit
+    (`_BASE_CONFIG_LIMIT`), one whose links lead out of the tree, to nothing or round in a
+    loop, or one that holds no JSON as `jsonc` reads it, though tsc 5.9.3 reads what it
+    parses of a config with a syntax error (TS1005); and `absent`, each path that holds no
+    file there. `data` and `extended` are the reads `_file_specs` makes there."""
+
+    def __init__(self, checkout: Path, base: str) -> None:
+        self._checkout, self._base = checkout, base
+        self.held: dict[str, dict[str, Any]] = {}
+        self.unknown: set[str] = set()
+        self.absent: set[str] = set()
+
+    def read(self, paths: Iterable[str]) -> None:
+        """Read each of the checkout-relative `paths` not read yet."""
+        known = self.held.keys() | self.unknown | self.absent
+        if not (wanted := sorted(set(paths) - known)):
+            return
+        found, unread = _followed_at(self._checkout, self._base, wanted)
+        sizes = _sizes_at(self._checkout, list(dict.fromkeys(found.values())))
+        small = [oid for oid, size in sizes.items() if size <= _BASE_CONFIG_LIMIT]
+        blobs = dict(_read_blobs(self._checkout, small))
+        for path in wanted:
+            if path in unread or (path in found and found[path] not in blobs):
+                self.unknown.add(path)
+            elif path not in found:
+                self.absent.add(path)
+            else:
+                try:
+                    self.held[path] = load_tsconfig(Path(path), blobs[found[path]])
+                except ValueError:
+                    self.unknown.add(path)
+
+    def read_extended(self, paths: Iterable[str]) -> None:
+        """Read each file the relative `extends` entries of the configs of `paths` can
+        name, and those of the configs read so, round by round."""
+        todo = list(paths)
+        while todo:
+            named = [
+                candidate
+                for path in todo
+                if path in self.held
+                for spec in _extends_entries(self.held[path])
+                for candidate in self._named(path, spec) or []
+            ]
+            before = set(self.held)
+            self.read(named)
+            todo = [path for path in self.held if path not in before]
+
+    def data(self, config_file: Path) -> dict[str, Any] | None:
+        """The JSON object of the config at `config_file`, None where it is not held."""
+        return self.held.get(self._rel(config_file))
+
+    def extended(self, config_file: Path, spec: str) -> list[Path] | None:
+        """The config the `extends` entry `spec` of the config at `config_file` names at
+        the base, as `_extended_files` finds one: the first of the files a path names that
+        exists (`_extends_candidates`), or none where none does, as the compiler then
+        extends nothing. None for a package name, which resolves through node_modules, a
+        rooted entry, one that leads out of the checkout, and one the base holds unread."""
+        if (named := self._named(self._rel(config_file), spec)) is None:
+            return None
+        for candidate in named:
+            if candidate in self.held:
+                return [self._checkout / candidate]
+            if candidate not in self.absent:
+                return None
+        return []
+
+    def _named(self, path: str, spec: str) -> list[str] | None:
+        """The checkout-relative files the `extends` entry `spec` of the config at `path`
+        names when it is relative, in the order TypeScript tries them."""
+        spec = spec.replace("\\", "/")
+        if not _names_a_file(spec) or os.path.isabs(spec):
+            return None
+        target = posixpath.normpath(posixpath.join(_config_dir(path), spec))
+        if target == ".." or target.startswith("../"):
+            return None
+        return [target] if spec.endswith(".json") else [target, f"{target}.json"]
+
+    def _rel(self, config_file: Path) -> str:
+        return posix_path(str(config_file.relative_to(self._checkout)))
 
 
-def _base_paths(config: str, data: dict[str, Any]) -> list[str] | None:
-    """The checkout-relative paths below which the config at `config`, read as `data`,
-    lists its files, by its `files` and `include` (`**/*` where it names neither), each
-    entry up to its first wildcard, or None where they can lie anywhere: a config that
-    `extends` another and does not name both takes the other's from the extended config's
-    directory, and an entry that is not a string, is rooted, names `..` after a wildcard,
-    or leads out of the checkout can name any file."""
-    files, include = data.get("files"), data.get("include")
-    if "extends" in data and not (isinstance(files, list) and isinstance(include, list)):
+def _extends_entries(data: dict[str, Any]) -> list[str]:
+    """The string entries of a config's `extends`, one or a list."""
+    extends = data.get("extends")
+    entries = [extends] if isinstance(extends, str) else extends
+    return (
+        [entry for entry in entries if isinstance(entry, str)] if isinstance(entries, list) else []
+    )
+
+
+def _base_paths(checkout: Path, config: str, at_base: _BaseConfigs) -> list[str] | None:
+    """The checkout-relative paths below which the config at `config` lists its files at
+    the base, by the `files` and `include` the compiler reads for it there (`_file_specs`
+    over `at_base`), an extended config's resolved from its own directory, or from the
+    config's under `${configDir}`, and its own directory where it reads neither (`**/*`):
+    each entry's directory (`_spec_directory`). None where they can lie anywhere, as where
+    an `extends` entry names a package, or a config of the chain is not read. A directory
+    outside the checkout holds no file of the checkout."""
+    config_file = checkout / config
+    specs = _file_specs(config_file, frozenset({config_file}), {}, at_base)
+    if specs is None or not all(isinstance(entries, list) for entries, _ in specs.values()):
         return None
-    if files is None and include is None:
-        include = ["**/*"]
-    entries: list[object] = []
-    for value in (files, include):
-        if value is not None and not isinstance(value, list):
-            return None
-        entries += value or []
+    if not specs:
+        return [_config_dir(config)]
     out = []
-    for entry in entries:
-        if not isinstance(entry, str):
-            return None
-        spec = entry.replace("\\", "/")
-        if spec.startswith("${configDir}"):
-            spec = "." + spec[len("${configDir}") :]
-        if spec.startswith("/") or re.match(r"[A-Za-z]:", spec):
-            return None
-        parts = spec.split("/")
-        wild = next((i for i, part in enumerate(parts) if _WILDCARD.search(part)), len(parts))
-        literal = posixpath.normpath(posixpath.join(_config_dir(config), *parts[:wild]))
-        if ".." in parts[wild:] or literal == ".." or literal.startswith("../"):
-            return None
-        out.append(literal)
+    for key, (entries, declared) in specs.items():
+        for entry in (e for e in entries if isinstance(e, str)):
+            directory = os.path.relpath(
+                _spec_directory(key, entry, declared, config_file.parent), checkout
+            )
+            if directory != ".." and not directory.startswith("../"):
+                out.append(posix_path(directory))
     return out
 
 
