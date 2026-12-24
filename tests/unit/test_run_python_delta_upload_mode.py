@@ -376,6 +376,46 @@ def test_python_s_checkout_behind_a_link_is_the_one_the_rule_judged(
     assert _git(tmp / "real" / "app.python", "rev-parse", "HEAD") == head
 
 
+def test_the_mirror_behind_a_link_is_the_one_the_pass_fetches_from(
+    repos, monkeypatch, capsys
+) -> None:
+    """The entry's mirror is `link/../repo.git` with `link` at `real/sub`, so git reads
+    `real/repo.git`. It alone holds git_head: neither checkout names an origin."""
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from tests.unit.code_fixtures import repo_config
+
+    tmp, bare = Path(str(repos["tmp"])), Path(str(repos["bare"]))
+    (tmp / "real" / "sub").mkdir(parents=True)
+    (tmp / "link").symlink_to("real/sub", target_is_directory=True)
+    entry, own = tmp / "entry", tmp / "entry.python"
+    for checkout in (entry, own):
+        _worker_checkout(checkout, bare, str(repos["c1"]))
+    bare.rename(tmp / "real" / "repo.git")
+    head = str(repos["c2"])
+    cfg = repo_config(
+        org="org",
+        namespace="code-x",
+        git_dir=f"{tmp}/link/../repo.git",
+        scip_checkout_dir=str(entry),
+        scip_producer="go",
+    )
+    ident = _real_ident(
+        monkeypatch,
+        capsys,
+        cfg,
+        py_worker=False,
+        wm=str(repos["c1"]),
+        head=head,
+        extra={TREE_KEY: f"{head}:{tree_scope(cfg)}:go,python"},
+    )
+
+    done = _script({**repos, "checkout": entry}, **_replay(repos, ident))
+
+    assert done.returncode == 0, done.stderr
+    assert _git(own, "rev-parse", "HEAD") == head
+    assert _git(entry, "rev-parse", "HEAD") == repos["c1"]
+
+
 @pytest.mark.parametrize("own", [True, False], ids=["python-s-own", "the-entry-s"])
 def test_a_checkout_whose_parent_s_name_ends_in_a_newline_is_the_one_that_moves(
     repos, own: bool

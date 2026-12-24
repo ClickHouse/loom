@@ -154,6 +154,7 @@ async def m():
         externally_indexed,
     )
     from server.code.app.index.denylist import denylist_for
+    from server.code.app.index.entry_paths import physical
     from server.code.app.index.producer_inference import worker_owns
     from server.code.app.index.repo_registry import read_registry_or_exit
     from server.code.workers.scip_jvm_delta import runs_here
@@ -173,7 +174,7 @@ async def m():
     wm = (state.get("scip_commit_jvm") or {}).get("value")
     head = (state.get("git_head") or {}).get("value")
     indexed_at = written_at(state.get("git_head")) if head else 0
-    bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
+    bare = physical(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
     # only an explicit jvm opt-in, whatever the primary tier is: an upload never infers

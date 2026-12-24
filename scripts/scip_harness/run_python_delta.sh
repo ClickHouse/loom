@@ -79,6 +79,7 @@ async def m():
         externally_indexed,
     )
     from server.code.app.index.compiler_tier import others_tree, shared_tree, tier_tree
+    from server.code.app.index.entry_paths import physical
     from server.code.app.index.repo_registry import read_registry_or_exit
     from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
     await read_registry_or_exit("run_python_delta")
@@ -95,7 +96,7 @@ async def m():
     # one read: the head, the tree published with it and the watermark, as scip-full reads them
     rows = await repo.get_states(org, ns, [*HEAD_KEYS, "scip_commit_py"])
     wm, head = rows.get("scip_commit_py", ""), rows.get("git_head", "")
-    bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
+    bare = physical(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     py_worker = settings.code_scip_py_delta_enabled
     # the worker builds the branch tip and this pass git_head: each judges its own commit
