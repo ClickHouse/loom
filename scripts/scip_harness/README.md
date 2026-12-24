@@ -298,9 +298,14 @@ added or deleted file's name beside it (`view.tsx` beside a deleted `view.ts`),
 which the compiler's list takes back or leaves out. A config the window changes or
 deletes adds the member whose run emits each project that owns a file at the head
 that the config's project could own at the base (`taken_over`): one the config
-stopped listing, or one of a project a reference it dropped reached, but for a
-project whose config holds a diagnostic, whose run fails. The merge keeps a
-document from the member whose file list holds it.
+stopped listing, or one of a project a reference it dropped reached. A project whose
+config holds a diagnostic or does not parse is not added, as its run fails: each such
+tracked file it can own is listed as skipped instead (`--refused-file-list`, read by
+the converter as `--failed-unless-indexed`), keeping its rows, marked stale. A member
+with no tsconfig, indexed through a config the harness generates, is added for such a
+file in its directory that no file list holds. The merge keeps a document from the
+member whose file list holds it, and one no list holds from the first emitter by
+name.
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is

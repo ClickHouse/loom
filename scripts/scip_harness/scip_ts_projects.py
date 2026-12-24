@@ -4276,16 +4276,25 @@ def _unbuilt(
     return [
         path
         for path in tracked
-        if (owner_of[path] in failing if path in owner_of else bool(_holders(path, scopes)))
+        if (
+            owner_of[path] in failing
+            if path in owner_of
+            else bool(scopes and _holders(path, scopes))
+        )
     ]
 
 
 def _generated_members(tree: _Tree, checkout: Path | None, projects: Iterable[str]) -> list[str]:
     """The members of `projects` the harness indexes through a config the tree does not
-    hold: a directory of the checkout with no tsconfig.json, which it indexes through a
-    config it generates that lists each TypeScript file below it
-    (`run_typescript_delta.sh`), or with one git does not track. Their runs emit the files
-    of their directories that no file list holds."""
+    hold (`run_typescript_delta.sh`): a directory of the checkout with no tsconfig.json,
+    for which it generates a config whose wildcards include its TypeScript files as tsc
+    reads them, which leaves out, among others, a `.js` or `.d.ts` file beside a `.ts` one
+    of its name, a `*.min.js` file, a dot-prefixed name, a nested node_modules and an
+    upper-case suffix; or one with a tsconfig.json git does not track, which it indexes
+    as it is. The run of such a member can emit a file of its directory that no file list
+    holds, and the merge keeps that document; one no such run emits is retired once each
+    of them ran (`rebuilt_by`). A file an untracked config lists outside its directory is
+    not known as the member's."""
     if checkout is None:
         return []
     return [
@@ -4330,11 +4339,12 @@ def taken_over(
     does. Where those paths are unknown, or a base config is not read, each such file is
     refused, as the project could have listed any of them. A project the tree does not
     hold, a generated config or a reference to nothing, is not refused so. A member the
-    harness indexes through a config it generates (`_generated_members`) is taken for each
-    tracked file below those paths in its directory that no file list holds at the head:
-    its run emits that file, and the merge keeps a document no list holds from the run
-    that emits it. The owned files are sorted once, so each such project reads the files
-    below its own paths and the owners of a file their own directory does not hold."""
+    harness indexes through a config the tree does not hold (`_generated_members`) is
+    taken for each tracked file below those paths in its directory that no file list
+    holds at the head: its run gives the file's document where its config includes the
+    file, and the window retires one no such run emits. The owned files are sorted once,
+    so each such project reads the files below its own paths and the owners of a file
+    their own directory does not hold."""
     stops = {_member_stop_config(project) for project in projects}
     configs = [
         path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
@@ -4355,9 +4365,13 @@ def taken_over(
     ]
     tracked = _tracked_sources(checkout) if failing or generated else []
     unbuilt = _unbuilt(tracked, owner_of, failing, unparsed)
-    # each tracked file no list holds, with the members whose generated configs list it
+    # each tracked file no list holds, with the members whose runs can emit it
     scopes = _by_directory(generated)
-    unlisted = {p: held for p in tracked if p not in owner_of and (held := _holders(p, scopes))}
+    unlisted = (
+        {p: held for p in tracked if p not in owner_of and (held := _holders(p, scopes))}
+        if scopes
+        else {}
+    )
     unheld = list(unlisted)  # sorted, as `tracked` is
     if base and checkout is not None:
         found = _listed_at(checkout, base, givers, names)

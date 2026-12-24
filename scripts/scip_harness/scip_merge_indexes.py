@@ -107,12 +107,23 @@ def _member_id(project: str, known_projects: list[str]) -> str:
     return _ts_projects._config_project_name(path) if path.endswith(".json") else path or "."
 
 
+def _unread_holders(path: str, known_projects: list[str], parsed: frozenset[str]) -> list[str]:
+    """The members whose directory holds `path` and whose config the pass's tree did not
+    read and parse (`parsed`): one the harness indexes through a config it generates, or
+    one whose config does not parse. A path no compiler file list holds is in no other
+    member's index, and the merge keeps the first document their runs emit of it."""
+    return [
+        member for member in known_projects if project_owns(member, path) and member not in parsed
+    ]
+
+
 def owned_by(
     paths: list[str],
     members: list[str],
     known_projects: list[str],
     kept: set[bytes] | frozenset[bytes] = frozenset(),
     owner_of: dict[str, str] | None = None,
+    parsed: frozenset[str] = frozenset(),
 ) -> list[str]:
     """The paths a member whose indexer failed would have given the merge: one of
     `members` is among the path's preferred owners and no part kept its document
@@ -120,7 +131,9 @@ def owned_by(
     the one spelling both sides hold. Sibling tsconfigs share a scope, so a sibling
     that indexed a file stands in for one that failed; the rest of the failed
     sibling's files stay failed. `owner_of` adds the project whose compiler file list
-    holds the path (`ownership_of`), as the merge keeps its document wherever it lies."""
+    holds the path (`ownership_of`), as the merge keeps its document wherever it lies, and
+    for a path no list holds, each member whose config the tree lacks that could emit it
+    (`_unread_holders`)."""
     failed = {_member_id(member, known_projects) for member in members}
     out = []
     for path in paths:
@@ -131,6 +144,10 @@ def owned_by(
         ]
         if owner_of and path in owner_of:
             owners.append(owner_of[path])
+        elif owner_of is not None:
+            owners += [
+                _member_id(m, known_projects) for m in _unread_holders(path, known_projects, parsed)
+            ]
         if any(owner in failed for owner in owners):
             out.append(path)
     return out
@@ -153,21 +170,24 @@ def rebuilt_by(
     `known_projects`. A path a member that did not run owns, a sibling tsconfig sharing
     its scope included, keeps its rows. `owner_of` adds the project whose compiler file
     list holds the path (`ownership_of`), as the merge keeps its document wherever it
-    lies, the way `owned_by` reads it. A path no compiler file list holds counts whatever
-    ran, where each member whose directory holds it has its config read (`parsed`):
-    scip-typescript emits a document only for a file of its project's list, so no build
-    compiles that path now, and a config that stopped naming it leaves rows that read as
-    current."""
+    lies, the way `owned_by` reads it. A path no compiler file list holds is in the index
+    only where the run of a member whose directory holds it and whose config the tree
+    lacks emitted it (`_unread_holders`), such as one the harness generates, as in a full
+    pass at the head: it counts where each such member ran and did not fail, whatever
+    else ran, as scip-typescript emits a document only for a file of its project's list.
+    No build compiles it then, and a config that stopped naming it leaves rows that read
+    as current. One such a member did not run, or failed on, keeps its rows."""
     ran = {_member_id(member, known_projects) for member in rebuilt} - {
         _member_id(member, known_projects) for member in failed
     }
     out = []
     for path in paths:
-        holders = _preferred_owners(known_projects, path)
-        held = (member for member in known_projects if project_owns(member, path))
-        if owner_of is not None and path not in owner_of and all(m in parsed for m in held):
-            out.append(path)
+        if owner_of is not None and path not in owner_of:
+            unread = _unread_holders(path, known_projects, parsed)
+            if all(_member_id(member, known_projects) in ran for member in unread):
+                out.append(path)
             continue
+        holders = _preferred_owners(known_projects, path)
         owners = [_member_id(owner, known_projects) for owner in holders]
         if owner_of and path in owner_of:
             owners.append(owner_of[path])
@@ -370,7 +390,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.failed_paths is not None:
         members = known or args.failed_project
         owner_of = _ts_projects.ownership_of(tree, args.checkout, members) if tree else None
-        failed = owned_by(candidates, args.failed_project, members, kept, owner_of)
+        parsed = frozenset(_parsed_members(tree, args.checkout, members)) if tree else frozenset()
+        failed = owned_by(candidates, args.failed_project, members, kept, owner_of, parsed)
         _write_paths(args.failed_paths, failed)
     if args.rebuilt_paths is not None:
         owners = known or args.rebuilt_project

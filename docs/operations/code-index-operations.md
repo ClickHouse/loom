@@ -1385,9 +1385,14 @@ memory the workers process has. The full index of such a tree takes about an hou
   project built, marked stale until a project that can index it does. A config that does
   not parse lists no file, so each tracked file in its project's directory that no
   compiler file list holds counts as that project's. A member with no tsconfig, which the
-  harness indexes through a config it generates that lists each file below it, is rebuilt
-  for such a file in its directory, whose document its run gives. A file the window
-  deletes is retired all the same. The config at the base bounds the files to those below the paths its
+  harness indexes through a config it generates, is rebuilt for such a file in its
+  directory: its run gives the file's document where the config's wildcards include the
+  file, as tsc reads them, and the file is retired where they leave it out (a `.js` or
+  `.d.ts` file beside a `.ts` one of its name, a `*.min.js` file, a dot-prefixed name, a
+  nested `node_modules`, an upper-case suffix), or kept and marked stale where the
+  member's run fails. A member with a tsconfig.json git does not track is indexed through
+  that file as it is, and is rebuilt the same way. A file the window deletes is retired
+  all the same. The config at the base bounds the files to those below the paths its
   `files` and `include` name, up to a wildcard (`*` or `?`). An entry a relative `extends`
   gives it resolves from the extended config's directory, or from the changed config's
   under `${configDir}`, as the compiler reads the chain. A package's `extends` resolves

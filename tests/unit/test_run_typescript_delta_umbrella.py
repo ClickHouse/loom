@@ -2386,6 +2386,45 @@ def test_a_changed_config_whose_project_does_not_load_skips_its_own_files_by_its
     assert (delta["deleted_files"], delta["skipped_files"]) == ([], ["bad/b.ts"])
 
 
+@pytest.mark.parametrize("run", ["passes", "fails"])
+def test_a_file_a_member_with_no_tsconfig_does_not_emit_is_retired_or_skipped(
+    tmp_path: Path, run: str
+) -> None:
+    """`app` lists `../pkg/sub/z.js`, which it owns; `pkg` has no tsconfig, and
+    `pkg/sub`'s config lists a.ts alone. The window drops z.js from app's `files`, which
+    leaves it to no list but pkg's generated one, so it rebuilds `pkg`, whose wildcards
+    leave z.js out, as tsc does a `.js` file beside a `.ts` one of its name. No build at
+    the head compiles z.js, and a full pass would retire it: so does the window, though
+    `pkg/sub`, whose directory holds it, did not run. Where pkg's run fails, z.js and
+    z.ts, whose documents only it can give, are skipped, kept and marked stale."""
+    app = {"compilerOptions": {"allowJs": True}, "files": ["a.ts", "../pkg/sub/z.js"]}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "app/tsconfig.json": json.dumps(app),
+            "app/a.ts": "export const a = 1;\n",
+            "pkg/sub/tsconfig.json": json.dumps({"files": ["a.ts"]}),
+            "pkg/sub/a.ts": "export const s = 1;\n",
+            "pkg/sub/z.ts": "export const z = 1;\n",
+            "pkg/sub/z.js": "export const z = 2;\n",
+        },
+    )
+    (repo / "app/tsconfig.json").write_text(json.dumps({**app, "files": ["a.ts"]}))
+    head = _commit(repo, "app drops z.js")
+    env = {"SCIP_TS_PROJECTS": "app pkg pkg/sub"}
+    if run == "fails":
+        env["BROKEN_PROJECT"] = "pkg/tsconfig.scip.json"
+    delta = _compiled_delta(tmp_path, repo, base, head, env)
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["app", "pkg/tsconfig.scip.json"]
+    if run == "passes":
+        assert [f["path"] for f in delta["files"]] == ["app/a.ts", "pkg/sub/z.ts"]
+        assert (delta["deleted_files"], delta["skipped_files"]) == (["pkg/sub/z.js"], [])
+    else:
+        assert [f["path"] for f in delta["files"]] == ["app/a.ts"]
+        skipped = ["pkg/sub/z.js", "pkg/sub/z.ts"]
+        assert (delta["deleted_files"], delta["skipped_files"]) == ([], skipped)
+
+
 @pytest.mark.parametrize("named", ["SCIP_TS_PROJECTS", "the root's references"])
 def test_a_file_a_config_leaves_to_a_member_with_no_tsconfig_rebuilds_that_member(
     tmp_path: Path, named: str

@@ -486,6 +486,24 @@ def test_a_path_no_compiler_file_list_holds_is_rebuilt_where_its_members_configs
     assert _MOD.rebuilt_by(["app/sub/gen.js"], ["lib"], [], known, {}, parsed) == []
 
 
+def test_a_path_no_file_list_holds_follows_the_members_whose_configs_the_tree_lacks() -> None:
+    """`pkg` runs a config the harness generates, which the tree did not read, above
+    `pkg/sub`, whose list does not hold `pkg/sub/z.js`: only pkg's run can emit z.js, and a
+    full pass at the head keeps the first document a run emits of a path no list holds. A
+    rebuild in which pkg ran retires z.js's rows where the index lacks it, whether pkg/sub
+    ran or not; one in which pkg did not run keeps them; one in which it failed lists z.js
+    with its failed files."""
+    known = ["app", "pkg", "pkg/sub"]
+    parsed = frozenset({"app", "pkg/sub"})
+    owner_of = {"app/a.ts": "app", "pkg/sub/a.ts": "pkg/sub"}
+    paths = ["pkg/sub/z.js"]
+    gen = "pkg/tsconfig.scip.json"
+    assert _MOD.rebuilt_by(paths, ["app", gen], [], known, owner_of, parsed) == paths
+    assert _MOD.rebuilt_by(paths, ["app", "pkg/sub"], [], known, owner_of, parsed) == []
+    assert _MOD.rebuilt_by(paths, ["app", gen], [gen], known, owner_of, parsed) == []
+    assert _MOD.owned_by(paths, [gen], known, owner_of=owner_of, parsed=parsed) == paths
+
+
 def test_the_rebuilt_paths_are_written_back_nul_separated(tmp_path: Path) -> None:
     """The merge writes the rebuilt members' paths beside the failed ones, from the same
     NUL-separated candidate list, a name holding a tab intact."""
