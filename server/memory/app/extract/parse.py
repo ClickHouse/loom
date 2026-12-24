@@ -5,6 +5,7 @@ salvaging a reply the output budget cut off.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -53,6 +54,19 @@ def relation_triple(
     o = str(rel.get("o", "")).strip().lower()
     stored = stored_triple(s, v, o)
     return (stored, (s, v, o)) if stored else None
+
+
+def _numeric_value(raw: Any) -> float | None:
+    """A derived operand's `numeric_value`; None, as for one that has none, when the
+    model wrote something that is not a finite number (`1e999`, `NaN`, an integer past a
+    float): a sum over it would be no number."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _parse_fact_list(
@@ -195,18 +209,13 @@ def _parse_fact_list(
                 # Dropped as the writer drops it: a predicate that stems to under two.
                 if not obj or len(canonicalize_verb(pred)) < 2:
                     continue
-                nv = d.get("numeric_value")
-                try:
-                    nv = float(nv) if nv is not None and str(nv).strip() != "" else None
-                except (TypeError, ValueError, OverflowError):
-                    nv = None
                 occ = str(d.get("occurred_at", "")).strip() or (temporal_anchor or "")
                 derived.append(
                     {
                         "predicate": pred,
                         "object": obj[:200],
                         "category": str(d.get("category", "")).strip().lower()[:80],
-                        "numeric_value": nv,
+                        "numeric_value": _numeric_value(d.get("numeric_value")),
                         "unit": str(d.get("unit", "")).strip().lower()[:24],
                         "occurred_at": occ,
                     }

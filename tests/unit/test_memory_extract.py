@@ -15,10 +15,12 @@ from server.memory.app.extract import (
     extract_from_messages,
 )
 from server.memory.app.extract.extract import _is_nontrivial
+from server.memory.app.extract.judge import _judge_facts
 from server.memory.app.extract.keys import _sanitize_key
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.typed import (
     _coerce_field,
+    _coerce_one_field,
     _parse_detected_fields,
     _validate_schema,
 )
@@ -122,17 +124,21 @@ def test_parse_fact_list_raises_its_own_error_for_json_the_reader_refuses(reply:
 
 def test_parse_fact_list_drops_a_number_too_large_to_convert() -> None:
     """Fails when a source index that is an infinite float, or a numeric value past a
-    float, raises `OverflowError` out of the parser, which no caller handles: each is
-    dropped as a value that is no number is."""
+    float, raises `OverflowError` out of the parser, which no caller handles, or when a
+    numeric value that is not finite is kept as inf or nan: each is dropped as a value
+    that is no number is."""
+    values = ["1" + "0" * 400, "1e999", "Infinity", "-Infinity", "NaN", '"inf"', "7"]
+    derived = ", ".join(
+        f'{{"predicate": "raise", "object": "bake sale", "numeric_value": {value}}}'
+        for value in values
+    )
     raw = (
         '{"facts": [{"key": "k1", "value": "v1", "source_message_indices": [1e999, 2], '
-        '"derived": [{"predicate": "raise", "object": "bake sale", "numeric_value": 1'
-        + "0" * 400
-        + "}]}]}"
+        f'"derived": [{derived}]}}]}}'
     )
     [fact] = _parse_fact_list(raw)
     assert fact.source_message_indices == [2]
-    assert [d["numeric_value"] for d in fact.derived] == [None]
+    assert [d["numeric_value"] for d in fact.derived] == [None] * 6 + [7.0]
 
 
 def test_the_typed_reader_reads_a_reply_the_json_reader_refuses_as_unreadable() -> None:
@@ -143,6 +149,29 @@ def test_the_typed_reader_reads_a_reply_the_json_reader_refuses_as_unreadable() 
         '{"fields": ' + "[" * 100_000 + "]" * 100_000 + "}",
     ):
         assert _parse_detected_fields(reply, {"name": "string"}) is None
+
+
+@pytest.mark.asyncio
+async def test_the_judge_keeps_every_fact_on_a_reply_the_json_reader_refuses() -> None:
+    """Fails when the judge lets out an error of `json.loads` that is no JSON error
+    (nesting past the interpreter's limit): the extract would fail, where a judge reply
+    that is unreadable gives no verdict and every fact is kept."""
+    from server.llm.client import LLMResult
+
+    class _Nested:
+        provider, model = "judge", "judge-model"
+
+        async def complete(self, **_kw: object) -> LLMResult:
+            text = '{"verdicts": ' + "[" * 100_000 + "]" * 100_000 + "}"
+            return LLMResult(
+                text=text, tokens_in=1, tokens_out=1, provider=self.provider, model=self.model
+            )
+
+    facts = [ExtractedFact(memory_key="k1", value="v1")]
+    verdicts, result = await _judge_facts(
+        [{"role": "user", "content": "hi"}], facts, client=_Nested()
+    )
+    assert verdicts == {} and result is not None
 
 
 def test_parse_fact_list_raises_on_non_list_facts() -> None:
@@ -368,6 +397,22 @@ def test_coerce_field_bool_is_not_integer() -> None:
 def test_coerce_field_number_rejects_a_container() -> None:
     with pytest.raises(ValueError, match="list"):
         _coerce_field([1.5], "number")
+
+
+@pytest.mark.parametrize(
+    ("value", "spec"),
+    [(float("inf"), "integer"), (10**400, "number")],
+    ids=["infinite integer", "400-digit number"],
+)
+def test_a_field_value_too_large_to_convert_is_the_gates_own_error(
+    value: object, spec: str
+) -> None:
+    """Fails when a value that overflows `int` or `float` (a reply's `1e999` for an
+    integer, a 400-digit integer for a number) raises `OverflowError` out of the field
+    gate: its callers handle `ExtractionError`, which any other value that does not
+    coerce raises."""
+    with pytest.raises(ExtractionError, match="could not coerce"):
+        _coerce_one_field("amount", value, spec)
 
 
 def test_parse_detected_fields_keeps_schema_names() -> None:

@@ -106,7 +106,7 @@ async def _backfill_relations(
             continue
         try:
             n = int(rel.get("i", -1))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # `1e999` is a float `int` refuses
             continue
         if not 0 <= n < len(todo) or (pair := relation_triple(rel)) is None:
             continue

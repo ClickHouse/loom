@@ -209,7 +209,8 @@ def _coerce_one_field(field_name: str, raw_value: object, spec: object) -> Recor
         return value_str
     try:
         return _coerce_field(raw_value, str(spec))
-    except (ValueError, TypeError) as e:
+    except (ValueError, TypeError, OverflowError) as e:
+        # OverflowError: an infinite float sent for an integer, an integer past a float.
         raise ExtractionError(
             f"field {field_name!r} could not coerce to {spec}: {e}",
         ) from e

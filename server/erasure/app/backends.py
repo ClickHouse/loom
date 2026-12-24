@@ -192,7 +192,7 @@ class LangfuseBackend:
         if not (major.isascii() and major.isdigit() and len(major) <= 4):
             raise ErasureBackendError(
                 f"langfuse health → HTTP {r.status_code} with no server version "
-                f"({version!r}); cannot tell which trace lookup to use"
+                f"({version[:LOG_ERROR_TEXT_LIMIT]!r}); cannot tell which trace lookup to use"
             )
         self._major = int(major)
         return self._major
@@ -338,14 +338,15 @@ class LangfuseBackend:
                     f"langfuse trace lookup {params} matched more than "
                     f"{self._MAX_TRACES} traces; refusing to return a truncated set"
                 )
-            try:
-                last = int(total_pages)
-            except (TypeError, ValueError, OverflowError) as e:
+            # Only a whole number counts pages: `int` reads `true` as 1 and `1.5` as 1,
+            # which ends the lookup after page 1.
+            if isinstance(total_pages, bool) or not isinstance(total_pages, int):
                 raise ErasureBackendError(
                     f"langfuse trace lookup {params} returned a meta.totalPages that is no "
-                    "number; cannot tell whether more exist; refusing to return a truncated set"
-                ) from e
-            if page >= last:
+                    "whole number; cannot tell whether more exist; refusing to return a "
+                    "truncated set"
+                )
+            if page >= total_pages:
                 break
             page += 1
         return ids

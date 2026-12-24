@@ -72,11 +72,16 @@ def _page(ids: list[str], total_pages: int) -> _Resp:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("total", ["many", [2], float("inf")], ids=["text", "list", "infinite"])
+@pytest.mark.parametrize(
+    "total",
+    ["many", [2], float("inf"), True, 1.5],
+    ids=["text", "list", "infinite", "true", "fraction"],
+)
 async def test_a_page_count_that_is_no_number_refuses_a_truncated_set(backend, total) -> None:
     """Fails when a `meta.totalPages` that is no number raises an error that is not the
-    backend's: the lookup cannot tell whether more pages exist, which it refuses with its
-    own error, as for a page with no count."""
+    backend's, or is read as a number: `int` reads `true` and `1.5` as 1, which ends the
+    lookup after page 1. The lookup cannot tell whether more pages exist, which it refuses
+    with its own error, as for a page with no count."""
     c = _Client([_page(["a", "b"], total)])
     with pytest.raises(eb.ErasureBackendError, match="totalPages"):
         await backend._find_trace_ids_v3(c, tags=["org:o"], user_id="", first=0)
@@ -239,11 +244,13 @@ async def test_an_unreadable_server_version_fails_closed(backend, resp) -> None:
 async def test_a_major_version_that_is_no_short_ascii_number_fails_closed(backend, version) -> None:
     """Fails when the major version is read with `str.isdigit` alone, which passes digits
     `int` refuses and sets no length: the lookup would raise an error that is not the
-    backend's, where a version it cannot read fails the step closed."""
+    backend's, where a version it cannot read fails the step closed. The error holds the
+    version cut as the backend cuts every upstream text it logs."""
     c = _Client([_health(version)])
-    with pytest.raises(eb.ErasureBackendError, match="server version"):
+    with pytest.raises(eb.ErasureBackendError, match="server version") as refused:
         await backend.find_trace_ids(c, tags=["org:o"])
     assert len(c.calls) == 1
+    assert "9" * (eb.LOG_ERROR_TEXT_LIMIT + 1) not in str(refused.value)
 
 
 @pytest.mark.asyncio
