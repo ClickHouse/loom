@@ -942,6 +942,35 @@ def test_the_filter_writes_the_refused_files_the_checkout_holds(tmp_path: Path) 
     assert refused.read_bytes() == b"shared/s.ts\0shared/x.ts\0"
 
 
+@pytest.mark.parametrize("config", ["none", "untracked"])
+def test_a_file_a_config_leaves_to_a_member_the_tree_has_no_config_of_takes_that_member(
+    tmp_path: Path, config: str
+) -> None:
+    """`app` lists `../gen/y.js`, which it owns, until the window drops it; `gen` has no
+    tsconfig, so the harness indexes it through one it generates, or one git does not
+    track: the tree holds no file list of it, and y.js, which no list holds at the head, is
+    gen's to emit. The filter takes `gen` for it and selects it beside `app`, and refuses
+    nothing."""
+    app = {"compilerOptions": {"allowJs": True}, "files": ["a.ts", "../gen/y.js"]}
+    _write(tmp_path, "app/tsconfig.json", json.dumps(app))
+    _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "gen/y.js", "export const y = 1;\n")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "app/tsconfig.json", json.dumps({**app, "files": ["a.ts"]}))
+    _commit(tmp_path, "app drops y.js")
+    if config == "untracked":
+        _write(tmp_path, "gen/tsconfig.json", json.dumps({"include": ["."]}))
+    tree = _MOD.load_tree(tmp_path)
+    taken = _MOD.taken_over(tree, tmp_path, ["app", "gen"], ["app/tsconfig.json"], base)
+    assert taken == _MOD.Takeover({"gen"}, set())
+    refused = tmp_path / "refused.txt"
+    args = ["--base", base, "--refused-file-list", str(refused), "--", "app", "gen"]
+    out = _run("filter", tmp_path, "app/tsconfig.json", *args)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == b"app\0gen\0"
+    assert refused.read_bytes() == b""
+
+
 def test_a_window_that_drops_a_workspace_member_through_a_manifest_link_keeps_the_full_set(
     tmp_path: Path,
 ) -> None:

@@ -2354,6 +2354,69 @@ def test_a_file_a_config_leaves_to_a_member_whose_config_does_not_load_is_skippe
         assert (delta["deleted_files"], delta["skipped_files"]) == (["bad/x.ts"], ["bad/b.ts"])
 
 
+def test_a_changed_config_whose_project_does_not_load_skips_its_own_files_by_its_run(
+    tmp_path: Path,
+) -> None:
+    """`bad`'s config names an option tsc 5.9.3 rejects (TS5025) and lists x.ts and b.ts;
+    `app` lists `../bad/x.ts` and owns it, as an error-free holder. The window edits bad's
+    config, which still does not load, and app's a.ts: no project takes a file from `bad`,
+    and its own b.ts, which no run gives either, is not refused, as bad's run, rebuilt for
+    its own config, fails and lists it as skipped, kept and marked stale; x.ts comes from
+    app's run."""
+    references = [{"path": "app"}, {"path": "bad"}]
+    bad = {"compilerOptions": {"strictt": True}, "files": ["x.ts", "b.ts"]}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "app/tsconfig.json": json.dumps({"files": ["a.ts", "../bad/x.ts"]}),
+            "app/a.ts": "export const a = 1;\n",
+            "bad/tsconfig.json": json.dumps(bad),
+            "bad/x.ts": "export const x = 1;\n",
+            "bad/b.ts": "export const b = 1;\n",
+        },
+    )
+    bad["compilerOptions"]["strict"] = True
+    (repo / "bad/tsconfig.json").write_text(json.dumps(bad))
+    (repo / "app/a.ts").write_text("export const a = 2;\n")
+    head = _commit(repo, "bad's config and app's a.ts change")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["app", "bad"]
+    assert [f["path"] for f in delta["files"]] == ["app/a.ts", "bad/x.ts"]
+    assert (delta["deleted_files"], delta["skipped_files"]) == ([], ["bad/b.ts"])
+
+
+@pytest.mark.parametrize("named", ["SCIP_TS_PROJECTS", "the root's references"])
+def test_a_file_a_config_leaves_to_a_member_with_no_tsconfig_rebuilds_that_member(
+    tmp_path: Path, named: str
+) -> None:
+    """`app` lists `../gen/y.js`, which it owns, and `gen`, a member named by
+    SCIP_TS_PROJECTS or the root's references, has no tsconfig: the harness indexes it
+    through a config it generates, which the compiler's file lists do not hold. The window
+    drops y.js from app's `files`, which leaves it to no list but gen's generated one, so
+    the window rebuilds `gen` beside `app`, and the delta holds the document of y.js that
+    gen's run gives, where y.js would keep the rows app's build wrote while `gen` did not
+    run."""
+    app = {"compilerOptions": {"allowJs": True}, "files": ["a.ts", "../gen/y.js"]}
+    files = {
+        "app/tsconfig.json": json.dumps(app),
+        "app/a.ts": "export const a = 1;\n",
+        "gen/y.js": "export const y = 1;\n",
+    }
+    env = {"SCIP_TS_PROJECTS": "app gen"}
+    if named != "SCIP_TS_PROJECTS":
+        references = [{"path": "app"}, {"path": "gen"}]
+        files["tsconfig.json"] = json.dumps({"files": [], "references": references})
+        env = {}
+    repo, base = _layout(tmp_path, files)
+    (repo / "app/tsconfig.json").write_text(json.dumps({**app, "files": ["a.ts"]}))
+    head = _commit(repo, "app drops y.js")
+    delta = _compiled_delta(tmp_path, repo, base, head, env)
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["app", "gen/tsconfig.scip.json"]
+    assert [f["path"] for f in delta["files"]] == ["app/a.ts", "gen/y.js"]
+    assert (delta["deleted_files"], delta["skipped_files"]) == ([], [])
+
+
 def test_a_file_a_config_leaves_to_a_member_whose_run_fails_is_skipped(tmp_path: Path) -> None:
     """`app` and `lib` both list `../shared/x.ts`, which `app` owns, before `lib` by name.
     The window drops it from app's `files`, which leaves it to `lib`, whose config loads:
@@ -2570,7 +2633,7 @@ def test_a_member_directory_holding_a_tab_is_indexed_whole(tmp_path: Path) -> No
 # entry drops the files under it, and `SCIP_OCCURRENCES` names a JSON file that maps a
 # document's path to the occurrences it holds (`range`, `symbol`, `roles`, `enclosing`).
 _FILES_WRITER = """
-import glob, json, os, sys
+import fnmatch, glob, json, os, sys
 sys.path.insert(0, os.environ["SCIP_VENDOR"])
 import scip_pb2
 
@@ -2619,10 +2682,17 @@ def roots(config, data):
         yield os.path.join(base, name)
     excluded = [os.path.normpath(os.path.join(base, e)) for e in entries(data, "exclude")]
     for entry in entries(data, "include", [] if "files" in data else ["."]):
+        # `**/*.ts`, as the config the harness generates names them: the directory's files
+        # of that pattern
+        entry, pattern = ("", entry[3:]) if entry.startswith("**/") else (entry, "*")
         for top, dirs, names in os.walk(os.path.join(base, entry)):
             dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
             dirs[:] = [d for d in dirs if os.path.normpath(os.path.join(top, d)) not in excluded]
-            yield from (os.path.join(top, n) for n in sorted(names) if kept(n, set(names)))
+            yield from (
+                os.path.join(top, n)
+                for n in sorted(names)
+                if kept(n, set(names)) and fnmatch.fnmatch(n, pattern)
+            )
 
 def kept(name, names):
     ext = ".d.ts" if name.endswith(".d.ts") else os.path.splitext(name)[1]

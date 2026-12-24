@@ -1384,8 +1384,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   document, and the delta lists the file as skipped: it keeps the rows the config's
   project built, marked stale until a project that can index it does. A config that does
   not parse lists no file, so each tracked file in its project's directory that no
-  compiler file list holds counts as that project's. A file the window deletes is retired
-  all the same. The config at the base bounds the files to those below the paths its
+  compiler file list holds counts as that project's. A member with no tsconfig, which the
+  harness indexes through a config it generates that lists each file below it, is rebuilt
+  for such a file in its directory, whose document its run gives. A file the window
+  deletes is retired all the same. The config at the base bounds the files to those below the paths its
   `files` and `include` name, up to a wildcard (`*` or `?`). An entry a relative `extends`
   gives it resolves from the extended config's directory, or from the changed config's
   under `${configDir}`, as the compiler reads the chain. A package's `extends` resolves

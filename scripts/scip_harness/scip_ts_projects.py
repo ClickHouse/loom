@@ -4241,28 +4241,58 @@ class Takeover(NamedTuple):
     refused: set[str]
 
 
-def _unbuilt(
-    checkout: Path | None, owner_of: dict[str, str], failing: set[str], unparsed: set[str]
-) -> list[str]:
-    """The TypeScript files git tracks at the head (`_tracked_paths`) that a project of
-    `failing`, whose config scip-typescript refuses, can own, sorted: each such a project
-    owns (`owner_of`), and each no file list holds in the directory of one of `unparsed`,
-    whose config the oracle could not parse and so gives no list. A file the head commit
-    does not hold is none of them: one the window deleted, which tsc keeps in the list of
-    a `files` entry that names it, is retired, and one on disk that git does not track
-    holds no row."""
-    if not failing or checkout is None:
+def _tracked_sources(checkout: Path | None) -> list[str]:
+    """The TypeScript files git tracks at the head (`_tracked_paths`), sorted. A file the
+    head commit does not hold has no rows to keep or rebuild: one the window deleted,
+    which tsc keeps in the list of a `files` entry that names it, is retired, and one on
+    disk that git does not track holds none."""
+    if checkout is None:
         return []
-    return sorted(
+    return sorted(path for path in _tracked_paths(checkout) or [] if is_typescript_path(path))
+
+
+def _holders(path: str, by_directory: dict[str, set[str]]) -> set[str]:
+    """The projects of `by_directory`, keyed by the directory each holds (`project_scope`),
+    whose directory holds `path` (`project_owns`)."""
+    return {name for up in PurePosixPath(path).parents for name in by_directory.get(str(up), ())}
+
+
+def _by_directory(projects: Iterable[str]) -> dict[str, set[str]]:
+    """`projects` keyed by the directory each holds (`project_scope`), for `_holders`."""
+    out: dict[str, set[str]] = {}
+    for project in projects:
+        out.setdefault(project_scope(project), set()).add(project)
+    return out
+
+
+def _unbuilt(
+    tracked: list[str], owner_of: dict[str, str], failing: set[str], unparsed: set[str]
+) -> list[str]:
+    """The files of `tracked` (`_tracked_sources`) that a project of `failing`, whose config
+    scip-typescript refuses, can own: each that such a project owns (`owner_of`), and each
+    no file list holds in the directory of one of `unparsed`, whose config the oracle could
+    not parse and so gives no list."""
+    scopes = _by_directory(unparsed)
+    return [
         path
-        for path in _tracked_paths(checkout) or []
-        if is_typescript_path(path)
-        and (
-            owner_of[path] in failing
-            if path in owner_of
-            else any(project_owns(name, path) for name in unparsed)
-        )
-    )
+        for path in tracked
+        if (owner_of[path] in failing if path in owner_of else bool(_holders(path, scopes)))
+    ]
+
+
+def _generated_members(tree: _Tree, checkout: Path | None, projects: Iterable[str]) -> list[str]:
+    """The members of `projects` the harness indexes through a config the tree does not
+    hold: a directory of the checkout with no tsconfig.json, which it indexes through a
+    config it generates that lists each TypeScript file below it
+    (`run_typescript_delta.sh`), or with one git does not track. Their runs emit the files
+    of their directories that no file list holds."""
+    if checkout is None:
+        return []
+    return [
+        project
+        for project in projects
+        if (checkout / project).is_dir() and tree.entry(_member_config(project, checkout)) is None
+    ]
 
 
 def taken_over(
@@ -4299,9 +4329,12 @@ def taken_over(
     and the delta lists it as skipped, marked stale until a project that can index it
     does. Where those paths are unknown, or a base config is not read, each such file is
     refused, as the project could have listed any of them. A project the tree does not
-    hold, a generated config or a reference to nothing, is not refused so. The owned files
-    are sorted once, so each such project reads the files below its own paths and the
-    owners of a file their own directory does not hold."""
+    hold, a generated config or a reference to nothing, is not refused so. A member the
+    harness indexes through a config it generates (`_generated_members`) is taken for each
+    tracked file below those paths in its directory that no file list holds at the head:
+    its run emits that file, and the merge keeps a document no list holds from the run
+    that emits it. The owned files are sorted once, so each such project reads the files
+    below its own paths and the owners of a file their own directory does not hold."""
     stops = {_member_stop_config(project) for project in projects}
     configs = [
         path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
@@ -4317,7 +4350,15 @@ def taken_over(
     errored = _errored(tree, names)
     failing = errored | unparsed
     owner_of = _owners_for_pool(tree, checkout, names)
-    unbuilt = _unbuilt(checkout, owner_of, failing, unparsed)
+    generated = [
+        project_identity(p, checkout) for p in _generated_members(tree, checkout, projects)
+    ]
+    tracked = _tracked_sources(checkout) if failing or generated else []
+    unbuilt = _unbuilt(tracked, owner_of, failing, unparsed)
+    # each tracked file no list holds, with the members whose generated configs list it
+    scopes = _by_directory(generated)
+    unlisted = {p: held for p in tracked if p not in owner_of and (held := _holders(p, scopes))}
+    unheld = list(unlisted)  # sorted, as `tracked` is
     if base and checkout is not None:
         found = _listed_at(checkout, base, givers, names)
         if found is None:
@@ -4337,11 +4378,14 @@ def taken_over(
                     taken.add(owner)
             left = unbuilt if directory == "." else _in_or_below(unbuilt, directory)
             refused.update(path for path in left if owner_of.get(path) != giver)
+            for path in unheld if directory == "." else _in_or_below(unheld, directory):
+                taken.update(unlisted[path] - {giver})
         if below is None:
             taken.update(
                 owner for owner in anywhere if owner != giver and order[giver] < order[owner]
             )
             refused.update(path for path in unbuilt if owner_of.get(path) != giver)
+            taken.update(name for held in unlisted.values() for name in held - {giver})
     return Takeover(taken - failing, refused)
 
 
@@ -4609,6 +4653,12 @@ def members_listing(
         for index, member in merge
         if project_identity(runs[index].emitter, checkout) in wanted
     }
+    # the plan holds no run of a member the harness indexes through a config it generates
+    emitting.update(
+        member
+        for member in _generated_members(tree, checkout, projects)
+        if project_identity(member, checkout) in wanted
+    )
     return [project for project in projects if project in emitting]
 
 
