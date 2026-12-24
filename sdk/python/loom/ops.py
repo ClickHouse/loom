@@ -8759,6 +8759,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "attribution_opt_out_remove": "",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
     },
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
@@ -16174,6 +16175,7 @@ class CollectionEntry(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -16218,6 +16220,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -16233,6 +16236,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -16242,6 +16246,7 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class AttributionPreview(TypedDict, total=False):
@@ -39834,6 +39839,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
+    label_person_writes: NotRequired[Optional[bool]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 

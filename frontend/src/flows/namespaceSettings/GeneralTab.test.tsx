@@ -34,6 +34,7 @@ const INFO: NamespaceInfo = {
   archived_down_rank_factor: null,
   attribution_opt_out: [],
   facet_person_grouping: "allow",
+  label_person_writes: false,
   created_at: "",
   updated_at: "",
 };

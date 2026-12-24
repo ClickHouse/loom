@@ -2,7 +2,8 @@
 
 In this process, `label_for_write` (`server.memory.app.labels`) over the run records and
 label state the store holds: a bot's token read that its run leaves out, a person's run
-read where the target labels people's writes and refused while it lost reads, a write for
+read where the target, a namespace or a collection, labels people's writes, refused while
+it lost reads and not read once the setting is off, a write for
 one person carrying that person's entry, a working namespace read in place of itself, and
 a user erasure that leaves no label set or run read naming the person, in either form of
 the entry, with no residue the census counts.
@@ -98,8 +99,8 @@ def _recording(org: str, p: Any, key: str) -> run_reads.Recording:
     return run_reads.Recording(org, p, run_reads.Ident(actor=p.subject), "", (key,))
 
 
-async def _label(org: str, p: Any, *, audience: str = "") -> Any:
-    ctx = labels.WriteContext(org, "c", EXPERIMENTAL, None, p, audience)
+async def _label(org: str, p: Any, *, audience: str = "", target: str = "c") -> Any:
+    ctx = labels.WriteContext(org, target, EXPERIMENTAL, None, p, audience)
     return await labels.label_for_write(ctx, labels.Declared())
 
 
@@ -115,19 +116,25 @@ async def test_a_token_read_the_run_leaves_out_is_named_apart(
     assert (got.entries, got.token_run_excluded) == ((), ("r1",))
 
 
+@pytest.mark.parametrize("target", ["c", "col-plans"])
 async def test_a_persons_run_labels_their_write_where_the_target_asks(
-    client: Any, monkeypatch: pytest.MonkeyPatch
+    client: Any, monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
+    """A namespace and a collection alike: `collection.settings_set` stores the setting by
+    the collection's name, which a write into the collection names as its target."""
     org = unique_org("labels")
     monkeypatch.setattr(run_context, "claimed_run", lambda: "p0")
     await run_reads.begin(org, "p0", PERSON)
     await _read(org, "run:p0", PERSON, "r1")
-    assert (await _label(org, PERSON)).entries == ()
-    await namespace_labels.put_settings(org, "c", set_by="admin", label_person_writes=True)
-    assert (await _label(org, PERSON)).entries == ("r1#0",)
+    assert (await _label(org, PERSON, target=target)).entries == ()
+    await namespace_labels.put_settings(org, target, set_by="admin", label_person_writes=True)
+    assert (await _label(org, PERSON, target=target)).entries == ("r1#0",)
     await run_reads._mark_incomplete(_recording(org, PERSON, "run:p0"))
     with pytest.raises(DerivationPendingError):
-        await _label(org, PERSON)
+        await _label(org, PERSON, target=target)
+    # Turned off, the run is not read: neither its reads nor what it lost.
+    await namespace_labels.put_settings(org, target, set_by="admin", label_person_writes=False)
+    assert (await _label(org, PERSON, target=target)).entries == ()
 
 
 async def test_a_bots_write_for_one_person_carries_that_persons_entry(client: Any) -> None:

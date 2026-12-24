@@ -351,6 +351,9 @@ export interface NamespaceInfo {
   /** "deny" when facet counts and group-by on person facets are refused here; absent from a
    *  server that does not keep the setting. */
   facet_person_grouping?: PersonGrouping | null;
+  /** Whether people's writes here are labelled from what their runs read; null when the
+   *  label settings could not be read, absent from a server that does not serve it. */
+  label_person_writes?: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -395,6 +398,7 @@ export interface SharedSettingsFields {
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
   facet_person_grouping?: PersonGrouping;
+  label_person_writes?: boolean;
   dry_run?: boolean;
   preview_sha256?: string;
 }
@@ -406,6 +410,7 @@ const SHARED_SETTINGS = Object.keys({
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
+  label_person_writes: 1,
   dry_run: 1,
   preview_sha256: 1,
 } satisfies Record<keyof SharedSettingsFields, 1>) as (keyof SharedSettingsFields)[];
