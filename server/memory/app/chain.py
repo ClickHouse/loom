@@ -11,7 +11,9 @@ only those expand, and the rest, deleted keys included, are counted and never na
 refuted it or set it aside (the version ladder), a hypothesis's assessments (its evidence
 edges from experiments that count for it, and its writer's stated statuses), the seed's
 decision record and the pending suggestions about the nodes, which stay apart from the
-path. Each edge between two shown nodes is served as a sentence (`chain_text`).
+path. Each edge between two shown nodes is served as a sentence (`chain_text`). A row
+copied from outside Loom names its class, so the MCP fence fences its excerpt, and a
+sentence leaves a copied from node's text out.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Final, Literal, NamedTuple, Protocol
 
+from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_chain import (
@@ -371,6 +374,7 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
             scope=person_label(org, h.tags, h.actor),
         ),
         excerpt=_excerpt(h),
+        source_class=copied_class(h.source_class),
         written_by=written.actor if written else "",
         written_at=written.at if written else None,
         state_by=since.actor if since else "",
@@ -388,10 +392,13 @@ def _excerpt(h: KindHead) -> str:
 
 
 def _node(key: str, rows: Mapping[str, list[KindHead]]) -> chain_text.NodeFacts:
-    """What a sentence names of a node: its newest row's type, state and excerpt."""
+    """What a sentence names of a node: its newest row's type, state and excerpt, none for
+    a row copied from outside Loom, whose row serves it with its class, which the sentence
+    does not name."""
     h = rows[key][0]
+    said = "" if copied_class(h.source_class) else _excerpt(h)
     return chain_text.NodeFacts(
-        key, h.memory_type, record_kinds.state_of(h.memory_type, h.tags), _excerpt(h)
+        key, h.memory_type, record_kinds.state_of(h.memory_type, h.tags), said
     )
 
 

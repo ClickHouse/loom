@@ -434,13 +434,14 @@ def _body(
     one line, the text capped unless the row prints whole (`whole` lets a decision or
     constraint do so), and at `text_chars` whatever `whole` says when that is given
     (`listing_line`), a fix record's capped line behind its lead (`_fix_lead`); a
-    decision's source follows it whole, so the citation still resolves through
-    knowledge.get. The label, and after it what the row names of a replaced decision
-    (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
-    text of a row copied from outside Loom, and a decision's source after it, are fenced on
-    the line after the lead (`_fenced_on_line`), with what it names of a replaced decision
-    opening the fenced text: the mark quotes names that writers chose. At `text_chars` the
-    cut takes such a row's text and source together, which its writer sized."""
+    decision's source follows it, whole unless a listing cuts a copied row's (below), so
+    the citation still resolves through knowledge.get. The label, and after it what the
+    row names of a replaced decision (`replaced_names.lead`), are added after the cut, so
+    no cut takes them. With `fence`, the text of a row copied from outside Loom, and a
+    decision's source after it, are fenced on the line after the lead (`_fenced_on_line`),
+    with what it names of a replaced decision opening the fenced text: the mark quotes
+    names that writers chose. At `text_chars` the cut takes such a row's text and source
+    together, which its writer sized."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.

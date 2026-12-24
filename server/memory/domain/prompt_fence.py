@@ -143,9 +143,14 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "span",
     "locator",
     "tags",
-    # a memory's entity names, and the files a file read matched it by
+    # a memory's entity names, the files a file read matched it by, the files it names
+    # and the tags a person's decision of it keeps
     "entities",
     "matched_files",
+    "files",
+    "kept_tags",
+    # a search hit's explanation, which names the source its writer gave
+    "explanation",
     "metadata",
     "properties",
     "change_note",
@@ -214,16 +219,17 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 # The fields fenced exactly as written, their links kept: a repository path, a file a
-# memory matched, an uploaded file's name and a fresh read's permalink name the file a
-# writer changes or the page a reader opens, and with a link written as text they would
-# name another.
+# memory matched or names, an uploaded file's name and a fresh read's permalink name the
+# file a writer changes or the page a reader opens, and with a link written as text they
+# would name another.
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
-    {"repo_path", "matched_files", "local_path", "original_filename", "permalink"}
+    {"repo_path", "matched_files", "files", "local_path", "original_filename", "permalink"}
 )
-# The text a decision's writer chose (`DecisionRow`, `QuestionPrecedent`, `QueueRow`),
-# fenced under the keys that hold such a row (`UNTRUSTED_FIELDS_UNDER`); not its key or
-# category, which reads send back. An erasure preview's decisions quote their outcome
-# alone (`SpeakerQuotingDecision`, `SpeakerNamingDecision`).
+# The text a decision's writer chose (`DecisionRow`, `QuestionPrecedent`), fenced under
+# the keys that hold such a row (`UNTRUSTED_FIELDS_UNDER`); not its key or category, which
+# reads send back. A review queue's row (`QueueRow`) and an erasure preview's decisions
+# (`SpeakerQuotingDecision`, `SpeakerNamingDecision`) serve less of it, under entries of
+# their own.
 _DECISION_TEXT: Final = frozenset(
     {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome", "decision_maker"}
 )
@@ -240,12 +246,16 @@ _DECISION_TEXT: Final = frozenset(
 # lesson on a code answer quotes, and a model's correction of it for the code now
 # (`CodeLesson.excerpt`, `.suggestion`); what a source profile's preview quotes of a
 # copied item (`PreviewItem`): the text around an extractor's match, the passage a strip
-# rule removes and the author of a machine block; and the text of a copied decision a
-# run's decisions, a precedent search (as `decision.precedents` and `question.ask` serve
-# it), a chain's seed, the review queue's rows or an erasure preview's decisions serve
-# (`_DECISION_TEXT`), and of a question's answer a copied decision settled or wrote
-# (`QuestionAnswer`: its label, note and decision maker; its `text` is one of
-# `UNTRUSTED_TEXT_FIELDS`).
+# rule removes and the author of a machine block; the text of a copied decision a run's
+# decisions, a precedent search (as `decision.precedents` and `question.ask` serve it) or
+# a chain's seed serve (`_DECISION_TEXT`), the scenario and outcome of a review queue's
+# row and the outcome an erasure preview's decisions quote, and of a question's answer a
+# copied decision settled or wrote (`QuestionAnswer`: its label, note and decision maker;
+# its `text` is one of `UNTRUSTED_TEXT_FIELDS`); the start of a copied row's text a chain
+# shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
+# its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
+# read's `code_moved`) and a decision's text before and after a review corrected it
+# (`ReviewEntry.before`, `.after`).
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -262,7 +272,10 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
-    "rows": frozenset({"scenario", "outcome"}),
+    "rows": frozenset({"scenario", "outcome", "excerpt"}),
+    "code": frozenset({"suggestion"}),
+    "code_moved": frozenset({"suggestion"}),
+    "reviews": frozenset({"before", "after"}),
     "decisions_quoting": frozenset({"outcome"}),
     "decisions_naming": frozenset({"outcome"}),
     "answer": frozenset({"label", "note", "answered_by"}),

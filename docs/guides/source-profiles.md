@@ -620,8 +620,8 @@ a read of the item would. Each listed item names its `source_class`, and over MC
 the preview quotes of a copied item (its title, matches and the text around them, keys,
 facet values, stripped passages and block authors) is fenced as the item's own text is
 ([provenance](../features/provenance.md#copied-text-reaching-a-model)). A writer of the
-namespace may preview a change, and a namespace administrator applies it. A refused rule names its place, such as
-`profile.links[1].relation`. A change that sends neither `extractors` nor `container`
+namespace may preview a change, and a namespace administrator applies it. A refused rule
+names its place, such as `profile.links[1].relation`. A change that sends neither `extractors` nor `container`
 does not check the stored extractors again, which passed when they were stored: it is
 refused only for a field rule that takes an extractor's id, or for turning
 `person_edges` off while an extractor names people.

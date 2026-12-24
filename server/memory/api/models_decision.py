@@ -199,7 +199,8 @@ class DecisionRow(DecisionTrustOut):
     outcome: Annotated[str, CONTENT] = ""
     alternatives: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float | None = None
-    decision_maker: str = ""
+    # Who decided, as the decision's writer named them: free text.
+    decision_maker: Annotated[str, CONTENT] = ""
     run_id: str = ""
     realized_outcome: Annotated[str, CONTENT] = ""
     success: bool | None = None

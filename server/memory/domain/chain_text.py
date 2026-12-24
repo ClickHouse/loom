@@ -37,7 +37,8 @@ QUOTE_CHARS: Final = 80
 
 class NodeFacts(NamedTuple):
     """What a sentence names of one end: its key, and its newest readable row's type,
-    state (`record_kinds.state_of`) and excerpt ('' for a high row)."""
+    state (`record_kinds.state_of`) and excerpt ('' for a high row and for one copied from
+    outside Loom, which a sentence does not quote)."""
 
     key: str
     memory_type: str

@@ -1258,7 +1258,7 @@ KIND_HEAD_TEXT_CHARS = 400
 _KIND_HEADS_SQL = """
 SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
        memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
-       substringUTF8(value, 1, {chars:UInt32}) AS head_value, reach_removed
+       substringUTF8(value, 1, {chars:UInt32}) AS head_value, reach_removed, source_class
 FROM loom.memory FINAL
 WHERE org = {org:String} AND /*label*/
   AND memory_key IN {keys:Array(String)}
@@ -1300,6 +1300,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         # A value cut mid-escape is no JSON: claim_text keeps its raw text.
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
         reach_removed=tuple(r.get("reach_removed") or ()),
+        source_class=str(r.get("source_class") or ""),
     )
 
 
@@ -1314,8 +1315,8 @@ async def kind_heads(
     ch: _CHClient | None = None,
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
-    tags, writer, creation time, removal entries and the first 400 characters of their
-    value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
+    tags, writer, creation time, removal entries, class and the first 400 characters of
+    their value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
     duplicate or a proposal too), expired or past its validity or not, as a worklist
     ranking lists them.
     At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
