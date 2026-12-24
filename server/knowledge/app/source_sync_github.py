@@ -38,14 +38,16 @@ reason in its state, fails the turn and keeps its stamp, and the others are read
 turn reads is `ok` again. A page past the client's byte bound is asked again in smaller
 pages first, and the page after it in a full one. A page of issues, comments or the
 installation's list that fails with a server error or no answer is asked again at half the
-size, down to the operator's floor and a few times at most (`server.clients.page_step`),
-and the listing keeps the size that answered. A page of issues still failing leaves its
-repository `no_access`, `stuck` at that page since the first turn that stuck there, with
-its stamp at the last whole page, so the next turn asks the page again; a turn whose
-listings of it pass or fail otherwise ends that. A comment page still failing makes its
-issue wait unwritten, so a copy with fewer comments never replaces the stored one, and an
-installation's list still failing is incomplete. The installation's whole list is read at
-most once a full interval; the turns between read it as far as it names the source's.
+size, down to the operator's floor and a few times at most, with no try starting once the
+pass starts no more work (`server.clients.page_step`). A listing keeps the size that
+answered, while an issue's next comment page is asked at the full size again. A page of
+issues still failing leaves its repository `no_access`, `stuck` since the first turn that
+stuck there, with its stamp at the last whole page, so the next turn asks the page again;
+a turn whose listings of it pass or fail otherwise ends that. A comment page still failing
+makes its issue wait unwritten, so a copy with fewer comments never replaces the stored
+one, and an installation's list still failing is incomplete. The installation's whole list
+is read at most once a full interval; the turns between read it as far as it names the
+source's.
 
 A stored issue is retired only on evidence of its own. A full listing that reaches its end
 is followed by a sweep of the repository's stored issues the turn did not list: GitHub is
@@ -279,7 +281,7 @@ async def _installation(
         inst = await github_issues.installation(app)
         # A list that stopped early is no evidence: `_access` asks GitHub of one it misses.
         found, complete = await github_issues.installed_repositories(
-            inst, None if whole else keys, policy=page_step.policy_from_settings()
+            inst, None if whole else keys, policy=_step_policy(run)
         )
     except github_issues.PermissionRefused as e:
         # Cut like every turn failure built from a client error (`client_error`).
@@ -501,7 +503,7 @@ async def _listing(
     # The size a page is asked at: the API's ceiling, or the size a failing page answered
     # at once asked smaller, which the listing keeps.
     limit = size
-    policy = page_step.policy_from_settings()
+    policy = _step_policy(run)
     reached: datetime | None = None  # the latest change a page of this listing reached
     repo.held_at = ""
     unnamed = _recorded_since(repo.key, result, floor)
@@ -526,7 +528,7 @@ async def _listing(
             url = ""  # the same page again, from where it started, smaller
             continue
         except page_step.PageStuck as e:
-            return _stuck(src, result, repo, e, page=handled + 1)
+            return _stuck(src, result, repo, e)
         except github_issues.RateLimited:
             _limited(result, repo.state)
             return None
@@ -569,6 +571,13 @@ async def _issue_page(
 ) -> github_issues.IssuePage:
     """`github_issues.issue_page` with the page size last, as `page_step` asks a page."""
     return await github_issues.issue_page(inst, key, since=since, url=url, per_page=size)
+
+
+def _step_policy(run: sync.Pass) -> page_step.StepPolicy:
+    """How this turn asks a failing page again: the operator's settings, with no try
+    starting once the pass starts no more work. A try's request timeout then ends inside
+    the share of the pass kept past that point, before the pass's deadline."""
+    return page_step.policy_from_settings(until=run.budget.stop_after)
 
 
 def _listed_whole(state: dict[str, Any], started: str) -> None:
@@ -842,30 +851,25 @@ def _no_access(result: sync.TurnResult, repo: _Repository, reason: str) -> bool:
 
 
 def _stuck(
-    src: KnowledgeSource,
-    result: sync.TurnResult,
-    repo: _Repository,
-    e: page_step.PageStuck,
-    *,
-    page: int,
+    src: KnowledgeSource, result: sync.TurnResult, repo: _Repository, e: page_step.PageStuck
 ) -> bool:
     """A page of the repository's listing still failed once asked smaller: the repository
     is `no_access` with the page's last status as its reason, keeps every issue handled
-    before the page and the stamp of the last whole page, and records where it is stuck
-    (`stuck`: the page of this listing, the size, the tries and the status) and since when,
-    the first turn's time kept while it stays stuck. The turn fails naming it. False, as
-    `_no_access` answers."""
+    before the page and the stamp of the last whole page, so its next listing starts with
+    the page, and records how it is stuck (`stuck`: the size, the tries and the reason it
+    set) and since when, the first turn's time kept while it stays stuck. The turn fails
+    naming it. False, as `_no_access` answers."""
     was = repo.state.get("stuck")
     at = was.get("at") if isinstance(was, dict) else None
+    reason = page_step.reason_of(e.status)
     repo.stuck = True
     repo.state["stuck"] = {
         "at": at if isinstance(at, str) and at else utc_now().isoformat(),
-        "page": page,
         "size": e.size,
         "tries": e.tries,
-        "status": e.status,
+        "reason": reason,
     }
-    repo.state.update(status="no_access", status_reason=page_step.said(e.status), reset_at="")
+    repo.state.update(status="no_access", status_reason=reason, reset_at="")
     log.warning(
         "knowledge_source_sync: github source %s repository %s: page stuck at size %d after "
         "%d tries (status %d)",
@@ -916,7 +920,7 @@ async def _issue(
         item_time=parse_iso_aware(entry["updated_at"]),
         title=f["name"],
     )
-    write = functools.partial(_fetch_and_write, src, inst, repo, entry, f, result)
+    write = functools.partial(_fetch_and_write, src, inst, repo, entry, f, run, result)
     return await sync.sync_item(
         src,
         f,
@@ -936,11 +940,12 @@ async def _fetch_and_write(
     repo: _Repository,
     entry: dict[str, Any],
     f: dict[str, Any],
+    run: sync.Pass,
     result: sync.TurnResult,
 ) -> str:
     """Read one issue's comments, compose it and write it: `written`, `skipped`,
     `waiting`, `given_up`, `held` or `stop`, as `sync.sync_item` expects."""
-    out = await _write(src, inst, repo, entry, f, result)
+    out = await _write(src, inst, repo, entry, f, run, result)
     repo.counts[out] += 1
     if out == "waiting":
         # Listed by change, oldest first: the first issue that waits is the earliest.
@@ -956,6 +961,7 @@ async def _write(
     repo: _Repository,
     entry: dict[str, Any],
     f: dict[str, Any],
+    run: sync.Pass,
     result: sync.TurnResult,
 ) -> str:
     n = int(entry["number"])
@@ -970,7 +976,7 @@ async def _write(
                 repo.key,
                 n,
                 max_bytes=DOCUMENT_MAX_BYTES,
-                policy=page_step.policy_from_settings(),
+                policy=_step_policy(run),
             )
         except page_step.PageStuck as e:
             # Never written from the pages read: a copy with fewer comments would replace

@@ -27190,7 +27190,6 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
     status: NotRequired[Literal["ok", "no_access", "rate_limited", "withdrawn_pending", ""]]
     reason: NotRequired[str]
     stuck_since: NotRequired[str]
-    stuck_page: NotRequired[int]
     stuck_size: NotRequired[int]
     reset_at: NotRequired[str]
     last_synced_at: NotRequired[str]

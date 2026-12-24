@@ -646,7 +646,6 @@ describe("SourceDetailsDialog", () => {
             status: "no_access",
             reason: "http_502",
             stuck_since: "2026-12-14T09:00:00+00:00",
-            stuck_page: 8,
             stuck_size: 1,
             reset_at: "",
             documents: 694,
@@ -669,7 +668,9 @@ describe("SourceDetailsDialog", () => {
     const stuck = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
     expect(stuck).toHaveTextContent("acme/api: Stuck; http_502; 694 copies");
     expect(stuck).not.toHaveTextContent("No access");
-    expect(within(stuck).getByText("Stuck since Dec 14, 2026, 09:00 UTC: page 8 fails at size 1")).toBeInTheDocument();
+    expect(
+      within(stuck).getByText("Stuck since Dec 14, 2026, 09:00 UTC: its next page fails at size 1"),
+    ).toBeInTheDocument();
     expect(within(stuck).getByText(STUCK_HINT)).toBeInTheDocument();
     const refused = screen.getByText("acme/web").closest("li") as HTMLElement;
     expect(refused).toHaveTextContent("acme/web: No access; http_403; 3 copies");

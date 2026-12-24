@@ -1061,7 +1061,6 @@ def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to
         status="no_access",
         reason="http_502",
         stuck_since=since,
-        stuck_page=8,
         stuck_size=1,
         stamp="2026-12-14T08:00:00.000Z",
         documents=694,
@@ -1088,7 +1087,7 @@ def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to
         "--namespace team-a --name issues"
     )
     assert err.strip().split("\n") == [
-        f"acme/api stuck since {since}: page 8 fails at size 1",
+        f"acme/api stuck since {since}: its next page fails at size 1",
         STUCK_STEP.format(command=command),
     ]
     # The JSON form names it on standard error too.

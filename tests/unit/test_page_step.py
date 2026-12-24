@@ -1,9 +1,12 @@
 """`server.clients.page_step.fetch_stepping`: a listing page that fails as its client says is
 transient is asked again at half the size before, never below the floor, a set number of
-times with a growing pause, then declared stuck; any other failure raises at once. The
-pause goes through the module's seam (`tests.unit.clock_fake.ManualClock`)."""
+times with a growing pause and never past the caller's deadline, then declared stuck; any
+other failure raises at once. The pause and the clock go through the module's seams
+(`tests.unit.clock_fake.ManualClock`)."""
 
 from __future__ import annotations
+
+import math
 
 import pytest
 
@@ -33,6 +36,7 @@ def _transient(e: BaseException) -> bool:
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     found = ManualClock()
     monkeypatch.setattr(page_step, "_sleep", found.async_sleep)
+    monkeypatch.setattr(page_step, "_clock", found.monotonic)
     return found
 
 
@@ -53,12 +57,12 @@ class Page:
 
 
 async def _step(
-    page: Page, *, size: int = 100, floor: int = 1, retries: int = 6
+    page: Page, *, size: int = 100, floor: int = 1, retries: int = 6, until: float = math.inf
 ) -> tuple[str, int]:
     return await page_step.fetch_stepping(
         page,
         size=size,
-        policy=StepPolicy(floor, retries),
+        policy=StepPolicy(floor, retries, until),
         position="page 8",
         transient=_transient,
     )
@@ -107,6 +111,39 @@ async def test_a_page_smaller_than_the_floor_keeps_its_size(clock: ManualClock) 
     assert page.sizes == [5, 5, 5]
 
 
+@pytest.mark.parametrize(
+    ("until", "sizes", "sleeps"), [(7, [100, 50, 25, 12], [1, 2, 4]), (6, [100, 50, 25], [1, 2])]
+)
+async def test_no_try_starts_past_the_deadline(
+    clock: ManualClock, until: float, sizes: list[int], sleeps: list[int]
+) -> None:
+    # Each try takes 0 s here: the tries start at 0, 1, 3 and 7 s.
+    page = Page()
+    with pytest.raises(PageStuck) as stuck:
+        await _step(page, until=until)
+    assert page.sizes == sizes and clock.sleeps == sleeps
+    assert (stuck.value.size, stuck.value.tries) == (sizes[-1], len(sizes))
+
+
+async def test_a_try_that_runs_into_the_deadline_is_the_last(clock: ManualClock) -> None:
+    # Each try takes 15 s, a request's timeout: the second starts at 16 s and fails at 31 s,
+    # past a deadline at 30 s, so no third starts.
+    async def slow(size: int) -> str:
+        clock.advance(15)
+        raise Flaky(504)
+
+    with pytest.raises(PageStuck) as stuck:
+        await page_step.fetch_stepping(
+            slow,
+            size=100,
+            policy=StepPolicy(1, 6, until=30),
+            position="page 2",
+            transient=_transient,
+        )
+    assert (stuck.value.size, stuck.value.tries, stuck.value.status) == (50, 2, 504)
+    assert clock.sleeps == [1]
+
+
 async def test_a_page_that_answers_smaller_returns_that_size(clock: ManualClock) -> None:
     page = Page(answers_at=30)
     assert await _step(page) == ("25 entries", 25)
@@ -147,7 +184,12 @@ async def test_a_failure_with_no_status_is_stuck_as_unreachable(clock: ManualClo
 
 
 def test_the_policy_is_the_operator_s_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert page_step.policy_from_settings() == StepPolicy(1, 6)
+    assert page_step.policy_from_settings() == StepPolicy(1, 6, math.inf)
     monkeypatch.setattr(settings, "knowledge_page_size_floor", 10)
     monkeypatch.setattr(settings, "knowledge_page_retries", 0)
-    assert page_step.policy_from_settings() == StepPolicy(10, 0)
+    assert page_step.policy_from_settings(until=42.0) == StepPolicy(10, 0, 42.0)
+
+
+def test_a_last_status_is_named_as_a_reason() -> None:
+    assert page_step.reason_of(502) == "http_502"
+    assert page_step.reason_of(0) == "unreachable"

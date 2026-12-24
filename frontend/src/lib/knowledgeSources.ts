@@ -331,12 +331,10 @@ export interface KnowledgeSourceRepositoryState {
   /** Why it is no_access (http_<status>, unreachable, too_large, bad_answer,
    *  private_unattested, `renamed: <owner/name>`), or withdrawn. */
   reason: string;
-  /** With no_access: since when a page of its listing has kept failing, ISO UTC; "" while it
-   *  is not stuck, and absent from an older server. */
+  /** With no_access: since when the next page of its listing has kept failing, ISO UTC; ""
+   *  while it is not stuck, and absent from an older server. */
   stuck_since?: string;
-  /** With `stuck_since`: the page of the last turn's listing that failed, and the size it
-   *  failed at last. */
-  stuck_page?: number;
+  /** With `stuck_since`: the size that page failed at last. */
   stuck_size?: number;
   /** With rate_limited: when its reads go on, ISO UTC. */
   reset_at: string;
@@ -346,7 +344,7 @@ export interface KnowledgeSourceRepositoryState {
 
 /** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
 export const STUCK_HINT =
-  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. If it keeps failing, ask your operator to lower the page size floor or raise the retries.";
+  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size.";
 
 const REPOSITORY_STATUS_WORDS: Record<string, string> = {
   ok: "Read",
@@ -363,11 +361,12 @@ export function repositoryStatusWords(r: KnowledgeSourceRepositoryState): string
   return REPOSITORY_STATUS_WORDS[r.status] ?? r.status;
 }
 
-/** Since when a repository's listing is stuck, at which page and size; "" when it is not. */
+/** Since when a repository's listing is stuck, and the size its next page fails at; "" when
+ *  it is not. */
 export function stuckLine(r: KnowledgeSourceRepositoryState): string {
   if (!r.stuck_since) return "";
   const since = listTimeTitle(r.stuck_since) || r.stuck_since;
-  return `Stuck since ${since}: page ${r.stuck_page ?? 0} fails at size ${r.stuck_size ?? 0}`;
+  return `Stuck since ${since}: its next page fails at size ${r.stuck_size ?? 0}`;
 }
 
 /** One repository's line in a source's details: its status in words, why, and its copies. */

@@ -49,8 +49,8 @@ SETTLE_UNMINED = (
 )
 STUCK_STEP = (
     "Loom retries this page every turn. If the code host reports an outage, wait for it to "
-    "end, then run: {command}. If it keeps failing, an operator can lower "
-    "knowledge_page_size_floor or raise knowledge_page_retries."
+    "end, then run: {command}. Raising knowledge_page_retries only gives the page more "
+    "time at the smallest size in each turn."
 )
 # How the list of a github source's repositories words the status of one whose listing is
 # stuck at a page: the wire's `no_access` there is an outage of the code host, not a refusal.
@@ -408,19 +408,19 @@ def _stuck_worded(out: dict[str, Any]) -> dict[str, Any]:
 
 
 def _stuck_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """A line for each repository whose listing is stuck at a page: since when, the page
-    and the size it failed at; then, once, the step to take with the command that syncs
+    """A line for each repository whose listing is stuck at a page: since when, and the
+    size its next page failed at; then, once, the step to take with the command that syncs
     the source again."""
     stuck = _stuck_repositories(out)
     if not stuck:
         return []
     lines = []
     for row in stuck:
-        name, since, page, size = (
+        name, since, size = (
             _one_line(str(row.get(key) or ""))
-            for key in ("repository", "stuck_since", "stuck_page", "stuck_size")
+            for key in ("repository", "stuck_since", "stuck_size")
         )
-        lines.append(f"{name} stuck since {since}: page {page} fails at size {size}")
+        lines.append(f"{name} stuck since {since}: its next page fails at size {size}")
     command = _again(args, "sync-now", ["--name", args.name], notified=False)
     return [*lines, STUCK_STEP.format(command=command)]
 

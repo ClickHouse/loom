@@ -413,7 +413,7 @@ operation.
   and `ops.incidents` names the repositories of a failing source that could not be read.
   A listing page that GitHub keeps failing with a server error or no answer, asked again
   at smaller sizes (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`),
-  leaves its repository stuck there (`stuck_since`, `stuck_page`, `stuck_size`): the CLI
+  leaves its repository stuck there (`stuck_since`, `stuck_size`): the CLI
   prints `stuck` and the `sync-now` command to run once the outage ends, and the details
   show **Stuck** with what to do. An issue is retired once its
   own lookup answers it deleted or moved to another repository, once an ignore list

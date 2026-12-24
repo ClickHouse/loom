@@ -2063,10 +2063,11 @@ REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     """A github source's repositories as its sync block serves them, by name: each one's
-    status and why, since when a page of its listing has been stuck while it is
-    `no_access` (with the page and the size), when a rate limit lets its reads go on, when
-    its last listing that reached its end started, the stamp its next listing starts from
-    and its stored copies. Ids, times and counts only; [] for any other source."""
+    status and why, since when a page of its listing has been stuck and at which size
+    while that is why it is `no_access` (the `stuck` record names the reason it set), when
+    a rate limit lets its reads go on, when its last listing that reached its end started,
+    the stamp its next listing starts from and its stored copies. Ids, times and counts
+    only; [] for any other source."""
     found = state.get("github_repositories")
     if not isinstance(found, Mapping):
         return []
@@ -2083,16 +2084,18 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     for name, entry in sorted(found.items()):
         if not isinstance(entry, Mapping):
             continue
-        status = text(entry, "status")
+        status, reason = text(entry, "status"), text(entry, "status_reason")
         stuck = entry.get("stuck")
-        stuck = stuck if isinstance(stuck, Mapping) and status == "no_access" else {}
+        if not (
+            isinstance(stuck, Mapping) and status == "no_access" and stuck.get("reason") == reason
+        ):
+            stuck = {}  # none, or one an older build kept past a status it set otherwise
         out.append(
             {
                 "repository": name,
                 "status": status if status in REPOSITORY_STATUSES else "",
-                "reason": text(entry, "status_reason"),
+                "reason": reason,
                 "stuck_since": text(stuck, "at"),
-                "stuck_page": count(stuck, "page"),
                 "stuck_size": count(stuck, "size"),
                 "reset_at": text(entry, "reset_at"),
                 "last_synced_at": text(entry, "listed_at"),

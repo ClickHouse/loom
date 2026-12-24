@@ -13,19 +13,18 @@
           "status": "failed",
           "repositories": [
             {
-              "repository": "acme/app",
-              "status": "no_access",
-              "reason": "http_502",
-              "stuck_since": "2026-12-14T08:00:00+00:00",
-              "stuck_page": 8,
-              "stuck_size": 1,
-              "documents": 694
-            },
-            {
               "repository": "acme/api",
               "status": "no_access",
               "reason": "http_403",
               "documents": 12
+            },
+            {
+              "repository": "acme/app",
+              "status": "no_access",
+              "reason": "http_502",
+              "stuck_since": "2026-12-14T08:00:00+00:00",
+              "stuck_size": 1,
+              "documents": 694
             },
             {
               "repository": "acme/web",

@@ -7,14 +7,15 @@ An installation token is minted for an assertion the App's key signed (checked w
 public key) and states `permissions`. `repos` are the repositories by `owner/name`: their
 id, whether they are private and whether the installation lists them; the installation's
 list is paged `repo_page_size` (or the request's smaller `per_page`) at a time, and a
-repository it does not list is looked up only when it is public. `issues[full_name]` are a repository's issues, pull requests among
-them as the API lists them, sorted by `updated_at` when asked and paged `page_size` (or the
-request's smaller `per_page`) at a time, with next links that carry an offset into that
-order as a cursor, or a page number (`numbered`), as GitHub's do. `comments[(full_name, number)]` are an issue's comments, oldest
-first, read newest first a page at a time by the GraphQL query. The existence query answers
-each issue of `issues` that is no pull request and `NOT_FOUND` for any other number, and an
-issue's own lookup answers its body or 404. `queue(path, response)` answers the next
-request to `path` with `response` instead.
+repository it does not list is looked up only when it is public. `issues[full_name]` are a
+repository's issues, pull requests among them as the API lists them, sorted by `updated_at`
+when asked and paged `page_size` (or the request's smaller `per_page`) at a time, with next
+links that carry an offset into that order as a cursor, or a page number (`numbered`), as
+GitHub's do. `comments[(full_name, number)]` are an issue's comments, oldest first, read
+newest first a page at a time by the GraphQL query. The existence query answers each issue
+of `issues` that is no pull request and `NOT_FOUND` for any other number, and an issue's own
+lookup answers its body or 404. `queue(path, response)` answers the next request to `path`
+with `response` instead.
 """
 
 from __future__ import annotations

@@ -995,12 +995,10 @@ class KnowledgeSourceRepositoryState(BaseModel):
     # `renamed: <owner/name>` (the item names its old name); `withdrawn` with
     # `withdrawn_pending`; '' for `ok`.
     reason: str = ""
-    # With `no_access`: since when a page of its listing has kept failing, asked again at
-    # smaller sizes on every turn, ISO UTC; '' while it is not stuck.
+    # With `no_access`: since when the next page of its listing has kept failing, asked
+    # again at smaller sizes on every turn, ISO UTC; '' while it is not stuck.
     stuck_since: str = ""
-    # With `stuck_since`: the page of the last turn's listing that failed, and the size it
-    # failed at last; 0 otherwise.
-    stuck_page: int = 0
+    # With `stuck_since`: the size that page failed at last; 0 otherwise.
     stuck_size: int = 0
     # With `rate_limited`: when the budget lets its next request out, ISO UTC; else ''.
     reset_at: str = ""

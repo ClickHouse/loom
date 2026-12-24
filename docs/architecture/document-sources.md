@@ -4406,32 +4406,39 @@ installation of a GitHub App that the deployment's operator creates and installs
   never below `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, after a pause of 1 s that doubles up to
   16 s, `LOOM_KNOWLEDGE_PAGE_RETRIES` times at most (`page_step.fetch_stepping`): with the
   defaults, at 100, 50, 25, 12, 6, 3, then 1. An upstream that times out on a page of
-  large entries can still serve a smaller one. No other failure is asked again: a rate
-  limit, a refusal or an answer that cannot be read is handled at once, as the other
-  bullets say. The page asked smaller starts where the failing one did: a next link that
-  pages by number is rewritten to the page of the new size that holds the first entry not
-  yet read, the entries before it on that page passed over, and one that pages by cursor
-  keeps its cursor and asks the new size. A listing keeps the size that answered for its
-  later pages on that turn.
+  large entries can still serve a smaller one. No try starts once the pass starts no more
+  work (`StepPolicy.until`), so a try's request timeout ends before the pass's deadline
+  and the turn records its state; a page cut short there is stuck with the tries it had.
+  No other failure is asked again: a rate limit, a refusal or an answer that cannot be
+  read is handled at once, as the other bullets say. The page asked smaller starts where
+  the failing one did: a next link that pages by number is rewritten to the page of the
+  new size that holds the first entry not yet read, the entries before it on that page
+  passed over, and one that pages by cursor keeps its cursor and asks the new size. A
+  listing keeps the size that answered for its later pages on that turn.
   - _A page of issues_ still failing after the last retry leaves the listing stuck there.
     The repository is `no_access` with the page's last answer as its reason
-    (`http_<status>` or `unreachable`), its state's `stuck` records the page of the
-    listing, the size, the tries, the status and when the first turn stuck there (`at`,
-    kept while it stays stuck), and the turn fails
-    `listing_stuck: <owner>/<name> page <n> at size <s> after <t> tries (<reason>)`.
-    The issues of the pages before are written, and the stamp stays at the last whole
-    page, so the next turn asks the same page again. A stuck listing reaches no end, so it
-    records no full listing, starts no sweep and retires nothing of its repository, and
-    the repository's `ruled` waits as for any `no_access` one. A turn whose listings of the
-    repository pass, or fail another way, ends the stuck state, and so does one that does
-    not read the repository; a turn a rate limit or the pass bound stops keeps it. List
-    and inspect serve it as the repository's `stuck_since`, `stuck_page` and `stuck_size`
-    while it is `no_access`; `loom knowledge source inspect` prints the repository as
-    `stuck` with the command that syncs the source again, and the source details show it
-    as stuck at that page and size.
+    (`http_<status>` or `unreachable`), its state's `stuck` records the size, the tries,
+    that reason and when the first turn stuck there (`at`, kept while it stays stuck),
+    and the turn fails
+    `listing_stuck: <owner>/<name> page <n> at size <s> after <t> tries (<reason>)`, the
+    page counted from where this turn's listing started. The issues of the pages before
+    are written, and the stamp stays at the last whole page, so the next turn's listing
+    starts with the same page. A stuck listing reaches no end, so it records no full
+    listing, starts no sweep and retires nothing of its repository, and the repository's
+    `ruled` waits as for any `no_access` one. A turn whose listings of the repository
+    pass, or fail another way, ends the stuck state, and so does one that does not read
+    the repository; a turn a rate limit or the pass bound stops keeps it. List and inspect
+    serve it as the repository's `stuck_since` and `stuck_size` while it is `no_access`
+    for the reason `stuck` names, so a record an older build kept past another status is
+    not shown; `loom knowledge source inspect` prints the repository as `stuck` with the
+    command that syncs the source again, and the source details show it as stuck with the
+    size its next page fails at.
   - _A comment page_ still failing makes its issue wait unwritten with reason
     `comments_stuck`, since a copy with fewer comments would replace the stored one; the
-    stamp stays below the issue's change, as for any wait.
+    stamp stays below the issue's change, as for any wait. The comment page after one that
+    answered smaller is asked at the full size again, and a page that answered smaller
+    does not count against the read's page bound, so a failure never cuts the comments a
+    copy holds.
   - _A page of the installation's list_ still failing leaves the list incomplete, which
     is no evidence: each repository it did not name is looked up, and no withdrawal is
     counted. The probe asks each page once, so a check never waits on the retries.

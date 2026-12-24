@@ -4,19 +4,23 @@ at smaller sizes, from the same place, before the repository is stuck there; a s
 repository keeps what the turn read before the page, its stamp at the last whole page and
 every stored issue, and the next turn asks the page again. Over the registry, documents and
 GitHub API fakes of test_knowledge_source_sync_github; every repository, issue and comment
-is made up there, and no pause is waited out."""
+is made up there, and no pause is waited out: the pauses move a manual clock that
+`page_step` reads on top of the pass's own."""
 
 from __future__ import annotations
 
 import dataclasses
+import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import timedelta
+from typing import Any
 
 import httpx
 import pytest
 
-from server.clients import page_step
+from server.clients import github_issues, page_step
+from server.code.app.index.pass_budget import PassBudget
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import source_sync
 from server.knowledge.domain import sources as domain
@@ -46,6 +50,7 @@ LISTING = f"/repos/{API}/issues"
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     found = ManualClock()
     monkeypatch.setattr(page_step, "_sleep", found.async_sleep)
+    monkeypatch.setattr(page_step, "_clock", lambda: time.monotonic() + found.t)
     return found
 
 
@@ -198,18 +203,23 @@ def test_a_page_that_keeps_failing_is_stuck_and_the_next_turn_resumes_from_the_s
     assert (state["status"], state["status_reason"]) == ("no_access", "http_502")
     assert state["stamp"] == _stamp_after(newest) and "listed_at" not in state
     stuck = state["stuck"]
-    assert (stuck["page"], stuck["size"], stuck["tries"], stuck["status"]) == (8, 1, 7, 502)
+    assert (stuck["size"], stuck["tries"], stuck["reason"]) == (1, 7, "http_502")
     [shown] = domain.sync_of(world.states["decks"]["detail"])["repositories"]
-    assert shown["stuck_since"] == stuck["at"]
-    assert (shown["stuck_page"], shown["stuck_size"]) == (8, 1)
+    assert (shown["stuck_since"], shown["stuck_size"]) == (stuck["at"], 1)
     assert _removals(world) == {}
-    # Still failing: the stuck time is the first turn's.
+    # Still failing: the listing starts with the stuck page, and the stuck time is the
+    # first turn's.
     world.upserts.clear()
     one.requests.clear()
     _sync()
-    assert _repositories(world)[API]["stuck"]["at"] == stuck["at"]
+    assert _repositories(world)[API]["stuck"] == stuck
     assert _listing_requests(one)[0].url.params["since"] == state["stamp"]
+    assert (
+        _detail(world)["error"] == f"listing_stuck: {API} page 1 at size 1 after 7 tries (http_502)"
+    )
     assert world.upserts == []
+    [shown] = domain.sync_of(world.states["decks"]["detail"])["repositories"]
+    assert (shown["stuck_since"], shown["stuck_size"]) == (stuck["at"], 1)
     # Once it answers, the next turn starts from the stamp and reaches the end.
     down[0] = False
     one.requests.clear()
@@ -221,7 +231,94 @@ def test_a_page_that_keeps_failing_is_stuck_and_the_next_turn_resumes_from_the_s
     state = _repositories(world)[API]
     assert state["status"] == "ok" and "stuck" not in state and state["listed_at"]
     [shown] = domain.sync_of(world.states["decks"]["detail"])["repositories"]
-    assert (shown["stuck_since"], shown["stuck_page"], shown["stuck_size"]) == ("", 0, 0)
+    assert (shown["stuck_since"], shown["stuck_size"]) == ("", 0)
+
+
+def test_a_page_whose_tries_would_outlast_the_pass_is_stuck_when_the_pass_stops_starting(
+    world: _World, one: FakeGitHub, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # The pass starts no work after 135 s, and every try times out after 15 s.
+    monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 180)
+    monkeypatch.setattr(settings, "knowledge_page_retries", 10)
+    _issues(one, 3)
+
+    def times_out(request: httpx.Request) -> bool:
+        clock.advance(github_issues.REQUEST_TIMEOUT_S)
+        return True
+
+    failed = _failing(one, monkeypatch, times_out)
+    _sync()
+    # The tries start at 0, 16, 33, 52, 75 and 106 s; a seventh would start past 135 s.
+    assert [r.url.params["per_page"] for r in failed] == ["100", "50", "25", "12", "6", "3"]
+    assert clock.sleeps == [1, 2, 4, 8, 16]
+    state = _repositories(world)[API]
+    assert (state["stuck"]["size"], state["stuck"]["tries"]) == (3, 6)
+    assert _detail(world)["error"].startswith(f"listing_stuck: {API} page 1 at size 3")
+
+
+def _stuck_once(world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A turn leaves acme/api stuck at its first page; its `stuck` record."""
+    monkeypatch.setattr(settings, "knowledge_page_retries", 0)
+    _issues(hub, 3)
+    hub.queue(LISTING, httpx.Response(502))
+    _sync()
+    stuck = _repositories(world)[API]["stuck"]
+    hub.requests.clear()
+    return stuck
+
+
+@pytest.mark.parametrize("change", ["private_unattested", "withdrawn", "http_403"])
+def test_a_stuck_repository_the_turn_skips_or_refuses_is_no_longer_stuck(
+    world: _World, one: FakeGitHub, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    _stuck_once(world, one, monkeypatch)
+    if change == "private_unattested":
+        one.repos[API].private = True
+    elif change == "withdrawn":
+        one.repos[API].installed = False
+    else:
+        one.queue(LISTING, httpx.Response(403, json={"message": "Forbidden"}))
+    _sync()
+    state = _repositories(world)[API]
+    assert "stuck" not in state and state["status_reason"] == change
+    [shown] = domain.sync_of(world.states["decks"]["detail"])["repositories"]
+    assert (shown["stuck_since"], shown["stuck_size"]) == ("", 0)
+
+
+@pytest.mark.parametrize("cut", ["pass_bound", "rate_limit"])
+def test_a_turn_cut_before_a_stuck_repository_s_listing_keeps_it_stuck(
+    world: _World, one: FakeGitHub, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    stuck = _stuck_once(world, one, monkeypatch)
+    if cut == "pass_bound":
+        # The pass stops starting work once the installation's list is read.
+        listed = "/installation/repositories"
+        monkeypatch.setattr(PassBudget, "exhausted", lambda self: listed in one.paths())
+    else:
+        limit = {"x-ratelimit-remaining": "0", "retry-after": "120"}
+        one.queue(LISTING, httpx.Response(403, headers=limit))
+    _sync()
+    assert _repositories(world)[API]["stuck"] == stuck
+    assert len(_listing_requests(one)) == (0 if cut == "pass_bound" else 1)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "shown"),
+    [
+        ("no_access", "http_502", ("2026-12-14T08:00:00+00:00", 3)),
+        # An older build keeps a record it does not write past a status of its own.
+        ("no_access", "http_403", ("", 0)),
+        ("no_access", "private_unattested", ("", 0)),
+        ("rate_limited", "", ("", 0)),
+    ],
+)
+def test_a_stuck_record_is_shown_only_while_it_says_why_the_repository_is_no_access(
+    status: str, reason: str, shown: tuple[str, int]
+) -> None:
+    stuck = {"at": "2026-12-14T08:00:00+00:00", "size": 3, "tries": 7, "reason": "http_502"}
+    entry = {"status": status, "status_reason": reason, "stuck": stuck}
+    [row] = domain.repositories_shown({"github_repositories": {API: entry}})
+    assert (row["stuck_since"], row["stuck_size"]) == shown
 
 
 def test_a_stuck_full_listing_retires_nothing_and_counts_no_full_listing(
@@ -239,7 +336,7 @@ def test_a_stuck_full_listing_retires_nothing_and_counts_no_full_listing(
     _failing(one, monkeypatch, lambda r: "since" not in r.url.params)
     _sync()
     state = _repositories(world)[API]
-    assert state["status"] == "no_access" and state["stuck"]["page"] == 1
+    assert state["status"] == "no_access" and state["stuck"]["reason"] == "http_502"
     assert state["full_listed_at"] == before["full_listed_at"]
     assert state.get("withdrawn_listings") == before.get("withdrawn_listings")
     assert state["phase"] == "list"
@@ -275,6 +372,26 @@ def test_a_stuck_comment_page_leaves_the_copy_with_more_comments_as_it_is(
     assert state["stamp"] < at(20).replace("Z", ".000Z")
     _sync()
     assert "Comment 2." in world.upserts[0][0].content
+
+
+def test_a_comment_page_that_answers_only_smaller_leaves_out_no_comment(
+    world: _World, one: FakeGitHub, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # Two pages of 100 hold every comment of the issue.
+    monkeypatch.setattr(github_issues, "MAX_COMMENT_PAGES", 2)
+    one.issue(API, 1, updated=10)
+    for n in range(200):
+        one.comment(API, 1, body=f"Comment {n}.", minute=n)
+    _sync()
+    world.upserts.clear()
+    # The issue changes, and its newest comment page answers only at 3.
+    one.issue(API, 1, updated=20, labels=("bug",))
+    for _ in range(5):
+        one.queue("/graphql", httpx.Response(502))
+    _sync()
+    [(written, _)] = world.upserts
+    assert all(f"Comment {n}." in written.content for n in range(200))
+    assert world.docs[github.address(API, 1)]["metadata"]["source_revision"] == at(20)
 
 
 def test_a_budget_refusal_during_a_retry_ends_the_turn_rate_limited(

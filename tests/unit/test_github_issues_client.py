@@ -628,12 +628,29 @@ async def test_a_failing_comment_page_is_asked_again_smaller_from_its_cursor(
     nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
     assert total == 120 and [n["body"] for n in nodes] == [f"{n:03d}" for n in range(120)]
     asked = [json.loads(r.content)["variables"] for r in fake.requests]
-    assert [(v["last"], v["before"]) for v in asked] == [
-        (100, None),
-        (50, None),
-        (50, "70"),
-        (50, "20"),
-    ]
+    # The page after the one that answered at 50 is asked at the full size again.
+    assert [(v["last"], v["before"]) for v in asked] == [(100, None), (50, None), (100, "70")]
+
+
+async def test_a_comment_page_that_answered_smaller_does_not_count_against_the_page_bound(
+    fake: FakeGitHub, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(github_issues, "MAX_COMMENT_PAGES", 2)
+    fake.issue(REPO, 1, updated=1)
+    for n in range(250):
+        fake.comment(REPO, 1, body=f"{n:03d}", minute=n)
+    # Without a failure the bound reads the newest 200.
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert (len(nodes), total) == (200, 250)
+    # The newest page answers only at 3 and does not count: two full pages follow, so the
+    # read holds the 200 a read without the failure holds, and three more.
+    fake.requests.clear()
+    for _ in range(5):
+        fake.queue("/graphql", httpx.Response(502))
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert [n["body"] for n in nodes] == [f"{n:03d}" for n in range(47, 250)] and total == 250
+    asked = [json.loads(r.content)["variables"] for r in fake.requests]
+    assert [v["last"] for v in asked] == [100, 50, 25, 12, 6, 3, 100, 100]
 
 
 async def test_a_comment_page_that_keeps_failing_is_stuck(

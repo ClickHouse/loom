@@ -509,14 +509,17 @@ async def comments(
     at a time, until the bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so
     the ones left out are the oldest; a page past PAGE_MAX_BYTES is asked again smaller,
     and TooLarge only past the smallest. A page that fails with a server error or no
-    answer is asked again smaller, from the same cursor, as `policy` allows, and the pages
-    after it keep that size; page_step.PageStuck once it still fails."""
+    answer is asked again smaller, from the same cursor, as `policy` allows, and
+    page_step.PageStuck once it still fails. The page after it is asked at the size before
+    the failure again, and a page that answered only smaller is not counted against
+    MAX_COMMENT_PAGES, so a failure never leaves out a comment a read without it reads."""
     owner, name = github_values.repository(full_name).split("/")
     pages: list[list[dict[str, Any]]] = []
     total, read, before, size = 0, 0, None, PAGE_SIZES[0]
-    while len(pages) < MAX_COMMENT_PAGES:
+    whole = 0  # the pages that answered without a smaller try
+    while whole < MAX_COMMENT_PAGES:
         try:
-            found, size = await page_step.fetch_stepping(
+            found, answered = await page_step.fetch_stepping(
                 functools.partial(_comment_page, inst, owner, name, number, before),
                 size=size,
                 policy=policy,
@@ -527,6 +530,8 @@ async def comments(
             if not (size := smaller_page(size)):
                 raise
             continue
+        if answered == size:
+            whole += 1
         nodes = [n for n in found.get("nodes") or () if isinstance(n, dict)]
         total = found["totalCount"] if isinstance(found.get("totalCount"), int) else len(nodes)
         pages.append(nodes)

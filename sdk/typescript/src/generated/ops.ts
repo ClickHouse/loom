@@ -13019,7 +13019,6 @@ export interface KnowledgeSourceRepositoryState {
   status?: "ok" | "no_access" | "rate_limited" | "withdrawn_pending" | "";
   reason?: string;
   stuck_since?: string;
-  stuck_page?: number;
   stuck_size?: number;
   reset_at?: string;
   last_synced_at?: string;
