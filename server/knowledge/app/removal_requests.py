@@ -183,9 +183,9 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
     """The target columns of a request, read as the caller reads the item: a document by
     its address or a Slack or Drive link to it (`sources.document_address`), read in the
     namespace's own copy as `knowledge.get` reads it; a decision by its memory id, read
-    as `memory.get_by_id` reads it. NotFoundError for an item the caller cannot read or
-    that is gone, with one message whatever the reason; `not_discussion` for an item that
-    is no meeting or chat."""
+    in the namespace as `memory.get_by_id` reads it. NotFoundError for an item the caller
+    cannot read or that is gone, with one message whatever the reason; `not_discussion`
+    for an item that is no meeting or chat."""
     org, namespace = input.org, input.namespace
     if input.target.source_uri:
         from server.knowledge.app import sources
@@ -211,8 +211,11 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
     from server.memory.app.handlers import handle_memory_get_by_id
 
     memory_id = input.target.memory_id.strip()
-    got = await handle_memory_get_by_id(MemoryGetByIdInput(org=org, memory_id=memory_id))
-    if not got.found or got.namespace != namespace:
+    # In the request's namespace: a namespace restored from it holds the same ids.
+    got = await handle_memory_get_by_id(
+        MemoryGetByIdInput(org=org, memory_id=memory_id), in_namespace=namespace
+    )
+    if not got.found:
         raise NotFoundError(f"memory {memory_id[:64]!r} was not found")
     if got.memory_type != "decision" or got.origin not in _DISCUSSION_ORIGINS:
         raise _not_discussion()

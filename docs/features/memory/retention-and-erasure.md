@@ -978,17 +978,50 @@ flowchart TD
   match-key value and contact only as a keyed hash
   ([entity identity](../../architecture/entity-identity.md#entity-kinds-and-records)). A
   namespace erasure deletes them (`entity_records.delete`), and the namespace's link step
-  deletes the alias rows they own. A user erasure leaves them: they are catalogue rows,
-  with `user_id` `-` on every one, and records of a person kind are refused until a
-  person erasure reaches them.
+  deletes the alias rows they own. A person kind's records are written once every
+  replica erases them.
 - **Entity pairs.** The suggestions the entity suggestion pass writes and the decisions
   admins make on them (`loom.entity_pairs`) name entity addresses, never a user's words
   ([the suggestion pass](../../architecture/entity-identity.md#the-suggestion-pass)). A
-  namespace erasure deletes them (`entity_pairs.delete`). A user erasure keeps them, so
-  which pairs are decided does not change: `entity.erase_person` writes each row the
-  user decided or revoked again with that principal as `<erased>` and its words empty,
-  matched by the user's spellings as for usage labels, then deletes the older versions
-  that still name them.
+  namespace erasure deletes them (`entity_pairs.delete`). A user erasure keeps the
+  decisions on other people's records, so which pairs are decided does not change:
+  `entity.erase_person` writes each row the user decided or revoked again with that
+  principal as `<erased>` and its words empty, matched by the user's spellings as for
+  usage labels, then deletes the older versions that still name them.
+- **A person's entity rows.** A user erasure (`entity.erase_person`) and a speaker
+  erasure (`speaker.entities`) delete the person's entity records, found by the keyed
+  hash of one of their emails (the user's verified emails, or the emails the confirmed
+  speaker scope names) or by the user id; the records one hop joins to them, by a
+  verified match key or a `same` decision; the alias rows those records and their
+  decisions own, with their lookup values; the pair rows naming them; and every mention
+  link naming one of their addresses, with the link's target check
+  ([entity identity](../../architecture/entity-identity.md#erasure)). An address another
+  record also holds, such as a handle two people share, is not the person's alone: the
+  other record's rows stay, and so do the mention links naming the address when another
+  record holds it in any namespace the erasure reaches that holds its kind, since a
+  mention resolves through every such namespace its reader can read. An admin's decision
+  that tied a mention to another record stays, with its alias, where the person's record
+  has since taken that mention's address. A user saga keeps the hashes of the user's
+  verified emails in its ledger rows from its start, so its census, and its replay after
+  a ClickHouse restore, still find the person's records once a later step has untied
+  those emails from the user in the directory. The records go last, once nothing they
+  name is left, so a run cut short finds them again. A user erasure reaches every
+  namespace of the org. A speaker erasure reaches every namespace under an org admin's
+  confirmation, and only its scope's namespaces under a namespace admin's: there, a
+  mention link in the scope whose record lies outside it stays, with that record, until
+  an org admin confirms the erasure. Nor is a record outside the scope read to tell
+  whether an address is someone else's, so a mention link in the scope of one of the
+  person's addresses goes though another record outside the scope holds that address
+  too. The census counts the records and pairs left, and the step counts the links and
+  aliases. A legal hold does not keep these rows: the mention links a held document
+  asserts go too, while the document stays. After a speaker erasure, a record holding
+  one of the person's emails is not written again in the namespaces its keep-out entries
+  cover, its scope's namespaces. A user erasure writes no keep-out entry, and an org
+  admin's confirmation writes none in the namespaces outside its scope: there, a later
+  catalogue or identity-stream sync that still returns the person writes their record
+  again, until the source drops them. A later derivation of a document that still names
+  the person writes a fresh mention link, which resolves to nothing while no record of
+  the person exists.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
   takes every consent whose person is the user, or that the user set or revoked, under
   any spelling the directory ties to them, and a namespace erasure every consent that
@@ -1963,7 +1996,10 @@ loom holds release H-7 --namespace legal --dry-run
 ```
 
 **Erasures.** An erasure, of a namespace or of a user, skips every document a hold
-covers and completes; its census leaves out what the holds keep. `erasure.request`,
+covers and completes; its census leaves out what the holds keep. A person's entity rows
+are the exception: a user or speaker erasure deletes the mention links a held document
+asserts to the person's entity records with the rest
+([entity identity](../../architecture/entity-identity.md#erasure)). `erasure.request`,
 `erasure.status` and `erasure.list` answer a namespace admin `held_skipped`, the documents
 it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
 once their hold is released and the release leg has not erased them yet);

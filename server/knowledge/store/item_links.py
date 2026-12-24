@@ -1108,6 +1108,78 @@ async def owned_alias_addresses(
     return out
 
 
+# The entity alias addresses some owners asserted, each in its owner's namespace, in any
+# version and so a tombstoned one too, on the owner-keyed copy's key prefix.
+_ENTITY_ALIASES_OWNED: Final = (
+    f"SELECT DISTINCT namespace, alias_address FROM {ALIAS_OWNERS_TABLE} "
+    "WHERE org = {org:String} "
+    "AND (namespace, owner_uri) IN {owners:Array(Tuple(String, String))} "
+    "AND startsWith(canonical_address, 'entity:') LIMIT {limit:UInt32}"
+)
+
+
+async def entity_aliases_owned(
+    org: str, owners: Sequence[tuple[str, str]], *, limit: int, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """`(namespace, alias_address)` of every address an alias of an entity that an owner
+    `(namespace, owner_uri)` of `owners` asserted names it by, live or retracted; past
+    `limit` addresses, more than `limit` of them, so the caller can tell the bound was
+    passed. One read per chunk of owners."""
+    client = ch or _default_client()
+    out: set[tuple[str, str]] = set()
+    for part in ch_params.chunks(sorted(set(owners))):
+        rows = await client.query_all(
+            _ENTITY_ALIASES_OWNED, params={"org": org, "owners": part, "limit": limit + 1}
+        )
+        out.update((str(r["namespace"]), str(r["alias_address"])) for r in rows)
+        if len(out) > limit:
+            break
+    return out
+
+
+def _entity_alias_targets_sql(*, reach: bool) -> str:
+    """The canonical addresses the live entity aliases of some alias keys of `{keys}`
+    resolve to, on the table's `(org, alias_key)` key prefix, in every namespace of the
+    org or, with `reach`, of `{reach}`: at most `{per_key}` of each key in each namespace."""
+    scope = " AND namespace IN {reach:Array(String)}" if reach else ""
+    return (
+        f"SELECT namespace, alias_key, canonical_address FROM {ALIAS_TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND alias_key IN {{keys:Array(UInt64)}}{scope} "
+        "AND removed = 0 AND startsWith(canonical_address, 'entity:') "
+        "GROUP BY namespace, alias_key, canonical_address "
+        "ORDER BY namespace, alias_key, canonical_address "
+        "LIMIT {per_key:UInt32} BY namespace, alias_key"
+    )
+
+
+async def entity_alias_targets(
+    org: str,
+    keys: Sequence[int],
+    namespaces: Sequence[str] | None,
+    *,
+    per_key: int,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], list[str]]:
+    """`(namespace, alias_key)` for each of `keys` a live entity alias names in one of
+    `namespaces` (None: every namespace of the org) -> the canonical addresses those
+    aliases resolve it to there, at most `per_key`. One read per chunk of keys; none when
+    there is no key or namespace."""
+    if not keys or (namespaces is not None and not namespaces):
+        return {}
+    client = ch or _default_client()
+    base: dict[str, Any] = {"org": org, "per_key": per_key}
+    if namespaces is not None:
+        base["reach"] = sorted(set(namespaces))
+    sql = _entity_alias_targets_sql(reach=namespaces is not None)
+    out: dict[tuple[str, int], list[str]] = {}
+    for part in ch_params.chunks(sorted(set(keys))):
+        for r in await client.query_all(sql, params={**base, "keys": part}):
+            out.setdefault((str(r["namespace"]), int(r["alias_key"])), []).append(
+                str(r["canonical_address"])
+            )
+    return out
+
+
 # --- The mentions of entity addresses ----------------------------------------------------
 
 _MENTION_COLUMNS: Final = "namespace, owner_uri, end_key"

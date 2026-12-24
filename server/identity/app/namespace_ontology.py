@@ -32,7 +32,7 @@ import logging
 import shlex
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
@@ -1898,6 +1898,25 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     if hit[1]:
         degradations.partial("identity", "entity_namespaces_capped")
     return hit[0]
+
+
+async def kind_namespace_pages(
+    org: str, kind: str, namespaces: Sequence[str] | None = None
+) -> AsyncIterator[tuple[str, ...]]:
+    """Every namespace of `kind_namespaces`, or of those among `namespaces`, read now,
+    past the process cache and with no cut, in pages of KIND_NAMESPACES_MAX by name: for
+    a decision, such as an erasure's, that a stale or cut list must not steer. A failed
+    read raises."""
+    after = ""
+    while True:
+        page = await store.entity_kind_namespaces(
+            org, kind, limit=KIND_NAMESPACES_MAX, after=after, namespaces=namespaces
+        )
+        if page:
+            yield tuple(page)
+        if len(page) < KIND_NAMESPACES_MAX:
+            return
+        after = page[-1]
 
 
 async def next_entity_namespace(

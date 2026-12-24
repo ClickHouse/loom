@@ -165,7 +165,8 @@ async def test_an_ingest_pass_leaves_a_soft_deleted_code_row_deleted() -> None:
 
 
 def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
-    """Stubs `repo_admin._register`'s other writes for acme/p; returns them by name."""
+    """Stubs what `repo_admin._register` reads and writes for acme/p beside the take-back;
+    returns the write stubs by name."""
     from server.code.app import repo_admin
     from server.code.app.index import bootstrap
 
@@ -179,6 +180,8 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
+    # The registry reads, and lists no index of acme/p @ master.
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(repo_admin.reg, "insert_entry", stubs["entry"])
     monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
     monkeypatch.setattr(repo_admin, "registry_repos", lambda: [cfg])

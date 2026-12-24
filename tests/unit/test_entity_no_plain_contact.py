@@ -1,7 +1,8 @@
 """No plain contact identifier reaches an entity table or a link row a record owns: the
 record table holds its declared columns only, none named for a contact; the shared entity
 fixtures hold a contact only where a writer's input takes one (`match_values`); and the
-seed written through `put_records` sends no statement, row or log line that holds one."""
+seed written through `put_records`, a person kind's records included (the namespace has
+no keep-out entry), sends no statement, row or log line that holds one."""
 
 from __future__ import annotations
 
@@ -109,10 +110,7 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
         yield
 
     async def entity_kind(org: str, namespace: str, kind: str) -> ek.EntitySpec | None:
-        spec = ek.stored_spec(json.dumps(KINDS[kind]))
-        # A person kind is refused until person erasure covers its records: lifted here,
-        # so the contact values of the person records meet the writer too.
-        return spec.model_copy(update={"person": False}) if spec else None
+        return ek.stored_spec(json.dumps(KINDS[kind]))
 
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)

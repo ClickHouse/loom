@@ -42,7 +42,7 @@ def _doc(namespace: str, uri: str = URI, **over: Any) -> DocumentRow:
         "org": ORG,
         "namespace": namespace,
         "source_uri": uri,
-        "doc_id": "d1",
+        "doc_id": "00000000-0000-0000-0000-0000000000d1",
         "title": "A",
         "content": "text",
         "content_sha256": "sha",
