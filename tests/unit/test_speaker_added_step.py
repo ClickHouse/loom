@@ -25,7 +25,7 @@ memory written at a recorded memory's key since tombstoned, redacted or counted.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -93,12 +93,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         ok = all((ERASURE_ID, speaker_added.ITEM, "ops", u) in w.item_store for u in uris)
         return "" if ok else "UNRECORDED "
 
-    def eraser(name: str) -> Any:
-        async def erase(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
-            writes.append(f"{unrecorded(uris)}{name}:{','.join(uris)}")
-            return PurgeResult(done=list(uris), left=[], statements=1)
-
-        return erase
+    async def erase_derived(
+        org: str, ns: str, revisions: Mapping[str, int | None], **kw: Any
+    ) -> tuple[PurgeResult, list[str]]:
+        # An added document is erased at whatever its head is now.
+        assert set(revisions.values()) == {None}
+        uris = list(revisions)
+        writes.append(f"{unrecorded(uris)}erase:{','.join(uris)}")
+        return PurgeResult(done=uris, left=[], statements=1), []
 
     async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
         return {u: 4 for u in uris}
@@ -128,14 +130,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         writes.append(f"{unrecorded(list(held))}waits:{','.join(sorted(held))}")
         return await world_waits(org, ns, erasure_id, kind, held, **kw)
 
-    async def rewrite_page(run: Any, ns: str, sel: Any, page: Sequence[str], held: Any) -> int:
+    async def rewrite_page(
+        run: Any, ns: str, sel: Any, page: Sequence[str], held: Any, not_live: set[str]
+    ) -> int:
         writes.append(f"{unrecorded(page)}rewrite:{','.join(page)}")
         return len(page)
 
     monkeypatch.setattr(document_state, "head_facts", head_facts)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
-    monkeypatch.setattr(docs, "erase_derived", eraser("erase"))
+    monkeypatch.setattr(docs, "erase_derived", erase_derived)
     monkeypatch.setattr(docs, "version_heads", version_heads)
     monkeypatch.setattr(docs, "purge_older_versions", purge_older_versions)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
@@ -303,8 +307,10 @@ async def test_a_resume_keeps_each_recorded_outcome_and_finishes_its_writes(
     writes: list[str] = world.writes  # type: ignore[attr-defined]
     finish = docs.erase_derived
 
-    async def unfinished(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
-        return PurgeResult(done=[], left=list(uris), statements=1)
+    async def unfinished(
+        org: str, ns: str, revisions: Mapping[str, int | None], **kw: Any
+    ) -> tuple[PurgeResult, list[str]]:
+        return PurgeResult(done=[], left=list(revisions), statements=1), []
 
     monkeypatch.setattr(docs, "erase_derived", unfinished)
     run = _run()

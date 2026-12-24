@@ -32,6 +32,7 @@ from server.core.errors import ValidationError
 from server.erasure.app import hold_waits, speaker_added
 from server.erasure.app import speaker_saga as saga
 from server.erasure.domain import added_rows as ar
+from server.erasure.domain.scope_sentences import ADDED_NAMESPACES_LABEL
 from server.erasure.store import hold_waits as waits_store
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import speaker_items
@@ -269,14 +270,14 @@ async def test_the_receipt_says_when_a_grant_could_not_be_read(
 async def test_the_receipt_names_the_added_namespaces_only_as_the_readers_view_shows_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace the reader's view hides stays unnamed, and a view that cannot be read
-    names none, noted in `degraded`, rather than failing the receipt."""
+    """A namespace the reader's view hides stays unnamed, and a reader with no view names
+    none: the view is the one the status read judged the reader by, so a view that
+    cannot be read refuses the receipt before its fields are set."""
     from server.auth.jwt import AuthInfo
     from server.auth.org_view import OrgWideView
     from server.erasure.api.erasure import ErasureStatusOutput
     from server.erasure.app import handlers
     from server.erasure.domain import scopes
-    from server.observability import degradations
     from server.operations.base import Role
 
     reader = AuthInfo(
@@ -294,34 +295,21 @@ async def test_the_receipt_names_the_added_namespaces_only_as_the_readers_view_s
         decisions_reach="org",
         added_namespaces=["ops", "vault"],
     )
-    row = {"org": ORG, "scope_value": stored}
+    names = scopes.parse_speaker_scope(stored).added_namespaces
 
     async def status_fields(org: str, erasure_id: str, counts: Any) -> Any:
         return speaker_added.AddedFields(rows=[], total=0, erased={})
 
-    async def view(auth: Any, org: str) -> OrgWideView:
-        return OrgWideView(frozenset({"vault"}), None)
-
-    out = ErasureStatusOutput(found=True, erasure_id=ERASURE)
-
-    async def added(auth: AuthInfo | None) -> list[str] | None:
-        names = handlers._added_namespaces(row)
-        shown = await handlers._reader_shows(auth, ORG, bool(names))
-        await handlers._set_added_fields(out, row, names, shown, {})
+    async def added(auth: AuthInfo | None, view: OrgWideView | None) -> list[str] | None:
+        out = ErasureStatusOutput(found=True, erasure_id=ERASURE)
+        await handlers._set_added_fields(out, ORG, names, handlers._shown_by(auth, view), {})
+        assert out.added_namespaces_label == ADDED_NAMESPACES_LABEL
         return out.added_namespaces
 
     monkeypatch.setattr(speaker_added, "status_fields", status_fields)
-    monkeypatch.setattr(handlers, "org_wide_view", view)
-    assert await added(reader) == ["ops"]
-    assert await added(None) == ["ops", "vault"]
-
-    async def unread(auth: Any, org: str) -> OrgWideView:
-        raise RuntimeError("grant map unread")
-
-    monkeypatch.setattr(handlers, "org_wide_view", unread)
-    with degradations.scoped():
-        assert await added(reader) == []
-        assert any("reached_namespaces_unread" in d for d in degradations.current())
+    assert await added(reader, OrgWideView(frozenset({"vault"}), None)) == ["ops"]
+    assert await added(None, None) == ["ops", "vault"]
+    assert await added(reader, None) == []
 
 
 # ---------------------------------------------------------------- Preview again

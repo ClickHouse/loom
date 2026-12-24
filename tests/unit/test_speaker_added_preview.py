@@ -37,6 +37,7 @@ from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.errors import HoldsUnreadableError, ValidationError
 from server.core.read_envelope import NextCall
+from server.core.secrets_at_rest import seal_handle
 from server.erasure.api.models_speaker import (
     AddedRowsPage,
     ErasureSpeakerPreviewInput,
@@ -145,7 +146,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     ) -> tuple[dict[str, str], bool]:
         return {i: HOLDERS[i] for i in ids if i in HOLDERS}, UNVERIFIED in ids
 
-    async def written_heads_by_ids(
+    async def heads_by_ids_for_write(
         org: str, ns: str, ids: Sequence[str], **kw: Any
     ) -> dict[str, Any]:
         # A high-sensitivity row: matched by its key alone, listed without its value.
@@ -185,7 +186,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(id_namespace, "namespaces_for_ids", namespaces_for_ids)
-    monkeypatch.setattr(memory_reads, "written_heads_by_ids", written_heads_by_ids)
+    monkeypatch.setattr(memory_reads, "heads_by_ids_for_write", heads_by_ids_for_write)
     record = speaker_added.PersonRecord(
         at=naive_utc_now(),
         digest=speaker_added.identifiers_digest(ORG, [EMAIL], [], [], []),
@@ -213,10 +214,12 @@ _NO_IDS = speaker_preview._Ids(
     chat=(),
     stored_in=frozenset(),
     logins=(),
+    items=(),
     names={},
     names_unread={},
     repositories={},
     resolved=(),
+    identified=frozenset(),
 )
 
 PAGES = [
@@ -512,13 +515,12 @@ async def test_a_call_lists_one_page_and_its_cursor_names_no_row(
 
 
 async def test_a_cursor_opens_only_for_its_preview_and_purpose(world: World) -> None:
-    listed = speaker_added._sealed(
-        speaker_added._LIST_CURSOR, [*speaker_added._cursor_scope(ORG, PREVIEW_ID), None]
-    )
-    elsewhere = speaker_added._sealed(
-        speaker_added._LIST_CURSOR,
-        [*speaker_added._cursor_scope(ORG, "44444444-4444-4444-8444-444444444444"), None],
-    )
+    def sealed(preview_id: str) -> str:
+        held = [*speaker_added._cursor_scope(ORG, preview_id), None]
+        return seal_handle(speaker_added._LIST_CURSOR, json.dumps(held))
+
+    listed = sealed(PREVIEW_ID)
+    elsewhere = sealed("44444444-4444-4444-8444-444444444444")
     await speaker_preview.speaker_preview(_input(added_cursor=listed), caller=None)
     for cursor in (elsewhere, "bm90IGEgY3Vyc29y"):
         with pytest.raises(ValidationError, match="cursor is not one this op issued"):

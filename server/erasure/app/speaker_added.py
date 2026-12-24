@@ -68,7 +68,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_value
 from server.core.naming import is_reserved_name
 from server.core.read_envelope import NextCall
-from server.core.secrets_at_rest import open_sealed, seal
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.erasure.api.models_speaker import (
     AddedRowsPage,
     SpeakerAddedLine,
@@ -646,7 +646,8 @@ def carry_call(
     `preview_id`, with this call's `arguments`; None when it carried the last."""
     if c is None or not c.more:
         return None
-    cursor = _sealed(_CARRY_CURSOR, [*_carry_scope(org, preview_id), c.erasure_id, c.after])
+    held = [*_carry_scope(org, preview_id), c.erasure_id, c.after]
+    cursor = seal_handle(_CARRY_CURSOR, json.dumps(held))
     return NextCall(op="erasure.speaker_preview", arguments={**arguments, "carried_cursor": cursor})
 
 
@@ -711,20 +712,14 @@ def _cursor_scope(org: str, preview_id: str) -> list[str]:
     return ["erasure.speaker_preview.added", org, preview_id]
 
 
-# The purposes the added rows' cursors are sealed for (`secrets_at_rest.seal`): each
+# The purposes the added rows' cursors are sealed for (`secrets_at_rest.seal_handle`): each
 # opens only as its own.
 _LIST_CURSOR: Final = "erasure-added-list-cursor"
 _CARRY_CURSOR: Final = "erasure-added-carry-cursor"
 
 
-def _sealed(purpose: str, values: Sequence[Any]) -> str:
-    """A cursor holding `values`, sealed: the position it holds may be a row its holder is
-    not shown, so it reads as nothing to them."""
-    return seal(purpose, json.dumps(list(values)))
-
-
 def _opened(purpose: str, scope: Sequence[str], cursor: str, n: int) -> list[Any]:
-    """The `n` values a cursor `_sealed` for `purpose` holds after `scope`;
+    """The `n` values a cursor sealed for `purpose` holds after `scope`;
     ValidationError for a cursor this op did not issue for this request."""
     opened = open_sealed(purpose, cursor)
     values = json.loads(opened) if opened else None
@@ -754,7 +749,7 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
     """One page of the record's added rows from `cursor`: `_listed` of the next
     ADDED_LISTED recorded rows, so a call reads one page's heads whatever the caller is
     shown. A page of rows the caller is not shown lists none and still names the next:
-    the cursor is sealed (`_sealed`), so the row it stops at reaches the caller in no
+    the cursor is sealed (`seal_handle`), so the row it stops at reaches the caller in no
     readable part of the answer, not even as a position. The hash still covers every
     recorded row."""
     after: speaker_items.After = None
@@ -770,7 +765,7 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
     nxt = None
     if more:
         _kind, ns, key, _v = page[-1]
-        nxt = _sealed(_LIST_CURSOR, [*_cursor_scope(org, preview_id), [ns, key]])
+        nxt = seal_handle(_LIST_CURSOR, json.dumps([*_cursor_scope(org, preview_id), [ns, key]]))
     return Listing(rows=out, next_cursor=nxt)
 
 

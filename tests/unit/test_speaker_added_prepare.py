@@ -39,7 +39,11 @@ from server.erasure.app import speaker_added, speaker_entries, speaker_saga
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
-from server.erasure.domain.scopes import PERSON_ADDED_MIGRATION, parse_speaker_scope
+from server.erasure.domain.scopes import (
+    PERSON_ADDED_MIGRATION,
+    SCOPE_VERSIONS_MIGRATION,
+    parse_speaker_scope,
+)
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
 from server.memory.app import id_namespace
@@ -255,7 +259,8 @@ async def test_the_hash_covers_the_added_rows_and_the_scope_names_their_namespac
     # The rows it changes, hashed as `speaker.suppress` checks its copy of them.
     kept = (await speaker_added.plan(ORG, _scope())).kept_sha256
     assert stored.added_sha256 == kept and len(kept) == 64
-    assert previewed.fleet == [PERSON_ADDED_MIGRATION]  # type: ignore[attr-defined]
+    # The added rows' gate, then the one every person erasure's confirmation asks.
+    assert previewed.fleet == [PERSON_ADDED_MIGRATION, SCOPE_VERSIONS_MIGRATION]  # type: ignore[attr-defined]
 
 
 async def test_an_unsearched_namespace_at_the_limit_refuses_naming_it(previewed: World) -> None:

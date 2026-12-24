@@ -15,7 +15,7 @@ from server.erasure.domain import keep_out
 ORG = "acme"
 IDS = keep_out.Identifiers(
     emails=["ana@example.com"],
-    upstream_ids=["github:octo-ana", "chatops:12345"],
+    upstream_ids=["github:octo-ana", "github:12345"],
     member_ids={"U07ANA": ["Ana Ruiz"]},
 )
 FORMS = keep_out.form_kinds(ORG, IDS, ["Ana Ruiz"])

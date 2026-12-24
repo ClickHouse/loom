@@ -880,8 +880,10 @@ async def _copy_preview(run: SpeakerRun) -> None:
     from server.erasure.app import speaker_added  # it imports this module
 
     batch = speaker_items.ItemBatch(run.record)
-    # Before the first marker: a saga that holds one holds the added rows too.
-    await speaker_added.copy_rows(run, batch)
+    # Before the first marker: a saga that holds one holds the added rows too. Decision
+    # reads: the person row found decides the copy, and a short page ends it.
+    with decision_reads():
+        await speaker_added.copy_rows(run, batch)
     for ns in run.scope.namespaces:
         held, marker = await _preview_held(run.org, preview_id, run.erasure_id, ns)
         if not held:

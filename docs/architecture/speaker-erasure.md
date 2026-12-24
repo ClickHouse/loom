@@ -1033,7 +1033,7 @@ key sent now would answer `missing`, so the list names it no more than a read wo
 call reads one page of 500 recorded rows: a page the caller is shown none of lists none
 and still names the next, so the list never ends early and no call reads more than a
 page's heads. The cursor in `added_next` holds the last row read, sealed for its purpose
-by the deployment's root secret (`secrets_at_rest.seal`), so it names no row to whoever
+under the signing root (`secrets_at_rest.seal_handle`), so it names no row to whoever
 holds it, and opens only for the preview it was issued for. The hash still covers every
 recorded row. A namespace whose grant could
 not be read is read as one the caller does not read: its keys answer `missing` and its

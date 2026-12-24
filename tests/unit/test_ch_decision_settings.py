@@ -682,8 +682,9 @@ async def _speaker_preview_copy(client: _SettingsRecorder) -> None:
         (PREVIEW_DOC, uri),
         (PREVIEW_NAMESPACE, ""),
     ]
-    # The marker, then a page of each kind of row.
-    assert len(read) == 1 + len(PREVIEW_ROWS), read
+    # The saga's person row and the record's (none, so no added row is read), the marker,
+    # then a page of each kind of row.
+    assert len(read) == 2 + 1 + len(PREVIEW_ROWS), read
 
 
 async def _speaker_preview_held(client: _SettingsRecorder) -> None:
