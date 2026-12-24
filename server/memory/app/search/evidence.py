@@ -8,6 +8,7 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
+from server.memory.domain import probation
 from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.transcript_rows import is_hint_key
 
@@ -92,6 +93,10 @@ def _derived_evidence_hit(
     if agg.get("category_broadened"):
         excerpt += " [category filter broadened]"
     rank, ceiling = _pinned_rank(pool)
+    # Computed from derived facts: the copied class of the memories they were read from,
+    # `derived` for '' (each written in Loom), and `imported` when the aggregate has no
+    # `source_class` key at all.
+    source_class = str(agg.get("source_class", "imported")) or "derived"
     return _MemorySearchHit(
         memory_key="derived_aggregate",
         memory_type="semantic",
@@ -100,9 +105,11 @@ def _derived_evidence_hit(
         similarity=1.0,
         rank_score=rank,
         source="derived",
-        # Computed from derived facts: copied when a memory they were read from is, or
-        # when the aggregate names no class; '' names facts of memories written in Loom.
-        source_class=str(agg.get("source_class", "imported")) or "derived",
+        source_class=source_class,
+        # A read for memory.ask's pool counts no external memory nobody attested
+        # (`probation.held_out`): an external figure is then attested, and the pool keeps
+        # it as it keeps such a row.
+        verified=source_class == "external" and probation.held_out(),
         namespace=namespace,
         score_components={
             "derived_aggregate": 1.0,

@@ -71,6 +71,7 @@ from server.memory.app.ask.state import (
     _synth_telemetry,
 )
 from server.memory.domain import ask_attribution as _attr
+from server.memory.domain import probation
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.search_types import governed_after_computed
@@ -188,11 +189,11 @@ async def _reuse_precedent(
 def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskBlock) -> str:
     """The class a synthesized answer is served under (`answer_class`): that of the pool's
     rows, the rows its bridge entities were read from and the knowledge passages, or
-    `imported` when a synthesis read session turns: the order window's, the not-recorded
-    second reading's or the deep pass's."""
-    turns = bool(reader.order_turns_text) or ans.when_turns_used > 0 or ans.answered_depth == "raw"
-    rows = [*run.ranked, *run.memories, *run.followed_from]
-    return answer_class(rows, block.passages, turns=turns)
+    `imported` when a synthesis read session turns, which name no class: the order
+    window's, the not-recorded second reading's or the deep pass's."""
+    if reader.order_turns_text or ans.when_turns_used > 0 or ans.answered_depth == "raw":
+        return "imported"
+    return answer_class([*run.ranked, *run.memories, *run.followed_from], block.passages)
 
 
 def _synthesized_result(
@@ -299,8 +300,10 @@ async def _fill_pool(
     synthesis pool. Returns the reader notes the question's shape switched on
     (inference, temporal derive, chain)."""
     # Loom's model answers from this pool and never read the request's instruction file:
-    # the searches leave out nothing that file carries.
-    with without_request_repo():
+    # the searches leave out nothing that file carries. A pool that holds unattested
+    # external rows out has the aggregate the searches compute leave them out too.
+    held = bool(run.settings.memory_ask_exclude_unverified_external)
+    with without_request_repo(), probation.holding_out(held):
         await _retrieve(run)
         notes = await _widen_by_question(run, llm=llm, llm_cheap=llm_cheap, decompose=decompose)
         await _order_pool(run)

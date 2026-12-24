@@ -2709,7 +2709,7 @@ def test_every_record_of_a_read_that_serves_copied_text_names_its_class() -> Non
     assert all(all(listed.values()) for listed in lists)
     cases = {k: re.findall(r"`(test_\w+)`", why) for k, why in CLASSED_BY_KEY.items()}
     assert [
-        k for k, named in cases.items() if not named or not all(n in globals() for n in named)
+        k for k, tests in cases.items() if not tests or not all(n in globals() for n in tests)
     ] == []
 
 

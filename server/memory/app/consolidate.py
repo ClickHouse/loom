@@ -73,6 +73,7 @@ from server.memory.store import consolidation_runs, protection_gate
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
+from server.memory.store.sql import probationary_sql
 from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
@@ -102,9 +103,6 @@ _OWN_REASONS = (
 )
 # `error_summary`'s shape: a kind and a code, never a message.
 _SUMMARY = re.compile(r"[A-Za-z_]\w*(?: (?:code|status|sqlstate) \w+)*")
-# A marker of the fence the merge prompt wraps each member in: a summary is stored as the
-# model wrote it, so one that quotes the fence is no summary.
-_FENCE_MARK = re.compile(r"<</?memory ")
 _UNSHOWN_FAILURE = "the merge failed; the error is in the server log"
 
 _SUPPRESSION_TAG = "polarity:negative"
@@ -151,9 +149,15 @@ def _parse_merge_response(text: str) -> tuple[str, str]:
     value = str(parsed.get("canonical_value", "")).strip()
     if not key or not value:
         raise ValueError(_NO_CANONICAL)
-    if _FENCE_MARK.search(key) or _FENCE_MARK.search(value):
-        raise ValueError(_FENCE_QUOTED)
     return key, value
+
+
+def _quotes_fence(nonce: str, *texts: str) -> bool:
+    """Whether a merge reply quotes a marker of the fence its prompt wrapped each member
+    in, which carries the prompt's `nonce`: a summary is stored as the model wrote it.
+    Marker syntax under another nonce, which a member's own text may hold, is text."""
+    mark = re.compile(rf"<</?memory (?:[^\n]* )?{re.escape(nonce)}>>")
+    return any(mark.search(text) for text in texts)
 
 
 def _cluster_cohesion(
@@ -432,6 +436,11 @@ WHERE m.org = {org:String}
   -- since this read is left by `_held_since`.
   AND m.pinned = 0
   AND (m.lock_mode = '' OR (m.lock_until IS NOT NULL AND m.lock_until <= now()))
+  -- an external row nobody attested is on probation, as memory.ask holds it out of its
+  -- pool: it joins no merge, which would carry its class to the text written in Loom
+  AND NOT """
+    + probationary_sql("m.")
+    + """
   -- a row judged alone (a definition, requirement, hypothesis or experiment) under
   -- another key is another row, never a revision to merge
   AND m.memory_type NOT IN {unmerged:Array(String)}
@@ -724,6 +733,9 @@ async def _ask_merge(llm: Any, cluster: list[dict[str, Any]]) -> tuple[Any, str,
     else:
         try:
             canonical_key, canonical_value = _parse_merge_response(llm_result.text)
+            if _quotes_fence(nonce, canonical_key, canonical_value):
+                canonical_key = canonical_value = ""
+                raise ValueError(_FENCE_QUOTED)
         except ValueError as e:  # our own message, or json's, which quotes nothing
             failure_reason = f"{type(e).__name__}: {e}"
         except Exception as e:  # noqa: BLE001 — recorded, never silent

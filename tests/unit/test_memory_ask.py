@@ -310,6 +310,32 @@ def test_the_answer_class_reads_every_input_a_synthesis_read(copied: str) -> Non
     )
 
 
+@pytest.mark.parametrize("held", [True, False])
+async def test_the_searches_that_fill_the_pool_hold_out_what_the_pool_holds_out(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Fails when the searches that fill memory.ask's pool count the operands of an
+    external memory nobody attested in their aggregate while the pool holds that memory
+    out (`memory_ask_exclude_unverified_external`), or leave them out when it keeps it."""
+    from server.memory.app.ask import pipeline
+    from server.memory.domain import probation
+
+    seen: list[bool] = []
+
+    class _Read(Exception):
+        pass
+
+    async def _retrieve(run: Any) -> None:
+        seen.append(probation.held_out())
+        raise _Read
+
+    monkeypatch.setattr(pipeline, "_retrieve", _retrieve)
+    run = SimpleNamespace(settings=SimpleNamespace(memory_ask_exclude_unverified_external=held))
+    with pytest.raises(_Read):
+        await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
+    assert seen == [held] and not probation.held_out()
+
+
 async def test_a_past_time_answer_names_the_class_of_the_hits_it_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -327,16 +327,24 @@ def test_rrf_scores_are_a_function_of_the_hits_not_their_arrival_order() -> None
 
 
 @pytest.mark.parametrize(
-    ("named", "served"),
+    ("named", "held", "served", "verified"),
     [
-        ({"source_class": ""}, "derived"),
-        ({"source_class": "external"}, "external"),
-        ({}, "imported"),
+        ({"source_class": ""}, True, "derived", False),
+        ({"source_class": "external"}, False, "external", False),
+        ({"source_class": "external"}, True, "external", True),
+        ({}, True, "imported", False),
     ],
 )
 def test_derived_evidence_takes_the_class_of_the_aggregate(
-    named: dict[str, str], served: str
+    named: dict[str, str], held: bool, served: str, verified: bool
 ) -> None:
-    # An aggregate that names no class is served as copied.
+    """An aggregate that names no class is served as copied. An external one is attested
+    only when read for memory.ask's pool (`held`), which counts no external memory nobody
+    attested: the pool keeps it then, and holds it out otherwise."""
+    from server.memory.domain import probation
+
     agg = {"op": "count", "count": 1, "items": [], **named}
-    assert _derived_evidence_hit(agg, [], namespace="ns").source_class == served
+    with probation.holding_out(held):
+        hit = _derived_evidence_hit(agg, [], namespace="ns")
+    assert (hit.source_class, hit.verified) == (served, verified)
+    assert probation.exclude_unverified_external([hit])[1] == (served == "external" and not held)
