@@ -225,8 +225,8 @@ def _kept(
     return client(
         tmp_path,
         _chunks_table(),
-        # less its vector codec, as the chunk table: no row here carries a vector
-        re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", clickhouse_local.ddl("chunk_ivf")),
+        # as the chunk table: no row here carries a vector
+        clickhouse_local.ddl_less_vector_codec("chunk_ivf"),
         *postings_schema(),
         _INSERT_CHUNKS + ", ".join(chunks),
     )

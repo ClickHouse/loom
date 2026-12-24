@@ -685,6 +685,34 @@ def test_a_lead_without_its_callers_leaves_the_changes_unknown(
 # ---- an outline ----------------------------------------------------------------
 
 
+def test_a_definition_hands_the_sent_files_whose_registrations_it_could_not_read_to_the_lookup(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when code.symbol stops handing the sent tree's unread files to the
+    registration lookup, which notes them (`sent_registrations_unread`): the index's
+    registrations of such a file answer for a text the request replaced, and nothing in
+    `degraded` says so."""
+    from server.code.app.registrations import SeedRegistrations
+    from server.code.app.symbol import symbol
+
+    def fails(pf: Any, path: str) -> list[Any]:
+        raise RecursionError
+
+    handed: list[list[str]] = []
+
+    async def lookup(*a: Any, unread: Any = (), **kw: Any) -> SeedRegistrations:
+        handed.append(sorted(unread))
+        return SeedRegistrations()
+
+    monkeypatch.setattr(symbol, "seed_registrations", lookup)
+    _symbol("store", working_files={UTIL: UTIL_WAS + "\n"})
+    monkeypatch.setattr(po, "registrations", fails)
+    # another text: a sent file's parse is kept by its content
+    _symbol("store", working_files={UTIL: UTIL_WAS + "\n\n"})
+    _symbol("store")
+    assert handed == [[], [UTIL], []]
+
+
 def _outline(**kw: Any) -> dict[str, Any]:
     return _answer("code.outline", **{"path": UTIL, **kw})
 

@@ -159,6 +159,7 @@ server/knowledge/app/attribution_optout.py::_rewrite_now::1                     
 server/knowledge/app/attribution_optout.py::optout_leg::1                              logged_only_nonanswer  # one listed namespace's backstop rewrite; noted on the pass, its state left unwritten so the next pass runs it again
 server/knowledge/app/bm25.py::postings_namespaces::1                                   full_answer_fallback  # the chunk counts of a namespace's postings; the lexical leg ranks the namespace from its text
 server/knowledge/app/bm25.py::pruned_namespaces::1                                     full_answer_fallback  # the corpus sizes that decide pruning; the lexical leg scores every posting, which returns the same rows
+server/knowledge/app/boilerplate.py::restrip::1                                        logged_only_nonanswer  # the sync turn's and the derive worker's second strip of one stored copy: a failure of the store raises; any other leaves the copy to a later turn or keeps its stored text, with the reason on the turn
 server/knowledge/app/catalog_leg.py::in_turn::1                                        logged_only_nonanswer  # a mirrored source's retag at the end of its sync turn; noted on the pass, the next turn tries again
 server/knowledge/app/catalog_leg.py::_count_read::1                                   logged_only_nonanswer  # one copy namespace's count read in the governance pass; noted on the pass, its sources keep the count that stands and the next pass counts them
 server/knowledge/app/catalog_leg.py::in_turn::2                                        logged_only_nonanswer  # a mirrored source's catalogue refresh at the end of its sync turn; noted on the pass, the next sync turn refreshes it
@@ -223,7 +224,7 @@ server/knowledge/app/ingest_run.py::_map_published::1                           
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::_transcribe_once::1                                logged_only_nonanswer  # the transcribe worker's job run; the job ends in a state (_after_failure)
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
-server/knowledge/app/item_derive.py::_Page._rewrite::1                                 logged_only_nonanswer  # the derive worker's rewrite of one stored item: a failure of the store raises; any other is logged, counts against the item's revision alone, and the page goes on
+server/knowledge/app/item_derive.py::_Page._rewrite::1                                 logged_only_nonanswer  # the derive worker's rewrite of one stored item: a failure of the store raises; any other counts against the item's revision alone (a program's own error on an unmirrored source is also logged) alone, and the page goes on
 server/knowledge/app/item_derive.py::_alias_round::1                                   logged_only_nonanswer  # the derive worker's alias catch-up: one org's failure is noted on the pass and logged, and a later pass takes the org up again
 server/knowledge/app/item_derive.py::_mirrored_turn::1                                 logged_only_nonanswer  # the derive worker's page of a mirrored source: a failure is noted on the pass as SYNC_FAILED alone, and a later pass resumes the lap from its stored cursor
 server/knowledge/app/item_derive.py::_turn::1                                          logged_only_nonanswer  # the derive worker's page of one source: a failure is noted on the pass and logged, and a later pass resumes the lap from its stored cursor
@@ -254,6 +255,7 @@ server/knowledge/app/person_directory.py::member_names::1                       
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
 server/knowledge/app/read_item.py::read_once::timeout::1                               deadline  # the account checkout ran out of time: the fresh read answers deadline, with no state read
+server/knowledge/app/read_item_github.py::read_github_item::1                          noted_by_caller  # returns ReadUnavailable: live.app.fresh raises it as the leg's failure (_failure), which the answer names
 server/knowledge/app/removal_requests.py::_each_taken_by::1                            write  # an erasure hook's write of one removal request; the others are still written
 server/knowledge/app/removal_requests.py::release_for_erasure::1                       write  # hands back a request taken for a failed registration; the registration's error is what the caller reads
 server/knowledge/app/reports.py::_settled::1                                           write  # the taken version is written and answered; a finishing hook or the next resolve settles the request
@@ -341,6 +343,7 @@ server/knowledge/app/source_sync.py::_read_held::1                              
 server/knowledge/app/source_sync.py::_retire_removed_sources::1                        logged_only_nonanswer  # the sync worker's retirement of removed sources; counted in the pass
 server/knowledge/app/source_sync.py::_kind_turn::1                                     logged_only_nonanswer  # the sync worker's turn; recorded as the source's failed turn
 server/knowledge/app/source_sync.py::_sync_turn::1                                     logged_only_nonanswer  # the sync worker's pass; one source's failure is counted in the pass
+server/knowledge/app/source_sync.py::mark_refetch::1                                   logged_only_nonanswer  # the sync worker's read of a source's profile for a listing: unread marks no copy for a fetch, logged, and the next pass reads it again
 server/knowledge/app/source_sync.py::open_listing::timeout::1                          logged_only_nonanswer  # the sync worker's folder turn; recorded on the turn as credential_invalid
 server/knowledge/app/source_sync.py::purge_replaced::1                                 logged_only_nonanswer  # the sync worker's rolling purge: a failed purge must not lose the turn's state; the queue keeps its heads for the next turn
 server/knowledge/app/source_sync.py::purging::2                                        logged_only_nonanswer  # the sync worker's purge after a raised turn: logged so the turn records its own error; an address is purged at its next write
@@ -642,7 +645,7 @@ server/memory/app/loom_search/plan.py::_tracker::1                              
 server/memory/app/move.py::_redirect_source::1                                         write
 server/memory/app/move_to_team.py::_index::1                                           write  # the search document of a note moved to the team: the move stands and answers, the failure is logged, and the row is queued for the embedding worker
 server/memory/app/names_replaced.py::_refresh::1                                       logged_only_nonanswer  # the replaced-decision list's build, behind the reads in its own context: a failed first build is kept unread, which _namespace_marks notes as names_replaced_unread, a list held before still answers, and the build is due again after REFRESH_S
-server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at what the request's time left; `capped` says so
+server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at its slice of the op's budget; `capped` says so
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
 server/memory/app/namespace_types.py::get_type_config::1                               settings
