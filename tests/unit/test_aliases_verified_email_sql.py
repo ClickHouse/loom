@@ -461,6 +461,26 @@ async def test_the_verified_owner_is_the_accounts_handle_as_stored(
 
 
 @pytest.mark.asyncio
+async def test_an_accounts_handle_is_read_as_stored_whatever_its_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A password account whose handle has capitals, with no address of its own.
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'lee', 'Lee', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.verified_owner(ORG, "lee") is None  # no verified email
+    assert await aliases.account_handle(ORG, "lee") == "Lee"
+    assert await aliases.account_handle(ORG, "MALLORY") == "mallory"  # an unverified email
+    assert await aliases.account_handle(ORG, "u-frank") is None  # deactivated
+    assert await aliases.account_handle(ORG, "carol@corp.example") is None  # an email alone
+    assert await aliases.account_handle(ORG, "nobody") is None
+
+
+@pytest.mark.asyncio
 async def test_revoking_an_address_whose_handle_is_it_leaves_a_squatters_row_and_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

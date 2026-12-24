@@ -211,6 +211,7 @@ from server.knowledge.domain import (
     hidden_text,
     kinds,
     machine_blocks,
+    recording_scope,
     rolling,
     slack_follow,
     source_fields,
@@ -271,6 +272,7 @@ from server.knowledge.domain.sources import (
     private_slack,
     prompt_not_before,
     propose_item,
+    recording_mirrored,
     served,
     slack_mirrored,
     source_key,
@@ -1887,6 +1889,11 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         from server.knowledge.app import source_sync_slack
 
         return source_sync_slack.turn
+    if recording_mirrored(src):
+        # Before the folder mirror's turn, which cannot list a meeting.
+        from server.knowledge.app import source_sync_recording
+
+        return source_sync_recording.turn
     if mirror_synced(src):
         from server.knowledge.app import source_sync_mirror
 
@@ -4043,7 +4050,8 @@ async def retire_page(
     the source's or kept by a hold, or left by a stop or by `out_of_time`, asked before
     each document, ending the page early. `guard` wraps each document's retirement
     alone, never the record inserts: a lease it takes is held one document at a time.
-    The one way a retirement is made: `retire` alone writes no record. Answers the
+    The one way a retirement is made, but for an archive import's undo, whose job holds
+    who decided it and its figures: `retire` alone writes no record. Answers the
     addresses retired."""
     rows = await document_removals.record_retiring(
         src.org,
@@ -4088,11 +4096,19 @@ async def retire_within(
     return retired, ""
 
 
-async def retire(src: KnowledgeSource, uri: str, *, decided: Decided) -> bool:
+async def retire(
+    src: KnowledgeSource,
+    uri: str,
+    *,
+    decided: Decided | None,
+    expected_revision: int | None = None,
+) -> bool:
     """Retire one of the source's documents, with the audit row the transport would
     have written for `knowledge.delete`, naming how it was decided (none in a mirror:
     the audit log outlives an erasure); False when it is no longer the source's. It
-    writes no removal record: `retire_page` does."""
+    writes no removal record: `retire_page` does. `decided` is None for a removal a
+    person decided on a record of its own, an archive import's undo (`archive_leg`). With
+    `expected_revision` a live document at another revision is kept: False."""
     namespace, _ = home(src)
     with sequential_reads():  # a replica behind a person's write would say still ours
         still_ours = await _free(src, uri)  # the list does not decide a retirement
@@ -4101,7 +4117,12 @@ async def retire(src: KnowledgeSource, uri: str, *, decided: Decided) -> bool:
     pass_context.check_stop()
     try:
         out = await writes.handle_knowledge_delete(
-            KnowledgeDeleteInput(org=src.org, namespace=namespace, source_uri=uri),
+            KnowledgeDeleteInput(
+                org=src.org,
+                namespace=namespace,
+                source_uri=uri,
+                expected_revision=expected_revision,
+            ),
             review_route="internal:source-sync",
         )
         deleted = out.deleted
@@ -4115,7 +4136,11 @@ async def retire(src: KnowledgeSource, uri: str, *, decided: Decided) -> bool:
             org=src.org,
             namespace=namespace,
             actor=SYNC_WORKER_ACTOR,
-            subject={"source_uri": uri, "source_name": src.name, **decided.subject()},
+            subject={
+                "source_uri": uri,
+                "source_name": src.name,
+                **(decided.subject() if decided is not None else {}),
+            },
         )
     return deleted
 
@@ -4158,8 +4183,11 @@ async def _write_state(
         current = states.get(src.name) or {}
         unfollowed = follow_item(fresh.items) is None
         proposing = propose_item(fresh.items) is not None
+        stale = stale_walk_keys(fresh, was=src)
         if _mirrored(src):
-            await _write_mirrored_state(src, read, turn, current, mirror_row, unfollowed=unfollowed)
+            await _write_mirrored_state(
+                src, read, turn, current, mirror_row, unfollowed=unfollowed, stale=stale
+            )
             return
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
@@ -4170,7 +4198,7 @@ async def _write_state(
             slack_follow.clear_follow_state(detail, proposing=proposing)
         if not proposing:
             slack_follow.clear_propose_state(detail)
-        for key in stale_walk_keys(fresh, was=src):
+        for key in stale:
             detail.pop(key, None)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
@@ -4385,6 +4413,7 @@ async def _write_mirrored_state(
     mirror_row: dict[str, str],
     *,
     unfollowed: bool = False,
+    stale: tuple[str, ...] = (),
 ) -> None:
     """`_write_state` for a mirrored source: codes in the namespace row, the rest under
     the mirror. A turn that failed before it knew its mirror, or that raised (its
@@ -4396,10 +4425,14 @@ async def _write_mirrored_state(
     `disabled` record of a turn that ended `upstream_disabled`. It keeps the upstream
     hold the turn recorded too, the dependency and its times, so a pass skips the source
     as it skips a namespace source (`_upstream_held`). A source that holds no follow item
-    as registered now (`unfollowed`) keeps its follow keys cleared in both rows."""
+    as registered now (`unfollowed`) keeps its follow keys cleared in both rows. A
+    recording source's walk keeps its progress there too (`recording_scope.SHOWN_KEYS`),
+    days, counts and times that name no user. Neither row keeps the keys `_write_state`
+    drops of a namespace source (`stale`, from `stale_walk_keys`). The mirror row keeps the
+    turn's stamp."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
-    kept = (*REQUEST_KEYS, HINTED_AT, PENDING_OLDEST)
+    kept = (*REQUEST_KEYS, HINTED_AT, PENDING_OLDEST, *recording_scope.SHOWN_KEYS)
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     ok_at = _ok_at(stored, turn, now)
@@ -4416,6 +4449,13 @@ async def _write_mirrored_state(
         shown[HINTED_AT] = turn.kind_state[HINTED_AT]
     if PENDING_OLDEST in turn.kind_state:
         shown[PENDING_OLDEST] = turn.kind_state[PENDING_OLDEST]
+    # A recording walk's progress, kept until a turn walks again: never its cursor or a
+    # user.
+    shown.update({k: v for k, v in turn.kind_state.items() if k in recording_scope.PROGRESS_KEYS})
+    if "window_cursor" in turn.kind_state:
+        shown.update(recording_scope.window_shown(turn.kind_state["window_cursor"]))
+    for key in stale:
+        shown.pop(key, None)
     # A channel waiting for its notice shows in the namespace row by its waiting time
     # alone, for the incident that names the source: never a private channel's id or name.
     since = shown.pop(PENDING_OLDEST, None)
@@ -4436,12 +4476,19 @@ async def _write_mirrored_state(
             slack_follow.clear_follow_state(detail)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
+        for key in stale:
+            detail.pop(key, None)
+        # The turn's stamp, moved as a namespace source's is: a turn that lists changes
+        # since its last listing reads it (`source_sync_mirror.in_mirror`).
+        stamp = mirror_row.get("state_value", "")
+        if turn.complete:
+            stamp = max(turn.newest, stamp if valid_stamp(stamp) else "")
         await store.write_state(
             src.org,
             turn.mirror,
             src.source_id,
             source_id=src.source_id,
-            state_value="",
+            state_value=stamp,
             detail=detail,
         )
     await store.write_state(

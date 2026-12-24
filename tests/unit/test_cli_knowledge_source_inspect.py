@@ -704,6 +704,32 @@ def test_check_prints_the_probe_and_exits_0(
     assert json.loads(printed.out) == probe and printed.err == ""
 
 
+def test_check_words_an_estimated_count_of_people_in_its_summary_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `users_estimated` prints a line of its own in the text form, which the
+    summary's "about" says, or is missing from the JSON form."""
+    summary = (
+        "reads the meetings of about 9000 people; 12 documents in the newest month of the "
+        "first of them"
+    )
+    probe = KnowledgeSourceCheckOutput(
+        name="decks",
+        documents=12,
+        users=9000,
+        users_estimated=True,
+        summary=summary,
+        checked_at="2026-03-01T08:00:00+00:00",
+    ).model_dump(mode="json")
+    _answers(monkeypatch, 200, probe)
+    assert _run(CHECK) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"summary: {summary}" in lines and "users: 9000" in lines
+    assert not any(line.startswith("users_estimated") for line in lines)
+    assert _run([*CHECK, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["users_estimated"] is True
+
+
 def test_check_exits_1_when_the_source_was_not_reached(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

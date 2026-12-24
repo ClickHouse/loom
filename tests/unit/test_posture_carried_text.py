@@ -1339,7 +1339,13 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def may_read(auth: object, org: str, ns: str) -> tuple[bool, bool]:
         return (org, ns) in {(ORG, "n"), (ORG, "code-x")}, False
 
+    async def reads(auth: object, org: str, ns: str) -> bool:
+        return (await may_read(auth, org, ns))[0]
+
     monkeypatch.setattr("server.transport.mcp_auth._may_read", may_read)
+    # A search from a client that names no repository also asks whether its caller reads the
+    # deployment's default, `code-x`.
+    monkeypatch.setattr("server.code.app.source.reads_for_wording", reads)
 
     async def call(token: str, query: str = "Which code fixed issue 117585?") -> Any:
         native = tools.Tools(ORG, "n", token, f"answer-{token}")

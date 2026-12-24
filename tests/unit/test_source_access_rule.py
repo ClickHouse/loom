@@ -172,7 +172,7 @@ def test_a_kind_the_sync_gains_states_no_rule_until_a_row_names_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(domain, "mirror_synced", lambda _src: True)
-    src = _source("recording", "connected", domain.MIRRORED_ACCESS)
+    src = _source("github", "connected", domain.MIRRORED_ACCESS)
     assert access_rule(src, **_ON) == AccessRule(domain.POLICY_NOT_STATED)
 
 

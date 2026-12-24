@@ -7,7 +7,8 @@ upstream account id names in the writing source's identity stream. It is held in
 map's participant list and, as the union over the list, in the row's `person_keys`
 column. A key is drawn from the email's person hash (`person_hash(org, "email", e)`), the
 form a stored speaker scope holds, so a scope's email hashes and a clear email give one
-key.
+key. A reader is served one person address per identity (`anchor`): the oldest of the
+person records it can read that hold the identity's keys.
 
 Pure: no I/O. `email_keys` hashes, so its caller loads the entity hash key first
 (`server.memory.app.entity_key.ensure`).
@@ -15,8 +16,9 @@ Pure: no I/O. `email_keys` hashes, so its caller loads the entity hash key first
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final
 
 from server.core import keyed_hash
@@ -31,8 +33,11 @@ from server.erasure.domain.person_hash import person_hash
 PERSON_IDENTITY_MIGRATION: Final = 395
 # not a setting: the keys one identity holds; a record's keys past it are cut and counted
 PERSON_KEYS_MAX: Final = 16
-# not a setting: the participants one identification takes; its callers batch
+# not a setting: the identities one identification or address read takes; its callers batch
 IDENTITIES_MAX: Final = 500
+# not a setting: the person records one identity's address is chosen among; past it the
+# identity is shared and served no address
+HOLDERS_MAX: Final = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +73,29 @@ class PersonIdentity:
     basis: frozenset[str] = frozenset()  # email, upstream_id: for counters, never stored
 
 
+@dataclass(frozen=True, slots=True)
+class Holder:
+    """A served person record that holds one of an identity's keys, as the address read
+    sees it."""
+
+    address: str  # entity:<kind>/<key>
+    namespace: str
+    kind: str
+    origin: str
+    first_seen: datetime  # kept through refreshes and takeovers, so the anchor is stable
+    person_keys: tuple[str, ...]
+
+
+def anchor(candidates: Sequence[Holder], kept: Mapping[str, str]) -> Holder | None:
+    """The record an identity's address names: among `candidates`, less each whose
+    address `kept` maps to another candidate's (the other end of a `same` decision in
+    force maps to its kept end), the one first seen earliest, then by address. None for
+    no candidate; every candidate when the decisions leave none."""
+    held = {c.address for c in candidates}
+    pool = [c for c in candidates if kept.get(c.address) not in held] or candidates
+    return min(pool, key=lambda c: (c.first_seen, c.address), default=None)
+
+
 def identity_keys(own: Sequence[str], linked: Sequence[str]) -> tuple[tuple[str, ...], bool]:
     """A participant's keys: its own email's, then those its store id links, each once,
     the first PERSON_KEYS_MAX of them, sorted; and whether any were cut."""
@@ -89,12 +117,15 @@ def email_keys(org: str, emails: Iterable[str]) -> tuple[str, ...]:
 
 
 __all__ = [
+    "HOLDERS_MAX",
     "IDENTITIES_MAX",
     "PERSON_IDENTITY_MIGRATION",
     "PERSON_KEYS_MAX",
+    "Holder",
     "IdentityScope",
     "ParticipantRef",
     "PersonIdentity",
+    "anchor",
     "email_keys",
     "identity_keys",
 ]

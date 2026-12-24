@@ -26,7 +26,7 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import combinations
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from pydantic import ConfigDict, Field
 
@@ -573,8 +573,18 @@ def pair_ends(a: str, b: str) -> tuple[str, str]:
     return (x, y) if x <= y else (y, x)
 
 
+class HasOrigin(Protocol):
+    """A record as `verified_join` judges it: its address and the origin that owns it."""
+
+    @property
+    def address(self) -> str: ...
+
+    @property
+    def origin(self) -> str: ...
+
+
 def verified_join(
-    holders: Sequence[EntityRecord], differents: Collection[tuple[str, str]] = ()
+    holders: Sequence[HasOrigin], differents: Collection[tuple[str, str]] = ()
 ) -> bool:
     """Whether the holders of one verified key in one namespace and kind are one
     identity: 2 to VERIFIED_HOLDERS_MAX of them, each from a different origin, with no

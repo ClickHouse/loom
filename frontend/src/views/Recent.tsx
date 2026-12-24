@@ -48,7 +48,7 @@ import { NamespaceGuideButton } from "../components/NamespaceGuideButton";
 import { Unavailable } from "../components/ui";
 import { cascadeKind } from "../lib/deletedDocuments";
 import { NONE_DELETED } from "../lib/deletedMemories";
-import { DeletedMemoryFooter, useDocumentsOfDecisions } from "./recent/DeletedMemoryFooter";
+import { DeletedMemoryFooter, useDocumentsOfDecisions, useRetiredDecisionIds } from "./recent/DeletedMemoryFooter";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { isMemoryNamespace } from "../lib/namespace";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
@@ -833,6 +833,26 @@ function MemoryList({
       teamPage.some((e) => cascadeKind(e.source_trace) === "retired"),
     memoriesVersion,
   );
+  // Their ids, by which those documents name them, read once one of the documents can bring
+  // a decision back: one read for each trace the retired decisions on the page carry, over
+  // the writers the list reads.
+  const retiredTraces = useMemo(
+    () =>
+      showDeleted
+        ? [
+            ...new Set(
+              teamPage.flatMap((e) => (cascadeKind(e.source_trace) === "retired" ? [e.source_trace ?? ""] : [])),
+            ),
+          ].sort()
+        : [],
+    [showDeleted, teamPage],
+  );
+  const decisionIds = useRetiredDecisionIds(
+    listIdentity,
+    retiredTraces,
+    (decisionDocs?.size ?? 0) > 0,
+    memoriesVersion,
+  );
   // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
   // A search's chunk preview has no writer or revision to act on, so it has no box, and a
   // bulk action is the namespace's, so a private note has none.
@@ -1602,6 +1622,7 @@ function MemoryList({
                             restoreReason={beside ? rowReason("memory.restore", e) : restoreReason}
                             restores={!repository}
                             docs={decisionDocs}
+                            memoryId={decisionIds?.get(rowId)}
                             onRestored={bumpMemoriesVersion}
                           />
                         )}

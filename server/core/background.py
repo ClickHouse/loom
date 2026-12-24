@@ -116,11 +116,12 @@ async def bounded_gather[T](
     """The results of `aws` in order, with at most `limit` of them awaited at once. With
     `return_exceptions`, each failure is its awaitable's result; without, the first
     failure, a BaseException such as a stopped pass's included, cancels the others and
-    escapes once they have stopped (`gather_or_cancel`), and an awaitable whose slot
-    that failure freed is not started. Every coroutine of `aws` that never started (that
-    one, one cancelled while it waits for a slot, or one whose task was cancelled before
-    its first step) is closed once the gather ends, so it does not warn that it was
-    never awaited."""
+    escapes once they have stopped (`gather_or_cancel`). No awaitable starts after that
+    failure: neither one waiting for a slot nor one whose task had not yet run its first
+    step, even with a slot free. Every coroutine of `aws` that never started (one of
+    those, one cancelled while it waits for a slot, or one whose task was cancelled
+    before its first step) is closed once the gather ends, so it does not warn that it
+    was never awaited."""
     gate = asyncio.Semaphore(limit)
     failed = False
 

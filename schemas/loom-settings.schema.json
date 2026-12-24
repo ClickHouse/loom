@@ -4119,7 +4119,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
         },
         "jwt_trusted_issuers": {
           "default": "",
@@ -4494,6 +4494,13 @@
           "type": "integer",
           "description": "Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit. Also the groups of one mirrored source that admit one reader: past it no listed group of that source admits the reader, only an entry that names them, from the end of the source's next crawl publication or identity turn."
         },
+        "knowledge_identity_nesting_max_depth": {
+          "default": 10,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most levels of groups held by groups that the org identity source's flattening walks from each group: a member reached only through a deeper path is not a member of that group, and each edge between groups the bound cuts is counted once per turn. 1 reads the groups a group holds directly."
+        },
         "knowledge_ingest_enabled": {
           "default": true,
           "type": "boolean",
@@ -4768,6 +4775,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
+        },
+        "knowledge_recording_account_max_users": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most active users the account of a recording source with an account scope may have, excluded users included. An account with more is refused at add and check, and ends each turn `too_many_users`, writing and retiring nothing."
         },
         "knowledge_relation_attributes_max": {
           "default": 16,
@@ -5560,7 +5574,7 @@
         "llm_fallback_model": {
           "default": "",
           "type": "string",
-          "description": "Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. \"\" = fail the op."
+          "description": "Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. A model that has its key gets no fallback whose provider has no key, or a fake one. \"\" = fail the op."
         },
         "llm_hidden_reasoning_reserve_max": {
           "default": 16384,
@@ -6109,7 +6123,7 @@
         "memory_ask_precedents": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. A per-request precedents field overrides."
+          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one. A per-request precedents field overrides."
         },
         "memory_ask_precedents_fast_max_age_hours": {
           "default": 1,

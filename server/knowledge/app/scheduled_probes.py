@@ -34,7 +34,8 @@ only one records the source's probe of an interval. A probe the budget refused o
 upstream throttled, or whose budget store did not answer, records `skipped`, which says
 nothing of whether the upstream works and leaves the failure count. A store that answers
 but does not know a person a recording source reads records `failed` with the reason
-`unknown_user`, as a check answers it unreachable.
+`unknown_user`, and one whose account has more active users than a recording source may
+read records `failed` with the reason `unreachable`, as a check answers each unreachable.
 
 A passing probe of a source whose upstream API was turned off clears that status in the
 same write (`domain.clear_disabled`) and records a sync request (`sources.release_request`),
@@ -264,6 +265,12 @@ async def _run_probe(c: Candidate, limit: float) -> tuple[ProbeStatus, str]:
         # The store answered, but not for a person the source reads: a check answers it
         # unreachable and releases nothing.
         return "failed", "unknown_user"
+    if source_probes.users_scope_refusal(found) is not None:
+        return "failed", "credential_refused"  # it cannot list the account's users
+    if source_probes.too_many_users_refusal(found) is not None:
+        # An account over the user bound: a check answers it unreachable, a turn reads
+        # nothing.
+        return "failed", "unreachable"
     return "ok", ""
 
 

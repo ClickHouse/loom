@@ -10,10 +10,10 @@ from __future__ import annotations
 import ast
 import json
 import re
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from server.llm import customer
-from server.llm.client import LLMResult
+from server.llm.client import LLMKeyMissing, LLMResult
 
 _EXTRACTION_ANCHOR = "evidence-bound memory extractor"
 # The assistant-rules block (server.memory.domain.extraction_prompts).
@@ -382,3 +382,23 @@ class FakeLLMClient:
             provider=self.provider,
             model=self.model,
         )
+
+
+class KeylessLLMClient(FakeLLMClient):
+    """A model whose provider has no key while the main model has its own: each call is
+    refused and nothing is sent. A fake by type and provider, so a job that skips the fake
+    skips this model too; `model` is the model's own name, which the response cache keys
+    on, so no echo stored under a fake's label is served for it."""
+
+    usage_reporter: ClassVar[str] = ""
+
+    def __init__(self, provider: str, model: str) -> None:
+        super().__init__(model)
+        self._key_provider = provider
+
+    def refusal(self) -> LLMKeyMissing:
+        return LLMKeyMissing(self._key_provider, self.model)
+
+    async def complete(self, *_args: Any, **_kwargs: Any) -> LLMResult:
+        await customer.require()
+        raise self.refusal()
