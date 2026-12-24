@@ -33,7 +33,9 @@ none), and the types of the rows the deletes of the key removed, each with the v
 the time in Unix seconds of the last delete that removed one of it, which bound what its
 carry retired:
 `restore-carry:<export time>@<version>[:<checked>]/<head version>/<type>:<version>:<time>`,
-each type percent-encoded and the types joined by `,`.
+each type percent-encoded and the types joined by `,`. A kind whose records a blacklist
+sweep of the key retired, which retired nothing else derived from the row, follows them
+the same way after a `!`.
 A later apply of the record finishes what the tombstone left, a redaction of that head's
 version scrubs the tombstone with it, and a later export reads the tombstone as that
 delete, at the time of its last delete and of those types, whatever value, version, time
@@ -157,19 +159,23 @@ def restore_carry_trace(
     *,
     head_cleared: bool = False,
     chunks: ChunkRule | None = None,
+    swept: Mapping[str, Removed] | None = None,
 ) -> str:
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
     for the delete of `version`, a memory.delete_version of `checked` when given, over the
     copy's head at version `copied`, whose text it holds (0 for none), naming each type of
     the rows the deletes of the key removed with the last delete that removed one of it,
-    and with `head_cleared` that a clear was the first of them to remove that head (a `c`
-    after its version), which kept its own type's records, and how they retired the key's
-    chunks (`chunks`, `<checked>:<whole_by>` in Unix seconds, either empty for none; none
-    when clears alone removed the key). A type is any string (`MemoryType`): each is
-    percent-encoded, so none holds the `@`, `/`, `,` or `:` the trace is read by."""
+    then each kind whose records its sweeps retired with the last that did (`swept`, each
+    after a `!`), and with `head_cleared` that a clear or a sweep was the first of them to
+    remove that head (a `c` after its version), which kept its own type's records, and how
+    they retired the key's chunks (`chunks`, `<checked>:<whole_by>` in Unix seconds, either
+    empty for none; none when clears and sweeps alone removed the key). A type is any
+    string (`MemoryType`): each is percent-encoded, so none holds the `@`, `/`, `,`, `:` or
+    `!` the trace is read by."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
     head = f"{int(copied)}{'c' if head_cleared else ''}"
-    trace = f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{head}/{_named(types)}"
+    named = _named(types, swept or {})
+    trace = f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{head}/{named}"
     if chunks is None:
         return trace
     rule_checked = "" if chunks.checked is None else str(int(chunks.checked))
@@ -177,13 +183,14 @@ def restore_carry_trace(
     return f"{trace}/{rule_checked}:{whole_by}"
 
 
-def _named(types: Mapping[str, Removed]) -> str:
-    """`types` as a trace names them, sorted, joined by `,`: each percent-encoded, with the
-    version and the time in Unix seconds of its last delete. The empty type is a type too,
-    named by nothing before its first `:`."""
-    return ",".join(
-        f"{quote(t, safe='')}:{int(r.version)}:{_unix(r.at)}" for t, r in sorted(types.items())
-    )
+def _named(types: Mapping[str, Removed], swept: Mapping[str, Removed]) -> str:
+    """`types` as a trace names them, sorted, then `swept`, sorted, each after a `!`,
+    joined by `,`: each percent-encoded, with the version and the time in Unix seconds of
+    its last removal. The empty type is a type too, named by nothing before its first
+    `:`."""
+    named = [(t, r, "") for t, r in sorted(types.items())]
+    named += [(t, r, "!") for t, r in sorted(swept.items())]
+    return ",".join(f"{m}{quote(t, safe='')}:{int(r.version)}:{_unix(r.at)}" for t, r, m in named)
 
 
 def _unix(at: datetime) -> int:
@@ -197,14 +204,15 @@ class _Carried(NamedTuple):
     types: dict[str, Removed]
     head_cleared: bool
     chunks: ChunkRule | None
+    swept: dict[str, Removed]
 
 
 def _carried_parts(trace: str | None) -> _Carried | None:
     """A `loom restore-carry` tombstone's trace as the version, the checked version (None
     for none), the copied head's version, the types of the rows the deletes removed, each
-    with its last delete, and how they retired the key's chunks (the optional fourth part,
-    None for none), it names; None for any other trace. An export time holds no `@` and no
-    `/`."""
+    with its last delete, how they retired the key's chunks (the optional fourth part,
+    None for none), and the kinds whose records its sweeps retired, each with the last that
+    did, it names; None for any other trace. An export time holds no `@` and no `/`."""
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
@@ -223,17 +231,19 @@ def _carried_parts(trace: str | None) -> _Carried | None:
     if colon and not checked.isdigit():
         return None
     types: dict[str, Removed] = {}
-    for item in named.split(",") if named else ():  # none: clears alone removed the key
-        name, _, last = item.partition(":")
+    swept: dict[str, Removed] = {}
+    for item in named.split(",") if named else ():  # none: only clears and kindless sweeps
+        held = swept if item.startswith("!") else types
+        name, _, last = item.removeprefix("!").partition(":")
         removed, _, at = last.partition(":")
-        if not (removed.isdigit() and at.isdigit()) or unquote(name) in types:
+        if not (removed.isdigit() and at.isdigit()) or unquote(name) in held:
             return None
         when = datetime.fromtimestamp(int(at), UTC).replace(tzinfo=None)
-        types[unquote(name)] = Removed(int(removed), when)
-    if named != _named(types):
+        held[unquote(name)] = Removed(int(removed), when)
+    if named != _named(types, swept):
         return None  # each type as `restore_carry_trace` names it
     checks = int(checked) if colon else None
-    return _Carried(int(version), checks, int(copied), types, head_cleared, chunks)
+    return _Carried(int(version), checks, int(copied), types, head_cleared, chunks, swept)
 
 
 def _chunk_rule(rule: str) -> ChunkRule | None:
@@ -272,7 +282,7 @@ def restore_carry_head_cleared(trace: str | None) -> bool:
 
 def restore_carry_chunks(trace: str | None) -> ChunkRule | None:
     """How the deletes a `loom restore-carry` tombstone carries retired the key's chunks;
-    None for any other trace, and for one of a key only clears removed."""
+    None for any other trace, and for one of a key only clears and sweeps removed."""
     parts = _carried_parts(trace)
     return None if parts is None else parts.chunks
 
@@ -283,6 +293,13 @@ def restore_carry_removed(trace: str | None) -> dict[str, Removed] | None:
     None for any other trace."""
     parts = _carried_parts(trace)
     return None if parts is None else parts.types
+
+
+def restore_carry_swept(trace: str | None) -> dict[str, Removed]:
+    """The kinds whose records the sweeps a `loom restore-carry` tombstone carries retired,
+    each with the last sweep that did; none for any other trace."""
+    parts = _carried_parts(trace)
+    return {} if parts is None else parts.swept
 
 
 # What follows the export time in the trace of a redacted version's history row an apply

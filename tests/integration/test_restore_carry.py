@@ -2062,7 +2062,8 @@ async def test_a_carried_delete_of_a_procedure_retires_its_runs_under_the_delete
     assert not await o.served("-", key)
 
 
-async def test_a_carried_clear_keeps_another_writer_s_procedure_run(
+@pytest.mark.parametrize("removal", ["clear", "sweep"])
+async def test_a_carried_clear_or_sweep_keeps_another_writer_s_procedure_run(
     control_plane_url: str,
     mint_test_token: Any,
     store: Any,
@@ -2070,12 +2071,13 @@ async def test_a_carried_clear_keeps_another_writer_s_procedure_run(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    removal: str,
 ) -> None:
     """Writers a and b store procedures at one key, and b's records a run; the backup
-    copies every table, and `memory.clear` of a then tombstones a's row and its search
-    rows alone: the store keeps b's run, whose ledger is the key's. The apply tombstones
-    a's row and keeps the run, and so does an apply of a record of the applied copy to
-    another restore of the backup."""
+    copies every table, and `memory.clear` of a, or a blacklist sweep of a step only a's
+    names, then tombstones a's row and its search rows alone: the store keeps b's run,
+    whose ledger is the key's. The apply tombstones a's row and keeps the run, and so does
+    an apply of a record of the applied copy to another restore of the backup."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2095,7 +2097,9 @@ async def test_a_carried_clear_keeps_another_writer_s_procedure_run(
         "situation": "Two writers",
         "steps": ["a", "b"],
     }
-    key = str((await o.call("procedure.add", {**added, "agent": "a"}))["memory_key"])
+    own = f"firstonly{uuid.uuid4().hex[:8]}"  # a step only a's procedure names
+    first = {**added, "steps": [own, "b"]} if removal == "sweep" else added
+    key = str((await o.call("procedure.add", {**first, "agent": "a"}))["memory_key"])
     assert (await o.call("procedure.add", {**added, "agent": "b"}))["memory_key"] == key
 
     async def recorded() -> dict[str, Any] | None:
@@ -2107,8 +2111,12 @@ async def test_a_carried_clear_keeps_another_writer_s_procedure_run(
     await asyncio.sleep(1.1)  # the backup starts after the point's second
     backup = {t: _rows(ch_client, o.org, t) for t in (*_TABLES, "procedure_runs")}
     ended = datetime.now(UTC)
-    cleared = await o.call("memory.clear", {"agent": "a", "user_id": "*", "confirm_subject": "a"})
-    assert cleared["rows_affected"]["loom.memory"] == 1
+    if removal == "sweep":
+        swept = await o.call("blacklist.add", {"pattern": own, "reason": "r", "sweep": True})
+        assert swept["swept"] == 1, swept
+    else:
+        clear = {"agent": "a", "user_id": "*", "confirm_subject": "a"}
+        assert (await o.call("memory.clear", clear))["rows_affected"]["loom.memory"] == 1
     runs = (
         "SELECT count() FROM loom.procedure_runs WHERE org = {o:String} AND memory_key = {k:String}"
     )
@@ -2144,6 +2152,93 @@ async def test_a_carried_clear_keeps_another_writer_s_procedure_run(
     again = tmp_path / "again.jsonl"
     assert await restore_carry.export(store, again, orgs={o.org}) == 0
     await applied(again)
+
+
+async def test_a_carried_sweep_of_a_decision_closes_its_record_and_names_the_kind_again(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A blacklist sweep of a decision tombstones its row and closes its record, as the
+    store's sweep does: the apply does both in a copy from before the sweep, and a record
+    of that applied copy names the kind the sweep retired the records of, apart from a
+    delete's types, so its apply to another restore of the backup closes the record too."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.app.decisions import decision_key
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    own = f"sweptdecision{uuid.uuid4().hex[:8]}"
+    fields = {
+        "category": "storage",
+        "scenario": f"which store holds the {own} ledger",
+        "reasoning": "a single table fits the read path",
+        "outcome": "a single table",
+        "alternatives": ["one table per tenant"],
+    }
+    key = decision_key(fields["category"], fields["scenario"])
+    await o.call("decision.record", {"agent": "decider", **fields})
+    records = (
+        "memory_records",
+        "memory_record_versions",
+        "memory_record_fields",
+        "memory_record_conflicts",
+    )
+    active = (
+        "SELECT count() FROM loom.memory_records FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND status = 'active' AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, active, o.org, k=key) == 1
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in (*_TABLES, *records)}
+    ended = datetime.now(UTC)
+    swept = await o.call("blacklist.add", {"pattern": own, "reason": "r", "sweep": True})
+    assert swept["swept"] == 1, swept
+    assert _count(ch_client, active, o.org, k=key) == 0  # the store's sweep closed it
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+
+    async def applied(path: Path) -> None:
+        assert await restore_carry.export(store, path, orgs={o.org}) == 0
+        for t, rows in backup.items():
+            _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+        assert _count(ch_client, active, o.org, k=key) == 1
+        assert await o.served("-", key, agent="decider")
+        for _ in range(2):
+            with pipeline_actor(cli_actor("restore-carry")):
+                rc = await restore_carry.apply_record(
+                    path, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+                )
+            out = capsys.readouterr().out
+            assert rc == 0, out
+            assert _count(ch_client, active, o.org, k=key) == 0, out
+            assert not await o.served("-", key, agent="decider"), out
+
+    def deletes(path: Path) -> list[dict[str, Any]]:
+        entries = [json.loads(x) for x in path.read_text().splitlines()[1:]]
+        return [e for e in entries if e["kind"] == "memory_delete" and e["memory_key"] == key]
+
+    await applied(tmp_path / "carry.jsonl")
+    (first,) = deletes(tmp_path / "carry.jsonl")
+    assert first["swept"] and "removed_types" not in first, first
+    await applied(tmp_path / "again.jsonl")
+    (again,) = deletes(tmp_path / "again.jsonl")
+    assert again["swept"] and again["removed_types"] == [], again
+    assert [t for t, _, _ in again["swept_types"]] == ["decision"], again
 
 
 @pytest.mark.parametrize("case", ["a later decision", "an episodic head before it"])

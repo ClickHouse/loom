@@ -2240,9 +2240,14 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     assert unproven("after.jsonl") == ["k4"]
 
 
-def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("memory_type", ["semantic", "decision"])
+def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker_and_retires_what_a_sweep_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, memory_type: str
 ) -> None:
+    """A sweep tombstones its rows, their search rows and a kind's records, and retires
+    nothing else derived from them: the apply carries it as a clear, with the records of
+    the kind it swept, below its version, and the trace names that kind apart from a
+    delete's types, so a later export carries no wider reach."""
     from server.memory.app import handlers
 
     copy = _Copy(monkeypatch, _copy())
@@ -2255,14 +2260,23 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
 
     monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
     copy.heads["k2"] = _head(1)
-    swept = [_delete(AFTER, k) | {"swept": "blacklist.sweep:p-1"} for k in ("k1", "k2")]
+    marker = {"swept": "blacklist.sweep:p-1", "memory_type": memory_type}
+    swept = [_delete(AFTER, k) | marker for k in ("k1", "k2")]
     assert _run(_record(tmp_path, *swept), apply=True, ch=copy.ch) == 0
     # The apply's own trace on each (`carry_tombstone` announces nothing and retires
-    # strictly, by the sweep's time).
-    marked = {"expire_reason": "blacklist.sweep:p-1", "trace": APPLIED}
-    semantic = {"semantic": Removed(10, AFTER.replace(tzinfo=None))}
-    bound = {"before": AFTER.replace(tzinfo=None), "types": semantic, "cleared": False}
-    assert calls == [marked | bound | {"own_type": True, "summaries": True}] * 2
+    # strictly): no type a delete removed, no chunk rule, and the sweep first removed the
+    # copy's head.
+    kinds = (
+        {"decision": Removed(10, AFTER.replace(tzinfo=None))} if memory_type == "decision" else {}
+    )
+    named = f"!decision:10:{DELETED_AT}" if kinds else ""
+    marked = {
+        "expire_reason": "blacklist.sweep:p-1",
+        "trace": f"restore-carry:{_iso(NOW)}@10/1c/{named}",
+    }
+    bound = {"before": AFTER.replace(tzinfo=None), "types": {}, "cleared": True}
+    own = {"own_type": False, "summaries": False, "swept": kinds}
+    assert calls == [marked | bound | own] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
     assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
@@ -2312,6 +2326,10 @@ TRACE = f"restore-carry:{_iso(NOW)}@10/1/semantic:10:{DELETED_AT}"
 # And as an apply writes it, with how the deletes retired the key's chunks: a memory.delete
 # at AFTER took every chunk of the key then.
 APPLIED = f"{TRACE}/:{DELETED_AT}"
+# And of a key a sweep alone removed, which retired no type's rows, and of one a sweep
+# removed first and a delete after.
+SWEPT = f"restore-carry:{_iso(NOW)}@10/1c/"
+SWEPT_FIRST = f"restore-carry:{_iso(NOW)}@10/1c/semantic:10:{DELETED_AT}/:{DELETED_AT}"
 
 
 def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> None:
@@ -2364,7 +2382,23 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
         assert delete_marks.restore_carry_chunks(ruled) == rule
         assert delete_marks.restore_carry_removed(ruled) == semantic
     assert delete_marks.restore_carry_chunks(TRACE) is None
+    # The kinds whose records a sweep retired, after a `!` and apart from the deletes'
+    # types: a kind both removed reads back in each.
+    kinds = {"decision": Removed(4, deleted - timedelta(seconds=5))}
+    swept = delete_marks.restore_carry_trace(_iso(NOW), 10, None, 1, two, swept=kinds)
+    assert swept == f"{exact.replace('@10:4/3/', '@10/1/')},!{decision}"
+    assert delete_marks.restore_carry_removed(swept) == two
+    assert delete_marks.restore_carry_swept(swept) == kinds
+    alone = delete_marks.restore_carry_trace(_iso(NOW), 10, None, 1, {}, swept=kinds)
+    assert alone == f"{unnamed}@10/1/!{decision}"
+    assert delete_marks.restore_carry_removed(alone) == {}
+    assert delete_marks.restore_carry_swept(alone) == kinds
+    assert delete_marks.restore_carry_swept(TRACE) == {}
+    assert delete_marks.restore_carry_swept("memory.delete_version:10") == {}
     for malformed in (
+        f"{unnamed}@10/1/!{decision},semantic:10:{DELETED_AT}",  # the swept kinds go last
+        f"{unnamed}@10/1/!{decision},!{decision}",
+        f"{unnamed}@10/1/!!{decision}",
         unnamed,
         f"{unnamed}@10",
         f"{TRACE}/",
@@ -2743,7 +2777,7 @@ def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
     capsys.readouterr()
     # Both tombstones are in, the apply's, and no sweep row says they finished.
     marked = vars(
-        _head(11, tombstoned=True, source_trace=APPLIED, expire_reason="blacklist.sweep:p-1")
+        _head(11, tombstoned=True, source_trace=SWEPT, expire_reason="blacklist.sweep:p-1")
     )
     copy.heads = {k: SimpleNamespace(**marked, key=k) for k in ("k1", "k2")}
     assert _run(path, apply=True, ch=copy.ch) == 0
@@ -2820,7 +2854,7 @@ def test_a_tombstone_the_apply_wrote_for_a_key_s_other_entry_is_finished_by_that
     monkeypatch.setattr(handlers, "retire_headless", retire_headless)
     sweep = _delete(AFTER, "k1", 5) | {"swept": "blacklist.sweep:p-1"}
     path = _record(tmp_path, sweep, _delete(AFTER, "k1", 10))
-    tombstone = _head(11, tombstoned=True, source_trace=APPLIED)
+    tombstone = _head(11, tombstoned=True, source_trace=SWEPT_FIRST)
     copy.heads = {"k1": tombstone}
     for apply in (False, True):
         assert _run(path, apply=apply, ch=copy.ch) == 0
@@ -8483,6 +8517,7 @@ def test_a_floor_keeps_a_proven_memory_delete_s_reach_over_the_chunks() -> None:
     run = SimpleNamespace(
         newest={key: (40, 30)},
         deleted={key: (t2, {"semantic": Removed(40, t2)})},
+        swept={},
         chunk_rules={key: ChunkRule(30, t1)},
     )
     own = restore_carry._Bound(15, False, t0, {"semantic": Removed(15, t0)}, False, t0)
@@ -8588,6 +8623,7 @@ def test_a_dry_run_counts_a_chunk_both_parts_of_a_bound_take_once(
     run = SimpleNamespace(
         newest={key: (31, 30)},
         deleted={key: (t3, {"semantic": Removed(31, t3)})},
+        swept={},
         chunk_rules={key: ChunkRule(30, t1)},
     )
     names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")

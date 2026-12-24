@@ -1663,7 +1663,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   it started, an expiry while it ran among them, is no tombstone of its own, and a clear's
   row an older build wrote, which names neither, proves none. A clear tombstones the rows
   and their search rows alone: a tombstone only a clear proves is carried so, and a
-  procedure's runs, which are its key's, another writer's too, stay. A clear that failed partway
+  procedure's runs, which are its key's, another writer's too, stay. A blacklist sweep
+  tombstones its rows and their search rows and closes a kind's records, and retires
+  nothing else derived from them: its tombstone is carried as a clear's that also closes
+  the records of the kind it swept, below its version, so a procedure's runs, the key's
+  chunks and the summaries built from it stay, and the apply's tombstone names that kind
+  apart from a delete's types, so a later export of the copy carries no wider sweep. A clear that failed partway
   writes no row, and its retry's row names the retry's own second and version: the
   tombstones the failed attempt wrote are unproven. A delete call removes one row at
   most, its own identity's or, failing that, one of the user's, and its audit row names the version, agent and session of the
