@@ -703,7 +703,7 @@ def test_a_key_written_during_two_reads_in_a_row_settles_and_a_lost_head_does_no
     assert world.snapshot.ch_embeddings[0][_ident("k-1")] == (100, 1024)
     # Two reads leave the second write between the replicas' reads.
     world = _clickhouse_only()
-    read, served = _reader(_stub_then_fill(world))
+    read, _ = _reader(_stub_then_fill(world))
     settle(world.snapshot, read, passes=2)
     _fails(world, "R", "/".join(_ident("k-1")))
 
