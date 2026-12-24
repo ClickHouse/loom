@@ -312,8 +312,8 @@ function ProtectionEffect({
 }
 
 /** What the daily clean-up expires here. It leaves alone a namespace that removes memories
- *  by age, and the server refuses to turn it on there: Off is then read-only, with the
- *  reason, while a choice stored before that can still be turned off. */
+ *  by age, and the server takes only Off there: Off is then read-only, with the reason, and
+ *  a choice stored before that can only be turned off. */
 function CleanUpAutoControl({
   org,
   info,
@@ -335,18 +335,19 @@ function CleanUpAutoControl({
     },
     [org, namespace, changeable],
   );
+  const offered = CLEAN_UP_AUTO.filter((choice) => !whyNot || choice === CLEAN_UP_AUTO[0] || choice === current);
   return (
     <div>
       <Select
         label={NAMESPACE_FIELD_LABELS.clean_up_auto}
         value={current[0]}
-        disabled={locked || !served || (whyNot !== "" && !info.clean_up_auto)}
+        disabled={locked || !served || offered.length === 1}
         triggerProps={{ "aria-describedby": `ns-clean-up-auto-hint${whyNot && " ns-clean-up-auto-reason"}` }}
         onSelect={(v) => {
           const next = CLEAN_UP_AUTO.find(([value]) => value === v);
           if (next && next !== current) void save({ clean_up_auto: next[2] });
         }}
-        options={CLEAN_UP_AUTO.map(([value, label]) => ({ value, label }))}
+        options={offered.map(([value, label]) => ({ value, label }))}
       />
       <p id="ns-clean-up-auto-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
         Once a day Loom expires at most 50 memories that it captured itself, never one a person wrote. You can undo each
