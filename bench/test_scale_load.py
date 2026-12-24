@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from bench import scale_load
-from bench._local_ch import LocalCH
+from bench._local_ch import KeptLocalCH
 from bench.scale_load import (
     _error_code,
     _key_cte,
@@ -957,7 +957,7 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
         )
         for kind in ("memory_sql", "vector_sql")
     ]
-    ch = LocalCH(tmp_path / "ch")
+    ch = KeptLocalCH(tmp_path / "ch")
     for sql in batch:
         ch.command(sql)
     keys = clickhouse_local.run(

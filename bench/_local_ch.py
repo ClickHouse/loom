@@ -11,7 +11,7 @@ from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import ddl, view
 
 
-class LocalCH:
+class KeptLocalCH:
     """A client whose database is kept under `path`. The statements in `setup` run in the
     next read's process, so no merge runs between them."""
 

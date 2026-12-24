@@ -223,8 +223,9 @@ async def own_pg_stores(pg: Any) -> None:
 # per element. Two columns drawn by the same expression are drawn once, so a second random
 # vector of the key needs an expression of its own.
 RANDOM_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j))), range({EMBED_DIM}))"
-# Rows per block of the vectors' insert: each block's vectors are drawn whole in memory, and
-# 8,192 rows keep a load with two random vectors a key under 1 GiB.
+# Rows per block of the vectors' insert: each block's vectors are drawn whole in memory. With
+# 8,192 rows, the insert of a 20,000-key batch with two random vectors a key (the default of
+# `search_speed.py load`) peaks under 1 GiB.
 _VECTOR_BLOCK_ROWS = 8192
 CONSTANT_KEY_VECTOR = f"arrayWithConstant({EMBED_DIM}, toBFloat16(0.01))"
 

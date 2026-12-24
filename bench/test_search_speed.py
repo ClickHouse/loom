@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from bench import search_speed
-from bench._local_ch import LocalCH
+from bench._local_ch import KeptLocalCH
 from bench.search_speed import (
     CONSUMER,
     Timings,
@@ -49,13 +49,13 @@ def test_stage_ms_reads_the_retrieval_work_clock() -> None:
     assert stage_ms({}) == {}
 
 
-def _rows(ch: LocalCH, sql: str) -> list[dict[str, Any]]:
+def _rows(ch: KeptLocalCH, sql: str) -> list[dict[str, Any]]:
     return clickhouse_local.run([], sql, path=ch.path)
 
 
 @needs_local
 def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: Path) -> None:
-    ch = LocalCH(tmp_path / "ch")
+    ch = KeptLocalCH(tmp_path / "ch")
 
     load(argparse.Namespace(sizes="4,6", batch=4), ch=ch)
 
@@ -102,7 +102,7 @@ def test_statements_end_each_span_on_the_log_s_microsecond_clock(tmp_path: Path)
     """Two statements of one request that overlap by a fraction of a millisecond are one
     round of the chain; a start row and another op's statement are not counted, a failed
     statement is."""
-    ch = LocalCH(tmp_path / "ch")
+    ch = KeptLocalCH(tmp_path / "ch")
     ch.command(
         "CREATE TABLE qlog (type String, event_date Date, log_comment String, "
         "query_start_time_microseconds DateTime64(6), event_time_microseconds DateTime64(6)) "

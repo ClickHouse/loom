@@ -1386,13 +1386,18 @@ serve() {   # serve <checkout> <port>
 }
 serve ../loom-base 7872   # a checkout of the base commit
 serve . 7871
+# two minutes for each server; one that did not start fails measure, and the last line
+# still stops the rest
 for port in 7871 7872; do
-    until curl -sf -o /dev/null "http://127.0.0.1:$port/v1/health"; do sleep 1; done
+    for _ in $(seq 120); do
+        curl -sf -o /dev/null "http://127.0.0.1:$port/v1/health" && break
+        sleep 1
+    done
 done
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
     --namespace speed-80000 --base-url http://127.0.0.1:7872 \
     --base-url http://127.0.0.1:7871
-kill $(cat "$pids") && rm "$pids"
+kill $(cat "$pids"); rm "$pids"
 ```
 
 ### Documents load mix
