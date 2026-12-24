@@ -33,11 +33,16 @@ RELATION_WORDS: Final[Mapping[str, str]] = {
 }
 # not a setting: the characters of the from node's text an edge's sentence quotes
 QUOTE_CHARS: Final = 80
+# How a sentence names the type of a row copied from outside Loom, whose type its writer
+# chose (`MemoryType` is free text): a row of no kind reads as a memory, and a kind's
+# words are Loom's whatever the row.
+COPIED_TYPE: Final = "memory"
 
 
 class NodeFacts(NamedTuple):
-    """What a sentence names of one end: its key, and its newest readable row's type,
-    state (`record_kinds.state_of`) and excerpt ('' for a high row)."""
+    """What a sentence names of one end: its key, and its newest readable row's type
+    (`COPIED_TYPE` for a row copied from outside Loom), state (`record_kinds.state_of`) and
+    excerpt ('' for a high row and for a copied one, which a sentence does not quote)."""
 
     key: str
     memory_type: str

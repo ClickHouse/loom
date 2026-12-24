@@ -33019,6 +33019,7 @@ class ReviewEntry(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     withdraws: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -33142,6 +33143,7 @@ class ChainRow(TypedDict, total=False):
     memory_type: Required[str]
     label: NotRequired[str]
     excerpt: NotRequired[str]
+    source_class: NotRequired[str]
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
     state_by: NotRequired[str]

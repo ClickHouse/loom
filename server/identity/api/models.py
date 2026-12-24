@@ -921,7 +921,7 @@ class _SnapshotMemoryRow(BaseModel):
     memory_type: str
     value: str  # already-serialized JSON
     confidence: float
-    source_trace: str
+    source_trace: Annotated[str, CONTENT]
     pinned: bool
     pinned_by: str = ""
     expires_at: datetime | None = None

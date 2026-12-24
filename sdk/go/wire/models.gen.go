@@ -1490,6 +1490,7 @@ type ChainRow struct {
 	MemoryType  string              `json:"memory_type"`
 	Label       *string             `json:"label,omitempty"`
 	Excerpt     *string             `json:"excerpt,omitempty"`
+	SourceClass *string             `json:"source_class,omitempty"`
 	WrittenBy   *string             `json:"written_by,omitempty"`
 	WrittenAt   Optional[string]    `json:"written_at,omitempty"`
 	StateBy     *string             `json:"state_by,omitempty"`
@@ -25024,6 +25025,7 @@ type ReviewEntry struct {
 	Reason      *string          `json:"reason,omitempty"`
 	Note        *string          `json:"note,omitempty"`
 	Withdraws   *string          `json:"withdraws,omitempty"`
+	SourceClass *string          `json:"source_class,omitempty"`
 }
 
 // RevisionView is a model used by Loom operations.

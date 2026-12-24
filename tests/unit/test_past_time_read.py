@@ -410,6 +410,7 @@ def _listed(version: int, **cols: Any) -> HistoryVersion:
         "version": version,
         "value": f"text of {version}",
         "agent": "a",
+        "source_class": "",
         "created_at": (NOW - timedelta(days=1)).replace(tzinfo=None),
     }
     return HistoryVersion.from_row({**base, **cols})
@@ -934,7 +935,7 @@ async def test_a_field_whitelist_keeps_why_a_past_answer_reads_as_it_does(
         out = (await query.handle_memory_bulk_get(many)).model_dump(mode="json")
         assert out["coverage"]["namespace"] == "ns"
         dumps = out["results"]
-    shape = {"found": True, "unchanged": False, "verdict": "value"}
+    shape = {"found": True, "unchanged": False, "source_class": "", "verdict": "value"}
     assert dumps["copy"] == {**shape, "value": None, "withheld": "refused", "since": "current"}
     assert dumps["original"] == {
         **shape,

@@ -11378,6 +11378,8 @@ pub struct ReviewEntry {
     pub note: String,
     #[serde(default = "default_review_entry_withdraws")]
     pub withdraws: String,
+    #[serde(default = "default_review_entry_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94003,6 +94005,8 @@ pub struct ChainRow {
     pub label: String,
     #[serde(default = "default_chain_row_excerpt")]
     pub excerpt: String,
+    #[serde(default = "default_chain_row_source_class")]
+    pub source_class: String,
     #[serde(default = "default_chain_row_written_by")]
     pub written_by: String,
     #[serde(default = "default_chain_row_written_at")]
@@ -152560,6 +152564,9 @@ fn default_review_entry_note() -> String {
 fn default_review_entry_withdraws() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_review_entry_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_recall_by_agent_last_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -165789,6 +165796,9 @@ fn default_chain_row_label() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_chain_row_excerpt() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_chain_row_written_by() -> String {
