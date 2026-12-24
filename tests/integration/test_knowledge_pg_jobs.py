@@ -235,7 +235,8 @@ async def test_a_user_erasure_keeps_an_original_another_writer_s_open_job_reads(
 ) -> None:
     """`_others_owed_originals` on real rows: another writer's open job names the file it
     was uploaded with, the transcript it reads and the artifact it stored, an absent one
-    left out; the erased user's own job and an ended one name none."""
+    left out; the erased user's own job, another writer's job in another namespace and an
+    ended one name none."""
     from server.core import pg
     from server.erasure.store import steps_memory
     from server.knowledge.store import ingestions, pg_jobs
@@ -245,7 +246,10 @@ async def test_a_user_erasure_keeps_an_original_another_writer_s_open_job_reads(
     parsed = _job(org, sha256="3" * 64, user_id="bob", artifact_sha256="4" * 64)
     bare = _job(org, sha256="c" * 64, user_id="bob")
     mine = _job(org, sha256="d" * 64, user_id="alice", transcript_sha256="5" * 64)
-    for row in (media, parsed, bare, mine):
+    elsewhere = _job(
+        org, sha256="e" * 64, user_id="bob", transcript_sha256="f" * 64, namespace="other"
+    )
+    for row in (media, parsed, bare, mine, elsewhere):
         await pg_jobs.insert(row)
     # A job's row may hold no transcript or artifact key: it names its file alone.
     await pg.execute(
@@ -253,7 +257,8 @@ async def test_a_user_erasure_keeps_an_original_another_writer_s_open_job_reads(
         "WHERE org = $1 AND namespace = $2 AND ingestion_id = $3",
         *_key(bare),
     )
-    pairs = [("docs", digit * 64) for digit in "1234cd5"]
+    # The pairs name the other namespace's job's hashes under this namespace.
+    pairs = [("docs", digit * 64) for digit in "1234cd5ef"]
 
     async def named() -> str:
         owed = await steps_memory._others_owed_originals(org, "alice", pairs)
@@ -267,7 +272,7 @@ async def test_a_user_erasure_keeps_an_original_another_writer_s_open_job_reads(
         await pg_jobs.save(ingestions.ingestion_row(row, state="ready"), taken.token)
         await taken.release()
         assert await named() == left
-    await _end(mine)
+    await _end(mine, elsewhere)
 
 
 async def test_a_user_s_release_reads_the_original_the_user_s_open_job_reads(
