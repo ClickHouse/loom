@@ -4,8 +4,8 @@ A mail source is a source assigned to a worker subject with the shape `email_thr
 names the mailboxes and list archives it reads, each one email address, and a thread is
 one document. Loom reads a shared, group, list or resource mailbox and refuses any mailbox
 that is or was a person's. Each mailbox is decided again at registration, at every change
-of the source's mail fields and at every pass, so a person found after the source was
-registered stops their mailbox at the next pass.
+of the source's mail fields and at every pass, so the mailbox of a person found after the
+source was registered is withheld from the next pass.
 
 ## Register a mail source
 
@@ -55,7 +55,9 @@ Each mailbox is decided by the first rule that holds:
   the alias rows in any state; the address history; and the erasure keep-out entries of an
   erased person. No attestation and no acknowledgement admits such a mailbox. When any of
   these stores cannot be read, every mailbox is refused `mailbox_evidence_missing` and
-  nothing is admitted on a partial read.
+  nothing is admitted on a partial read. The registry is read as it stands: a sign-in
+  email an account replaced is refused only while another of these stores holds it, such
+  as the provisioning users, the org identity source or the alias rows.
 - **`credential_too_wide`.** A credential that reaches more than the named mailboxes is
   always refused. One whose reach cannot be checked (the provider cannot scope it, or the
   mapping reports no scope) is refused until a person admin acknowledges it; the mailboxes
@@ -64,10 +66,10 @@ Each mailbox is decided by the first rule that holds:
 - **`mailbox_evidence_missing`.** A mailbox the directory reports no type for is read only
   with a person admin's attestation of its purpose and its owning team.
 
-A pending mailbox is stored and withheld from every pass until its evidence admits it. A
-refused one stops the call: the answer is 422 `VALIDATION_FAILED` with the first refused
-mailbox's `reason`, and `mailboxes` names each refused mailbox's address, rule and text,
-never whose address matched. At a pass a mailbox refused since its registration is
+A pending mailbox is stored, and every claim names it withheld until its evidence admits
+it. A refused one stops the call: the answer is 422 `VALIDATION_FAILED` with the first
+refused mailbox's `reason`, and `mailboxes` names each refused mailbox's address, rule and
+text, never whose address matched. At a pass a mailbox refused since its registration is
 withheld, and the copies already kept stay as they are.
 
 ## Evidence from the worker
@@ -85,9 +87,9 @@ credential reaches. A value no table names reads as unreported, which admits not
            "arguments": {"address": {"$value": "mailbox"}}},
   "result": "json_text",
   "type_path": "$.kind",
-  "types": {"SharedMailbox": "shared", "GroupMailbox": "group", "UserMailbox": "user"},
+  "types": {"team_shared": "shared", "team_group": "group", "person": "user"},
   "converted_path": "$.converted_from",
-  "converted_from_user": ["UserMailbox"],
+  "converted_from_user": ["person"],
   "scope_path": "$.credential_reach",
   "scopes": {"named": "mailboxes", "tenant": "wider", "none": "unscoped"}
 }
@@ -95,8 +97,13 @@ credential reaches. A value no table names reads as unreported, which admits not
 
 A claim names each mailbox with why it is withheld (`withheld`: `""` for one the pass
 reads, `mailbox_pending`, `mailbox_unmapped` or `mailbox_refused:<rule>`), once the server
-lists `mail_sources` among its `server_features`. The turn's last commit reports the
-evidence of every mailbox the mapping names (`mailbox_evidence`). A mailbox the report
+lists `mail_sources` among its `server_features`. The worker reads the evidence of every
+mailbox the mapping names at every pass, withheld or not, so a pending mailbox's evidence
+arrives; its mapped reader reads no thread by mailbox, so `withheld` does not change which
+documents the mapping's listing reads. The turn's last commit reports the evidence
+(`mailbox_evidence`). An evidence read that fails for every mailbox at once (a timeout, a
+rate limit, a tool whose definition changed) ends the turn with its error before any
+document is read, and the server keeps the evidence it holds. A mailbox the report
 leaves out is `mailbox_unmapped`; one whose read failed (`failed`) keeps the evidence the
 server holds. A mailbox's evidence and verdict are kept in the source's sync state, never
 a person's address.
@@ -120,14 +127,16 @@ An agent, a service token and any call over MCP get 403 `AUTH_INSUFFICIENT` (`pe
 one address keeps the others; `{address, withdraw: true}` withdraws one and `[]` withdraws
 all. Each attestation added and the acknowledgement given are recorded in the governance
 journal as `mailbox_attestations` records (`widening`) after the card is written; each
-withdrawal is recorded (`restrictive`) before it. A record holds the address's keyed hash,
-never the address.
+withdrawal is recorded (`restrictive`) before it. A record holds the address's
+org-salted hash, never the address.
 
 ## What is kept
 
-`loom.person_address_history` keeps the keyed hash of each address a provisioning write
-named, with when it was first and last seen, so a mailbox stays refused after its person
-was renamed, deactivated or deleted. It holds no address. A user erasure leaves it, as it
-leaves the keep-out entries; the org's deletion removes it. The metric
-`loom.knowledge.mail_mailboxes_refused` counts the mailboxes a claim withheld as refused,
-by `rule`.
+`loom.person_address_history` keeps the org-salted hash (`person_hash(org, "email",
+address)`) of each address a provisioning write named, with when it was first and last
+seen, so a mailbox stays refused after its person was renamed, deactivated or deleted. It
+holds no address, but anyone who can read the table can confirm a guessed address. A user
+erasure leaves it, as it leaves the keep-out entries; the org's deletion removes it. The
+metric `loom.knowledge.mail_mailboxes_refused` counts, at each claim, each mailbox the
+claim withholds as refused, by `rule`: a mailbox refused for several passes counts once a
+pass.

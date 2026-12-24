@@ -301,12 +301,13 @@ def _mail_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     """A mail source's fields merged over the stored ones and decided: BAD_CONFIG
     `mail_shape` for a source that is no mail source, the 422 of a refused mailbox, else
     the `mail` column."""
-    if ctx.src is None or ctx.mail is None:
-        raise ValueError("a repository set takes no mail field")
+    src, mail = ctx.src, ctx.mail
+    assert src is not None and mail is not None  # a source's card, read for it (`needs_mail`)
     before = mail_guard.stored_config(ctx.stored["mail"] if ctx.stored else "")
-    after = mail_guard.config_after(before, sent, at=ctx.mail.at)
-    verdicts = mail_guard.decide_all(ctx.src.org, after, ctx.mail.entries, ctx.mail.facts)
-    mail_guard.require_none_refused(after, verdicts)
+    after = mail_guard.config_after(before, sent, at=mail.at)
+    mail_guard.require_none_refused(
+        after, mail_guard.decide_all(src.org, after, mail.entries, mail.facts)
+    )
     return {"mail": after.as_json()}
 
 

@@ -1044,9 +1044,9 @@ def worker_assign_audit_subject(
     when the call sent them: a call that leaves one out keeps the held source's value,
     which the registry or the card holds; of a sent `owner_webhook`, whether it names a
     webhook; of the mail fields, the shape, how many mailboxes, attestations and
-    withdrawals were sent and the acknowledgement, never an address (the journal holds each
-    act). A switch of the source's access is named, and whether a `preview_sha256` was
-    sent, never its value."""
+    withdrawals were sent, whether `[]` withdrew them all and the acknowledgement, never an
+    address (the journal holds each act). A switch of the source's access is named, and
+    whether a `preview_sha256` was sent, never its value."""
     sent = {
         field: value
         for field in (
@@ -1072,7 +1072,8 @@ def worker_assign_audit_subject(
     if input.mailbox_attestations is not None:
         acts = input.mailbox_attestations
         sent["attested"] = sum(not a.withdraw for a in acts)
-        sent["withdrawn"] = sum(a.withdraw for a in acts) if acts else "all"
+        sent["withdrawn"] = sum(a.withdraw for a in acts)
+        sent["withdrew_all"] = not acts
     if input.mailbox_credential_ack is not None:
         sent["mailbox_credential_ack"] = input.mailbox_credential_ack
     switch = response.get("switch") or ""

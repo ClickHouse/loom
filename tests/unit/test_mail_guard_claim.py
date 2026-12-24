@@ -35,15 +35,23 @@ class _Pass:
         self.mail = ""
         self.persons: set[str] = set()
         self.refused: list[str] = []
+        self.fleet = True  # every live process reads mail sources
+        self.reads = 0
 
         async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
             assert list(keys) == [(SRC.name, SRC.source_id)]
+            self.reads += 1
             return {keys[0]: self.mail} if self.mail else {}
+
+        async def fleet_at_cached(migration: int) -> bool:
+            assert migration == rules.MAIL_SOURCES_MIGRATION
+            return self.fleet
 
         async def facts_for(org: str, boxes: Any) -> Facts:
             return Facts(frozenset(address_hash(org, a) for a in self.persons))
 
         monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(mail_guard, "facts_for", facts_for)
         monkeypatch.setattr(
             mail_guard, "record_mail_mailbox_refused", lambda *, rule: self.refused.append(rule)
@@ -66,6 +74,17 @@ async def test_a_source_that_is_no_mail_source_names_no_mailbox(mail_pass: _Pass
     assert await mail_guard.claim_mailboxes(SRC, {}) is None
     report = [KnowledgeSourceWorkerMailboxEvidence(address=A, type="shared")]
     assert await mail_guard.reported(SRC, {}, report) is None
+
+
+async def test_before_every_process_reads_mail_sources_a_claim_reads_no_card(
+    mail_pass: _Pass,
+) -> None:
+    """Fails when a claim reads the card, and so can fail on it, while no source can be a
+    mail source."""
+    mail_pass.card(A)
+    mail_pass.fleet = False
+    assert await mail_guard.claim_mailboxes(SRC, {}) is None
+    assert mail_pass.reads == 0
 
 
 async def test_the_claim_withholds_each_mailbox_not_admitted_and_counts_each_refusal(
@@ -156,8 +175,10 @@ def test_a_turn_names_its_mailboxes_and_its_last_commit_stores_their_evidence(
     stored as the source's entries."""
     src = world.assign()
     card = MailConfig(rules.SHAPE, (A, B)).as_json()
+    reads: list[Any] = []
 
     async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+        reads.append(keys)
         return {(src.name, src.source_id): card}
 
     async def facts_for(org: str, boxes: Any) -> Facts:
@@ -167,6 +188,7 @@ def test_a_turn_names_its_mailboxes_and_its_last_commit_stores_their_evidence(
     monkeypatch.setattr(mail_guard, "facts_for", facts_for)
     answer = _claim()
     assert mail_guard.FEATURE not in answer.server_features
+    assert answer.source.mailboxes is None and reads == []
     _done(answer.claim)
     world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
     machines._fleet.clear()  # the cached answer of the first claim

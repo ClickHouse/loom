@@ -222,6 +222,23 @@ async def addresses_of(org: str, names: Collection[str], ch: Any) -> list[str]:
     return sorted(a for a, owners in _holders(accounts, wanted).items() if owners & set(wanted))
 
 
+async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:
+    """Those of `forms` (lower-cased) any account of `org` holds as its login handle, in any
+    state, or as its verified email (`_holders`), whoever's account it is: what the
+    personal-mailbox guard of a mail source counts as a person's. One decision statement on
+    the head of the memory authority, read past another replica's write; raises when it
+    cannot be read."""
+    wanted = sorted({f.lower() for f in forms if f})
+    if not wanted:
+        return set()
+    if pg.enabled():
+        accounts = await pg_alias_rows.accounts(None, org, wanted)
+    else:
+        with own_write_reads(), decision_reads():
+            accounts = await _accounts_in_clickhouse(get_client(), org, wanted)
+    return set(_holders(accounts, wanted))
+
+
 async def addresses_named(org: str, forms: Collection[str]) -> set[str]:
     """Those of `forms` (lower-cased) an alias row of `org` holds, in any state (`pending`,
     `verified`, `removed`), whoever entered it: what the personal-mailbox guard of a mail

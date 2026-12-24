@@ -21,6 +21,7 @@ from pydantic import (
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.keyed_hash import contains_contact
 from server.core.principals import READS_AS_MAX_LABELS
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
@@ -2773,13 +2774,13 @@ class KnowledgeSourceMailboxAttestation(ClosedModel):
     purpose: str = Field(
         "",
         max_length=ATTESTATION_TEXT_MAX,
-        description="What the mailbox is for; required unless withdraw.",
+        description="What the mailbox is for, never an email address; required unless withdraw.",
     )
     owner: str = Field(
         "",
         max_length=ATTESTATION_TEXT_MAX,
-        description="The team or function that owns the mailbox, never a person's "
-        "address; required unless withdraw.",
+        description="The team or function that owns the mailbox, never an email address; "
+        "required unless withdraw.",
     )
     withdraw: bool = Field(False, description="Withdraw this mailbox's attestation.")
 
@@ -2789,6 +2790,9 @@ class KnowledgeSourceMailboxAttestation(ClosedModel):
             raise ValueError("a withdrawal sends the address alone")
         if not self.withdraw and not (self.purpose.strip() and self.owner.strip()):
             raise ValueError("an attestation states the mailbox's purpose and owner")
+        # Both are kept in clear on the card and in the journal, which no erasure reaches.
+        if contains_contact(self.purpose) or contains_contact(self.owner):
+            raise ValueError("an attestation's purpose and owner name no email address")
         return self
 
 

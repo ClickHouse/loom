@@ -24,8 +24,9 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.auth import alias_rows, scim
-from server.core import ch, governance_journal
+from server.auth import alias_rows, machines, scim
+from server.core import governance_journal
+from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
 from server.core.governance_fields import Effect
@@ -50,8 +51,8 @@ from server.knowledge.domain.mail_guard import (
 from server.knowledge.domain.org_identity import address_hash
 from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.knowledge.store import catalog as catalog_store
-from server.knowledge.store import org_identity as directory_store
 from server.knowledge.store import person_addresses
+from server.knowledge.store import sources as source_store
 from server.memory.app.provenance import writer_actor
 from server.observability.metrics import record_mail_mailbox_refused
 from server.settings import settings
@@ -79,6 +80,8 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     """What the person stores of `org` hold of every form of `addresses`: each store read
     once over the whole form set, side by side. A store that cannot be read answers
     `UNREADABLE`, which refuses every mailbox."""
+    from server.knowledge.app import org_identity  # it imports sources, which imports this module
+
     forms = sorted(rules.forms_of(addresses))
     if not forms:
         return Facts()
@@ -87,15 +90,16 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     try:
         async with asyncio.TaskGroup() as group:
             provisioned = group.create_task(scim.addresses_held(org, forms))
-            accounts = group.create_task(alias_rows.addresses_of(org, forms, ch.get_client()))
+            accounts = group.create_task(alias_rows.held_by_accounts(org, forms))
             aliases = group.create_task(alias_rows.addresses_named(org, forms))
-            directory = group.create_task(directory_store.known(org, sorted(by_hash)))
+            directory = group.create_task(org_identity.known_address(org, sorted(by_hash)))
             history = group.create_task(
                 person_addresses.held([*((org, h) for h in by_hash), *((_CELL, h) for h in cell)])
             )
             kept_out = group.create_task(speaker_entries.emails_held(org, sorted(by_hash)))
-    except Exception as e:  # noqa: BLE001 — an unread person store admits no mailbox
-        log.warning("mail guard facts unavailable: %s", type(e).__name__)
+    except ExceptionGroup as e:  # every failed read, whatever it raised: none admits a mailbox
+        failed = sorted({type(x).__name__ for x in e.exceptions})
+        log.warning("mail guard facts unavailable: %s", ", ".join(failed))
         return UNREADABLE
     found = {*provisioned.result(), *accounts.result(), *aliases.result()}
     found |= {by_hash[h] for h in directory.result() | kept_out.result() if h in by_hash}
@@ -222,11 +226,7 @@ def config_after(stored: MailConfig | None, sent: Mapping[str, Any], *, at: date
         stored,
         shape=sent.get("shape"),
         mailboxes=sent.get("mailboxes"),
-        attestations=(
-            None
-            if attestations is None
-            else [a.model_dump() if hasattr(a, "model_dump") else dict(a) for a in attestations]
-        ),
+        attestations=None if attestations is None else [a.model_dump() for a in attestations],
         credential_ack=sent.get("mailbox_credential_ack"),
         by=writer_actor(),
         at=at.isoformat(),
@@ -252,11 +252,11 @@ def stored_config(raw: str) -> MailConfig | None:
 
 
 async def stored_entries_of(src: KnowledgeSource) -> dict[str, dict[str, Any]]:
-    """The sync state's mailbox entries of `src`, read past every committed write."""
-    from server.knowledge.app import sources as source_ops  # it imports this module's callers
-
-    state = await source_ops._read_state(src)
-    return stored_entries(json_object(state.get("detail", "")))
+    """The sync state's mailbox entries of `src`, read past every committed write. The
+    guard writes no state back, so the read takes none of its maps."""
+    with sequential_reads():
+        states = await source_store.read_states(src.org, src.namespace, {src.name: src.source_id})
+    return stored_entries(json_object(states.get(src.name, {}).get("detail", "")))
 
 
 # -- the journal ------------------------------------------------------------------------------
@@ -341,7 +341,11 @@ async def claim_mailboxes(
 ) -> list[KnowledgeSourceWorkerMailbox] | None:
     """The mailboxes a claimed turn of `src` names, each with why it is withheld, decided on
     the evidence of the last commit and on fresh facts; None for a source that is no mail
-    source. A card this build cannot read withholds nothing it does not name: it raises."""
+    source, and with no card read before every live process reads mail sources, since no
+    source names a mailbox before then. A card this build cannot read withholds nothing it
+    does not name: it raises."""
+    if not await machines.fleet_at_cached(rules.MAIL_SOURCES_MIGRATION):
+        return None
     config = await config_of(src)
     if config is None:
         return None

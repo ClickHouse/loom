@@ -102,7 +102,7 @@ _VALUES: dict[str, Any] = {
         "addresses": ["help@example.com"],
         "call": _tool(_FETCH_SHA, address={"$value": "mailbox"}),
         "type_path": "$.kind",
-        "types": {"SharedMailbox": "shared"},
+        "types": {"team_shared": "shared"},
     },
 }
 _HTTP_FETCH = {"path": ["pages", {"$value": "document_id"}], "headers": {"accept": "text/plain"}}

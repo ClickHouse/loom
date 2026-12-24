@@ -15119,9 +15119,9 @@ export interface KnowledgeSourceGroupEvidence {
 export interface KnowledgeSourceMailboxAttestation {
   /** The mailbox's address. */
   address: string;
-  /** What the mailbox is for; required unless withdraw. */
+  /** What the mailbox is for, never an email address; required unless withdraw. */
   purpose?: string;
-  /** The team or function that owns the mailbox, never a person's address; required unless withdraw. */
+  /** The team or function that owns the mailbox, never an email address; required unless withdraw. */
   owner?: string;
   /** Withdraw this mailbox's attestation. */
   withdraw?: boolean;

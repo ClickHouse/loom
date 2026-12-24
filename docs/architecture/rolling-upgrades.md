@@ -20706,12 +20706,13 @@ in ClickHouse as before.
      reads the card without the column and would claim such a source's turns naming no
      mailbox. So every mail field is refused with 503 `OVERLOADED` and reason
      `rollout_incomplete` (`retry_after_s` 30) until `machines.fleet_at` says every live
-     replica runs migration 424, and a claim lists `mail_sources` only then: while N-1
-     serves, no source holds a mailbox. N-1 names the new fields in `ignored_args`, and a
+     replica runs migration 424, and a claim lists `mail_sources`, and reads a source's
+     card for its mailboxes, only then: while N-1 serves, no source holds a mailbox. N-1 names the new fields in `ignored_args`, and a
      worker sends `mailbox_evidence` only to a server that lists the word. A provisioning
      write on N-1 records no address history; the guard reads the provisioning store's
      users in any state on every decision, so only an address such a write dropped from a
-     user row is missed until that person's next write on N. A rollback leaves the
+     user row goes unrecorded, and a later write on N, which records the addresses the row
+     then holds, does not record it either. A rollback leaves the
      column, which N-1 never reads, so a mail source's turns are then claimed with no
      mailbox withheld: pause every mail source before rolling back.
      `tests/unit/test_mail_guard.py` and `tests/unit/test_mail_guard_claim.py` check N's

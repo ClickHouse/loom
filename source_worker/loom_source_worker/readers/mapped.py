@@ -1240,9 +1240,11 @@ class MappedReader:
         type, whether it was converted from a user mailbox and what the credential reaches,
         each '' when unreported. A mailbox whose answer is a denial, an error, too large or
         no value is reported `failed`, which keeps the evidence the server holds; any other
-        failure (a timeout, a rate limit, a tool not advertised as pinned) ends the read, and
-        the turn reports nothing. Each call waits for the turn's share first, as a removal
-        check's calls do (`sync_types.CallsPerStep`). None named, none read."""
+        failure (a timeout, a rate limit, a tool not advertised as pinned) is raised and ends
+        the turn with its error before any document is read, as a failed listing does, and
+        the last commit then carries no evidence, so the server keeps what it holds. Each
+        call waits for the turn's share first, as a removal check's calls do
+        (`sync_types.CallsPerStep`). None named, none read."""
         block = self._mapping.mailboxes
         if block is None:
             return []

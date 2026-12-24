@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.auth import alias_rows, scim
@@ -24,11 +25,12 @@ from server.core.errors import (
 )
 from server.erasure.app import speaker_entries
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceMailboxAttestation,
     KnowledgeSourceWorkerAssignInput,
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import catalog_admin, document_rules, mail_guard
+from server.knowledge.app import catalog_admin, document_rules, mail_guard, org_identity
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import (
     UNREADABLE,
@@ -38,7 +40,6 @@ from server.knowledge.domain.mail_guard import (
     MailConfig,
 )
 from server.knowledge.domain.org_identity import address_hash
-from server.knowledge.store import org_identity as directory_store
 from server.knowledge.store import person_addresses
 from tests.unit.card_world import NS, ORG, CardWorld, update
 from tests.unit.card_world import world as world  # the fixture
@@ -308,7 +309,7 @@ class _Stores:
         self.calls: dict[str, list[Any]] = {}
         self.fail = ""
 
-        def reader(name: str, by_hash: bool = False) -> Any:
+        def reader(name: str) -> Any:
             async def read(*args: Any) -> Any:
                 self.calls.setdefault(name, []).append(args)
                 if self.fail == name:
@@ -323,16 +324,10 @@ class _Stores:
                 raise ConnectionError("down")
             return {p for p in wanted if p[1] in self.held.get("history", set())}
 
-        async def accounts(org: str, forms: Any, _ch: Any) -> list[str]:
-            self.calls.setdefault("accounts", []).append((org, list(forms)))
-            if self.fail == "accounts":
-                raise ConnectionError("down")
-            return sorted(self.held.get("accounts", set()) & set(forms))
-
         monkeypatch.setattr(scim, "addresses_held", reader("provisioning"))
-        monkeypatch.setattr(alias_rows, "addresses_of", accounts)
+        monkeypatch.setattr(alias_rows, "held_by_accounts", reader("accounts"))
         monkeypatch.setattr(alias_rows, "addresses_named", reader("aliases"))
-        monkeypatch.setattr(directory_store, "known", reader("directory"))
+        monkeypatch.setattr(org_identity, "known_address", reader("directory"))
         monkeypatch.setattr(person_addresses, "held", history)
         monkeypatch.setattr(speaker_entries, "emails_held", reader("kept_out"))
 
@@ -344,8 +339,10 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
 
 async def test_each_store_is_read_once_over_every_form(stores: _Stores) -> None:
     boxes = ["p@example.com", "a+desk@example.com", "d@example.com", "h@example.com"]
+    boxes.append("v@example.com")
     stores.held = {
         "provisioning": {"p@example.com"},
+        "accounts": {"v@example.com"},
         "aliases": {"a@example.com"},
         "directory": {address_hash(ORG, "d@example.com")},
         "history": {address_hash("", "h@example.com")},
@@ -380,7 +377,8 @@ async def test_a_store_that_cannot_be_read_refuses_every_mailbox(
     with caplog.at_level(logging.WARNING):
         facts = await mail_guard.facts_for(ORG, [SHARED])
     assert facts == UNREADABLE
-    assert "mail guard facts unavailable" in caplog.text
+    # The log names what each failed read raised.
+    assert "mail guard facts unavailable: ConnectionError" in caplog.text
     assert _decide(_evidence(), facts=facts).rule == "mailbox_evidence_missing"
 
 
@@ -475,6 +473,29 @@ async def test_assign_stores_a_mailbox_pending_until_the_worker_reports(
     subject = assigned.worker_assign_audit_subject(_mail_body(mailboxes=[SHARED]), out.model_dump())
     assert subject["shape"] == "email_thread" and subject["mailboxes"] == 1
     assert SHARED not in json.dumps(subject)
+
+
+@pytest.mark.parametrize(
+    ("acts", "counted"),
+    [
+        ([_attest(SHARED), {"address": PERSON, "withdraw": True}], (1, 1, False)),
+        ([], (0, 0, True)),
+    ],
+)
+def test_the_audit_subject_counts_the_acts_and_says_when_all_are_withdrawn(
+    acts: list[dict[str, Any]], counted: tuple[int, int, bool]
+) -> None:
+    body = _mail_body(mailbox_attestations=acts)
+    out = {"name": "notes", "source_id": "s_1", "created": False, "changed": True}
+    subject = assigned.worker_assign_audit_subject(body, out)
+    assert (subject["attested"], subject["withdrawn"], subject["withdrew_all"]) == counted
+
+
+@pytest.mark.parametrize("field", ["purpose", "owner"])
+def test_an_attestation_names_no_email_address(field: str) -> None:
+    # Both are kept in clear on the card and in the journal, which no erasure reaches.
+    with pytest.raises(pydantic.ValidationError, match="name no email address"):
+        KnowledgeSourceMailboxAttestation(**(_attest(SHARED) | {field: f"ask <{PERSON}>"}))
 
 
 @pytest.mark.parametrize(

@@ -1769,7 +1769,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.person_address_history": (
         "org-scoped: each address a provisioning write named as a person's, only as its "
-        "keyed hash, with when it was first and last seen. A refusal record that outlives "
+        "org-salted hash, with when it was first and last seen. A refusal record that outlives "
         "the person on purpose: a user erasure leaves it, as it leaves the keep-out entries, "
         "so a mail source's personal-mailbox guard still refuses a mailbox at an address "
         "that was the person's; deleted with the org."

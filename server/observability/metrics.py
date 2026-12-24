@@ -1090,7 +1090,7 @@ def _init_hidden_text_instruments(meter: Any) -> None:
     _mail_mailboxes_refused = meter.create_counter(
         name="loom.knowledge.mail_mailboxes_refused",
         description="Mailboxes of mail sources a turn's claim withheld as refused by the "
-        "personal-mailbox guard, by rule",
+        "personal-mailbox guard, by rule, counted at each claim",
         unit="1",
     )
     _hidden_recheck = meter.create_counter(
@@ -3759,7 +3759,9 @@ def record_person_only_refusal(*, act: str, why: str) -> None:
 
 
 def record_mail_mailbox_refused(*, rule: str) -> None:
-    """One mailbox a claim withheld as refused by the personal-mailbox guard."""
+    """One mailbox a claim withheld as refused by the personal-mailbox guard: an event of
+    the claim, so a mailbox refused for several passes counts once a pass. Which mailboxes
+    stand refused is the source's state, shown by `knowledge.source.inspect`."""
     if _mail_mailboxes_refused is None:
         return
     try:

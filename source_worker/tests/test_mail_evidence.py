@@ -38,9 +38,9 @@ def _mapping(**mailboxes: Any) -> dict[str, Any]:
         },
         "result": "json_text",
         "type_path": ["kind"],
-        "types": {"SharedMailbox": "shared", "UserMailbox": "user", "List": "list"},
+        "types": {"team_shared": "shared", "person": "user", "mailing_list": "list"},
         "converted_path": ["was"],
-        "converted_from_user": ["UserMailbox"],
+        "converted_from_user": ["person"],
         "scope_path": ["reach"],
         "scopes": {"scoped": "mailboxes", "tenant": "wider"},
         **mailboxes,
@@ -91,7 +91,7 @@ def test_a_mapping_without_mailboxes_keeps_its_digest() -> None:
         {"types": {}},
         {"converted_from_user": []},
         {"scope_path": None},
-        {"types": {"SharedMailbox": "personal"}},
+        {"types": {"team_shared": "personal"}},
     ],
 )
 def test_load_refuses_a_mailbox_block_that_does_not_hold_together(change: dict[str, Any]) -> None:
@@ -120,8 +120,8 @@ class _Directory:
 
     def __init__(self) -> None:
         self.records = {
-            SHARED: {"kind": "SharedMailbox", "was": "UserMailbox", "reach": "scoped"},
-            LIST: {"kind": "Room", "reach": "elsewhere"},
+            SHARED: {"kind": "team_shared", "was": "person", "reach": "scoped"},
+            LIST: {"kind": "room_booking", "reach": "elsewhere"},
         }
         self.calls: list[dict[str, Any]] = []
 
@@ -255,3 +255,23 @@ async def test_the_last_commit_carries_the_evidence_to_a_server_that_reads_it(
     assert not any("mailbox_evidence" in commit for commit in earlier)
     assert last.get("mailbox_evidence") == sent
     _COMMIT.validate({**last, "org": "acme"})
+
+
+class _UnavailablePages(Pages):
+    """A pages reader whose evidence read fails for every mailbox at once."""
+
+    async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]:
+        raise ReaderError("upstream_unavailable")
+
+
+async def test_an_evidence_read_that_fails_whole_ends_the_turn_with_its_error(
+    tmp_path: Path,
+) -> None:
+    """Fails when the turn reads documents after the evidence read failed whole, or when
+    its last commit carries evidence, which would replace what the server holds."""
+    loom = _MailLoom()
+    loom.features, loom.mailboxes = [sync.MAIL_SOURCES], [{"address": SHARED, "withheld": ""}]
+    await _turn(tmp_path, loom, _UnavailablePages)
+    assert loom.sent("put") == []
+    (last,) = loom.sent("commit")
+    assert last["error"] == "upstream_unavailable" and "mailbox_evidence" not in last
