@@ -29440,6 +29440,7 @@ class KnowledgeSourceGroupEvidencePreview(TypedDict, total=False):
     authoritative_directory: Required[bool]
     identity_source: NotRequired[Optional[list[str]]]
     groups: NotRequired[list["KnowledgeSourceEvidenceGroup"]]
+    groups_matched: NotRequired[int]
     preview_sha256: Required[str]
 
 

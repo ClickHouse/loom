@@ -4096,12 +4096,12 @@ async def _set_group_evidence(
     and a value the source holds writes nothing. A source assigned to a worker keeps it in
     its stored options, changed only by the subject that assigned it
     (`assigned_sources.registrant_change`), as its access and `discover_org_wide` are. The
-    dry run answers each group the source's copies name that the org identity source
-    matches and the hash a confirm sends; a change that widens needs it
-    (`preview_required`, `preview_changed`). A source worker's own registration refuses
-    it: its copies are its owner's. A source whose copies are not mirrored, which no group
-    entry admits to, is refused `org`: a preview of no group would otherwise confirm what
-    a later switch to mirrored access admits."""
+    dry run answers the most named of the groups the source's copies name that the org
+    identity source matches, how many match in all and the hash a confirm sends; a change
+    that widens needs it (`preview_required`, `preview_changed`). A source worker's own
+    registration refuses it: its copies are its owner's. A source whose copies are not
+    mirrored, which no group entry admits to, is refused `org`: a preview of no group
+    would otherwise confirm what a later switch to mirrored access admits."""
     from server.knowledge.app import org_identity  # it imports this module
     from server.knowledge.app.assigned_sources import registrant_change
 
@@ -4127,15 +4127,15 @@ async def _set_group_evidence(
         # but a crawl source's options must parse there.
         await machines.require_fleet(ch.get_client(), ORG_IDENTITY_MIGRATION)
     if input.dry_run:
-        groups, designated, digest = await org_identity.evidence_preview(
-            src, wanted, limit=_EVIDENCE_PREVIEWED
-        )
+        shown = await org_identity.evidence_preview(src, wanted, limit=_EVIDENCE_PREVIEWED)
+        designated = shown.designated
         preview = KnowledgeSourceGroupEvidencePreview(
             mode=wanted.mode,
             authoritative_directory=wanted.authoritative_directory,
             identity_source=None if designated is None else [designated.namespace, designated.name],
-            groups=[KnowledgeSourceEvidenceGroup(**dataclasses.asdict(g)) for g in groups],
-            preview_sha256=digest,
+            groups=[KnowledgeSourceEvidenceGroup(**dataclasses.asdict(g)) for g in shown.groups],
+            groups_matched=shown.matched,
+            preview_sha256=shown.preview_sha256,
         )
         return KnowledgeSourceUpdateOutput(
             name=src.name, group_evidence=preview, **await card_update_registration(src)

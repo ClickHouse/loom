@@ -1,9 +1,9 @@
 # Access lists on worker uploads (docs/architecture/access-lists.md), and the org identity
 # source that group entries resolve through (docs/architecture/document-sources.md). No
-# counter names an org, source or address. The knowledge_source_retire pass's copy age scan counts the
-# mirrored sources holding a copy whose list is past the source's bound, a page of sources
-# a pass, every 15 to 30 minutes; each web process counts the uploads sent with a list
-# already past it, outside private work. The sum is the deployment's.
+# counter names an org, source or address. The knowledge_source_retire pass's copy age
+# scan counts the mirrored sources holding a copy whose list is past the source's bound, a
+# page of sources a pass, every 15 to 30 minutes; each web process counts the uploads sent
+# with a list already past it, outside private work. The sum is the deployment's.
 groups:
   - name: loom-access
     rules:

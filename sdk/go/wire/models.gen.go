@@ -13688,6 +13688,7 @@ type KnowledgeSourceGroupEvidencePreview struct {
 	AuthoritativeDirectory bool                            `json:"authoritative_directory"`
 	IdentitySource         Optional[[]string]              `json:"identity_source,omitempty"`
 	Groups                 *[]KnowledgeSourceEvidenceGroup `json:"groups,omitempty"`
+	GroupsMatched          *int64                          `json:"groups_matched,omitempty"`
 	PreviewSHA256          string                          `json:"preview_sha256"`
 }
 

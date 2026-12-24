@@ -3097,8 +3097,11 @@ class KnowledgeSourceGroupEvidencePreview(BaseModel):
     # The org's designated identity source, as namespace and name; null when none is.
     identity_source: list[str] | None = None
     # With org: the groups the source's copies name that the directory matches, the most
-    # named first, at most 100.
+    # named first, at most 100 of `groups_matched`.
     groups: list[KnowledgeSourceEvidenceGroup] = Field(default_factory=list)
+    # With org: how many groups the source's copies name that the directory matches, all
+    # of which the confirm admits, those past `groups` included.
+    groups_matched: int = 0
     # What a confirm sends as preview_sha256.
     preview_sha256: str
 

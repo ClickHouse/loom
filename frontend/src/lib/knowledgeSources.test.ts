@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   BLANK_SYNC,
-  groupEvidenceLine,
   statusBadge,
   TIP_LINE_STATUSES,
   absentHeldLine,
@@ -36,6 +35,7 @@ import {
   exclusionsUnreadable,
   folderIds,
   formFollowStore,
+  groupEvidenceLine,
   hasExclusionList,
   hasMiningSwitch,
   isRolling,

@@ -211,11 +211,11 @@ Read the org's identity source: the designated source, when its last complete id
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str \| None` | The collection the source is registered in. |
-| `name` | `str \| None` | The source's name. |
-| `last_complete_turn_at` | `datetime \| None` | When the source's last complete identity turn under the org's key started (UTC): the time the org's memberships were read. |
+| `namespace` | `str \| None` | The collection the source is registered in; null when none is designated. |
+| `name` | `str \| None` | The source's name; null when none is designated. |
+| `last_complete_turn_at` | `datetime \| None` | When the source's last complete identity turn under the org's key started (UTC), the time the org's memberships were read; null before the first since it was designated, and when none is designated. |
 | `kept_out` | `int \| None` | Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. |
-| `depth_cut` | `int \| None` | Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once: members reached only through such an edge are not members. |
+| `depth_cut` | `int \| None` | Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once, so members reached only through one are not members; null when none is designated. |
 | `cycle_cut` | `int \| None` | Edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null when none is designated. |
 
 ## `org.issuers.delete`
@@ -369,18 +369,18 @@ Designate the org's identity source, replacing any other, or clear the designati
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org: the caller's own. |
-| `namespace` | `str` | `''` | The collection the source is registered in. |
-| `name` | `str` | `''` | The source's name. |
+| `namespace` | `str` | `''` | The collection the source is registered in; not sent with clear. |
+| `name` | `str` | `''` | The source's name; not sent with clear. |
 | `clear` | `bool` | `False` | Clear the designation instead. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str \| None` | The collection the source is registered in. |
-| `name` | `str \| None` | The source's name. |
-| `last_complete_turn_at` | `datetime \| None` | When the source's last complete identity turn under the org's key started (UTC): the time the org's memberships were read. |
+| `namespace` | `str \| None` | The collection the source is registered in; null when none is designated. |
+| `name` | `str \| None` | The source's name; null when none is designated. |
+| `last_complete_turn_at` | `datetime \| None` | When the source's last complete identity turn under the org's key started (UTC), the time the org's memberships were read; null before the first since it was designated, and when none is designated. |
 | `kept_out` | `int \| None` | Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. |
-| `depth_cut` | `int \| None` | Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once: members reached only through such an edge are not members. |
+| `depth_cut` | `int \| None` | Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once, so members reached only through one are not members; null when none is designated. |
 | `cycle_cut` | `int \| None` | Edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null when none is designated. |
 
 ## `org.set_model_calls`

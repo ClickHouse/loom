@@ -14922,6 +14922,7 @@ export interface KnowledgeSourceGroupEvidencePreview {
   authoritative_directory: boolean;
   identity_source?: string[] | null;
   groups?: KnowledgeSourceEvidenceGroup[];
+  groups_matched?: number;
   preview_sha256: string;
 }
 
@@ -24126,15 +24127,15 @@ export interface OrgIdentitySourceInput {
 
 export interface OrgIdentitySourceOutput {
   org: string;
-  /** The collection the source is registered in. Null when none is designated. */
+  /** The collection the source is registered in; null when none is designated. */
   namespace?: string | null;
-  /** The source's name. Null when none is designated. */
+  /** The source's name; null when none is designated. */
   name?: string | null;
-  /** When the source's last complete identity turn under the org's key started (UTC): the time the org's memberships were read. Null before the first since it was de */
+  /** When the source's last complete identity turn under the org's key started (UTC), the time the org's memberships were read; null before the first since it was de */
   last_complete_turn_at?: string | null;
   /** Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. */
   kept_out?: number | null;
-  /** Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once: members reached only through s */
+  /** Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once, so members reached only throug */
   depth_cut?: number | null;
   /** Edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null when none is designated. */
   cycle_cut?: number | null;
@@ -24285,9 +24286,9 @@ export interface OrgScimRevokeOutput {
 export interface OrgSetIdentitySourceInput {
   /** The org: the caller's own. */
   org: string;
-  /** The collection the source is registered in. Not sent with clear. */
+  /** The collection the source is registered in; not sent with clear. */
   namespace?: string;
-  /** The source's name. Not sent with clear. */
+  /** The source's name; not sent with clear. */
   name?: string;
   /** Clear the designation instead. */
   clear?: boolean;

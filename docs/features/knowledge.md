@@ -3523,19 +3523,21 @@ server of the deployment reads it (503 `rollout_incomplete` until then).
   another record lists the address now.
 - A mirrored source reads that evidence for its group entries once its admin declares
   `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
-  dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists each group the source's copies
-  name that the directory matches, the copies naming it and the members the directory adds
-  beyond the source's own evidence; the confirm sends its `preview_sha256` (409
-  `preview_required` or `preview_changed` otherwise). An entry matches a directory group by
-  its stable id, and by one of its addresses only with `authoritative_directory: true`; a
-  group known only by its display name admits nobody.
+  dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists the 100 most
+  named of the groups the source's copies name that the directory matches, the copies
+  naming each and the members the directory adds beyond the source's own evidence, and
+  counts every match in `groups_matched`, since the confirm admits them all. The confirm
+  sends its `preview_sha256` (409 `preview_required` or `preview_changed` otherwise). An
+  entry matches a directory group by its stable id, and by one of its addresses only with
+  `authoritative_directory: true`; a group known only by its display name admits nobody.
 - A person an erasure keeps out joins no membership and gets no directory alias, counted as
   `kept_out` on `org.identity_source`. An erased address stays held out for good, even once
   the org gives it to someone else.
-- A clear retires every membership, directory alias and person the source loaded before
-  it answers; if it fails part way, clear again. The designated source's identity stream
-  stays on until the designation is cleared. A removed designated source's evidence serves until the retirement worker's
-  next passes retire it ([org identity evidence](../architecture/document-sources.md#org-identity-evidence)).
+- A clear retires every membership, directory alias and person the source loaded before it
+  answers; if it fails part way, clear again. The designated source's identity stream
+  stays on until the designation is cleared. A removed designated source's evidence serves
+  until the retirement worker's next passes retire it
+  ([org identity evidence](../architecture/document-sources.md#org-identity-evidence)).
 
 ### Whether a source's permissions are current
 

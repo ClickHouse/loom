@@ -47,7 +47,8 @@ def mirrored(fake: _Store, fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatc
     fake.rows[KEY] = dataclasses.replace(_added(fake), access=domain.MIRRORED_ACCESS)
 
     async def preview(src: Any, evidence: GroupEvidence, *, limit: int) -> Any:
-        return [], None, org_identity.evidence_hash(src, evidence, None)
+        digest = org_identity.evidence_hash(src, evidence, None)
+        return org_identity.EvidencePreview([], 0, None, digest)
 
     async def none(org: str) -> None:
         return None
@@ -91,6 +92,24 @@ def test_a_widening_is_stored_only_with_its_dry_runs_hash(mirrored: _Store) -> N
     source = KnowledgeSourceGroupEvidence(mode="source")
     asyncio.run(app.handle_knowledge_source_update(_update(group_evidence=source)))
     assert mirrored.rows[KEY].group_evidence == GroupEvidence()
+
+
+def test_the_dry_run_counts_the_matches_past_its_list(
+    mirrored: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the dry run's answer leaves out how many groups match in all, so an
+    admin who sees its list does not learn that the confirm admits more."""
+    group = org_identity.EvidenceGroup("g-eng", "g-eng", "id", 7, 3, 1)
+
+    async def preview(src: Any, evidence: GroupEvidence, *, limit: int) -> Any:
+        assert limit == 100
+        digest = org_identity.evidence_hash(src, evidence, None)
+        return org_identity.EvidencePreview([group], 140, None, digest)
+
+    monkeypatch.setattr(org_identity, "evidence_preview", preview)
+    shown = asyncio.run(app.handle_knowledge_source_update(_org(dry_run=True))).group_evidence
+    assert shown is not None and shown.groups_matched == 140
+    assert [g.model_dump() for g in shown.groups] == [dataclasses.asdict(group)]
 
 
 def test_it_is_set_alone_and_by_a_namespace_admin(
@@ -139,7 +158,8 @@ def test_on_an_assigned_source_only_the_subject_that_assigned_it_sets_it(
     its copies through group evidence, as its access and discover_org_wide refuse them."""
 
     async def preview(src: Any, evidence: GroupEvidence, *, limit: int) -> Any:
-        return [], None, org_identity.evidence_hash(src, evidence, None)
+        digest = org_identity.evidence_hash(src, evidence, None)
+        return org_identity.EvidencePreview([], 0, None, digest)
 
     monkeypatch.setattr(org_identity, "evidence_preview", preview)
     monkeypatch.setattr(org_identity, "source_of", AsyncMock(return_value=None))

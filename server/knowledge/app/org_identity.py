@@ -964,46 +964,50 @@ def evidence_hash(
     )
 
 
+@dataclass(frozen=True)
+class EvidencePreview:
+    """What declaring a source's group evidence admits (`evidence_preview`)."""
+
+    groups: list[EvidenceGroup]  # the most named first, at most the call's limit
+    matched: int  # every group the source's copies name that the directory matches
+    designated: KnowledgeSource | None  # the org's identity source
+    preview_sha256: str  # what a confirm sends (`evidence_hash`)
+
+
 async def evidence_preview(
     src: KnowledgeSource, evidence: GroupEvidence, *, limit: int
-) -> tuple[list[EvidenceGroup], KnowledgeSource | None, str]:
+) -> EvidencePreview:
     """What declaring `evidence` on `src` admits: each group its copies' lists name that
     the org identity source matches, by stable id or, from an authoritative directory, by
     one of its addresses, with how many copies name it, how many members the directory
     holds and how many of those the source's own evidence does not; at most `limit`, the
-    most named first. And the designated source and the `preview_sha256` a confirm sends
-    (`evidence_hash`)."""
-    groups: list[EvidenceGroup] = []
+    most named first, and how many match in all, each of which a confirm admits."""
     designated = await source_of(src.org)
+    digest = evidence_hash(src, evidence, designated)
     mirror = (
         await mirrors.live_mirror(src.org, src.namespace) if src.access == MIRRORED_ACCESS else ""
     )
-    if evidence.org and mirror:
-        named = await store.named_groups(src.org, mirror, src.source_id, limit=limit)
-        ids = {g for g in named if g}
-        by_email = (
-            await store.groups_by_email(src.org, list(ids))
-            if evidence.authoritative_directory
-            else {}
-        )
-        pairs = [(g, g, "id") for g in sorted(ids)]
-        pairs += [(g, gid, "email") for g in sorted(by_email) for gid in sorted(by_email[g])]
-        counts = await store.evidence_counts(
-            src.org, mirror, src.source_id, [(e, gid) for e, gid, _ in pairs]
-        )
-        for entry, gid, how in pairs:
-            found = counts.get((entry, gid))
-            if found is None:
-                continue
-            members, added = found
-            groups.append(EvidenceGroup(entry, gid, how, named[entry], members, added))
-        groups.sort(key=lambda g: (-g.items, g.entry, g.group_id))
-    return groups[:limit], designated, evidence_hash(src, evidence, designated)
+    if not (evidence.org and mirror):
+        return EvidencePreview([], 0, designated, digest)
+    matches, matched = await store.evidence_matches(
+        src.org, mirror, src.source_id, by_email=evidence.authoritative_directory, limit=limit
+    )
+    counts = await store.evidence_counts(
+        src.org, mirror, src.source_id, [(entry, gid) for entry, gid, _how, _items in matches]
+    )
+    # A directory group retired between the two reads is left out.
+    groups = [
+        EvidenceGroup(entry, gid, how, items, *counts[entry, gid])
+        for entry, gid, how, items in matches
+        if (entry, gid) in counts
+    ]
+    return EvidencePreview(groups, matched, designated, digest)
 
 
 __all__ = [
     "Answer",
     "EvidenceGroup",
+    "EvidencePreview",
     "KeepOut",
     "KeepOutUnreadable",
     "Orphaned",

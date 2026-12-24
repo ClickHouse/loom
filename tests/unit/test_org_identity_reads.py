@@ -16,7 +16,9 @@ from server.core.ch import sequential_reads_active
 from server.core.ch_writes import committed_insert_settings
 from server.knowledge.app import identity_stream
 from server.knowledge.app import org_identity as app
+from server.knowledge.domain.group_cap import CAP_GROUP
 from server.knowledge.domain.org_identity import ACTIVE, ERASED, REMOVED
+from server.knowledge.domain.sources import MIRRORED_ACCESS, GroupEvidence, KnowledgeSource
 from server.knowledge.store import group_members as group_store
 from server.knowledge.store import org_identity as store
 from tests.unit.ch_fake import RecordingCH
@@ -251,6 +253,65 @@ async def test_an_address_matches_at_most_a_bounded_number_of_groups() -> None:
     [read] = ch.statements("org_identity_groups")
     assert "LIMIT {per:UInt32} BY email" in read.sql
     assert read.params["per"] == store.GROUPS_PER_ADDRESS_MAX
+
+
+async def test_the_dry_run_matches_the_named_entries_before_it_cuts() -> None:
+    """Fails when the group evidence dry run cuts the entries the copies name before it
+    matches them with the directory: a match named less often than the `limit` most named
+    entries would be left out of the preview and its count, while the confirm admits it.
+    Or when an entry matches the org's over-cap row, which is no group."""
+    row = {"entry": "g-1", "gid": "g-1", "how": "id", "items": 3, "matched": 150}
+    ch = SeenCH().on("FROM loom.documents", [row])
+    for by_email in (False, True):
+        found = await store.evidence_matches(
+            "acme", "m1", "s1", by_email=by_email, limit=100, ch=ch
+        )
+        assert found == ([("g-1", "g-1", "id", 3)], 150)
+    by_id, trusted = ch.statements("FROM loom.documents")
+    for read in (by_id, trusted):
+        named, matched = read.sql.split(" INNER JOIN ")
+        assert "LIMIT" not in named and "count() OVER () AS matched" in named
+        assert matched.endswith("ORDER BY items DESC, entry, gid LIMIT {limit:UInt32}")
+        assert read.params["limit"] == 100
+        assert "AND `group` != {cap_group:String}" in read.sql
+        assert read.params["cap_group"] == CAP_GROUP
+    assert "UNION ALL" not in by_id.sql
+    assert "LIMIT {per:UInt32} BY entry" in trusted.sql
+    assert trusted.params["per"] == store.GROUPS_PER_ADDRESS_MAX
+    empty = SeenCH().on("FROM loom.documents", [])
+    found = await store.evidence_matches("acme", "m1", "s1", by_email=True, limit=100, ch=empty)
+    assert found == ([], 0)
+
+
+async def test_the_dry_run_lists_its_cut_and_counts_every_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the dry run counts only the groups it lists, so a confirm admits groups
+    its preview neither shows nor counts, or reads the member counts of groups past its
+    cut. A match whose directory group was retired after the match read is left out."""
+    matches = [(f"g-{i:03d}", f"g-{i:03d}", "id", 300 - i) for i in range(100)]
+    counts = {(e, gid): (5, 2) for e, gid, _how, _items in matches[1:]}
+    found = AsyncMock(return_value=(matches, 250))
+    counted = AsyncMock(return_value=counts)
+    monkeypatch.setattr(app.store, "evidence_matches", found)
+    monkeypatch.setattr(app.store, "evidence_counts", counted)
+    monkeypatch.setattr(app, "source_of", AsyncMock(return_value=None))
+    monkeypatch.setattr(app.mirrors, "live_mirror", AsyncMock(return_value="m1"))
+    src = KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="decks",
+        kind="mcp",
+        source_id="s1",
+        access=MIRRORED_ACCESS,
+    )
+    evidence = GroupEvidence("org", True)
+    shown = await app.evidence_preview(src, evidence, limit=100)
+    assert found.await_args.kwargs == {"by_email": True, "limit": 100}
+    assert counted.await_args.args[3] == [(e, gid) for e, gid, _how, _items in matches]
+    assert shown.matched == 250
+    assert shown.groups == [app.EvidenceGroup(*m, 5, 2) for m in matches[1:]]
+    assert shown.preview_sha256 == app.evidence_hash(src, evidence, None)
 
 
 # About 200 KB of hashes rendered, and 320-character ids: past what one form field carries.

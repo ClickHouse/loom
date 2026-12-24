@@ -77273,6 +77273,8 @@ pub struct KnowledgeSourceGroupEvidencePreview {
     pub identity_source: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_group_evidence_preview_groups")]
     pub groups: Vec<KnowledgeSourceEvidenceGroup>,
+    #[serde(default = "default_knowledge_source_group_evidence_preview_groups_matched")]
+    pub groups_matched: Integer,
     pub preview_sha256: String,
 }
 
@@ -165637,6 +165639,9 @@ fn default_knowledge_source_group_evidence_preview_identity_source() -> Option<V
 }
 fn default_knowledge_source_group_evidence_preview_groups() -> Vec<KnowledgeSourceEvidenceGroup> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_group_evidence_preview_groups_matched() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_update_output_group_evidence(
 ) -> Option<KnowledgeSourceGroupEvidencePreview> {

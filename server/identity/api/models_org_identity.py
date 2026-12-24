@@ -12,8 +12,9 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, model_validator
 
-_NAMESPACE = "The collection the source is registered in."
-_NAME = "The source's name."
+# A field adds its clause to the same sentence: the reference tables keep only the first.
+_NAMESPACE = "The collection the source is registered in"
+_NAME = "The source's name"
 
 
 class OrgSetIdentitySourceInput(BaseModel):
@@ -23,8 +24,8 @@ class OrgSetIdentitySourceInput(BaseModel):
     turn."""
 
     org: str = Field(description="The org: the caller's own.")
-    namespace: str = Field("", max_length=256, description=_NAMESPACE + " Not sent with clear.")
-    name: str = Field("", max_length=64, description=_NAME + " Not sent with clear.")
+    namespace: str = Field("", max_length=256, description=_NAMESPACE + "; not sent with clear.")
+    name: str = Field("", max_length=64, description=_NAME + "; not sent with clear.")
     clear: bool = Field(False, description="Clear the designation instead.")
 
     @model_validator(mode="after")
@@ -46,13 +47,13 @@ class OrgIdentitySourceInput(BaseModel):
 class OrgIdentitySourceOutput(BaseModel):
     org: str
     namespace: str | None = Field(
-        default=None, description=_NAMESPACE + " Null when none is designated."
+        default=None, description=_NAMESPACE + "; null when none is designated."
     )
-    name: str | None = Field(default=None, description=_NAME + " Null when none is designated.")
+    name: str | None = Field(default=None, description=_NAME + "; null when none is designated.")
     last_complete_turn_at: datetime | None = Field(
         default=None,
         description="When the source's last complete identity turn under the org's key started "
-        "(UTC): the time the org's memberships were read. Null before the first since it was "
+        "(UTC), the time the org's memberships were read; null before the first since it was "
         "designated, and when none is designated.",
     )
     kept_out: int | None = Field(
@@ -63,8 +64,8 @@ class OrgIdentitySourceOutput(BaseModel):
     depth_cut: int | None = Field(
         default=None,
         description="Edges between groups held by groups that the last complete turn cut "
-        "past knowledge_identity_nesting_max_depth, each counted once: members reached only "
-        "through such an edge are not members. Null when none is designated.",
+        "past knowledge_identity_nesting_max_depth, each counted once, so members reached "
+        "only through one are not members; null when none is designated.",
     )
     cycle_cut: int | None = Field(
         default=None,

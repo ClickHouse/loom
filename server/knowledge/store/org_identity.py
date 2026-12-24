@@ -17,6 +17,7 @@ from server.core import ch_params
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.group_cap import CAP_GROUP
 from server.knowledge.domain.org_identity import (
     DIRECT_SOURCE_ID,
     ERASED,
@@ -283,20 +284,58 @@ async def members_naming(
     return rows
 
 
-async def named_groups(
-    org: str, mirror: str, source_id: str, *, limit: int, ch: _CHClient | None = None
-) -> dict[str, int]:
-    """The groups the access lists of the source's live copies in `mirror` name, each with
-    how many copies name it, the most named first, at most `limit`."""
+async def evidence_matches(
+    org: str,
+    mirror: str,
+    source_id: str,
+    *,
+    by_email: bool,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> tuple[list[tuple[str, str, str, int]], int]:
+    """Each (group entry, directory group id, `id` or `email`, items) where an entry the
+    access lists of the source's live copies in `mirror` name matches a directory group
+    with a live row: by its stable id, and with `by_email` by one of its addresses, which
+    takes the groups `groups_by_email` takes for it. `items` is how many copies name the
+    entry. The most named first, at most `limit`, and how many match in all. One
+    statement that matches before it cuts, so a match the copies name rarely is counted,
+    and neither the entries nor the directory's groups leave the store."""
+    # The over-cap row names the readers past the cap, not a group.
+    live = (
+        f"SELECT `group` FROM {MEMBERS} FINAL WHERE org = {{org:String}} "
+        "AND namespace = {ns:String} AND source_id = {sid:String} "
+        "AND `group` != {cap_group:String} AND NOT deleted"
+    )
+    matching = f"SELECT `group` AS entry, `group` AS gid, 'id' AS how FROM ({live})"
+    if by_email:
+        # An address that is its group's own id matches by id already.
+        matching += (
+            " UNION ALL SELECT entry, gid, 'email' AS how FROM (SELECT e AS entry, "
+            f"group_id AS gid FROM {GROUPS} FINAL ARRAY JOIN emails AS e "
+            "WHERE org = {org:String} ORDER BY entry, gid LIMIT {per:UInt32} BY entry) "
+            f"WHERE entry != gid AND gid IN ({live})"
+        )
     rows = await _client(ch).query_all(
-        "SELECT g AS group, count() AS items FROM loom.documents FINAL "
+        "SELECT entry, gid, how, items, count() OVER () AS matched "
+        "FROM (SELECT g AS entry, count() AS items FROM loom.documents FINAL "
         "ARRAY JOIN arrayDistinct(JSONExtract(access_json, 'groups', 'Array(String)')) AS g "
         "WHERE org = {org:String} AND namespace = {mirror:String} AND superseded_at IS NULL "
-        "AND has(tags, {tag:String}) AND access_json != '' "
-        "GROUP BY g ORDER BY items DESC, g LIMIT {limit:UInt32}",
-        params={"org": org, "mirror": mirror, "tag": source_id_tag(source_id), "limit": limit},
+        "AND has(tags, {tag:String}) AND access_json != '' GROUP BY g) "
+        f"INNER JOIN ({matching}) USING (entry) "
+        "ORDER BY items DESC, entry, gid LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "mirror": mirror,
+            "tag": source_id_tag(source_id),
+            "ns": ORG_NAMESPACE,
+            "sid": ORG_SOURCE_ID,
+            "cap_group": CAP_GROUP,
+            "per": GROUPS_PER_ADDRESS_MAX,
+            "limit": limit,
+        },
     )
-    return {str(r["group"]): int(r["items"]) for r in rows}
+    matches = [(str(r["entry"]), str(r["gid"]), str(r["how"]), int(r["items"])) for r in rows]
+    return matches, int(rows[0]["matched"]) if rows else 0
 
 
 async def evidence_counts(
@@ -357,13 +396,13 @@ __all__ = [
     "direct_members",
     "erased",
     "evidence_counts",
+    "evidence_matches",
     "groups_by_email",
     "groups_of",
     "insert_groups",
     "insert_people",
     "known",
     "members_naming",
-    "named_groups",
     "people_of",
     "turn_groups",
     "unlisted_groups",
