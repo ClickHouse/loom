@@ -10,7 +10,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -69,11 +69,12 @@ def test_an_unknown_settings_key_stops_the_process(
 ) -> None:
     """Fails when settings with an unknown or repeated key, a Loom origin that is not
     https, a poll interval outside 15 to 3600, a turn's uploads outside 1 to 10,000, a
-    batch's outside 1 to 500 or a relative path start the process, or the refusal
-    repeats a value."""
+    batch's outside 1 to 500, turns at once outside 1 to 16 or a relative path start the
+    process, or the refusal repeats a value."""
     good = _settings(tmp_path)
     parsed = parse_settings(json.dumps(good).encode())
     assert (parsed.poll_seconds, parsed.documents_per_turn, parsed.batch_entries) == (60, 500, 500)
+    assert parsed.turn_concurrency == 1
     assert parsed.loom_ca_file is None
     for changed in (
         {"loom_tokenfile": "/run/token"},
@@ -86,6 +87,8 @@ def test_an_unknown_settings_key_stops_the_process(
         {"documents_per_turn": 10_001},
         {"batch_entries": 0},
         {"batch_entries": 501},
+        {"turn_concurrency": 0},
+        {"turn_concurrency": 17},
         {"profiles_dir": "profiles"},
         {"loom_ca_file": "ca.pem"},
         {"org": ""},
@@ -261,7 +264,12 @@ class _Waits:
             stop.set()
 
 
-async def _serve(loom: LoomOps, backend: ServiceBackend, waits: _Waits, **options: Any) -> None:
+async def _serve(
+    loom: LoomOps,
+    backend: ServiceBackend,
+    waits: Callable[[asyncio.Event, float], Awaitable[None]],
+    **options: Any,
+) -> None:
     await serve(
         loom,
         backend,
@@ -455,14 +463,13 @@ async def test_the_settings_bound_a_turns_batches(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when the process does not run its turns with the settings' uploads a turn
-    and a batch."""
-    settings = parse_settings(
-        json.dumps({**_settings(tmp_path), "documents_per_turn": 900, "batch_entries": 25}).encode()
-    )
-    ran: list[SyncLimits] = []
+    and a batch, or as many at once as the settings say."""
+    changed = {"documents_per_turn": 900, "batch_entries": 25, "turn_concurrency": 4}
+    settings = parse_settings(json.dumps({**_settings(tmp_path), **changed}).encode())
+    ran: list[tuple[SyncLimits, int]] = []
 
-    async def serve(*_: Any, limits: SyncLimits, **__: Any) -> None:
-        ran.append(limits)
+    async def serve(*_: Any, limits: SyncLimits, turn_concurrency: int, **__: Any) -> None:
+        ran.append((limits, turn_concurrency))
 
     monkeypatch.setattr(sync_main, "serve", serve)
     monkeypatch.setattr(sync_main, "stop_on_signals", lambda loop, stop: None)
@@ -471,7 +478,54 @@ async def test_the_settings_bound_a_turns_batches(
 
     await sync_main._run(settings, loom, backend, asyncio.Event())
 
-    assert ran == [SyncLimits(documents_per_turn=900, batch_entries=25)]
+    assert ran == [(SyncLimits(documents_per_turn=900, batch_entries=25), 4)]
+
+
+class _Lanes(Loom):
+    """`Loom` that answers three claims, each for a source of its own, and holds every
+    put until three are in flight."""
+
+    def __init__(self, digest: str) -> None:
+        super().__init__(digest=digest, due=3)
+        self.in_flight = 0
+        self.overlapped = asyncio.Event()
+
+    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+        answer = await super().claim(readers, digests)
+        if answer["status"] == "claimed":
+            number = 3 - self.due
+            answer["claim"] = f"w1.{number}.claim"
+            answer["source"].update(name=f"wiki-{number}", source_id=f"source-{number}")
+        return answer
+
+    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.in_flight += 1
+        if self.in_flight == 3:
+            self.overlapped.set()
+        await self.overlapped.wait()
+        return await super().put(arguments)
+
+
+async def test_turn_concurrency_runs_lanes() -> None:
+    """Fails when a worker with three turns at once runs them one after another, when
+    two lanes claim the same source, or when a stop leaves a lane running."""
+    backend = _backend()
+    loom = _Lanes(backend.digests[0])
+    waits: list[float] = []
+
+    async def wait(stop: asyncio.Event, seconds: float) -> None:
+        # Nothing is due once the three turns ended: the stop follows their last commit.
+        waits.append(seconds)
+        if len({commit["name"] for commit in loom.sent("commit") if commit["done"]}) == 3:
+            stop.set()
+        await asyncio.sleep(0)
+
+    await asyncio.wait_for(_serve(loom, backend, wait, turn_concurrency=3), 5)
+
+    assert loom.overlapped.is_set() and waits
+    ended = {commit["name"]: commit["claim"] for commit in loom.sent("commit") if commit["done"]}
+    assert ended == {f"wiki-{n}": f"w1.{n}.claim" for n in (1, 2, 3)}
+    assert len(loom.sent("put")) == 6
 
 
 def _settings_with_token(tmp_path: Path) -> sync_main._Settings:

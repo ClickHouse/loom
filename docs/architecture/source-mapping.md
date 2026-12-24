@@ -669,14 +669,27 @@ before that statement and sent in the `X-ClickHouse-Key` header.
 
 **Listing.** With a `fresh_until` column, `list_since` first asks whether the newest
 value among the item's rows has passed by the server's clock, and raises
-`upstream_unavailable` when it has. It then yields a `Page` for each statement:
+`upstream_unavailable` when it has. It then lists in two legs and yields a `Page` for
+each statement. The walk names every row newest first; the listing by change names,
+oldest first, the rows written since the walk began:
 
 ```sql
 SELECT <id>, <updated_at> [, <revision>, <deleted>, <private>, <acl_checked_at>]
 FROM <database>.<table> [FINAL]
-WHERE (<updated_at>, <id>) > ({at:DateTime64(3)}, {id:String}) [AND <container> = {item:String}]
-ORDER BY <updated_at>, <id> LIMIT {page_rows:UInt32}
+WHERE (<updated_at>, <id>) < ({at:DateTime64(3)}, {id:String}) [AND <container> = {item:String}]
+ORDER BY <updated_at> DESC, <id> DESC LIMIT {page_rows:UInt32}
 ```
+
+The listing by change is the same statement with `>` and `ORDER BY <updated_at>, <id>`.
+Both keep only rows whose id is 1 to 2,048 bytes. A cursor is the pair, so rows that
+share one time are each listed once. Its time is sent as seconds since 1970 with a
+fraction, which reads the same in every time zone; a walk's first statement sends the
+last millisecond a `DateTime64(3)` holds. A row marked deleted, or marked private under
+a profile without `allow_private`, is in the page's `gone` list and not among its items,
+so the engine never fetches it and retires the copy it holds. A private mark that is
+`NULL` reads as private. An item's revision is the `revision` column, and the row's time
+when the profile maps none. A revision that is not UTF-8 is listed as none, so the
+engine fetches the row and the fetch refuses it.
 
 A `per_document` profile's listing reads `acl_checked_at`, and an item's revision folds
 it in as `@acl:<milliseconds>` (`@acl:-` for `NULL`), so a row whose list alone was read
@@ -685,28 +698,32 @@ so each listing reads every row's check time. The reader's `revision_carries_acc
 true, so the engine does not fetch a row whose copy holds its revision to read its list
 again: that copy has the newest list the table holds.
 
-The statement also keeps only rows whose id is 1 to 2,048 bytes. The cursor is the
-pair, so rows that share one time are each listed once. Its time is sent as seconds
-since 1970 with a fraction, which reads the same in every time zone. A row marked
-deleted, or marked private under a profile without `allow_private`, is in the page's
-`gone` list and not among its items, so the engine never fetches it and retires the
-copy it holds. A private mark that is `NULL` reads as private. An item's revision is
-the `revision` column, and the row's time when the profile maps none. A revision that
-is not UTF-8 is listed as none, so the engine fetches the row and the fetch refuses it.
+A call starts a walk when its checkpoint holds none the reader wrote, or when it is
+`full` and no walk is open. The walk's first row is the table's newest, and the listing
+by change starts 60 seconds before it: a row edited after the walk passed its old place
+has moved above the walk's start, where the listing by change names it at its new
+revision. Once that listing reaches its end, the next one starts 60 seconds before the
+newest row it named, so a row written slightly out of order is still named. Any other
+call lists by change first and then goes on with an open walk, so a backfill that takes
+many turns lists the newest rows first and keeps up with edits while it runs. A call
+that ended the walk it started lists by change to the end after it, leaving out the
+rows the walk named in those 60 seconds, and only that call's last page is `complete`:
+it named every row the table held while it ran, each once. A walk that took more than
+one call is never complete, so its turns retire nothing by absence. One call lists 1,000
+pages at most and leaves `more` true on its last page when rows are left.
 
-The checkpoint is a time, an id and two flags: whether the listing has pages left, and
-whether it began at the table's start. The id is held in base64, so the checkpoint of
-an id of 2,048 bytes fits a commit whatever characters the id holds. A listed row
-without a time or an id raises `upstream_unavailable`, because no cursor can pass it. A
-`full` call starts at the table's start,
-unless its checkpoint is an unfinished listing that began there, which it goes on
-with. Any other call goes on with an unfinished listing, or starts 60 seconds before
-the time of a finished one. The last page is `complete` only when one call read the
-listing from the table's start to a page shorter than `page_rows`. One call lists 1,000
-pages at most and leaves `more` true on its last page when rows are left. A row that
-sorts before the cursor, as a time column finer than a millisecond causes, raises
-`protocol`: the cursor holds milliseconds, so no later page would name that row. A
-full page that does not move the cursor raises `protocol` too.
+The checkpoint is version 2: the listing by change's position and the walk's, each a
+time and an id held in base64, with no walk position when none is open. A position with
+an empty id is a finished listing by change, which the next call starts 60 seconds before.
+One id of 2,048 bytes fits a commit whatever characters it holds; when both positions
+hold ids too long for the commit together, the listing by change keeps only its time, so
+the next call lists some of its rows again and skips none. A checkpoint the reader did
+not write, one of an earlier worker release included, starts a walk, in which the rows
+whose copies have their revision upload nothing. A listed row without a time or an id
+raises `upstream_unavailable`, because no cursor can pass it. A row out of its leg's
+order, as a time column finer than a millisecond causes, raises `protocol`: the cursor
+holds milliseconds, so no later page would name that row. A full page that does not
+move its leg's cursor raises `protocol` too.
 
 A `snapshot` profile's listing from the table's start reads the item's row count, as
 the listing bounds its rows, with its first page, as a scalar subquery of that page's

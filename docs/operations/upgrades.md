@@ -595,6 +595,20 @@ documents; the next turn goes on from its checkpoint and sends batches again. Up
 the worker binary before a settings file names `batch_entries`: a worker release without
 the key stops at start on a key it does not know.
 
+## Table walks and turns at once in source workers
+
+A source worker's table reader lists a full walk newest first and writes a checkpoint
+the worker release before does not read. The first turn of each table source after the
+upgrade walks its table once from the newest row; the rows whose copies have their
+revision upload nothing. A release that meets a checkpoint it does not read starts its
+listing over, so a source whose turns alternate between workers of two releases starts
+over at each change of release: upgrade every worker that syncs a source together.
+
+`turn_concurrency` (1 by default, 16 at most) runs that many turns of one worker process
+at once, each for a source of its own. It needs nothing of the server, whose turn lease
+already holds a source to one claim. As with `batch_entries`, upgrade the worker binary
+before a settings file names `turn_concurrency`.
+
 ## The permission bound's cap
 
 `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, the cap on how long a mirrored

@@ -128,10 +128,10 @@ async def test_a_table_profile_qualifies_on_its_recording_and_then_its_table(
     assert report["spec_digest"] == profile.digest
     words = _words(report)
     assert (words["listing"], words["complete_enumeration"]) == (("proven", ""), ("proven", ""))
-    # The live listing read the table twice, two pages and the end count each, before the
-    # turn's own listing.
-    assert table.kinds()[:8] == ["readonly", "listing", "listing", "count"] * 2
-    assert [put["document_id"] for put in loom.sent("put")] == ["doc-1", "doc-2", "doc-3"]
+    # The live listing walked the table twice, two pages each, before the turn's own walk.
+    assert table.kinds()[:6] == ["readonly", "walk", "walk"] * 2
+    # The turn's walk stores the newest row first.
+    assert [put["document_id"] for put in loom.sent("put")] == ["doc-3", "doc-2", "doc-1"]
 
 
 class _ServerBefore(Loom):

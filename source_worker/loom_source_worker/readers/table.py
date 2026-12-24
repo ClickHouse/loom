@@ -55,8 +55,10 @@ import re
 import socket
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -88,9 +90,11 @@ log = logging.getLogger(__name__)
 
 # The item of a source over a table without a `container` column: the whole table.
 WHOLE_TABLE = "*"
-# How far before its checkpoint a listing starts, in milliseconds: a row written
-# slightly out of order is inside the next listing.
+# How far before the newest row it named a listing by change starts, in milliseconds:
+# a row written slightly out of order is inside the next listing.
 LOOKBACK_MS = 60_000
+# The bytes of a checkpoint a commit takes.
+CHECKPOINT_BYTES = 4096
 # The pages one call lists; the next turn goes on from the checkpoint.
 PAGES_PER_CALL = 1000
 # The seconds one statement may run at the table's ClickHouse.
@@ -108,6 +112,9 @@ RESERVED_TAG_PREFIXES = ("source:", "source-id:", "source-kind:")
 # How long a statement waits for a connection, and for the next bytes of an answer.
 REQUEST_TIMEOUT_S = 30.0
 
+# The last millisecond a `DateTime64(3)` holds, 2299-12-31 23:59:59.999: a walk starts
+# below it.
+_TOP_MS = 10_413_791_999_999
 _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Awaitable[_Address | None]]
 # A database, table or column name: it is written into a statement, so it is a plain
@@ -294,19 +301,26 @@ class _Statements:
             *marks,
             *acl_at,
         ]
-        order = f"ORDER BY {at}, {key} LIMIT {{page_rows:UInt32}} FORMAT JSON"
-        after = (
-            f"WHERE ({at}, {key}) > ({{at:DateTime64(3)}}, {{id:String}}){inside} "
-            f"AND length({key}) BETWEEN 1 AND {{id_bytes:UInt32}} "
-        )
-        self.listing = f"SELECT {', '.join(listed)} FROM {table} {after}{order}"
-        # The rows a listing from the table's start names, as it bounds them: a snapshot
-        # listing reads the count with its first page, as a scalar of that statement, and
-        # again after its last page.
+        # The rows a listing names, as it bounds them.
         scope = f"FROM {table} WHERE length({key}) BETWEEN 1 AND {{id_bytes:UInt32}}{inside}"
+
+        def page(past: str, order: str, *, counted: bool = False) -> str:
+            selected = [*listed, f"(SELECT count() {scope}) AS total"] if counted else listed
+            return (
+                f"SELECT {', '.join(selected)} FROM {table} "
+                f"WHERE ({at}, {key}) {past} ({{at:DateTime64(3)}}, {{id:String}}){inside} "
+                f"AND length({key}) BETWEEN 1 AND {{id_bytes:UInt32}} "
+                f"ORDER BY {order} LIMIT {{page_rows:UInt32}} FORMAT JSON"
+            )
+
+        # The listing by change: the rows after the cursor, oldest first.
+        self.listing = page(">", f"{at}, {key}")
+        # The walk: the rows before the cursor, newest first.
+        self.walk = page("<", f"{at} DESC, {key} DESC")
+        # A snapshot listing reads the scope's count with its walk's first page, as a
+        # scalar of that statement, and again after its last page.
+        self.first_page = page("<", f"{at} DESC, {key} DESC", counted=True)
         self.end_count = f"SELECT count() AS total {scope} FORMAT JSON"
-        first_page = [*listed, f"(SELECT count() {scope}) AS total"]
-        self.first_page = f"SELECT {', '.join(first_page)} FROM {table} {after}{order}"
         if config.fields is None:
             self.kept: tuple[str, ...] = ()
             over = f"length({body}) > {{text_bytes:UInt64}}"
@@ -539,39 +553,72 @@ def _rows(body: bytes) -> list[dict[str, Any]]:
     return rows
 
 
-def _encode(at: int, key: str, *, more: bool, whole: bool) -> str:
-    """The checkpoint after the row `(at, key)`: `more` while its listing has pages
-    left, `whole` when that listing began at the table's start. The id is written in
-    base64, four characters for three bytes whatever it holds, so the checkpoint of an
-    id of MAX_ID_BYTES fits the 4096 bytes a commit takes; as a JSON string, a quote
-    doubles and a control character grows sixfold."""
-    held = base64.b64encode(key.encode()).decode("ascii")
-    return json.dumps({"at": at, "id": held, "more": more, "whole": whole}, separators=(",", ":"))
+@dataclass(frozen=True)
+class _Cursor:
+    """Where the next call goes on. `up` is the listing by change, oldest first: the row
+    it stopped after or, with an empty id, the newest time it named, LOOKBACK_MS before
+    which the next one starts. `down` is the walk, newest first: the row it stopped
+    after, or None when no walk is open."""
+
+    up: tuple[int, str]
+    down: tuple[int, str] | None
 
 
-def _decode(checkpoint: str | None) -> tuple[int, str, bool, bool]:
-    """A checkpoint's time, id, `more` and `whole`. One this reader did not write
-    starts the listing at the table's start, which is always a listing it may make."""
-    start = 0, "", False, False
+# A call that starts a walk: it lists by change only after the walk's first page named
+# the table's newest row.
+_WALK = _Cursor(up=(0, ""), down=(_TOP_MS, ""))
+
+
+def _encode(cursor: _Cursor) -> str:
+    """The checkpoint of `cursor`: `{"v": 2, "up": [ms, id], "down": [ms, id] | null}`.
+    Each id is written in base64, four characters for three bytes whatever it holds; as
+    a JSON string, a quote doubles and a control character grows sixfold. One id of
+    MAX_ID_BYTES fits the CHECKPOINT_BYTES a commit takes, and two do not: then the
+    listing by change keeps only its time, and the next one starts LOOKBACK_MS before
+    it, which lists the rows it had left and some it had listed."""
+    down = None if cursor.down is None else _written(cursor.down)
+
+    def text(up: tuple[int, str]) -> str:
+        return json.dumps({"v": 2, "up": _written(up), "down": down}, separators=(",", ":"))
+
+    held = text(cursor.up)
+    return held if len(held) <= CHECKPOINT_BYTES else text((cursor.up[0], ""))
+
+
+def _written(position: tuple[int, str]) -> list[int | str]:
+    """A position as a checkpoint holds it: its time, and its id in base64."""
+    at, key = position
+    return [at, base64.b64encode(key.encode()).decode("ascii")]
+
+
+def _decode(checkpoint: str | None) -> _Cursor | None:
+    """The cursor a checkpoint holds; None for one this reader did not write, an
+    earlier version's included, which starts a walk: a listing it may always make."""
     try:
-        data = json.loads(checkpoint) if checkpoint and len(checkpoint) <= 4096 else None
+        data = (
+            json.loads(checkpoint) if checkpoint and len(checkpoint) <= CHECKPOINT_BYTES else None
+        )
     except (ValueError, RecursionError):
-        return start
-    if (
-        not isinstance(data, dict)
-        or set(data) != {"at", "id", "more", "whole"}
-        or type(data["at"]) is not int
-        or not 0 <= data["at"] < 10**15
-        or not isinstance(data["id"], str)
-        or type(data["more"]) is not bool
-        or type(data["whole"]) is not bool
-    ):
-        return start
+        return None
+    if not isinstance(data, dict) or set(data) != {"v", "up", "down"} or data["v"] != 2:
+        return None
+    up, down = _position(data["up"]), _position(data["down"])
+    if up is None or (down is None and data["down"] is not None):
+        return None
+    return _Cursor(up, down)
+
+
+def _position(value: object) -> tuple[int, str] | None:
+    """The position a checkpoint's `[ms, id in base64]` holds; None for anything else."""
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    at, held = value
+    if type(at) is not int or not 0 <= at < 10**15 or not isinstance(held, str):
+        return None
     try:
-        key = base64.b64decode(data["id"], validate=True).decode()
+        return at, base64.b64decode(held, validate=True).decode()
     except ValueError:
-        return start
-    return data["at"], key, data["more"], data["whole"]
+        return None
 
 
 def _stamp(at: int) -> str:
@@ -633,6 +680,20 @@ def _count(value: object) -> int | None:
     if isinstance(value, str) and value.isascii() and value.isdigit():
         return int(value)
     return value if type(value) is int and value >= 0 else None
+
+
+class _Read(NamedTuple):
+    """One page of a leg: the rows it lists, the ids it reports gone, the time and id of
+    every row it passed in order, the last of them (the cursor it started from when it
+    passed none), and whether it ended the leg."""
+
+    items: list[Listed]
+    gone: list[str]
+    passed: list[tuple[int, str]]
+    last: tuple[int, str]
+    ended: bool
+    # The scope's rows, read with a counted page; None for another page.
+    total: int | None = None
 
 
 class TableReader:
@@ -706,77 +767,139 @@ class TableReader:
     async def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
     ) -> AsyncIterator[Page]:
-        """The table's rows by `(updated_at, id)`, a `Page` per `page_rows`. A full
-        call lists from the table's start, or goes on with the full listing its
-        checkpoint left unfinished; any other call goes on from an unfinished
-        checkpoint, or lists from LOOKBACK_MS before a finished one. Only a listing one
-        call read from the table's start to its end is complete, and of a snapshot
-        table only while the scope held the rows it named (`_snapshot_held`)."""
-        at, key, more, whole = _decode(checkpoint)
-        # The next listing by time starts before the newest row any listing named.
-        newest = at
-        resumed = more and (whole or not full)
-        if not resumed:
-            at, key = (0, "") if full else (max(0, at - LOOKBACK_MS), "")
-            whole = at == 0
-        counted = self._config.deletion_mode == "snapshot" and whole and not resumed
-        # The scope's rows when the first page was read, and the rows the listing named.
+        """The table's rows in two legs, a `Page` per statement of `page_rows`. The walk
+        lists every row newest first, by `(updated_at, id)`. The listing by change lists
+        oldest first the rows written since the walk began: it starts LOOKBACK_MS before
+        the walk's first row, and later LOOKBACK_MS before the newest row it named, so a
+        row edited after the walk passed it is listed at its new revision.
+
+        A call starts a walk when its checkpoint holds none this reader wrote, or when
+        it is `full` and no walk is open, and lists by change once the walk ended,
+        leaving out the rows the walk named within LOOKBACK_MS of its first. Any other
+        call lists by change, then goes on with an open walk. Only the last page of a
+        call that started the walk, ended it and then listed by change to the end is
+        complete: that call named every row the table held while it ran. Of a snapshot
+        table it is complete only while the scope held the rows it named
+        (`_snapshot_held`). One call lists PAGES_PER_CALL pages at most and leaves
+        `more` true on its last page when rows are left."""
+        cursor = _decode(checkpoint)
+        started = cursor is None or (full and cursor.down is None)
+        legs: tuple[str, ...]
+        if cursor is None or started:
+            cursor, legs = _WALK, ("walk", "changes")
+        elif cursor.down is not None:
+            legs = ("changes", "walk")
+        else:
+            legs = ("changes",)
+        # The rows this call's walk named within LOOKBACK_MS of its first, by time and
+        # id: the listing by change after the walk starts there and leaves them out, so
+        # a call names a row twice only when it moved. Like the engine's record of the
+        # ids a turn listed, it holds no more than the rows one call reads.
+        named: set[tuple[int, str]] = set()
+        # A snapshot table's call that starts a walk counts the scope's rows with the
+        # walk's first page, and the rows it names.
+        counted = started and self._config.deletion_mode == "snapshot"
         total: int | None = None
         seen = 0
         await self._refuse_stale(deadline)
-        for page in range(self._pages_per_call):
-            values = {
-                "at": _stamp(at),
-                "id": key,
-                "id_bytes": str(MAX_ID_BYTES),
-                "page_rows": str(self._config.page_rows),
-                **self._item,
-            }
-            first = counted and page == 0
-            statement = self._statements.first_page if first else self._statements.listing
-            found = await self._session.rows(
-                statement, values, most=self._config.page_rows, deadline=deadline
-            )
-            self._readable = True
-            if first:
-                total = _count(found[0].get("total")) if found else 0
-            start = (at, key)
-            items: list[Listed] = []
-            gone: list[str] = []
-            for row in found:
-                listed_at, listed_id = answered_ms(row.get("at")), _key(row)
-                if listed_at is None or listed_id is None:
-                    # The statement answers a time and an id for every row: without
-                    # them the cursor cannot pass the row.
-                    raise ReaderError("upstream_unavailable")
-                if (listed_at, listed_id) == (at, key):
-                    continue  # a second row of one key
-                if (listed_at, listed_id) < (at, key):
-                    # The table's order is not the cursor's, as with a time column
-                    # finer than a millisecond: no listing would name this row.
-                    raise ReaderError("protocol")
-                at, key = listed_at, listed_id
-                seen += 1
-                if self._hidden(row):
-                    gone.append(listed_id)
-                else:
-                    # A revision that is no UTF-8 names nothing: the row is listed
-                    # without one, so the engine fetches it and the fetch refuses it.
-                    revision = self._listed_revision(row, listed_at)
-                    if utf8_size(revision) is None:
-                        revision = ""
-                    items.append(Listed(listed_id, revision, iso_time(listed_at), "", ""))
-            if len(found) < self._config.page_rows:
-                closed = _encode(max(newest, at), "", more=False, whole=False)
-                complete = whole and not resumed
-                if counted:
-                    complete = await self._snapshot_held(total, seen, deadline)
-                yield Page(items, gone, closed, complete)
+        leg = 0
+        for _ in range(self._pages_per_call):
+            walk = cursor.down if legs[leg] == "walk" else None
+            if walk is not None:
+                first = walk == _WALK.down
+                read = await self._page(
+                    walk, walk=True, counted=counted and first, deadline=deadline
+                )
+                up = cursor.up
+                if first:
+                    # The walk's first row is the table's newest: the listing by change
+                    # starts LOOKBACK_MS before it.
+                    up, total = (read.passed[0][0] if read.passed else 0, ""), read.total
+                if started:
+                    floor = up[0] - LOOKBACK_MS
+                    named.update(row for row in read.passed if row[0] >= floor)
+                cursor = _Cursor(up, None if read.ended else read.last)
+            else:
+                at, key = cursor.up
+                start = (at, key) if key else (max(0, at - LOOKBACK_MS), "")
+                read = await self._page(start, walk=False, skip=named, deadline=deadline)
+                # A listing that ended keeps the newest time any listing named.
+                cursor = replace(
+                    cursor, up=(max(at, read.last[0]), "") if read.ended else read.last
+                )
+            seen += len(read.items) + len(read.gone)
+            last = read.ended and leg == len(legs) - 1
+            complete = started and last
+            if complete and counted:
+                complete = await self._snapshot_held(total, seen, deadline)
+            yield Page(read.items, read.gone, _encode(cursor), complete, more=not last)
+            if last:
                 return
-            if (at, key) == start:
-                # A page of rows the cursor does not pass: the listing would not end.
+            if read.ended:
+                leg += 1
+
+    async def _page(
+        self,
+        after: tuple[int, str],
+        *,
+        walk: bool,
+        skip: AbstractSet[tuple[int, str]] = frozenset(),
+        counted: bool = False,
+        deadline: float,
+    ) -> _Read:
+        """One page of the walk, or of the listing by change, from the row `after`. A row
+        in `skip` is passed and not listed. A `counted` walk page also reads the count of
+        the scope's rows."""
+        values = {
+            "at": _stamp(after[0]),
+            "id": after[1],
+            "id_bytes": str(MAX_ID_BYTES),
+            "page_rows": str(self._config.page_rows),
+            **self._item,
+        }
+        statement = self._statements.walk if walk else self._statements.listing
+        found = await self._session.rows(
+            self._statements.first_page if counted else statement,
+            values,
+            most=self._config.page_rows,
+            deadline=deadline,
+        )
+        self._readable = True
+        total = (_count(found[0].get("total")) if found else 0) if counted else None
+        items: list[Listed] = []
+        gone: list[str] = []
+        passed: list[tuple[int, str]] = []
+        last = after
+        for row in found:
+            at, key = answered_ms(row.get("at")), _key(row)
+            if at is None or key is None:
+                # The statement answers a time and an id for every row: without them
+                # the cursor cannot pass the row.
+                raise ReaderError("upstream_unavailable")
+            if (at, key) == last:
+                continue  # a second row of one key
+            if (at, key) > last if walk else (at, key) < last:
+                # The table's order is not the leg's, as with a time column finer than
+                # a millisecond: no listing would name this row.
                 raise ReaderError("protocol")
-            yield Page(items, gone, _encode(at, key, more=True, whole=whole), False, more=True)
+            last = at, key
+            passed.append(last)
+            if last in skip:
+                continue
+            if self._hidden(row):
+                gone.append(key)
+            else:
+                # A revision that is no UTF-8 names nothing: the row is listed without
+                # one, so the engine fetches it and the fetch refuses it.
+                revision = self._listed_revision(row, at)
+                if utf8_size(revision) is None:
+                    revision = ""
+                items.append(Listed(key, revision, iso_time(at), "", ""))
+        ended = len(found) < self._config.page_rows
+        if not ended and last == after:
+            # A page of rows the cursor does not pass: the leg would not end.
+            raise ReaderError("protocol")
+        return _Read(items, gone, passed, last, ended, total)
 
     async def _snapshot_held(self, total: int | None, seen: int, deadline: float) -> bool:
         """Whether the scope still holds the rows the first page counted after the last

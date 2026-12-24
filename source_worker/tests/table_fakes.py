@@ -202,7 +202,7 @@ class Table(httpx.AsyncBaseTransport):
         if "1 AS found" in statement:
             return "marks"
         assert "LIMIT {page_rows:UInt32}" in statement, statement
-        return "listing"
+        return "walk" if "DESC LIMIT" in statement else "listing"
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -254,11 +254,25 @@ class Table(httpx.AsyncBaseTransport):
         return [{"total": str(len(self._inside(values)))}]
 
     def _listing(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        return self._page(statement, values, newest_first=False)
+
+    def _walk(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        return self._page(statement, values, newest_first=True)
+
+    def _page(
+        self, statement: str, values: dict[str, str], *, newest_first: bool
+    ) -> list[dict[str, Any]]:
+        """The rows after the cursor by `(at, id)`, or before it newest first."""
         seconds, _, fraction = values["at"].partition(".")
-        after = (int(seconds) * 1000 + int(fraction), values["id"])
+        cursor = (int(seconds) * 1000 + int(fraction), values["id"])
         found = sorted(
-            (row for row in self._inside(values) if (row.at, row.id) > after),
+            (
+                row
+                for row in self._inside(values)
+                if ((row.at, row.id) < cursor if newest_first else (row.at, row.id) > cursor)
+            ),
             key=lambda row: (row.at, row.id),
+            reverse=newest_first,
         )
         listed = []
         for row in found[: int(values["page_rows"])]:

@@ -36,7 +36,8 @@ metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace | quote }}
 spec:
-  # One turn at a time a process: a second replica only claims what the first left.
+  # A process runs `turn_concurrency` turns at once: a second replica only claims what
+  # the first left.
   replicas: 1
   strategy:
     type: Recreate

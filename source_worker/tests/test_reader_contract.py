@@ -137,6 +137,8 @@ class _MappedCase:
     """The mapped reader over the scripted server."""
 
     missing, present = "page-9", "page-1"
+    # The pages of a call that lists every document.
+    pages = 3
 
     def __init__(self) -> None:
         self.upstream = _Upstream()
@@ -179,6 +181,7 @@ class _SitemapCase:
     names in three files of two, two and one."""
 
     missing, present = "/guide/page-9", "/guide/page-1"
+    pages = 3
 
     def __init__(self) -> None:
         self.texts = [f"The whole text of page {n}." for n in range(1, 6)] + ["Title of page-1"]
@@ -229,15 +232,18 @@ class _SitemapCase:
 
 
 class _TableCase:
-    """The table reader over a scripted ClickHouse: five rows, listed two a page."""
+    """The table reader over a scripted ClickHouse: five rows 100 seconds apart, listed
+    two a page."""
 
     missing, present = "page-9", "page-1"
+    # The walk's three, and the listing by change after it, which reads the newest row.
+    pages = 4
 
     def __init__(self, directory: Path) -> None:
         self.texts = [f"The whole text of page {n}." for n in range(1, 6)] + ["Title of page-1"]
         self.table = Table(
             [
-                Row(f"page-{n}", START_MS + n * 1000, body=text, title=f"Title of page-{n}")
+                Row(f"page-{n}", START_MS + n * 100_000, body=text, title=f"Title of page-{n}")
                 for n, text in enumerate(self.texts[:5], start=1)
             ]
         )
@@ -251,7 +257,7 @@ class _TableCase:
         return self.table.reader(self.profile, transport=FaultyTransport(self.table, faults))
 
     def bounded_reader(self) -> SourceReader:
-        """A reader whose call stops after two of the listing's three pages."""
+        """A reader whose call stops after two of the walk's three pages."""
         return self.table.reader(self.profile, pages_per_call=2)
 
     def partial_readers(self) -> list[SourceReader]:
@@ -299,9 +305,9 @@ async def test_gone_needs_the_scope_to_stay_readable(case: Any) -> None:
 
 async def test_a_reader_without_a_complete_listing_never_reports_absence(case: Any) -> None:
     pages = await _pages(case.reader())
-    assert [page.complete for page in pages] == [False, False, True]
-    assert [page.more for page in pages] == [True, True, False]
-    assert [page.gone for page in pages] == [[], [], []]
+    assert [page.complete for page in pages] == [False] * (case.pages - 1) + [True]
+    assert [page.more for page in pages] == [True] * (case.pages - 1) + [False]
+    assert [page.gone for page in pages] == [[]] * case.pages
     for reader in case.partial_readers():
         partial = await _pages(reader)
         assert partial and not any(page.complete or page.gone for page in partial)
@@ -315,7 +321,8 @@ async def test_a_call_that_stops_before_the_listings_end_says_more_is_left(case:
     first = await _pages(case.bounded_reader())
     assert [page.more for page in first] == [True, True]
     rest = await _pages(case.bounded_reader(), first[-1].checkpoint)
-    assert [page.more for page in rest] == [False]
+    # The table reader lists what changed before it goes on with its walk.
+    assert [page.more for page in rest] == [True] * (len(rest) - 1) + [False]
 
 
 async def test_a_checkpoint_holds_no_document_text(case: Any) -> None:
