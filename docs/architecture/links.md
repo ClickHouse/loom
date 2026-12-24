@@ -1660,17 +1660,21 @@ whole text of a document a machine wrote) serves no value read from that part, i
 read from the revision served at a span that no left-out passage overlaps, so a value
 of an earlier revision that no derive of the served one gave is left out, as after a
 failed derive that waits for the sync's catch-up. A derived value is served only when
-no field it was derived from lost a value. A value read from the title or the metadata
-is served, as the title and the metadata are, and an input this build does not know
-is left out. A read that leaves nothing out serves every live value, one of an earlier
-revision too until the derive of the served one replaces it.
+every field it was derived from holds a row in the read and none lost a value: a field
+with no row may have been cut off by the read's limit, or capped after the derive copied
+it, and a derived value that names no inputs cannot be judged. A value read from the
+title or the metadata is served, as the title and the metadata are, and an input this
+build does not know is left out. A read that leaves nothing out serves every live
+value, one of an earlier revision too until the derive of the served one replaces it.
 
-An explaining read and a read that leaves text out read the item's derivation record
-first, then the values, each with sequential consistency: a derive writes its facet rows
-before its record, so the values hold every row of the derive the record names. Any
-other read is one plain read of the values. A failed read leaves `facets` and
-`facet_explain` out and names `facets_unread` in `degraded`. The dashboard shows them
-beside an item's properties.
+An explaining read reads the item's derivation record first, then the values, each with
+sequential consistency: a derive writes its facet rows before its record, so the values
+hold every row of the derive the record names. So does a read whose answer may leave
+text out, as known before the values are read: one that leaves a hidden passage out,
+and with `exclude` one of a meeting or chat or of a document a machine wrote. Any other
+read, `exclude` of a document a person wrote among them, is one plain read of the
+values. A failed read leaves `facets` and `facet_explain` out and names `facets_unread`
+in `degraded`. The dashboard shows them beside an item's properties.
 
 **Dry run.** A profile dry run lists each sampled item's facet values under the change,
 added and removed first, at most 50 an item, with the totals `facets_added`,

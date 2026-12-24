@@ -1485,10 +1485,12 @@ async def _facets(
     input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput
 ) -> facet_reads.FacetsRead | None:
     """The served row's facet values, with what explains them when asked, and what judges
-    them when `output` leaves hidden passages out or the read may cut machine-written text
+    them when `output` leaves hidden passages out or `_without_machine_text` may cut the
+    row's text: with `exclude`, a meeting's or chat's turns, or a machine's whole text
     (`facet_reads.read_facets`). A failed read answers without them, and `degraded` names
     `facets_unread`."""
-    cut = bool(output._hidden_cuts) or input.machine_authored == "exclude"
+    machine = discussion_hits.kind_of(row) or ifc.machine_authored(row.author_kind)
+    cut = bool(output._hidden_cuts) or (input.machine_authored == "exclude" and bool(machine))
     try:
         return await facet_reads.read_facets(
             row, explain=input.explain == "facets", leaves_text_out=cut

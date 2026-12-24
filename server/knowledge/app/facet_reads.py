@@ -103,11 +103,14 @@ def _kept(
 ) -> list[ItemFacet]:
     """The values of `found` an answer that leaves `cuts` of the stored text out serves.
     One read from the title or the metadata, which the answer serves whole, is kept. One
-    read from the text, or from an input this build does not know, is kept only when it
-    was read from the revision served at a span no cut overlaps: a value of another
-    revision, which a derive of the served one did not confirm, may come from text that
-    revision leaves out. A derived value is kept only when no field it was derived from
-    lost a value here, followed through derived inputs."""
+    read from the text is kept only when it was read from the revision served at a span
+    no cut overlaps: a value of another revision, which a derive of the served one did
+    not confirm, may come from text that revision leaves out. One from an input this
+    build does not know is never kept. A derived value is kept only when every field it
+    was derived from holds a row here and none lost a value, followed through derived
+    inputs: a field with no row may have been cut off by the read's limit, or capped
+    after the derive copied it, and a value whose inputs are not named cannot be judged."""
+    held = {f.field for f in found}
     derived = [(i, f) for i, f in enumerate(found) if f.explain.get("input") == INPUT_DERIVED]
     withheld = {
         i
@@ -119,7 +122,10 @@ def _kept(
     while grew:  # a derived field can be derived from another
         grew = False
         for i, f in derived:
-            if i not in withheld and lost.intersection(_inputs(f)):
+            inputs = _inputs(f)
+            if i not in withheld and (
+                not inputs or lost.intersection(inputs) or not held.issuperset(inputs)
+            ):
                 withheld.add(i)
                 lost.add(f.field)
                 grew = True
@@ -132,14 +138,16 @@ def _shown(f: ItemFacet, row: DocumentRow, cuts: Sequence[tuple[int, int]], *, w
     source = str(f.explain.get("input") or "")
     if source == INPUT_TITLE or source.startswith(METADATA_INPUT):
         return True
-    span = _span(f.explain.get("span")) if _read_here(f, row, whole=whole) else None
-    return source == INPUT_TEXT and span is not None and _served(span, cuts) is not None
+    if source != INPUT_TEXT or not _read_here(f, row, whole=whole):
+        return False
+    span = _span(f.explain.get("span"))
+    return span is not None and _served(span, cuts) is not None
 
 
-def _inputs(f: ItemFacet) -> list[str]:
-    """The fields a derived value was computed from."""
+def _inputs(f: ItemFacet) -> list[str] | None:
+    """The fields a derived value was computed from; None when its explain names none."""
     inputs = f.explain.get("inputs")
-    return [str(i) for i in inputs] if isinstance(inputs, list) else []
+    return [str(i) for i in inputs] if isinstance(inputs, list) else None
 
 
 def _read_here(f: ItemFacet, row: DocumentRow, *, whole: bool) -> bool:

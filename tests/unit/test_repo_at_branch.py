@@ -559,8 +559,8 @@ def test_only_a_code_op_reads_the_form() -> None:
 # ------------------------------------------------------------------ the MCP screen
 
 
-# The token the screen is handed, as `authenticate_token` builds it, holding no role: a
-# refusal adds no unwielded `platform_admin` note.
+# The token the screen is handed, as `authenticate_token` builds it: no role, so a refusal
+# says none is held.
 _AUTH = AuthInfo(
     subject="sa:agent-x", org=ORG, namespaces=("*",), roles=(), is_service_account=True
 )
