@@ -22,8 +22,9 @@ BUILT_IN_RESERVED = frozenset(
 DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a document
 
 # What made a directory row: org.create, the backfill of an org placed before the
-# directory, the cell's configuration, a verified self-service sign-up, or a first platform
-# sign-in under `oidc_jit_org_mode=personal` (a personal org).
+# directory (with no router, the host's `loom org admin add --claim` of an org in use with no
+# row), the configuration, a verified self-service sign-up, or a first platform sign-in
+# under `oidc_jit_org_mode=personal` (a personal org).
 OrgOrigin = Literal["admin", "backfill", "config", "self_service", "jit"]
 # The prefix of a personal org's generated name (`u-` and 12 base32 characters): no chosen
 # name takes it, so a generated name never collides with one. An org named so before the

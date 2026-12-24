@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,7 +22,7 @@ from server.core import cell, org_admins, org_registry
 from server.core.errors import OrgExistsError
 from server.identity.store import namespaces as namespaces_repo
 from server.observability import audit
-from server.settings import settings
+from server.settings import DEV_JWT_SECRET, settings
 from tests.unit.claims_fake import memory_claims
 from tests.unit.lifespan_calls import lifespan_calls
 
@@ -37,6 +38,7 @@ class _Tables:
             org_admins.TABLE: [],
         }
         self.audited: list[tuple[str, dict[str, Any]]] = []
+        self.leases_taken: list[str] = []
 
     def _head(self, table: str, **key: str) -> dict[str, Any] | None:
         mine = [r for r in self.inserts[table] if all(r[k] == v for k, v in key.items())]
@@ -57,7 +59,8 @@ class _Tables:
 @pytest.fixture
 def tables(monkeypatch: pytest.MonkeyPatch) -> _Tables:
     """No router under the ClickHouse authority, auth on, its two tables in `_Tables`,
-    leases in memory and audit rows in `tables.audited`."""
+    leases in memory (each take in `tables.leases_taken`) and audit rows in
+    `tables.audited`."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "cell", "")
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
@@ -66,7 +69,7 @@ def tables(monkeypatch: pytest.MonkeyPatch) -> _Tables:
     fake = _Tables()
     monkeypatch.setattr(local_orgs, "get_client", lambda: fake)
     monkeypatch.setattr(org_admins, "get_client", lambda: fake)
-    memory_claims(monkeypatch)
+    fake.leases_taken = memory_claims(monkeypatch).taken
 
     async def _emit(event_type: str, **kw: Any) -> str:
         fake.audited.append((event_type, kw))
@@ -112,7 +115,9 @@ async def test_starts_together_write_one_config_row_with_no_claim_and_keep_an_ex
         ("org.create", {"origin": "config"}),
     ]
     # A later start reads the row and takes no lease for it.
+    taken = len(tables.leases_taken)
     assert await local_orgs.configure({"acme"}) == []
+    assert len(tables.leases_taken) == taken
     assert len(tables.inserts[local_orgs.TABLE]) == 2
 
 
@@ -129,13 +134,13 @@ async def test_org_create_of_a_configured_org_names_the_reissue_and_the_reissue_
 
 
 async def test_the_boot_step_writes_the_configured_orgs_and_the_sign_up_org_only_where_it_gates(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     written: list[set[str]] = []
 
     async def _configure(orgs: Any) -> list[str]:
         written.append(set(orgs))
-        return []
+        return sorted(orgs)
 
     monkeypatch.setattr(local_orgs, "configure", _configure)
     monkeypatch.setattr(cell, "configured_orgs_here", lambda: {"code-org", "jit-org"})
@@ -145,12 +150,17 @@ async def test_the_boot_step_writes_the_configured_orgs_and_the_sign_up_org_only
     assert written == []
     monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
     monkeypatch.setattr(boot, "ensure_default_namespace", AsyncMock())
-    await boot.write_configured_rows()
+    with caplog.at_level(logging.INFO, logger="server.boot"):
+        await boot.ensure_default_namespace_and_orgs()
     assert written == [{"code-org", "jit-org", "dev"}]
+    # The boot log names the rows written, for the operator who issues their claims.
+    assert "gave configured orgs a row in the org directory: code-org, dev, jit-org" in (
+        caplog.text
+    )
     # Before the process decides whether it runs the workers, and after the step that
     # hands the operator's code and tracker orgs to `configured_orgs_here`.
     calls = lifespan_calls()
-    step = calls.index("boot.write_configured_rows")
+    step = calls.index("boot.ensure_default_namespace_and_orgs")
     assert calls.index("boot.require_storage_authority") < step
     assert step < calls.index("_leader.decide_supervisor")
 
@@ -164,14 +174,27 @@ def _parsed(*argv: str) -> argparse.Namespace:
     return parser.parse_args(["org", "admin", "add", *argv])
 
 
+class _InUse:
+    """The namespace directory's probe of the orgs that hold a row in a tenant table."""
+
+    def __init__(self, *orgs: str) -> None:
+        self.orgs = set(orgs)
+
+    async def org_in_use(self, org: str) -> bool:
+        return org in self.orgs
+
+
 @pytest.fixture
 def host(tables: _Tables, monkeypatch: pytest.MonkeyPatch) -> _Tables:
-    """`loom org admin add` run on the host as `ops`, ann holding an account of acme."""
+    """`loom org admin add` run on the host as `ops`: ann holds an account of acme, and
+    `minted` holds rows written with minted tokens, but no directory row."""
 
     async def _holds(org: str, subject: str, **_: Any) -> bool:
         return (org, subject) == ("acme", "ann")
 
     monkeypatch.setattr(namespaces_repo, "holds_account", _holds)
+    monkeypatch.setattr(local_orgs, "directory", lambda: _InUse("acme", "minted"))
+    monkeypatch.setattr(cell, "_operator_orgs", None)  # the command hands in its reader
     monkeypatch.setattr(getpass, "getuser", lambda: "ops")
     monkeypatch.setattr(org_cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
     return tables
@@ -181,7 +204,8 @@ def test_the_host_makes_an_account_its_orgs_admin_audited_in_the_org(
     host: _Tables, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--subject", "ann")) == 0
-    assert "ann is an org admin of acme" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "ann is now an org admin of acme (from their next sign-in)" in out
     assert asyncio.run(org_admins.is_admin("acme", "ann"))
     assert host.audited == [
         (
@@ -196,7 +220,7 @@ def test_the_host_makes_an_account_its_orgs_admin_audited_in_the_org(
     ]
     # Again: nothing changes, and the answer says so.
     assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--subject", "ann")) == 0
-    assert "ann is already an org admin" in capsys.readouterr().out
+    assert capsys.readouterr().out == "ann already is an org admin of acme\n"
     assert len(host.inserts[org_admins.TABLE]) == 1
 
 
@@ -208,30 +232,85 @@ def test_the_host_refuses_a_subject_with_no_account_in_the_org(
     assert host.inserts[org_admins.TABLE] == []
 
 
+def _printed_claim(out: str, org: str) -> str:
+    return out.split(f"owner claim of org {org}: ", 1)[1].split("\n", 1)[0]
+
+
 def test_the_host_issues_an_owner_claim_for_a_configured_org(
     host: _Tables, capsys: pytest.CaptureFixture[str]
 ) -> None:
     asyncio.run(local_orgs.configure({"acme"}))
     assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--claim")) == 0
     out = capsys.readouterr().out
-    claim = out.split("owner claim of org acme: ", 1)[1].split("\n", 1)[0]
-    assert "https://loom.example/org/claim" in out
+    claim = _printed_claim(out, "acme")
+    assert "Post it at https://loom.example/org/claim before " in out
     found = asyncio.run(local_orgs.claimable("acme"))
     assert found is not None and found.admits(claim)
     assert found.expires_at is not None and found.expires_at > datetime.now(UTC)
     reissued = host.audited[-1]
     assert reissued[0] == "org.update" and reissued[1]["actor"] == "operator:ops"
     assert reissued[1]["subject"]["reissued"] is True
-    # An org the directory does not hold has no claim to issue.
+
+
+def test_the_hosts_claim_is_random_so_a_shell_with_no_signing_secret_issues_none_guessable(
+    host: _Tables, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A redeem compares only the claim's hash, so a claim derived under the development
+    default, which a shell with no LOOM_JWT_SECRET holds, would redeem for anyone who
+    derives it too."""
+    monkeypatch.setattr(settings, "jwt_secret", DEV_JWT_SECRET)
+    asyncio.run(local_orgs.configure({"acme"}))
+    assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--claim")) == 0
+    claim = _printed_claim(capsys.readouterr().out, "acme")
+    assert len(claim) == 64 and claim != org_admins.secret("acme", b"", 1)
+    found = asyncio.run(local_orgs.claimable("acme"))
+    assert found is not None and found.admits(claim)
+    assert not found.admits(org_admins.secret("acme", b"", 1))
+
+
+def test_the_hosts_claim_gives_an_org_in_use_or_configured_its_row_first(
+    host: _Tables, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An org used only through minted tokens has no row, nor does a configured org before
+    the first start of this build: the claim gives each its row, as an operator. A name in
+    no use gets none."""
+    monkeypatch.setattr(cell, "configured_orgs_here", lambda: {"jit-org"})
+    for org in ("minted", "jit-org"):
+        assert org_cli._cmd_admin_add(_parsed("--org", org, "--claim")) == 0
+        found = asyncio.run(local_orgs.claimable(org))
+        assert found is not None and found.admits(_printed_claim(capsys.readouterr().out, org))
+    rows = {r["org"]: r for r in host.inserts[local_orgs.TABLE] if r["version"] == 1}
+    assert (rows["minted"]["origin"], rows["jit-org"]["origin"]) == ("backfill", "config")
+    created = [kw for e, kw in host.audited if e == "org.create"]
+    assert [(kw["org"], kw["actor"]) for kw in created] == [
+        ("minted", "operator:ops"),
+        ("jit-org", "operator:ops"),
+    ]
     assert org_cli._cmd_admin_add(_parsed("--org", "gone", "--claim")) == 2
-    assert "has no org 'gone'" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "'gone' has no row in the org directory and is not in use here" in err
+    assert "org.create makes a new org" in err
+    assert "gone" not in rows and len(host.inserts[local_orgs.TABLE]) == 4
+
+
+def test_the_hosts_claim_says_where_to_post_it_with_no_public_url(
+    host: _Tables, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(settings, "public_base_url", "")
+    asyncio.run(local_orgs.configure({"acme"}))
+    assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--claim")) == 0
+    out = capsys.readouterr().out
+    assert (
+        "Post it at /org/claim on the server's public URL (LOOM_PUBLIC_BASE_URL is not set "
+        "in this shell) before "
+    ) in out
 
 
 @pytest.mark.parametrize(
     ("cell_name", "authority", "argv", "named"),
     [
-        ("", "postgres", ("--subject", "ann"), "loom mint-token --roles org_admin"),
-        ("", "postgres", ("--claim",), "loom mint-token --roles org_admin"),
+        ("", "postgres", ("--subject", "ann"), "a platform admin (LOOM_PLATFORM_ADMINS) is"),
+        ("", "postgres", ("--claim",), "a platform admin (LOOM_PLATFORM_ADMINS) is"),
         ("eu-1", "postgres", ("--claim",), "pass --subject"),
     ],
 )
