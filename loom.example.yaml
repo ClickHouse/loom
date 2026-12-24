@@ -2028,7 +2028,7 @@ settings:
 
   # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
   # = sized from the host's CPUs and free memory and the run's files. A
-  # LOOM_STORAGE=chdb run always uses one process. [restart]
+  # `LOOM_STORAGE=chdb` run always uses one process. [restart]
   # code_backfill_workers: 0
 
   # --- vector table compaction ---
