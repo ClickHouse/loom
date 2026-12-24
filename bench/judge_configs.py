@@ -338,8 +338,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench._gate": "reads judged labels; calls no model",
     "bench.ablation_proofs": "reads the judge_failure mark of stored trial records; calls no model",
     "bench.acceptance.harness": "grades through bench/locomo_qa.py and its pinned judge",
-    "bench.assistant_corpus": "grades each assistant answer by its citations, its searches and "
-    "its counts; no model grades",
+    "bench.assistant_corpus": "grades each assistant answer by its citations, its searches, "
+    "its counts or its abstention; no model grades",
     "bench.conflict_resolver_scenario": "JUDGE holds the expected verdicts; calls no model",
     "bench.design_rationale.__main__": "the design_rationale command line: passes "
     "--judge-model to that judge",
@@ -362,8 +362,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.lme_full_context": "grades through the longmemeval judge",
     "bench.local_relation_extraction": "checks graph reads against the source; calls no model",
     "bench.matrix": "passes --judge-model to the harnesses it runs",
-    "bench.names_replaced": "scores the server's names_replaced rule, whose Judged is a marked "
-    "note, against labels; calls no model",
+    "bench.names_replaced": "scores the server's names_replaced rule against labels; Judged "
+    "is a replaced decision the rule lists; calls no model",
     "bench.provider_stall": "stalls the server's own model calls",
     "bench.raw_sessions": "grades through its adapters: the longmemeval and beam judges",
     "bench.read_surface": "grades through the longmemeval judge with its plan's --judge-model",
@@ -371,8 +371,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "grades nothing",
     "bench.rejudge": "grades through the longmemeval judge with each --judge model",
     "bench.relevance_gate": "a relevance filter under test, not a grader",
-    "bench.session_steps.read": "judges a session's state and answer from its stored stream; "
-    "calls no model",
+    "bench.session_steps.read": "judges a session's state from its stored stream and its "
+    "answer by fixed patterns; calls no model",
     "bench.temporal_adr_e2e": "compares each answer with the check's expected records; "
     "calls no model",
 }
