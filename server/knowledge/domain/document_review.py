@@ -168,11 +168,12 @@ _RETENTION = (
     "(internal:retention), deletes the documents past it"
 )
 _LINKS = (
-    "writes a person's labels on sampled links or a person's assertion of a link, and no document"
+    "stores an extractor's sampled links and a person's labels on them, or a person's "
+    "assertion of a link, and no document"
 )
 _COMPOSITES = (
-    "stores, approves or retires a declared set of reads and its catalogue card, and "
-    "writes no document"
+    "stores, approves, discards or retires a declared set of reads and its catalogue card, "
+    "and writes no document"
 )
 
 NO_DOCUMENT_CHANGE: Mapping[str, str] = {
