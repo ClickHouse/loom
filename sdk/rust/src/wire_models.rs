@@ -3858,6 +3858,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("insights.catalog", &[("reply_offset", "")]),
     ("insights.sql_access", &[("reply_offset", "")]),
     ("instance.bundle.get_part", &[("audience", "audience")]),
+    ("knowledge.composite.list", &[("reply_offset", "")]),
     ("knowledge.corrections.apply", &[("audience", "audience")]),
     ("knowledge.corrections.cancel", &[("audience", "audience")]),
     (
@@ -56966,6 +56967,30 @@ pub struct CompositeListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -56996,11 +57021,47 @@ impl Default for CompositeListInput {
 impl CompositeListInput {
     pub fn new() -> Self {
         Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
             org: None,
             namespace: None,
             name: None,
             include_pending: None,
         }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());

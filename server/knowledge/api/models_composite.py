@@ -15,6 +15,8 @@ from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Envelope
 from server.knowledge.domain import composites as dom
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX
+from server.operations.reply_shape import ReplyResume
+from server.settings.catalog import COMPOSITE_PARTS_CEILING
 
 CompositeName = Annotated[str, Field(min_length=2, max_length=64, pattern=dom.NAME_PATTERN)]
 PartId = Annotated[str, Field(min_length=1, max_length=32, pattern=dom.PART_ID_PATTERN)]
@@ -88,7 +90,7 @@ class PartIn(ClosedModel):
     )
 
 
-class CompositeSetInput(ClosedModel):
+class CompositeSetInput(BaseModel):
     """Declare a composite read of the namespace, or check one with `dry_run`. Each part's
     request is checked against its op's input; a declaration stored is pending until a
     person approves its digest."""
@@ -102,7 +104,7 @@ class CompositeSetInput(ClosedModel):
     # The parameters a call sends.
     params: list[ParamIn] = Field(default_factory=list, max_length=dom.PARAMS_MAX, fail_fast=True)
     # The reads, in order; at most knowledge_composite_max_parts.
-    parts: list[PartIn] = Field(min_length=1, max_length=dom.PARTS_WIRE_MAX, fail_fast=True)
+    parts: list[PartIn] = Field(min_length=1, max_length=COMPOSITE_PARTS_CEILING, fail_fast=True)
     # Check each part and answer its errors, storing nothing; default false.
     dry_run: bool = False
 
@@ -168,7 +170,7 @@ class CompositeSetOutput(BaseModel):
     lint: list[LintView]
 
 
-class CompositeApproveInput(ClosedModel):
+class CompositeApproveInput(BaseModel):
     """Approve a pending composite read by its digest: it serves to every reader of the
     namespace and its catalogue card is published. Only a person approves, over HTTP."""
 
@@ -189,7 +191,7 @@ class CompositeApproveOutput(BaseModel):
     superseded: str | None = None
 
 
-class CompositeListInput(ClosedModel):
+class CompositeListInput(ReplyResume):
     """List the namespace's approved composite reads with their parameters and parts.
 
     A namespace admin's answer also carries each part's request and bindings, the lint and
@@ -253,7 +255,7 @@ class CompositeListOutput(Envelope):
     composites: list[CompositeEntry] = Field(default_factory=list)
 
 
-class CompositeRemoveInput(ClosedModel):
+class CompositeRemoveInput(BaseModel):
     """Discard a pending version of a composite read by its digest, which leaves the
     approved one serving; or, without a digest, retire the name and its card."""
 

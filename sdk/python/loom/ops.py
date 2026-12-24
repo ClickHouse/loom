@@ -9072,6 +9072,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "insights.catalog": {"reply_offset": ""},
     "insights.sql_access": {"reply_offset": ""},
     "instance.bundle.get_part": {"audience": "audience"},
+    "knowledge.composite.list": {"reply_offset": ""},
     "knowledge.corrections.apply": {"audience": "audience"},
     "knowledge.corrections.cancel": {"audience": "audience"},
     "knowledge.corrections.checkpoint": {"audience": "audience"},
@@ -22325,6 +22326,10 @@ class KnowledgeCompositeApproveOutput(TypedDict, total=False):
 class KnowledgeCompositeListInput(TypedDict, total=False):
     "List the namespace's approved composite reads with their parameters and parts."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: NotRequired[Optional[str]]
@@ -22334,6 +22339,10 @@ class KnowledgeCompositeListInput(TypedDict, total=False):
 class KnowledgeCompositeListBody(TypedDict, total=False):
     "List the namespace's approved composite reads with their parameters and parts."
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: NotRequired[Optional[str]]

@@ -9100,6 +9100,10 @@ export interface KnowledgeCompositeApproveOutput {
 }
 
 export interface KnowledgeCompositeListInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   org: string;
   namespace: string;
   name?: string | null;
@@ -29332,7 +29336,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"cursor": "", "audience": "audience"} },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.composite.approve", group: "knowledge", method: "compositeApprove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "knowledge.composite.list", group: "knowledge", method: "compositeList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.composite.list", group: "knowledge", method: "compositeList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.composite.remove", group: "knowledge", method: "compositeRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.composite.set", group: "knowledge", method: "compositeSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

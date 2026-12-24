@@ -3256,6 +3256,11 @@ FACET_COUNT_FIELDS_CEILING: Final = 32
 # The most sample addresses one group of a source's unresolved-reference report may ever
 # list: the wire bound of `samples` and knowledge_unresolved_samples_max's ceiling.
 UNRESOLVED_SAMPLES_CEILING: Final = 200
+# The most parts one composite read may ever declare: the wire bound of
+# `knowledge.composite.set`'s `parts`, the bound a stored declaration is read back under, and
+# knowledge_composite_max_parts's ceiling, so N-1 and N accept the same declarations and a
+# lowered setting never hides a stored one.
+COMPOSITE_PARTS_CEILING: Final = 64
 
 
 class KnowledgeSettings(BaseModel):
@@ -3347,7 +3352,9 @@ class KnowledgeSettings(BaseModel):
     # The most parts, 1 to 64, one composite read may declare; a declaration with more is
     # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
     # live.query call of a composite run more reads.
-    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
+    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(
+        default=16, ge=1, le=COMPOSITE_PARTS_CEILING
+    )
     # How many top per-item hits, 0 to 50, a search may ask to recheck live with
     # `recheck_permissions`; a larger request is served at this many and `applied` names
     # this setting. A hit that takes a revoked hit's place is rechecked in a second round,

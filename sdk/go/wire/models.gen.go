@@ -5517,10 +5517,14 @@ type CompositeEntry struct {
 
 // CompositeListInput is a model used by Loom operations.
 type CompositeListInput struct {
-	Org            string           `json:"org"`
-	Namespace      string           `json:"namespace"`
-	Name           Optional[string] `json:"name,omitempty"`
-	IncludePending *bool            `json:"include_pending,omitempty"`
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Name            Optional[string] `json:"name,omitempty"`
+	IncludePending  *bool            `json:"include_pending,omitempty"`
 }
 
 // CompositeListOutput is a model used by Loom operations.
