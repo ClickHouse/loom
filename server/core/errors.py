@@ -412,13 +412,13 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeUnknownError(ValidationError):
-    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the
-    call names no session, nor, for `branch`, a branch and its repository: add the tags
-    `branch:<name>` and `repo:<id>`, or pass `session_id`. The `X-Loom-Branch` and
-    `X-Loom-Repo` headers name the first two, `X-Loom-Lineage` or `X-Loom-Conversation-Id`
-    the session. An entry with the tag `scope:branch` needs its branch and repository
-    whatever session is named. Nothing was written. Leave `only_for` out only for a memory
-    that applies everywhere."""
+    """422 — a save with `only_for` names no session, nor, for `branch`, a branch and its
+    repository: add the tags `branch:<name>` and `repo:<id>`, or pass `session_id`. The save
+    is a `memory.set`, a `memory.pin` or an entry of a `memory.bulk_set`. The `X-Loom-Branch`
+    and `X-Loom-Repo` headers name the first two, `X-Loom-Lineage` or
+    `X-Loom-Conversation-Id` the session. An entry with the tag `scope:branch` needs its
+    branch and repository whatever session is named. Nothing was written. Leave `only_for`
+    out only for a memory that applies everywhere."""
 
     code = "SCOPE_UNKNOWN"
     status_code = 422

@@ -424,6 +424,8 @@ def checkout(tmp_path, monkeypatch) -> Path:
     git(repo, "init", "-q", "-b", "feat/OAuth")
     git(repo, "commit", "-q", "--allow-empty", "-m", "x")
     git(repo, "remote", "add", "origin", "git@git.example:Acme/API.git")
+    for branch in ("origin/develop", "origin/feat/OAuth", "upstream/feat/OAuth"):
+        git(repo, "update-ref", f"refs/remotes/{branch}", "HEAD")
     monkeypatch.chdir(repo)
     return repo
 
@@ -480,6 +482,7 @@ def test_only_a_save_for_a_branch_it_does_not_name_reads_the_checkout(wire, chec
         ["checkout", "-q", "-b", "master"],
         ["checkout", "-q", "-b", "feat/über"],
         ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feat/OAuth"],
+        ["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/feat/OAuth"],
     ],
 )
 def test_a_checkout_that_names_no_branch_of_a_repository_sends_no_header(
@@ -488,6 +491,14 @@ def test_a_checkout_that_names_no_branch_of_a_repository_sends_no_header(
     git(checkout, *change)
     assert cli.main(KEPT) == 0
     assert _line(wire) == (None, None)
+
+
+def test_main_is_a_branch_where_the_remote_names_another_default(wire, checkout) -> None:
+    """The plugins name it there, so its notes are recalled."""
+    git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+    git(checkout, "checkout", "-q", "-b", "main")
+    assert cli.main(KEPT) == 0
+    assert _line(wire) == ("repo:f838eeb29e", "main")
 
 
 def test_a_save_for_a_branch_outside_a_checkout_prints_the_servers_refusal(

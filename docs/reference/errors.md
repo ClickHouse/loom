@@ -1458,7 +1458,7 @@ HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope i
 
 #### `SCOPE_UNKNOWN`
 
-HTTP 422, raised as `server.core.errors.ScopeUnknownError`. 422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the call names no session, nor, for `branch`, a branch and its repository: add the tags `branch:<name>` and… Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.ScopeUnknownError`. 422 — a save with `only_for` names no session, nor, for `branch`, a branch and its repository: add the tags `branch:<name>` and `repo:<id>`, or pass `session_id`. Category `input`, retryable: no.
 
 #### `SECRET_REFUSED`
 

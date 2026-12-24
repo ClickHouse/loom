@@ -97,19 +97,20 @@ def as_said[S: (MemorySetInput, _BulkSetEntry)](save: S, session: str) -> S:
             field="stage",
             memory_key=save.memory_key,
         )
+    branch, repo = current_request_branch(), repo_of_save(save.tags)
     tags = fact_scope.said_tags(
         carry_state(save.tags, ()),
         stage=save.stage,
         only_for=save.only_for,
         session=named(session) or parse_request_lineage(invocation.declared("conversation_id")),
         lineage=current_request_lineage(),
-        branch=current_request_branch(),
-        repo=repo_of_save(save.tags),
+        branch=branch,
+        repo=repo,
         memory_key=save.memory_key,
     )
     said = save.model_copy(update={"tags": tags})
     if save.only_for == "branch" and fact_scope.fact_scope_of(tags) == "session":
-        said._branch_unknown = True
+        said._branch_unknown = fact_scope.branch_advisory(save.tags, branch, repo)
     return said
 
 

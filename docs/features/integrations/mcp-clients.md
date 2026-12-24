@@ -446,7 +446,7 @@ not index, the first ten hex digits of the SHA-256 of its `host/owner/name` in l
 printf %s github.com/acme/api | sha256sum | cut -c1-10
 ```
 
-A save that names neither, and no `session_id`, is refused with the tags to add
+A save that lacks either one, and names no session, is refused with the tag to add
 ([the rules](../memory/writing.md#undecided-or-only-for-this-session-or-branch)).
 
 ## Choosing a toolset

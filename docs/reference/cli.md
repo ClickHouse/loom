@@ -590,11 +590,15 @@ as you acts as you ([protected memories](../features/memory/conflicts-and-refusa
 `loom call memory.set` and `loom call memory.pin` with `only_for=branch`, run in a git
 checkout, name its repository and branch in the `X-Loom-Repo` and `X-Loom-Branch` headers,
 so the [memory is kept for that branch](../features/memory/writing.md#undecided-or-only-for-this-session-or-branch).
-The repository is the `upstream` remote's, else `origin`'s, as the coding plugins name it.
-Neither header is sent for a save with a `branch:` or `repo:` tag of its own, outside a
-checkout, without such a remote, on a detached HEAD, or on the default branch: the server
-then keeps the memory for the session the call names, or refuses the call and says which
-tags to add.
+The repository is the `upstream` remote's, else `origin`'s. Where the coding plugin takes it
+from elsewhere (`LOOM_REPO_REMOTE`, or a fork without an `upstream` remote that Loom matched
+to its upstream), pass the tags `branch:<name>` and `repo:<id>` yourself: a note saved under
+another id is not recalled in that checkout. Neither header is sent for a save with a
+`branch:` or `repo:` tag of its own, outside a checkout, without such a remote, on a detached
+HEAD, or on the default branch (the one `upstream/HEAD` or `origin/HEAD` names, else `main`
+or `master`): the server then keeps the memory for the session the call names, or refuses
+the call and says which tags to send. A target written as a path (`/v1/memory.set`) sends
+neither.
 
 The answer is printed as JSON on standard output. After it, on standard error, comes
 `not applied by the server: <field>, ...` for a field the server served the call without.

@@ -40,6 +40,11 @@ from tests.unit.memory_store import MemoryStore, wire_memory_store
 REPO = "0123456789"
 BRANCH = ["scope:branch", "branch:feat/x", f"repo:{REPO}"]
 SESSION = ["scope:session", "lineage:s-abc"]
+# What a save for a branch advises in a call that names its repository alone.
+NO_BRANCH = (
+    "branch_unknown: this call names no branch, so the memory is kept for this session only. "
+    "To keep it for a branch, save it again and add the tag `branch:<name>`."
+)
 # A rule only the assistant said, as a coding plugin captured it: undecided with no
 # `decision:proposed` tag.
 ASSISTANT_RULE = ["constraint", "source:claude-code", "source_role:assistant"]
@@ -151,7 +156,7 @@ async def test_a_refused_save_writes_nothing(
     ("only_for", "sent", "tags", "advisory"),
     [
         ("session", [], SESSION, ""),
-        ("branch", [], SESSION, fact_scope.BRANCH_UNKNOWN_ADVISORY),
+        ("branch", [], SESSION, NO_BRANCH),
         ("branch", ["branch:Feat/X"], BRANCH, ""),
         ("branch", ["branch:main"], [*SESSION, "branch:main"], fact_scope.BRANCH_UNUSABLE_ADVISORY),
     ],
@@ -165,6 +170,8 @@ async def test_an_agents_save_is_kept_for_the_conversation_or_the_branch_it_tags
 
 
 TAGGED = ["branch:feat/x", f"repo:{REPO}"]
+ONE_REPO = "repository: send one `repo:<id>` tag, whose id is 10 hex digits"
+OTHER_BRANCH = "`branch:` tag names main, master or no valid branch. Name another"
 
 
 async def test_a_client_that_sends_no_header_saves_for_a_branch_by_tags(store: MemoryStore) -> None:
@@ -174,7 +181,7 @@ async def test_a_client_that_sends_no_header_saves_for_a_branch_by_tags(store: M
     session = {"memory_key": "now", "value": "Run CI once.", "session_id": "s-abc"}
     out = await _set(**session, only_for="branch", tags=TAGGED[1:])
     assert _tags(store, "now") == [*SESSION, *TAGGED[1:]]
-    assert out.advisories == [fact_scope.BRANCH_UNKNOWN_ADVISORY]
+    assert out.advisories == [NO_BRANCH]
 
 
 @pytest.mark.usefixtures("on_branch")
@@ -184,20 +191,34 @@ async def test_the_repository_a_request_names_outranks_the_saves_tag(store: Memo
 
 
 @pytest.mark.parametrize(
-    ("tags", "names_no"),
+    ("tags", "lacks"),
     [
-        ([*TAGGED, "repo:9999999999"], "repository: add"),
-        (["branch:feat/x", "repo:acme/api"], "repository: add"),
-        (TAGGED[:1], "repository: add"),
-        (TAGGED[1:], "branch: add"),
-        (["branch:main", TAGGED[1]], "branch: add"),
+        (TAGGED[:1], "repository: add the tag `repo:<id>`"),
+        (TAGGED[1:], "branch: add the tag `branch:<name>`"),
+        # A tag that counts for nothing is not one to add.
+        ([*TAGGED, "repo:9999999999"], ONE_REPO),
+        (["branch:feat/x", "repo:acme/api"], ONE_REPO),
+        (["branch:main", TAGGED[1]], f"branch: its {OTHER_BRANCH}"),
+        (
+            ["branch:main"],
+            f"branch and repository, and no session. Its {OTHER_BRANCH} and add the tag "
+            "`repo:<id>`",
+        ),
+        (
+            ["repo:acme/api"],
+            "branch and repository, and no session. Add the tag `branch:<name>` and "
+            f"{ONE_REPO.removeprefix('repository: ')}",
+        ),
     ],
 )
 async def test_tags_that_name_no_branch_or_no_repository_are_refused(
-    store: MemoryStore, tags: list[str], names_no: str
+    store: MemoryStore, tags: list[str], lacks: str
 ) -> None:
-    with pytest.raises(ScopeUnknownError, match=f"names no {names_no} the tag"):
+    with pytest.raises(ScopeUnknownError) as refused:
         await _set(only_for="branch", tags=tags)
+    assert refused.value.message == (
+        f"This call names no {lacks}, or pass session_id. Do not save it without only_for."
+    )
     assert store.versions == []
 
 
@@ -229,7 +250,7 @@ async def test_a_text_kept_for_a_branch_stays_there_when_no_branch_is_named(
     # Another text under the key is a memory of its own.
     out = await _set(value="Run CI once.", only_for="branch")
     assert _tags(store) == SESSION
-    assert out.advisories == [fact_scope.BRANCH_UNKNOWN_ADVISORY]
+    assert out.advisories == [NO_BRANCH]
 
 
 @pytest.mark.usefixtures("by_mcp")
@@ -238,7 +259,7 @@ async def test_a_pin_and_a_private_note_say_that_no_branch_was_named(
 ) -> None:
     out = await handle_memory_pin(_input(only_for="branch"))
     assert _tags(store) == SESSION
-    assert out.advisories == [fact_scope.BRANCH_UNKNOWN_ADVISORY]
+    assert out.advisories == [NO_BRANCH]
 
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []
@@ -249,7 +270,7 @@ async def test_a_pin_and_a_private_note_say_that_no_branch_was_named(
     monkeypatch.setattr(private_notes, "_records", nothing)
     out = await _set(memory_key="note", private=True, only_for="branch")
     assert _tags(store, "note") == [*SESSION, "private-to:team"]
-    assert out.advisories == [fact_scope.BRANCH_UNKNOWN_ADVISORY]
+    assert out.advisories == [NO_BRANCH]
 
 
 async def test_a_pin_of_an_undecided_memory_is_refused(store: MemoryStore) -> None:
@@ -458,8 +479,21 @@ async def test_each_bulk_entry_for_a_branch_nobody_named_says_so(bulk_ch: StubCH
         ("rule", []),
     ]
     told = [r.advisories for r in out.written]
-    assert told == [[fact_scope.BRANCH_UNKNOWN_ADVISORY], [], [], [], []]
+    assert told == [[NO_BRANCH], [], [], [], []]
     assert ["advisories" in r for r in out.model_dump()["written"]] == [bool(t) for t in told]
+
+
+async def test_a_bulk_entry_names_its_branch_and_repository_by_tags(bulk_ch: StubCH) -> None:
+    here = {"only_for": "branch"}
+    out = await handle_memory_bulk_set(
+        _bulk(
+            _BulkSetEntry(memory_key="x", value="Use X.", tags=TAGGED, **here),
+            _BulkSetEntry(memory_key="now", value="Skip the slow tests.", tags=TAGGED[1:], **here),
+        )
+    )
+    tags = {r["memory_key"]: r["tags"] for r in bulk_ch.rows_for("loom.memory")}
+    assert tags == {"x": BRANCH, "now": ["scope:session", "lineage:s", TAGGED[1]]}
+    assert [r.advisories for r in out.written] == [[], [NO_BRANCH]]
 
 
 async def test_a_refused_bulk_entry_writes_none(bulk_ch: StubCH) -> None:

@@ -412,15 +412,20 @@ def find(cwd: str | None = None) -> Checkout | None:
 
 
 def work_line() -> tuple[str, str]:
-    """The repository id and branch of the checkout the command runs in, as the coding
-    plugins name them, so that they recall there what is saved for them
-    (`checkoutRemote` in integrations/claude-code-plugin/lib/loom-client.mjs, `currentBranch`
-    in its line-of-work.mjs): the `upstream` remote's id over `origin`'s, which a fork shares
-    with its upstream. Both '' outside a checkout, on a detached HEAD or a default branch, and
-    for a remote that names no repository."""
+    """The repository id and branch of the checkout the command runs in; both '' outside a
+    checkout, on a detached HEAD or a default branch, and for a remote that names no
+    repository. The branch is as the coding plugins name it, so that they recall there what is
+    saved for it (`currentBranch` in integrations/claude-code-plugin/lib/line-of-work.mjs): a
+    default branch is the one `upstream/HEAD` or `origin/HEAD` names, else `main` or `master`.
+    The repository is the `upstream` remote's, which a fork shares with its upstream, else
+    `origin`'s. The plugins also take it from `LOOM_REPO_REMOTE` and from the repository Loom
+    matched a fork to, which are not read here."""
     checkout = find()
-    trunk = trunk_ref(checkout.root).removeprefix("origin/") if checkout else ""
-    if checkout is None or checkout.branch.lower() in {"", "head", "main", "master", trunk.lower()}:
+    if checkout is None or checkout.branch in {"", "HEAD"}:
+        return "", ""
+    heads = ["refs/remotes/upstream/HEAD", "refs/remotes/origin/HEAD"]
+    named = git(["for-each-ref", "--format=%(symref:lstrip=3)", *heads], checkout.root) or ""
+    if checkout.branch.lower() in (named.lower().split() or ["main", "master"]):
         return "", ""
     upstream = git(["config", "--get", "remote.upstream.url"], checkout.root)
     repo = repo_id(checkout_reference(upstream) if upstream else checkout.origin)

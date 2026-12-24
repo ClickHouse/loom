@@ -575,9 +575,9 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
     `loom memory set oauth-retries "Cap the OAuth retries at 2." only_for=branch`.
 - **A save for a branch nobody named is kept for its session**, and says so in
   `advisories` (`branch_unknown`; in `memory.bulk_set`, those of the entry's result): the
-  call names no branch or no repository, or its tag names `main` or `master`. To keep the
-  memory for a branch, save it again with the tag that is missing. A text already kept for a
-  branch stays kept for it.
+  call names no branch or no repository, or its tag names `main` or `master`. The advisory
+  names the tag that is missing: save the memory again with it to keep it for the branch. A
+  text already kept for a branch stays kept for it.
 - **A default branch has no memories of its own.** The coding plugins send no branch on it,
   so the tags `branch:main` and `branch:master` count as none, in every repository. The
   server does not know a default branch of another name (`develop`): a memory kept for it is

@@ -791,8 +791,9 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
     # Not on the wire: `only_for` said `branch` and the call names none, so the tags keep the
-    # memory for its session (`set_commit.as_said`).
-    _branch_unknown: bool = PrivateAttr(default=False)
+    # memory for its session (`set_commit.as_said`); this is what the answer advises then
+    # (`fact_scope.branch_advisory`), "" otherwise.
+    _branch_unknown: str = PrivateAttr(default="")
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
