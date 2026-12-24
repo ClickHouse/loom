@@ -47,6 +47,7 @@ from server.memory.app.provenance import stored_evidence_class
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
     VerdictStale,
+    _refuse_as_commit,
     _set_after_write,
     _set_conflict_verdict,
     _set_dry_run_answer,
@@ -73,7 +74,6 @@ from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import PRIVATE_TO, carry_state, state_writer
-from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import (
@@ -306,7 +306,8 @@ async def handle_memory_set(
     silently stop being counted: mapped codes get their specific outcome, an
     unmapped 4xx (an HTTPException or a Loom error, a refused body among them) and a
     required suite's refusal are `rejected`, and anything else — including the driver
-    failures a ClickHouse outage actually raises — is `error`.
+    failures a ClickHouse outage actually raises — is `error`. A dry run is no write: what
+    it raises counts no outcome, as the verdict it answers counts none.
 
     The write's ontology notes are read before it writes anything (`write_notes`) and
     answered only when it states its relations on a row (`_states_facts`), which a dry run
@@ -318,17 +319,22 @@ async def handle_memory_set(
     """
     relations = () if input.dry_run else input.relations
     (notes,) = await write_notes.for_writes(input.org, input.namespace, [relations])
+
+    def count(outcome: str) -> None:
+        if not input.dry_run:
+            count_write(outcome)
+
     try:
         if labelled:
             input._label = await _write_label(input, op)
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)
     except protection.MemoryProtectedError:
-        count_write("protected")
+        count("protected")
         raise
     except ChecksRequiredError as e:
         # A required suite's refusal is the namespace's rule, not a failure of the store.
         # The request carried the held value, so the hash of a `high` row is its own.
-        count_write("rejected")
+        count("rejected")
         e.mark_value_carried()
         raise
     except (HTTPException, LoomServerError) as e:
@@ -341,14 +347,14 @@ async def handle_memory_set(
             # only 5xx is infrastructure, so a policy problem never points the operator at
             # infrastructure.
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
-        count_write(outcome)
+        count(outcome)
         raise
     except Exception:
         # Infrastructure failures do NOT arrive as HTTPException: server/core/ch.py raises driver
         # exceptions or a bare RuntimeError, and the repository and namespace_types modules
         # raise no HTTPException at all. Counted here so a ClickHouse outage shows as
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
-        count_write(_WRITE_OUTCOME_UNMAPPED)
+        count(_WRITE_OUTCOME_UNMAPPED)
         raise
     if notes and out._states_facts:
         out.ontology_notes = write_notes.answered(notes)
@@ -1034,7 +1040,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         if kept_advice:
             advice.append(kept_advice)
     if input._branch_unknown and fact_scope.fact_scope_of(input.tags) == "session":
-        advice.append(fact_scope.branch_advisory(input.tags, current_request_repo()))
+        advice.append(input._branch_unknown)
 
     if held and existing is not None:
         input = _as_held(input, existing)
@@ -1168,10 +1174,11 @@ async def _set_decided(
         duplicate_of_id = _stamp_lifecycle(w.memory_row, conflict_result, w.input)
 
         if w.input.dry_run:
-            # The verdict is the answer. No loom.memory row, no embedding row, no conflict
-            # marks, no supersession, no entity projection, no audit hash (that row records
-            # writes; none happened), no write tick. The version is 0 so nothing can
-            # mistake it for one.
+            # The verdict is the answer, unless the commit would refuse the row's value.
+            # No loom.memory row, no embedding row, no conflict marks, no supersession, no
+            # entity projection, no audit hash (that row records writes; none happened),
+            # no write tick. The version is 0 so nothing can mistake it for one.
+            await _refuse_as_commit(w, ch)
             return _set_dry_run_answer(w, conflict_result, peers_out, duplicate_of_id)
 
         try:

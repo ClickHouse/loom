@@ -760,9 +760,11 @@ linker never retires a live memory on its behalf. `conflict_check_cap` set to th
 entries it writes: the conflict check reaches every entry whatever
 `bulk_conflict_check_max_entries` says. `reinforce=False`: no restatement, merge or identity
 duplicate records an `evidence` event, so a re-run reinforces nothing. Its dry run passes
-`dry_run=True`, and the bulk write returns once the verdicts are in: every check has run,
-and nothing is written but a blacklist pattern's hit count and the vectors it embedded,
-which land in `loom.embedding_cache`, as on a `memory.set` dry run. Category links go
+`dry_run=True`, and the bulk write returns once the verdicts are in and the rows it would
+insert have passed the commit's check of deleted values (`refusals.check_rows`,
+[memory consent](memory-consent.md)): every check has run, and nothing is written but a
+blacklist pattern's hit count and the vectors it embedded, which land in
+`loom.embedding_cache`, as on a `memory.set` dry run. Category links go
 through `memory/store/categories.py`, the statements `memory.assign_category` runs. The
 import reads the links of its keys before the write and adds only pairs never stored, so a
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
@@ -3573,12 +3575,16 @@ person. Tags match as stored, case-sensitively.
   (`X-Loom-Conversation-Id`), which is all that the Claude Code plugin's MCP connection
   sends; no read takes its line from it, since the connection outlives a `/clear`. For a
   branch it does not name, the save's own `branch:` tag stands in, `main` and `master`
-  aside. A save for a branch that stays unknown is stored for the session, as a captured
-  branch fact is, with the advisory `branch_unknown` (`fact_scope.branch_advisory`),
-  unless the same text is kept for a branch already; a call that names no session either
-  is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
+  aside, and for a repository its one `repo:` tag (`request_repo.repo_of_save`), so a client
+  that sends no such header can save for a branch. The tag only says where the caller's own
+  row applies: the namespace is authorized as for any save. `loom call` sends both headers
+  for the checkout it runs in (`_checkout.work_line`), the branch as the plugins name it. A
+  save for a branch that stays unknown is stored for the session, as a captured branch fact
+  is, with the advisory `branch_unknown` (`fact_scope.branch_advisory`), unless the same
+  text is kept for a branch already; a call that names no session either is refused (422
+  `SCOPE_UNKNOWN`) rather than stored everywhere.
   `in_line` serves a row on any line its tags name, so a branch save keeps no `repo:` tag
-  but the request's (MCP adds the one of the connection's indexed repository), and a
+  but its repository's (MCP adds the one of the connection's indexed repository), and a
   restatement of the same bytes that names no scope keeps the row's and loses its own
   `repo:`, `branch:` and `lineage:` tags (`fact_scope.restated_tags`). So no direct save
   lifts a scope, `memory.apply_everywhere` does; one that names another scope or stage is

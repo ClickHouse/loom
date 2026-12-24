@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.code.domain.anchor import local_name
+from server.code.domain.lesson import copied_class
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app.code_link_reads import inputs_now, relocated
 from server.memory.app.code_plane_reads import PER_PATH_ROWS, fit_dependencies, lesson_tokens
@@ -84,6 +85,7 @@ def _lesson(hit: dict[str, Any], path: str, *, unchecked: bool = False) -> dict[
         "memory_key": str(hit["memory_key"]),
         "namespace": str(hit["namespace"]),
         "excerpt": excerpt,
+        **copied_class(hit),
         "code_state": state,
     }
     if hit.get("code_rev"):
@@ -326,8 +328,9 @@ async def lessons_for_paths(
     another path or symbol than the row was written against, when there are any;
     `dependencies_changed`, `dependencies_changed_more` and `dependencies_note`, what the
     code of those links calls or reads that changed (`code_change.dependencies`), when
-    something did and the rows leave room for it (`fit_dependencies`); and `supersedes_key`,
-    the key of the older row it replaces, when the conflict check linked one. `timeout_s`
+    something did and the rows leave room for it (`fit_dependencies`); `supersedes_key`,
+    the key of the older row it replaces, when the conflict check linked one; and
+    `source_class` (`imported` or `external`) for a memory copied from outside Loom. `timeout_s`
     bounds the file reads together;
     failed or unfinished reads leave the completed files' rows intact. A failed read is
     named in `degraded`, and so is one `timeout_s` cut when `cut_noted`. A nonempty `query`

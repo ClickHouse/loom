@@ -630,9 +630,10 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     )
     # Where it applies: the session the call names (the `X-Loom-Lineage` header, else
     # `session_id`, else `X-Loom-Conversation-Id`) or its branch (`X-Loom-Branch`, else a
-    # `branch:` tag other than main and master, with `X-Loom-Repo`). A call that names no
-    # branch keeps it for the session and says so in `advisories` (`branch_unknown`); one
-    # that names no session either is refused (422 SCOPE_UNKNOWN). Never who can read it.
+    # `branch:` tag other than main and master) of its repository (`X-Loom-Repo`, else a
+    # `repo:<id>` tag). A call that names no branch or no repository keeps it for the session
+    # and says so in `advisories` (`branch_unknown`); one that names no session either is
+    # refused (422 SCOPE_UNKNOWN). Never who can read it.
     only_for: OnlyFor = Field(
         default="",
         description="Keep a one-off ('for now') to this `session` or `branch` (tag "
@@ -726,11 +727,14 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # read by key only, audited. '' = detect from the value: credentials, card
     # numbers, SSNs, PINs high; email, phone, IBAN medium.
     sensitivity: Sensitivity = ""
-    # Run the conflict check and return its verdict, peers and
-    # `next` WITHOUT writing — no loom.memory row, no embedding row, no audit
-    # hash, no usage event, no supersession. `version` is 0, `noop` is true.
-    # For "would this be a new fact, a restatement or a contradiction?" before
-    # committing to a key.
+    # True runs the write's checks and stores nothing: it answers the conflict verdict,
+    # peers and `next`, or the refusal the write gives the value (422 for a blacklist
+    # pattern or an earlier deletion). No loom.memory row, no embedding row, no audit
+    # hash, no usage event, no supersession; `version` is 0, `noop` is true. A close
+    # pinned row answers the verdict `rejected`, not 409. The organization's memory
+    # limit and the commit's own admission (a required regression suite, memory
+    # protection, a head another write changed) are not answered. For "would this be a
+    # new fact, a restatement or a contradiction?" before committing to a key.
     dry_run: bool = False
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
     # and live only once a human administrator accepts it (`memory.proposal_decide`):
@@ -787,8 +791,9 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
     # Not on the wire: `only_for` said `branch` and the call names none, so the tags keep the
-    # memory for its session (`set_commit.as_said`).
-    _branch_unknown: bool = PrivateAttr(default=False)
+    # memory for its session (`set_commit.as_said`); this is what the answer advises then
+    # (`fact_scope.branch_advisory`), "" otherwise.
+    _branch_unknown: str = PrivateAttr(default="")
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)

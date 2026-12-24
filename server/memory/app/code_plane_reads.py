@@ -12,10 +12,12 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
+from server.code.api.models_common import DECISION_LINE_CHARS
 from server.code.domain.anchor import Definition, bare_name, local_name
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
+from server.code.domain.lesson import copied_class
 from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_narrowed
@@ -182,6 +184,7 @@ async def lessons_for_symbol(
             "namespace": str(row["namespace"]),
             # A pinned idea's lesson prints the option alone.
             "excerpt": memory_stage.decided_value(str(row["excerpt"])),
+            **copied_class(row),
             "code_state": state,  # as recorded; `unchecked` below holds back the guidance
             "rev": str(a.get("anchored_commit") or "")[:12],
             "first_written": str(row.get("created_at") or "")[:10],
@@ -317,7 +320,8 @@ async def decisions_for_paths(
     `code_changed_since` the commit of that state, `code_rev` the commit the link in that
     state was anchored at, `code_moved` its relocated links and `links` its links on every
     path, `found_on` the paths whose read returned it, in the order given, `line` (the
-    pre-edit block's line, the value cut) and `text` (the value as that read holds it:
+    pre-edit block's line, the value cut, a copied row's text fenced on it within
+    `DECISION_LINE_CHARS`, `for_file.listing_line`) and `text` (the value as that read holds it:
     cut at its ceiling when `value_truncated`). Each path's read keeps its
     top PER_PATH_ROWS rows. `narrowed`, and nothing read (no grant, memory row or link),
     for a request narrowed to one user or session or whose scope does not resolve: the
@@ -362,7 +366,10 @@ async def decisions_for_paths(
             if row is not hit:
                 row["code_moved"] = [*row.get("code_moved", []), *hit.get("code_moved", [])]
                 row["links"] = [*row.get("links", []), *hit.get("links", [])]
-    found = [r | {"line": listing_line(r), "text": value_text(r)} for r in rows.values()]
+    found = [
+        r | {"line": listing_line(r, chars=DECISION_LINE_CHARS), "text": value_text(r)}
+        for r in rows.values()
+    ]
     found.sort(
         key=lambda r: (
             first is not None and not first(r),

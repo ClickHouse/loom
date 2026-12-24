@@ -1324,10 +1324,17 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (a namespace and its holders, which judge whether a source's links resolve:
         # `identity: unresolved_reach_unverified`)
         ("server/knowledge/app/link_checks.py", "_readable", never),
+        # (the namespaces of the composite read cards a catalogue answer or hit serves, each
+        # admitted by the call's own namespace check first: a card whose grant cannot be read
+        # is left out, `identity: composite_reach_unverified`)
+        ("server/knowledge/app/composites.py", "cards", never),
         # (the namespaces a coding session's rows lie in, or that a listing names or else
         # the caller's runs': `identity: session_reach_unverified`; a receipt or listing an
         # unverified check leaves empty is marked by its handler, which reads which check
-        # of `SessionReach` could not be verified)
+        # of `SessionReach` could not be verified. The namespaces a repository's runs ran
+        # in, for `code.agent_sessions`, and those a listed session read memories in, for
+        # `memories_served`, are ones Loom finds itself: an unverified check there is named
+        # in `degraded` and leaves the answer whole without them, unmarked)
         ("server/code/app/coding_session_reach.py", "session_reach", never),
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)

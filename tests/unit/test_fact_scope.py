@@ -381,27 +381,82 @@ def test_said_tags_of_a_branch_save_whose_request_names_no_branch(
 
 
 @pytest.mark.parametrize(
-    ("tags", "repo", "advisory"),
+    ("tags", "branch", "repo", "names"),
     [
-        (["a"], "0123456789", fact_scope.BRANCH_UNKNOWN_ADVISORY),
-        # The tag it would advise is there, or would change nothing without a repository.
-        (["branch:main"], "0123456789", fact_scope.BRANCH_UNUSABLE_ADVISORY),
-        (["a"], "", fact_scope.BRANCH_UNUSABLE_ADVISORY),
+        (["a"], "", REPO, ("branch", "add the tag `branch:<name>`")),
+        (["branch:feat/x"], "", "", ("repository", "add the tag `repo:<id>`")),
+        (["a"], "feat/x", "", ("repository", "add the tag `repo:<id>`")),
+        (
+            ["a"],
+            "",
+            "",
+            ("branch and repository", "add the tags `branch:<name>` and `repo:<id>`"),
+        ),
+        (
+            ["branch:feat/x", "repo:acme/api"],
+            "",
+            "",
+            ("repository", "send one `repo:<id>` tag, whose id is 10 hex digits"),
+        ),
+        # The tag it would advise is there.
+        (["branch:main"], "", REPO, None),
+        (["branch:a b"], "", "", None),
     ],
 )
-def test_a_branch_advisory_names_the_tag_only_where_it_would_help(
-    tags: list[str], repo: str, advisory: str
+def test_a_branch_advisory_names_the_tag_that_is_missing(
+    tags: list[str], branch: str, repo: str, names: tuple[str, str] | None
 ) -> None:
-    assert fact_scope.branch_advisory(tags, repo) == advisory
+    advisory = fact_scope.BRANCH_UNUSABLE_ADVISORY
+    if names:
+        advisory = (
+            f"branch_unknown: this call names no {names[0]}, so the memory is kept for this "
+            f"session only. To keep it for a branch, save it again and {names[1]}."
+        )
+    assert fact_scope.branch_advisory(tags, branch, repo) == advisory
 
 
 @pytest.mark.parametrize(
     ("only_for", "tags", "line", "message"),
     [
         ("session", [], NO_LINE, "names no session: pass session_id"),
-        ("branch", [], NO_LINE, "no branch and repository, and no session: pass session_id"),
+        (
+            "branch",
+            [],
+            NO_LINE,
+            r"names no branch and repository, and no session\. Add the tags `branch:<name>` and "
+            r"`repo:<id>`, or pass session_id\. Do not save it without only_for\.$",
+        ),
+        (
+            "branch",
+            ["branch:feat/x"],
+            NO_LINE,
+            r"names no repository: add the tag `repo:<id>`, or pass session_id\. Do not save it",
+        ),
+        (
+            "branch",
+            [],
+            {**NO_LINE, "repo": REPO},
+            r"names no branch: add the tag `branch:<name>`, or pass session_id\. Do not save it",
+        ),
         # Kept for the session, it would say two scopes.
-        ("branch", ["scope:branch"], {**SAVE_LINE, "branch": ""}, "no branch and repository.$"),
+        (
+            "branch",
+            ["scope:branch"],
+            {**SAVE_LINE, "branch": ""},
+            "no branch: add the tag `br.*`.$",
+        ),
+        (
+            "branch",
+            ["scope:branch"],
+            {**SAVE_LINE, "repo": ""},
+            "no repository: add the tag `re.*`.$",
+        ),
+        (
+            "branch",
+            ["scope:branch", "branch:main"],
+            {**SAVE_LINE, "branch": ""},
+            r"no branch: its `branch:` tag names main, .* branch\. Name another\.$",
+        ),
     ],
 )
 def test_said_tags_refuses_a_line_the_call_does_not_name(

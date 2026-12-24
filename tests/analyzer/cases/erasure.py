@@ -246,17 +246,17 @@ def _ivf_filter(mode: str) -> Any:
 async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vector copy step of a user's or a namespace's erasure, and its re-verify
     (`before`, the rows written before the census): the (namespace, model) pairs that
-    hold an erased row; for a user's erasure, the delete of the document centroids the
-    copy back-fill trained, then the read of the namespaces where the user wrote a
-    document; the read of a generation's centroids; a namespace's clusters that hold an
-    erased row and the mean of each cluster's rows left; the reads of the latest
-    generation and its span, and the delete of every other generation; for a user's
-    erasure, in a namespace whose clusters a purge recorded and that it re-centres for no
-    other reason (it holds no erased row and is not one of `_clustered_of`'s namespaces),
-    the mean of each recorded cluster's live rows and the delete of the generation that
-    re-centre replaced; then the delete of the rows a namespace and model at a time. A
-    namespace's step with no legal-hold filter deletes its rows whole
-    (`delete_chunk_ivf_by_namespace`)."""
+    hold an erased row; for a user's erasure but not its re-verify, the delete of the
+    document centroids the copy back-fill trained, then the read of the namespaces where
+    the user wrote a document; the read of a generation's centroids; a namespace's
+    clusters that hold an erased row and the mean of each cluster's rows left; the reads
+    of the latest generation and its span, and the delete of every other generation; for
+    a user's erasure but not its re-verify, in a namespace whose clusters a purge
+    recorded and that it re-centres for no other reason (it holds no erased row and is
+    not one of `_clustered_of`'s namespaces), the mean of each recorded cluster's live
+    rows and the delete of the generation that re-centre replaced; then the delete of the
+    rows a namespace and model at a time. A namespace's step with no legal-hold filter
+    deletes its rows whole (`delete_chunk_ivf_by_namespace`)."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_memory as memory
     from server.knowledge.app.vector_ivf_maintenance import NONE_ERASED

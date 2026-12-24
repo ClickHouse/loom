@@ -165,6 +165,11 @@ Then it writes from each build and reads from the other, and checks:
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and registers an entry with no relation field
   (skipped where N-1 declares the field);
+- a record schema's `link` sent to `memory_schema.register` on N-1 is named in
+  `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
+  retry and reason `rollout_incomplete`, and writes a record of a schema without `link`
+  with no `finding`; once N-1 stops, N stores the link and a record write answers its
+  `finding` (skipped where N-1 declares the field);
 - an ontology entry's `usage_notes`, `code_refs` and `transitive` sent to
   `namespace.register_ontology` on N-1 are named in `ignored_args` and not stored, an
   entity type's `aliases` is refused with a 422 `relation_fields_on_kind` by a base
@@ -1138,6 +1143,8 @@ class Scenario:
         self.lifecycle_across()
         self.link_target_checks_across()
         self.unresolved_report_across()
+        self.derived_relations_across()
+        self.findings_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         self.facets_dataset_across()
@@ -4566,6 +4573,159 @@ class Scenario:
                 ),
                 "the Python SDK raises NotAppliedError for the report N-1 did not apply",
             )
+
+    def derived_relations_across(self) -> None:
+        """A derived rule sent to `namespace.register_ontology`, and `links.derived` on
+        `knowledge.get`. N-1 does not know the rule: it names `derived` in `ignored_args`
+        and stores a plain relation verb, and it answers `links.derived` with 200, naming
+        it in `ignored_args`, with no derived link. While N-1 serves, N refuses a rule
+        with a 503, a 30-second retry and reason `rollout_incomplete` and writes nothing;
+        once N-1 stops, N stores it. Skipped where N-1's models declare the rule: it then
+        stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "identity" / "api"
+        models /= "models_namespace_catalog.py"
+        if models.is_file() and "derived:" in models.read_text():
+            print("  skip  derived rules on N-1: N-1 declares them")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        path = [{"relation": "fixes"}, {"relation": "references", "optional": True}]
+        verb = {**scope, "kind": "relation_verb", "derived": {"path": path}}
+        old = self.call("N-1", "namespace.register_ontology", {**verb, "name": "fix_scope_base"})
+        self.check(
+            "derived" in (old.get("ignored_args") or []),
+            "N-1 names a derived rule it does not know in ignored_args",
+        )
+
+        def stored() -> dict[str, Any]:
+            listed = self.call(
+                "N",
+                "namespace.list_ontology",
+                {**scope, "kind": "relation_verb", "origin": "namespace"},
+            )
+            return {e.get("name"): e for e in listed.get("entries") or []}
+
+        self.check(
+            "fix_scope_base" in stored() and stored()["fix_scope_base"].get("derived") is None,
+            "N-1 stores a plain relation verb in place of the rule",
+        )
+        rule = {**verb, "name": "fix_scope"}
+        status, detail = self.answer("N", "namespace.register_ontology", rule)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a derived rule with a 503 and a 30-second retry while N-1 serves",
+        )
+        self.check("fix_scope" not in stored(), "N writes no rule while N-1 serves")
+        uri = "doc://mixed-version-derived"
+        self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": "A change."})
+        got = self.call(
+            "N-1", "knowledge.get", {**scope, "source_uri": uri, "links": {"derived": True}}
+        )
+        ignored = got.get("ignored_args") or []
+        edges = (got.get("graph") or {}).get("edges") or []
+        self.check(
+            bool({"links.derived", "links"} & set(ignored))
+            and not any(e.get("derived") for e in edges),
+            "N-1 answers links.derived with no derived link and names it in ignored_args",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, _ = self.answer("N", "namespace.register_ontology", rule)
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                status, _ = self.answer("N", "namespace.register_ontology", rule)
+            self.check(
+                status == 200 and (stored().get("fix_scope") or {}).get("derived") is not None,
+                f"N stores a derived rule once N-1 has stopped ({status})",
+            )
+        finally:
+            base.start()
+
+    def findings_across(self) -> None:
+        """A record schema's `link`. N-1 does not know it: it names `link` in
+        `ignored_args` and stores the schema without it. A record N-1 wrote would then
+        carry no link, so while N-1 serves N refuses `link` with a 503, a 30-second retry
+        and reason `rollout_incomplete`, and still writes a record of the schema N-1
+        stored, answering no `finding`. Once N-1 stops, N stores the link, and a record
+        write answers the link it asserts. Skipped where N-1's models declare the field:
+        it then stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_records.py"
+        if models.is_file() and "link: SchemaLinkInput" in models.read_text():
+            print("  skip  record schema links on N-1: N-1 declares them")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        fields = [
+            {"name": "item", "type": "string", "identity": True},
+            {"name": "summary", "type": "string", "required": True},
+        ]
+        link = {"relation": "references", "address_field": "item"}
+
+        def schema(name: str) -> dict[str, Any]:
+            return {**scope, "name": name, "description": "A finding", "fields": fields}
+
+        def listed() -> dict[str, Any]:
+            got = self.call("N", "memory_schema.list", scope)
+            return {s.get("name"): s for s in got.get("schemas") or []}
+
+        def record(name: str) -> dict[str, Any]:
+            body = {
+                **self.ident,
+                "schema_name": name,
+                "fields": {
+                    "item": {"value": "issue://example/app/2"},
+                    "summary": {"value": "The retry loop drops the last page."},
+                },
+            }
+            return self.call("N", "memory.record.write", body)
+
+        old = self.call("N-1", "memory_schema.register", {**schema("finding_base"), "link": link})
+        self.check(
+            "link" in (old.get("ignored_args") or []),
+            "N-1 names a record schema's link it does not know in ignored_args",
+        )
+        self.check(
+            "finding_base" in listed() and listed()["finding_base"].get("link") is None,
+            "N-1 stores the schema without its link",
+        )
+        status, detail = self.answer(
+            "N", "memory_schema.register", {**schema("finding"), "link": link}
+        )
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a record schema's link with a 503 and a 30-second retry while N-1 serves",
+        )
+        self.check("finding" not in listed(), "N writes no schema while N-1 serves")
+        plain = record("finding_base")
+        self.check(
+            bool(plain.get("record_id")) and "finding" not in plain,
+            "N writes a record of a schema without link, with no finding, while N-1 serves",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            body = {**schema("finding"), "link": link}
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, _ = self.answer("N", "memory_schema.register", body)
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                status, _ = self.answer("N", "memory_schema.register", body)
+            stored = (listed().get("finding") or {}).get("link") or {}
+            self.check(
+                status == 200 and stored.get("title_field") == "summary",
+                f"N stores a record schema's link once N-1 has stopped ({status})",
+            )
+            finding = record("finding").get("finding") or {}
+            self.check(
+                (finding.get("relation"), finding.get("from_address"))
+                == ("references", "issue://example/app/2")
+                and str(finding.get("to_address", "")).startswith("record:mixed/finding/"),
+                "N answers the link a record of a linked schema asserts",
+            )
+        finally:
+            base.start()
 
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N

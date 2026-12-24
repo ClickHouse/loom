@@ -21,8 +21,10 @@ has no field for them (`DRY_RUN_KEYS`): the caller asked for nothing to change, 
 an op that does not know the key would ignore. Every other unknown key is
 served and reported — a client a release behind the server keeps working.
 
-The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) are
-defined in `server.operations.arguments`, which `skill.check` reads too.
+The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) and the
+keys a model would drop (`unread_keys`) are defined in `server.operations.arguments`,
+which `skill.check`, the ledger (`server.observability.event_args`) and
+`knowledge.composite.set` read too.
 
 MCP's `loom_search` answer names one more: the `namespace` the screen dropped from the
 call (`search_ignored_block`).
@@ -42,7 +44,6 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import Any, Final
 from urllib.parse import quote
@@ -54,7 +55,7 @@ from server.core.hashing import valid_unicode
 from server.core.listed_names import NAME_NOT_SHOWN, names_fit, quoted_name
 from server.core.naming import sent_name_refusal
 from server.core.nesting import ANSWER_CUT, ANSWER_WRAP, MAX_NESTING, cut_copy, nests_past
-from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.arguments import IDENTITY_KEYS, known_fields, unread_keys
 from server.transport._common import NAMESPACE_FIELDS
 
 
@@ -115,20 +116,9 @@ def unservable_name(args: Any) -> ValidationError | None:
 CLOSE_MATCH_CUTOFF = 0.8
 
 
-def _unknown(model: type[BaseModel], args: Any) -> Iterator[str]:
-    """The top-level keys of `args` that `model` would silently drop, in the call's order."""
-    if not isinstance(args, dict) or not args:
-        return
-    known = known_fields(model)
-    if known is None:
-        return
-    skip = TRANSPORT_KEYS | IDENTITY_KEYS
-    yield from (k for k in args if isinstance(k, str) and k not in known and k not in skip)
-
-
 def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
     """The top-level keys of `args` that `model` would silently drop, sorted."""
-    return sorted(_unknown(model, args))
+    return sorted(unread_keys(model, args))
 
 
 UNLISTED_NAMES_ERROR = (
@@ -141,7 +131,7 @@ def unlisted_names_refusal(op: Any, args: Any) -> dict[str, Any] | None:
     """The 422 detail for a call whose unread argument names cannot all be listed
     (`names_fit`), else None. Every op, read or write. It names no key: `ignored_args`
     and `X-Loom-Ignored-Args` list every unread name of a call that is served."""
-    if names_fit(_unknown(op.input_model, args)):
+    if names_fit(unread_keys(op.input_model, args)):
         return None
     return ValidationError(UNLISTED_NAMES_ERROR).to_detail()
 

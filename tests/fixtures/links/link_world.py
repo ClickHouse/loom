@@ -236,6 +236,7 @@ class LinkWorld:
         per_end: int,
         at: datetime | None = None,
         valid_at: datetime | None = None,
+        skip: Sequence[str] = (),
         ch: Any = None,
     ) -> list[EndRow]:
         # The read binds its scope's rule, by which the rows below are served.
@@ -252,6 +253,7 @@ class LinkWorld:
                     and r.namespace in owners
                     and self._live(rk, r, at)
                     and _holds(r, valid_at)
+                    and r.relation not in skip
                 ),
                 key=_row_key,
             )

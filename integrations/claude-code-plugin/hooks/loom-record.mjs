@@ -18,7 +18,8 @@
 // and the error recall only when the command may have written a file, the test
 // report only when it starts a test runner or shows a pytest refusing the
 // report's option, and the offer only when it ran `gh pr create` or `gh pr
-// edit`: where none is, the hook loads no script.
+// edit`, and after a `loom_op` call the note only when the call names a code
+// op: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -89,6 +90,7 @@
 // keys.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
+import { codeCall } from "../lib/code-answer.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
@@ -257,9 +259,10 @@ export const WAITED = {
     // Off the record it compares by git alone. Waited for past its own stop (its EXIT_MS).
     {
       script: "loom-code-note",
-      tools: "mcp__plugin_clickhouse-loom_loom__loom_code_.*",
+      tools: "mcp__plugin_clickhouse-loom_loom__(loom_code_.*|loom_op)",
       planes: ["code"],
       local: true,
+      when: (payload) => codeCall(payload) !== null,
       waitMs: 2600,
     },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
