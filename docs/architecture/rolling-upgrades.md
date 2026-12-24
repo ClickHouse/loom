@@ -10883,7 +10883,7 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_sync_slack.py` check N's side; the mixed-version
      gate does not check this rule.
 516. **A sync turn ends with its kind's revalidation pass** (no migration): N ends each
-     turn of a kind with a registered revalidator with a pass that hands it the source's
+     turn of a kind that has a revalidator with a pass that hands it the source's
      oldest-checked copies, and keeps the pass's rotation in the source's sync state
      under `revalidate`, with `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` and
      `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` as live settings
@@ -17717,6 +17717,72 @@ in ClickHouse as before.
      `tests/unit/test_composite_ops.py` and `tests/unit/test_composite_cards.py` check the
      gates; the mixed-version gate does not check this rule.
 
+755. **GitHub pull requests are opt-in documents, and open ones are read again** (no
+     migration; wire change: the `repository` item field `pulls`, and the
+     `KnowledgeSourceRepositoryState` fields `pulls_status`, `pull_documents`,
+     `ids_status` and `backfill_stamp`, which an older SDK or dashboard ignores). N-1's
+     repository item has no `pulls`: it refuses an add or update whose item sets it with
+     a 422 `BAD_CONFIG` naming the field, before it asks the installation anything, so
+     `pulls` is set once every replica runs N. While both builds serve:
+     - An N-1 turn passes over the listing's pull requests and writes no node id. It
+       moves the repository's `stamp`, `full_since` and `full_listed_at`, takes up a
+       change of its ignore lists (`ignore_digest`) and keeps the keys it does not know,
+       N's `cursors_left` among them. N's next turn that finds those four values changed
+       lists the changes since its own stamp again, and the repository whole again when
+       N-1 took up a change of the ignore lists, or moved a full listing while the
+       repository reads pull requests or runs a backfill. The cost is those pages read
+       again; while turns of both builds share a full listing, each N turn that finds it
+       moved starts it again.
+     - N-1's sweep asks GitHub about each stored pull request as an issue. GraphQL
+       answers it missing and its own REST lookup present, so N-1 retires none; the cost
+       is one lookup per stored pull request a sweep.
+     - N-1 has no `github` revalidator: its turns of the source run no revalidation pass
+       and keep `revalidate` as stored (rule 516).
+     - N-1 reads a pull request's address as no `github` item: a fresh read answers
+       `no_access` with nothing sent, where N answers `unknown`, and its `synced_from`
+       has no `synced_at`. N reads a pull request's `synced_at` from the repository's
+       `pulls_listed_at`, which only N's turns move, so an N-1 turn that passed over the
+       pull requests does not date their copies.
+     - The two builds compute different `facets` digests for every `github` source,
+       since N's hold the kind's default facet rules, under the same class key, so
+       neither holds back a derivation lap the other started (`item_derive.due`). Each
+       build that finds a source's derivation idle at the other's target starts a
+       catch-up lap, and walks a lap the other started under its own rules: laps over
+       every copy of the source, its issues included, alternate for as long as derive
+       passes of both builds run. Each copy N-1 derives again loses the default facets'
+       values, so a pull request's `state`, `merged_at`, `base_ref`, `head_ref` and
+       `merge_commit` come and go until the roll ends, and N's first lap after it
+       derives them back. The cost is that derive work, and a filter or count over those
+       fields that misses the pull requests N-1 derived last.
+
+     Rolled back to N-1: the stored pull request documents and their metadata keys stay,
+     and N-1 neither updates nor retires them, since its sweep's lookup answers them
+     present; turning `pulls` off on N before the rollback retires them. N-1's next
+     derivation lap removes their default facets' values. The extra repository state
+     keys are kept and ignored
+     ([a GitHub source](document-sources.md#a-github-source)). The mixed-version gate
+     checks N-1's refusal of `pulls` (`github_pulls_across`); it runs no turn, since its
+     servers reach no GitHub. `tests/unit/test_github_pulls_turn.py` checks N's side of
+     an N-1 turn's listing and ignore lists.
+
+756. **An empty-query search lists by facet and link filters** (no migration; wire
+     change). N's `search.query` with a query that holds no word and no `contains` lists
+     newest first the documents that `facets`, `linked_to` or `not_linked` keep, and so
+     does N's `knowledge.search` under `order: "recent"`. N-1 refuses the same request
+     with 422 `ORDER_RECENT_NEEDS_A_WORD`, or names a field it does not read in
+     `ignored_args` and then refuses it for want of a filter, so neither build lists an
+     unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
+     never sends. An N-1 replica that serves a page an N listing parked answers its hits
+     with an empty `matched_by`. When `sources` or `kinds` select no source, N reads no
+     declared field and counts each asked field empty, where N-1, left no source that
+     declares a field, refuses each with `unknown_facet`. A later page of a `search.query`
+     listing answers its facet counts at the top level on N, as the first page does, and
+     on N-1 inside its knowledge section, or not at all when the page reads no document
+     past its cursor. Nothing is stored, so a rollback needs no step and brings the
+     refusal back. The mixed-version gate checks the listing by a link filter
+     (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
+     side of the rest.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -17736,6 +17802,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a `search.query` of the knowledge section with an empty query whose one filter is
+  `not_linked` lists a document this build wrote, matched by the filter alone and with
+  the order named in `applied`, on this build, and a base build that does not list by
+  the filter refuses it with 422 `ORDER_RECENT_NEEDS_A_WORD` (`listing_filters_across`,
+  rule 756);
 - a `knowledge.catalog` chain of one pushed set a page, each page read on from the last
   one's `next` by the other process of this build (this build, then N+1, then this
   build), serves the whole answer's sets once and in order, and a base build sent this
@@ -18011,6 +18082,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   with the field named in `applied`; a base build without the field answers the plain
   list and names `unresolved` in `ignored_args`, which the Python SDK raises as
   `NotAppliedError` (`unresolved_report_across`);
+- a base build whose `github` repository item has no `pulls` refuses an update that sets
+  it with a 422 `BAD_CONFIG` naming the field (`github_pulls_across`, rule 755; skipped
+  where the base build has no `github` kind, or one whose item takes `pulls`);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

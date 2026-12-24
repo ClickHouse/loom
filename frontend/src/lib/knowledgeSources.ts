@@ -360,8 +360,14 @@ export interface KnowledgeSourceRepositoryState {
   stuck_size?: number;
   /** With rate_limited: when its reads go on, ISO UTC. */
   reset_at: string;
-  /** Its issues the source stores. */
+  /** Its issues and pull requests the source stores. */
   documents: number;
+  /** The pull requests among them. Absent from an older server, as are the fields below. */
+  pull_documents?: number;
+  /** "" while its item does not read pull requests. */
+  pulls_status?: "ok" | "backfilling" | "deferred" | "missing_permission" | "";
+  /** Where the listing that reads the earlier pull requests goes on from, ISO UTC. */
+  backfill_stamp?: string;
 }
 
 /** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
@@ -391,12 +397,17 @@ export function stuckLine(r: KnowledgeSourceRepositoryState): string {
   return `Stuck since ${since}: its next page fails at size ${r.stuck_size ?? 0}`;
 }
 
-/** One repository's line in a source's details: its status in words, why, and its copies. */
+/** One repository's line in a source's details: its status in words, why, and its copies,
+ *  with the pull requests among them. */
 export function repositoryLine(r: KnowledgeSourceRepositoryState): string {
   const parts = [repositoryStatusWords(r)];
   if (r.reason) parts.push(r.reason);
   if (r.status === "rate_limited" && r.reset_at) parts.push(`until ${listTimeTitle(r.reset_at) || r.reset_at}`);
-  parts.push(`${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`);
+  const copies = `${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`;
+  const pulls = r.pull_documents ?? 0;
+  parts.push(
+    pulls ? `${copies}, ${fmtInt(pulls)} of them ${pulls === 1 ? "a pull request" : "pull requests"}` : copies,
+  );
   return parts.join("; ");
 }
 
@@ -1348,6 +1359,29 @@ export interface KnowledgeSourceRepository {
   installed: boolean;
 }
 
+/** What turning a repository's pull requests off removes: its `n` stored pull requests and
+ *  their links, which turning them back on reads again. */
+export function pullsOffLine(repository: string, n: number): string {
+  const stored = n === 1 ? "1 stored pull request" : `${fmtInt(n)} stored pull requests`;
+  return `Turning pull requests off removes ${stored} of ${repository} and their links. Turning them back on reads them again.`;
+}
+
+/** How the reading of a repository's pull requests stands, under its switch and its line
+ *  in the source's details; "" when every one is read or none is asked for. */
+export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
+  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  switch (state?.pulls_status) {
+    case "missing_permission":
+      return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
+    case "backfilling":
+      return `Reading the earlier pull requests over the next passes${since}.`;
+    case "deferred":
+      return `Reading the earlier pull requests waits for GitHub's rate limit${since}.`;
+    default:
+      return "";
+  }
+}
+
 /** One line of a probe's checklist: its step, how it ended and what it found. */
 export interface KnowledgeSourceCheckLine {
   name: string;
@@ -1852,14 +1886,19 @@ export function sourceConfigText(value: unknown): string {
 /** A stored item as a label, retaining its id and filter values; a Drive filter's `kinds`
  *  as the add form's file type patterns. */
 export function sourceItemText(item: Record<string, unknown>): string {
-  const { type, recursive, ...rest } = item;
+  const { type, recursive, pulls, ...rest } = item;
   const label = (key: string) => ITEM_LABELS[key] ?? key;
   const text = (key: string, value: unknown) =>
     key === "kinds" && Array.isArray(value) ? fileTypePatterns(value.map(String)) : sourceConfigText(value);
   const fields = Object.entries(rest).map(([key, value]) =>
     key === "id" ? sourceConfigText(value) : `${label(key)}: ${text(key, value)}`,
   );
-  return [label(String(type)), ...fields, ...(recursive ? ["(with subfolders)"] : [])].join(" ");
+  return [
+    label(String(type)),
+    ...fields,
+    ...(recursive ? ["(with subfolders)"] : []),
+    ...(pulls === true ? ["(with pull requests)"] : []),
+  ].join(" ");
 }
 
 /** The credential field's label for a kind, in the add and rotate forms. */
@@ -2869,7 +2908,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   github: {
     about:
-      "The issues of GitHub repositories, with their comments, read through an installation of a GitHub App with read-only access to issues and metadata. Loom checks the installation and every repository before anything is stored, and refuses an installation that can write. A private repository needs your statement that this namespace's readers are its intended audience.",
+      "The issues of GitHub repositories, and their pull requests when you turn them on, with their comments, read through an installation of a GitHub App with read-only access to issues and metadata, and to pull requests for those. Loom checks the installation and every repository before anything is stored, and refuses an installation that can write. A private repository needs your statement that this namespace's readers are its intended audience.",
     reads: "The App reads the repositories",
     noCredential: "Paste the App's private key.",
   },
@@ -3135,6 +3174,8 @@ export interface SourceForm {
   githubInstallationId: string;
   /** github: repositories as `owner/name` or their links, one per line. */
   repositories: string;
+  /** github: whether every repository named reads its pull requests too. Off for a new source. */
+  pulls: boolean;
   /** github: the ignore lists every repository named takes, comma-separated as typed. */
   ignoreLabels: string;
   ignoreIssueAuthors: string;
@@ -3308,6 +3349,7 @@ export function emptySourceForm(): SourceForm {
     githubAppId: "",
     githubInstallationId: "",
     repositories: "",
+    pulls: false,
     ignoreLabels: "",
     ignoreIssueAuthors: "",
     ignoreCommentAuthors: "",
@@ -3388,9 +3430,11 @@ export function ignoreEntries(text: string): string[] {
   return pieces(text, LINES, (p) => p.trim());
 }
 
-/** The repository items a github add sends, each with the ignore lists the form names. */
+/** The repository items a github add sends, each with the ignore lists the form names and
+ *  `pulls` when the form reads pull requests. */
 export function githubItems(f: SourceForm): Record<string, unknown>[] {
   const lists = {
+    ...(f.pulls ? { pulls: true } : {}),
     ...(ignoreEntries(f.ignoreLabels).length ? { ignore_labels: ignoreEntries(f.ignoreLabels) } : {}),
     ...(ignoreEntries(f.ignoreIssueAuthors).length
       ? { ignore_issue_authors: ignoreEntries(f.ignoreIssueAuthors) }

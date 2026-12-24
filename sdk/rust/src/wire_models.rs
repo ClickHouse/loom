@@ -9124,6 +9124,8 @@ pub enum KnowledgeSearchHitMatchedByItem {
     Key,
     #[serde(rename = "title")]
     Title,
+    #[serde(rename = "filter")]
+    Filter,
     #[serde(other)]
     Unknown,
 }
@@ -72317,6 +72319,34 @@ pub enum KnowledgeSourceRepositoryStateStatus {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceRepositoryStatePullsStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "backfilling")]
+    Backfilling,
+    #[serde(rename = "deferred")]
+    Deferred,
+    #[serde(rename = "missing_permission")]
+    MissingPermission,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceRepositoryStateIdsStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "backfilling")]
+    Backfilling,
+    #[serde(rename = "deferred")]
+    Deferred,
+    #[serde(rename = "")]
+    Empty,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceRepositoryState {
@@ -72337,6 +72367,14 @@ pub struct KnowledgeSourceRepositoryState {
     pub stamp: String,
     #[serde(default = "default_knowledge_source_repository_state_documents")]
     pub documents: Integer,
+    #[serde(default = "default_knowledge_source_repository_state_pulls_status")]
+    pub pulls_status: KnowledgeSourceRepositoryStatePullsStatus,
+    #[serde(default = "default_knowledge_source_repository_state_pull_documents")]
+    pub pull_documents: Integer,
+    #[serde(default = "default_knowledge_source_repository_state_ids_status")]
+    pub ids_status: KnowledgeSourceRepositoryStateIdsStatus,
+    #[serde(default = "default_knowledge_source_repository_state_backfill_stamp")]
+    pub backfill_stamp: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135221,6 +135259,8 @@ pub enum CatalogSearchHitMatchedByItem {
     Key,
     #[serde(rename = "title")]
     Title,
+    #[serde(rename = "filter")]
+    Filter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160844,6 +160884,20 @@ fn default_knowledge_source_repository_state_stamp() -> String {
 }
 fn default_knowledge_source_repository_state_documents() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_repository_state_pulls_status(
+) -> KnowledgeSourceRepositoryStatePullsStatus {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_repository_state_pull_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_repository_state_ids_status() -> KnowledgeSourceRepositoryStateIdsStatus
+{
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_repository_state_backfill_stamp() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_sync_repositories() -> Vec<KnowledgeSourceRepositoryState> {
     serde_json::from_str("[]").expect("schema default")

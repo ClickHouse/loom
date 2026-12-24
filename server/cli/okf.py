@@ -96,8 +96,8 @@ _BULK = 500
 _DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
-# Every concept row the import writes carries this source_trace prefix; --prune deletes
-# nothing else.
+# Every concept row the import writes carries this source_trace prefix, and every raw
+# chunk in its `source_url`; --prune deletes no concept row without it.
 _TRACE_PREFIX = "okf:"
 # The agent of a concept that names none, imported without --agent.
 _NO_AGENT = "okf-import"
@@ -1111,7 +1111,8 @@ async def _import_evidence(
             "line_start": c.line_start,
             "line_end": c.line_end,
             "created_at": c.created_at,
-            "source_url": c.source_url,
+            # Not the file's `source_url`: the copy would read as a chunk this Loom wrote.
+            "source_url": f"{_TRACE_PREFIX}{c.file}",
         }
 
     def _digest(d: okf_ev.DigestRecord) -> dict[str, Any]:
@@ -1131,7 +1132,6 @@ async def _import_evidence(
         "namespace": args.namespace,
         "agent": args.agent or _NO_AGENT,
         "user_id": args.user_id or SENTINEL,
-        "source_trace": "okf-import",
     }
     # The bundle files of each item, by the id the target names it with: the id names a
     # session, and for a chunk an index, so two files can hold one.

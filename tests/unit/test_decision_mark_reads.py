@@ -550,6 +550,28 @@ async def test_a_cut_frontmatter_reads_hints_only_for_the_keys_the_record_did_no
     assert degradations.current() == ["knowledge: decision_hints_unread (ConnectionError)"]
 
 
+async def test_a_cut_frontmatter_reads_hints_only_within_the_first_keys_it_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record names eight unknown bare keys and the answer cuts the first: of the
+    first five it serves, only the fifth is read, and the two past them are not read."""
+    keys = [f"decision:{c * 16}" for c in "01234567"]
+    read = RestsOnRead([], [], [warn("unknown", k) for k in keys])
+    record = {k: ("code-shop",) for k in keys[: decision_mark_reads.HINTED_KEYS_MAX]}
+    asked: list[list[str]] = []
+
+    async def hints(_org: str, wanted: Any, **_: Any) -> dict[str, tuple[str, ...]]:
+        asked.append(list(wanted))
+        return {k: ("ops-shop",) for k in wanted}
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", hints)
+    served = await decision_mark_reads.served_hints(
+        "acme", read, keys[1:], record, doc_namespace=DOC_NS
+    )
+    assert asked == [[keys[5]]]
+    assert served == {**{k: ("code-shop",) for k in keys[1:5]}, keys[5]: ("ops-shop",)}
+
+
 def test_rests_on_entries_are_the_records_decisions_pairs_and_warnings() -> None:
     """Fails when the list takes a replaces link or warning of the record for a decision."""
     replaced = {"code": "replaces_unknown", "key": "replaces", "declared": "old.md", "detail": ""}

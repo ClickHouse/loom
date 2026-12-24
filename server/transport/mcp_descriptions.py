@@ -115,8 +115,8 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 # same for every caller.
 CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_search", "query"): (
-        "Words or a question; empty lists documents newest first and then needs contains or "
-        "a filter."
+        "Words or a question; leave empty to list items matching contains or a filter, newest "
+        "first."
     ),
     ("loom_search", "top_k"): (
         "Most hits per section, default 5; a value past the deployment's maximum is served "

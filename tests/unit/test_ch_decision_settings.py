@@ -23,7 +23,7 @@ import ast
 import asyncio
 import dataclasses
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -69,6 +69,7 @@ from server.core import (
     lease_writes,
 )
 from server.core.ch_params import chunks
+from server.core.datetimes import naive_utc_now
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -88,7 +89,15 @@ from server.erasure.store import (
 )
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
-from server.erasure.store.speaker_items import PREVIEW_DOC, PREVIEW_RUNS, Item, decision_item, dumps
+from server.erasure.store.speaker_items import (
+    PREVIEW_DOC,
+    PREVIEW_NAMESPACE,
+    PREVIEW_ROWS,
+    PREVIEW_RUNS,
+    Item,
+    decision_item,
+    dumps,
+)
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -533,10 +542,10 @@ async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
 
 
 async def _speaker_gone_judgement(client: _SettingsRecorder) -> None:
-    """`speaker.rewrite`'s judgement of a listed document whose head no longer holds the
-    person: the passages its preview showed there, their runs, and the copies below the
-    head, of which one still holds a run of her turn. The step records what it answers,
-    `erased` here (every version below the head purged), else `already_removed`."""
+    """`speaker.rewrite`'s judgement of a listed document that has no head: the passages
+    its preview showed there, their runs, and every stored copy of the address, of which
+    one still holds a run of her turn. The step records what it answers, `erased` here
+    (every row of the address purged), else `already_removed`."""
     uri = "zoom://acme/meetings/planning"
     record = {
         PREVIEW_DOC: {"turns": [{"hash": "t1", "id": "p1"}]},
@@ -553,8 +562,57 @@ async def _speaker_gone_judgement(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", _answering(client, answers, read))
         held = await speaker_saga._copies_holding(_speaker_run(uri), sw.NS, {uri: None})
     assert held == {uri}
-    # The preview record's passages and their runs, then the copies below the head.
+    # The preview record's passages and their runs, then the address's stored copies.
     assert ["loom.speaker_erasure_items" in r for r in read] == [True, True, False], read
+
+
+async def _speaker_preview_copy(client: _SettingsRecorder) -> None:
+    """`speaker.suppress`'s copy of the preview record under the erasure's id: the
+    record's marker, young enough to copy, then each kind of its rows a page at a time, a
+    short page ending the kind. Every step erases by the copy: a listed document it misses
+    leaves the selection."""
+    uri = "zoom://acme/meetings/planning"
+    marker = dumps({"at": naive_utc_now().isoformat()})
+    rows = {
+        PREVIEW_NAMESPACE: [{"namespace": sw.NS, "key": "", "value": marker}],
+        PREVIEW_DOC: [{"namespace": sw.NS, "key": uri, "value": dumps({"matched": []})}],
+    }
+    answers = {"FROM loom.speaker_erasure_items": lambda p: rows.get(p["kind"], [])}
+    read: list[str] = []
+    copied: list[Item] = []
+
+    async def record(items: Sequence[Item]) -> None:
+        copied.extend(items)
+
+    run = sw.run_of(sw.stored(sw.request(preview_id=sw.PREVIEW_ID)))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(run, "record", record)
+        await speaker_saga._copy_preview(run)
+    # The document, then the namespace's marker, last.
+    assert [(kind, key) for kind, _ns, key, _v in copied] == [
+        (PREVIEW_DOC, uri),
+        (PREVIEW_NAMESPACE, ""),
+    ]
+    # The marker, then a page of each kind of row.
+    assert len(read) == 1 + len(PREVIEW_ROWS), read
+
+
+async def _speaker_preview_held(client: _SettingsRecorder) -> None:
+    """Whether a stored speaker scope's saga can still erase by its preview record, for a
+    namespace whose record is past its TTL and whose copy the saga holds: the record's
+    marker, then the copy's. A saga answered lost is listed for re-issue, and its
+    `speaker.suppress` fails `preview_stale`."""
+    copy = [{"namespace": sw.NS, "key": "", "value": "{}"}]
+    answers = {
+        "FROM loom.speaker_erasure_items": lambda p: copy if p["id"] == sw.ERASURE_ID else []
+    }
+    read: list[str] = []
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        assert not await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, scope)
+    assert len(read) == 2, read
 
 
 async def _speaker_release(client: _SettingsRecorder) -> None:
@@ -1187,6 +1245,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker decisions below a head": _speaker_quoting_below,
     "speaker decisions step": _speaker_recorded_decisions,
     "speaker gone judgement": _speaker_gone_judgement,
+    "speaker preview copy": _speaker_preview_copy,
+    "speaker preview held": _speaker_preview_held,
     # The person's code-host logins and the changes they authored, which decide the code
     # rows a person erasure strips and the decisions read back from them it purges.
     "speaker code logins": lambda c: speaker_code_rows.logins_of(
