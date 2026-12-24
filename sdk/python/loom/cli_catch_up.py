@@ -65,8 +65,7 @@ OP = "code.catch_up"
 Kind = Literal["path", "prefix", "symbol"]
 # How the first line names the scope read, so a guessed kind is visible.
 _SCOPE_WORDS: Mapping[str, str] = {"prefix": "folder", "path": "file", "symbol": "symbol"}
-# What standard error says when the answer does not confirm a position asked for, by its
-# cause.
+# What standard error says, by the answer's cause, when it does not confirm the position.
 NOT_REMEMBERED: Mapping[str, str] = {
     "receipts_off": "Not remembered: read receipts are off on this deployment",
     "replicas_behind": (

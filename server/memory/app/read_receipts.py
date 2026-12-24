@@ -958,7 +958,7 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         )
 
 
-# Why a catch-up position was not kept.
+# Why the answer did not confirm a catch-up position.
 NotKept = Literal["", "receipts_off", "replicas_behind", "already_past", "write_failed"]
 
 
@@ -971,7 +971,7 @@ async def note_catch_up(
     never queued with the read batch, which can drop rows under load: a caller told the
     position is kept reads it back next. A position not past the kept one is not written
     (`already_past`), since the read takes the highest; `past_kept` says the caller listed
-    from the kept position, so its newest is past it without a read. (kept, why not):
+    from the kept position, so its newest is past it without a read. (confirmed, why not):
     `receipts_off`, `replicas_behind`, `already_past` or `write_failed`."""
     if not settings.read_receipts_enabled:
         return False, "receipts_off"

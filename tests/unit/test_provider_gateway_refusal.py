@@ -9,7 +9,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -24,6 +24,8 @@ from server.insights.app import provider_reset as reset
 from server.insights.app import provider_runtime as runtime
 from server.observability.problems import HealthState, collect_problems
 
+# The parent a root configuration row names.
+_ROOT = str(UUID(int=0))
 _ENV = ("openai", "text-embedding-3-large", 3072, "", False)
 
 
@@ -113,10 +115,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def _commit(
-    store: dict[str, Any], setup: ProviderSetupInput, version: int = 100, parent: str = ""
+    store: dict[str, Any], setup: ProviderSetupInput, version: int = 100, parent: str = _ROOT
 ) -> str:
-    """A configuration committed (by another replica) and stored, after `parent` when
-    given."""
+    """A configuration committed (by another replica) and stored, after `parent` (a root
+    row names the nil id, as the store does)."""
     envelope = f"committed-{version}"
     store["envelopes"][envelope] = setup
     config_id = str(uuid4())
@@ -343,8 +345,6 @@ async def test_a_restart_with_a_refusal_committed_and_its_replacement_queued(
 async def test_a_drain_for_a_row_the_load_missed_raises_once_then_the_next_refresh_hands_over(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from uuid import UUID
-
     from server.insights.app import provider_barrier
 
     monkeypatch.setattr(provider_barrier, "get_model_work_gate", lambda: store["gate"])
