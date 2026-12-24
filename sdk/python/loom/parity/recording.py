@@ -53,8 +53,10 @@ MAP_STATES: Final = (
 GOVERNED: Final = ("excluded", "pending_notice", "out_of_scope", "filtered")
 MAP_HEADER: Final = ("baseline_id", "address", "namespace", "state", "reason")
 
-_QUERY_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
-_CODE = re.compile(r"[A-Za-z0-9._:-]{0,64}")
+# A query's or a check's id.
+ID: Final = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+# A word a refusal may name, such as an unknown kind: a code, never text.
+CODE: Final = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 T = TypeVar("T")
 
 
@@ -258,14 +260,14 @@ def _query(path: Path, n: int, obj: dict[str, Any], seen: dict[str, int]) -> Rec
     line = _Line(path, n, obj)
     kind = obj.get("kind", "query")
     if kind != "query":
-        named = f" '{kind}'" if isinstance(kind, str) and _CODE.fullmatch(kind) else ""
+        named = f" '{kind}'" if isinstance(kind, str) and CODE.fullmatch(kind) else ""
         raise line.refuse(f"kind{named} is not one this replay reads")
-    query_id = line.code("query_id", _QUERY_ID)
+    query_id = line.code("query_id", ID)
     if query_id in seen:
         raise line.refuse(f"query_id '{query_id}' is also on line {seen[query_id]}")
     cls = obj.get("class")
     if cls not in CLASSES:
-        named = f" '{cls}'" if isinstance(cls, str) and _CODE.fullmatch(cls) else ""
+        named = f" '{cls}'" if isinstance(cls, str) and CODE.fullmatch(cls) else ""
         raise line.refuse(f"class{named} is not one of {', '.join(CLASSES)}")
     principal = "" if obj.get("principal", "") == "" else line.code("principal", LABEL)
     if principal in RESERVED_LABELS:
@@ -334,11 +336,11 @@ def _map_entry(path: Path, n: int, row: list[str]) -> tuple[str, MapEntry]:
         raise RecordingError(path, n, "address or namespace is too long")
     state = state or "mapped"
     if state not in MAP_STATES:
-        named = f" '{state}'" if _CODE.fullmatch(state) else ""
+        named = f" '{state}'" if CODE.fullmatch(state) else ""
         raise RecordingError(path, n, f"state{named} is not one of {', '.join(MAP_STATES)}")
     if state == "mapped" and not address:
         raise RecordingError(path, n, "a mapped row needs an address")
-    if not _CODE.fullmatch(reason):
+    if reason and not CODE.fullmatch(reason):
         raise RecordingError(path, n, "reason must be a code of at most 64 characters")
     return baseline_id, MapEntry(address, namespace, state, reason)
 

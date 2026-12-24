@@ -271,10 +271,10 @@
                 "rows": [
                   {
                     "quota": 10.0,
-                    "zone": "zone-amber"
+                    "zone": "zone-a"
                   },
                   {
-                    "zone": "zone-cobalt",
+                    "zone": "zone-b",
                     "quota": 7
                   }
                 ],
@@ -430,11 +430,11 @@
                 ],
                 "rows": [
                   {
-                    "zone": "zone-sienna",
+                    "zone": "zone-c",
                     "quota": 3
                   },
                   {
-                    "zone": "zone-teal",
+                    "zone": "zone-d",
                     "quota": 5
                   }
                 ],

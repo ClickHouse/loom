@@ -133,8 +133,8 @@ answer is cut, so every row is `compared`.
 | facets-1     | person    | `knowledge.query`  | rows shipped 5, in_review 3, triage 1                                   | shipped 5, in_review 3, blocked 1                      |
 | persons-1    | bot       | `entity.history`   | `entity:person/Ada.Lovelace`, `grace.hopper`, `Grace.Hopper`, `linus.t` | `ada.lovelace`, `GRACE.HOPPER`, `margaret.h`, `alan.t` |
 | exposure-1   | person    | `knowledge.search` | 5 results                                                               | 6                                                      |
-| named-read-1 | bot       | `live.query`       | (amber, 10.0), (cobalt, 7), keys in another order                       | (amber, 10), (cobalt, 7.0)                             |
-| named-read-2 | person    | `live.query`       | (sienna, 3), (teal, 5)                                                  | (sienna, 3), (teal, 4)                                 |
+| named-read-1 | bot       | `live.query`       | (a, 10.0), (b, 7), keys in another order                                | (a, 10), (b, 7.0)                                      |
+| named-read-2 | person    | `live.query`       | (c, 3), (d, 5)                                                          | (c, 3), (d, 4)                                         |
 
 - links-1: four relations; blocks 2 - 2 = 0, cites 0 - 1 = -1, duplicates 1 - 0 = 1,
   relates_to 2 - 3 = -1, so 1 of 4 relations is equal.
@@ -146,8 +146,8 @@ answer is cut, so every row is `compared`.
 - exposure-1: 5 against 6, delta -1, ratio 5/6 = 0.8333.
 - named-read-1: with keys sorted and whole numbers in one form, both sides hold the same two
   rows: equivalent, with equal digests.
-- named-read-2: teal's quota differs, so one row is only in Loom and one only in the baseline:
-  not equivalent.
+- named-read-2: zone d's quota differs, so one row is only in Loom and one only in the
+  baseline: not equivalent.
 
 | Signal     | Checks | Compared | Headline                       |
 | ---------- | ------ | -------- | ------------------------------ |

@@ -2232,7 +2232,7 @@ the baseline's value of that figure on the same recording:
 | `principal`         | the label of the token it reads under; empty for the default token                                                                                                                                   | 0-64 characters, not `default` or `reference`               |
 | `recorded_at`       | when the baseline's figure was taken, ISO 8601 with an offset                                                                                                                                        | required                                                    |
 | `request.op`        | `knowledge.get`, `knowledge.search`, `knowledge.query`, `entity.history` or `live.query`                                                                                                             | required                                                    |
-| `request.arguments` | the op's own request fields; never `org` (the token's), `known_as_of` or `revision` (the replay sets the time), `rerank` or `narrow_spans`                                                           | at most 16,384 characters as JSON                           |
+| `request.arguments` | the op's own request fields; never `org` (the token's), `known_as_of` or `revision` (the replay sets the time), `rerank`, `narrow_spans` or `rewrite` (each asks for a model call)                   | at most 16,384 characters as JSON                           |
 | `figure.pointer`    | an RFC 6901 pointer to the figure in the answer, such as `/graph/edges` or `/calls/0/rows`                                                                                                           | at most 512 characters                                      |
 | `figure.key`        | `links`: what each listed link is counted by (default `relation`), such as `/edge/relation` for a hit's `linked`; `persons`: what names the person in each listed object (empty for a list of names) | a field name, or an RFC 6901 pointer into each listed entry |
 | `figure.baseline`   | the baseline's value: an object of counts for `links` and `facets`, a list of names for `persons`, a count for `exposure`, a list of objects for `named_read`                                        | required                                                    |
@@ -2242,23 +2242,26 @@ refused with its line, whatever its token may call. Every check runs after phase
 its principal's viewer token, whatever `--classes` or `--sample` select. A check whose op
 lists `known_as_of` in `ops.capabilities` sends its `recorded_at` (or `--as-of`), and its
 row's `as_of` names that time, unless it asks for what the op answers only for the
-present: on `knowledge.get`, `links`, `explain`, `fresh`, `include_turns`, `turns_cursor`,
-`machine_authored: "exclude"`, `include_superseded` or a figure under `/facets` or
-`/facet_explain`; on `knowledge.search`, `expand` with `links`, `linked_to`, `not_linked`,
-`order: "recent"`, a `cursor`, `namespaces`, `namespace_scope: "all_mine"`,
+present: on `knowledge.get`, `links`, `explain`, `items`, `fresh`, `include_turns`,
+`turns_cursor`, `machine_authored: "exclude"`, `include_superseded` or a figure under
+`/facets` or `/facet_explain`; on `knowledge.search`, `expand` with `links`, `linked_to`,
+`not_linked`, `order: "recent"`, a `cursor`, `namespaces`, `namespace_scope: "all_mine"`,
 `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or
 `recheck_permissions`. Such a check, and a check of any other op, such as `live.query`,
 reads the present, and its row says `as_of: "live"`, since its figure may differ by time.
-A `knowledge.search` check sends `rerank: "none"`, so no check calls a model. `search.query` is not among the ops: it takes no `rerank`, and its
-legs rerank and expand the query as the deployment's defaults say. When a block on the
-pointer's path is cut and its `cut.next` calls the same op, such as a graph cut at the node
-cap, that call is followed, up to 10 pages, each sent the check's `audience`; the
-figure's lists from several pages are concatenated, less an entry naming an `address` an
-earlier page listed (a graph lists its item on every page), and counts summed. The
-answer's own `cut.next` reads on through the text and would read the figure again, so it
-is not followed. Leave `links.limit` unset in a check: a limit cuts the item's node, not a
-block on the pointer's path, so the figure of an item with more links than the limit is
-`incomplete`, while a graph cut at the node cap is read on.
+A `knowledge.search` check sends `rerank: "none"`, so no check calls a model.
+`search.query` is not among the ops: it takes no `rerank`, and its legs rerank and expand
+the query as the deployment's defaults say.
+
+A figure under a `knowledge.get` graph (`/graph/...`) cut at the node cap or the reply
+budget is read on: the graph's `cut.next` is followed, up to 10 pages, each sent the
+check's `audience`; the figure's lists from several pages are concatenated, less a node
+an earlier page listed (a graph lists its item on every page), and counts summed. No
+other cut is read on. The answer's own `cut.next` reads on through the text and
+would read the figure again, and a `live.query` call's `next` reads a stored handle's page
+or reads every group again under a wider limit, so such a figure is `incomplete`. Leave
+`links.limit` unset in a check: a node cut on its own, past the limit or as a hub, is not
+read on, so the figure of a graph that lists one is `incomplete`.
 
 | Signal       | Loom's figure                                                                                           | Row figures                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2268,29 +2271,31 @@ block on the pointer's path, so the figure of an item with more links than the l
 | `exposure`   | a count, or the length of a list                                                                        | `loom`, `baseline`, `delta`, `ratio` (null when the baseline is 0)                                                                              |
 | `named_read` | the rows at the pointer, each as JSON with its keys sorted and whole numbers in one form                | `equivalent` (the same rows, as many times each), row counts on each side and only on each side, and a sha256 digest of each side's sorted rows |
 
-A row's `state` is `compared`; `incomplete` when a cut block still named a further page
+A row's `state` is `compared`; `incomplete` when a cut graph still named a further page
 after 10 pages, or the answer said it was cut, whose figures are reported and never
 counted as equal in the summary; or `error`, with the HTTP status, the error code and its
-reason, such as `404 RESOURCE_NOT_FOUND` for an address the principal cannot read, and
-never a body. An answer says it was cut with `truncated` on the answer or on an object on
-the pointer's path, other than a block whose `cut.next` was followed, a cut beside a field
-on the path (a hit's `linked_cut` beside its `linked`), a `next_cursor`
-(`knowledge.search` ordered by date, `entity.history`), a past-time coverage block that is
-not complete (`history_coverage` on `knowledge.get`, `coverage` elsewhere),
-`complete: false` on a `knowledge.query` result, a `live.query` call that answered
-`partial` or `cut_off` with the rows it read, or `entity.history` matches that list 20
-names, the most it lists, since it does not say when a prefix matches more: keep a
-recorded prefix narrow. A `live.query` call that answered no rows is an error row naming
-its status and reason, such as `call unavailable breaker_open`. A figure the answer does
-not hold reads `figure_missing`, one in a shape its signal cannot read
-`figure_malformed`. A refused check does not stop the others; a field the server names in
-`ignored_args`, a past-time read answered for the present, an answer reranked though the
-check sent `rerank: "none"`, or a token the server does not accept stops the run. Each
-signal's summary counts its checks, compared, incomplete and error rows, with its headline
-over the compared rows: `relations_equal` of `relations` for links, the mean `agreement`
-for facets, overall `precision` and `recall` for persons, the checks with delta 0
-(`equal`) for exposure, and the `equivalent` checks for named reads. Signals change no
-gate and no exit code: a deployment's own gates read the report's `signals`.
+reason, such as `403 AUTH_INSUFFICIENT audience_required`, and never a body. An address
+the principal cannot read answers as one that holds nothing: `knowledge.get` answers
+`found: false`, and the row reads `figure_missing`. An answer says it was cut with
+`truncated` on the answer or on an object on the pointer's path (on a graph read on, a
+node it lists that is `truncated`), a cut beside a field on the path (a hit's `linked_cut`
+beside its `linked`), a `next_cursor` (`knowledge.search` ordered by date, and
+`entity.history` but for a figure under `/matches`, which its cursor does not page), a
+past-time coverage block that is not complete (`history_coverage` on `knowledge.get`,
+`coverage` elsewhere), `complete: false` on a `knowledge.query` result, a `live.query`
+call that answered `partial` or `cut_off` with the rows it read, or `entity.history`
+matches that list 20 names, the most it lists, since it does not say when a prefix
+matches more: keep a recorded prefix narrow. A `live.query` call that answered no rows is
+an error row naming its status and reason, such as `call unavailable breaker_open`. A
+figure the answer does not hold reads `figure_missing`, one in a shape its signal cannot
+read `figure_malformed`. A refused check does not stop the others; a field the server
+names in `ignored_args`, a past-time read answered for the present, an answer reranked
+though the check sent `rerank: "none"`, or a token the server does not accept stops the
+run. Each signal's summary counts its checks, compared, incomplete and error rows, with
+its headline over the compared rows: `relations_equal` of `relations` for links, the mean
+`agreement` for facets, overall `precision` and `recall` for persons, the checks with
+delta 0 (`equal`) for exposure, and the `equivalent` checks for named reads. Signals
+change no gate and no exit code: a deployment's own gates read the report's `signals`.
 
 **Id map.** CSV with the header `baseline_id,address,namespace,state,reason`. `state` is
 `mapped` (the default when `address` is set), `deleted_upstream`, `excluded`,

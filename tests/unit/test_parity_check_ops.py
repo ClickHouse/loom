@@ -52,6 +52,8 @@ GET_ASKS: dict[str, Any] = {
 # Its fields a past answer does not apply, named in its `ignored_args`: links and facets
 # are read as they stand now.
 GET_UNAPPLIED: dict[str, Any] = {"links": {"depth": 1}, "explain": "facets"}
+# Several documents, each read as it stands now: no past time is sent beside them.
+ITEMS = [{"source_uri": "doc:a"}, {"source_uri": "doc:b"}]
 
 
 def get_input(**fields: Any) -> KnowledgeGetInput:
@@ -87,15 +89,22 @@ def test_a_search_field_read_for_the_present_is_refused_at_a_past_time(
 
 
 @pytest.mark.parametrize(("field", "value"), GET_ASKS.items())
-def test_a_get_field_read_for_the_present_is_refused_at_a_past_time(field: str, value: Any) -> None:
-    listed = {*GET_ASKS, *GET_UNAPPLIED, "include_superseded"}
+async def test_a_get_field_read_for_the_present_is_refused_at_a_past_time(
+    field: str, value: Any
+) -> None:
+    listed = {*GET_ASKS, *GET_UNAPPLIED, "items", "include_superseded"}
     assert listed == set(signals._PRESENT_FIELDS["knowledge.get"])
     assert signals._PRESENT_FIELDS["knowledge.get"][field](value)
-    sent = get_input(**{field: value})
-    # In the order `knowledge.get` checks a request before it reads.
+    # `knowledge.get` refuses it before any read.
     with pytest.raises(PastTimeUnsupportedError):
-        document_reads._check_call(sent)
-        document_reads._check_document(sent, past=True)
+        await document_reads.handle_knowledge_get(get_input(**{field: value}))
+
+
+async def test_a_past_get_of_several_items_is_refused() -> None:
+    assert signals._PRESENT_FIELDS["knowledge.get"]["items"](ITEMS)
+    with pytest.raises(ValidationError) as refused:
+        await document_reads.handle_knowledge_get(get_input(source_uri="", items=ITEMS))
+    assert refused.value.extra["reason"] == "items_with_source_uri"
 
 
 async def test_a_past_get_refuses_deleted_rows() -> None:

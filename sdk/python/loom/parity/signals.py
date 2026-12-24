@@ -25,7 +25,7 @@ from typing import Any, Final, Literal, TypeGuard, cast
 
 from loom import ops
 from loom.parity.measures import mean, rounded
-from loom.parity.recording import LABEL, RESERVED_LABELS, aware_time, label_of
+from loom.parity.recording import CODE, ID, LABEL, RESERVED_LABELS, aware_time, label_of
 
 Signal = Literal["links", "facets", "persons", "exposure", "named_read"]
 SIGNALS: Final[tuple[Signal, ...]] = ("links", "facets", "persons", "exposure", "named_read")
@@ -45,8 +45,8 @@ CHECK_OPS: Final = frozenset(
         "live.query",  # named reads
     }
 )
-# Pages of one check's answer read at most, following the `cut.next` of a block on the
-# figure's path (`_continued`).
+# Pages of one check's answer read at most, following the `cut.next` of a cut graph
+# (`_continued`).
 CHECK_PAGES_MAX: Final = 10
 CHECK_ARGS_MAX_CHARS: Final = 16_384
 CHECKS_MAX: Final = 10_000
@@ -64,12 +64,18 @@ _REFUSED: Final = {
     "revision": "the replay sets the time from recorded_at or --as-of",
     "rerank": "it asks for a model call; the replay calls no model",
     "narrow_spans": "it asks for a model call; the replay calls no model",
+    "rewrite": "it asks for a model call; the replay calls no model",
 }
 # Sent on every check whose op takes the field, so no deployment default calls a model.
 _NO_MODEL: Final = {"rerank": "none"}
-# The check's fields every page reads under, which a block's `cut.next` leaves out: a
+# The check's fields every page reads under, which a graph's `cut.next` leaves out: a
 # page read for the token's whole reach would mix two reaches in one figure.
 _CARRIED: Final = ("audience",)
+# The block of an op whose `cut.next` reads on through a figure under it: a graph cut at
+# its node cap or its reply budget reads its links on from where it stopped. No other cut
+# is read on: a `live.query` call's `next` reads a stored handle's page or its groups
+# again under a wider limit, and its answer says it was cut whatever page is read.
+_READ_ON: Final = {"knowledge.get": "graph"}
 
 
 def _asked(value: object) -> bool:
@@ -78,15 +84,23 @@ def _asked(value: object) -> bool:
 
 # The request fields an op answers only for the present, each with the test of a value
 # that asks for it. Sent with `known_as_of`, `knowledge.get` names `links` and `explain`
-# in `ignored_args` (links and facets are read as they stand now) and refuses `fresh`,
-# turns, `machine_authored: "exclude"` and deleted rows; `knowledge.search` refuses
+# in `ignored_args` (links and facets are read as they stand now) and refuses `items`,
+# `fresh`, turns, `machine_authored: "exclude"` and deleted rows; `knowledge.search` refuses
 # linked items and the link filters, an order by date, a cursor, more than one
 # namespace, live sources, the glossary, a filter by source or creation date and a
 # recheck of access. A check that asks for one reads the present.
 _PRESENT_FIELDS: Final[dict[str, dict[str, Callable[[Any], bool]]]] = {
     "knowledge.get": {
         **dict.fromkeys(
-            ("links", "explain", "fresh", "include_turns", "turns_cursor", "include_superseded"),
+            (
+                "links",
+                "explain",
+                "items",
+                "fresh",
+                "include_turns",
+                "turns_cursor",
+                "include_superseded",
+            ),
             _asked,
         ),
         "machine_authored": lambda v: v == "exclude",
@@ -109,9 +123,6 @@ _PRESENT_FIELDS: Final[dict[str, dict[str, Callable[[Any], bool]]]] = {
 }
 # The answer fields an op serves only for the present: `knowledge.get` reads facets now.
 _PRESENT_FIGURES: Final = {"knowledge.get": frozenset({"facets", "facet_explain"})}
-_CHECK_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
-# A word an error or a call status names, kept in a row when it is a code: never a body.
-_CODE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 _KEY = re.compile(r"[A-Za-z0-9_]{1,64}")
 _POINTER = re.compile(r"(?:/(?:[^~/]|~[01])*)*")
 # An RFC 6901 array index: ASCII digits, no leading zero.
@@ -172,8 +183,9 @@ class SignalRow:
 
 
 def _codes(*words: object) -> list[str]:
-    """The words that are codes (`_CODE`), in order: what a row may say of an error."""
-    return [w for w in words if isinstance(w, str) and _CODE.fullmatch(w)]
+    """The words that are codes (`CODE`), in order: what a row may say of an error, never
+    a body."""
+    return [w for w in words if isinstance(w, str) and CODE.fullmatch(w)]
 
 
 class CheckRefused(Exception):
@@ -232,7 +244,7 @@ def _arguments(check_id: str, op: str, value: object) -> dict[str, Any]:
             raise ValueError(f"check {check_id}: arguments hold {name}: {why}")
     known = _request_fields(op)
     if unknown := sorted(n for n in value if n not in known):
-        named = ", ".join(n if _CODE.fullmatch(n) else "?" for n in unknown[:3])
+        named = ", ".join(n if CODE.fullmatch(n) else "?" for n in unknown[:3])
         raise ValueError(f"check {check_id}: {named} is not a request field of {op}")
     size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
     if size > CHECK_ARGS_MAX_CHARS:
@@ -293,11 +305,11 @@ def parse_check(obj: Mapping[str, Any]) -> RecordedCheck:
     is not RFC 6901, a key that is neither a field's name nor a pointer, and a baseline
     whose type does not fit the signal."""
     check_id = obj.get("id")
-    if not isinstance(check_id, str) or not _CHECK_ID.fullmatch(check_id):
+    if not isinstance(check_id, str) or not ID.fullmatch(check_id):
         raise ValueError("id is missing or malformed")
     signal = obj.get("signal")
     if signal not in SIGNALS:
-        named = f" '{signal}'" if isinstance(signal, str) and _CODE.fullmatch(signal) else ""
+        named = f" '{signal}'" if isinstance(signal, str) and CODE.fullmatch(signal) else ""
         raise ValueError(f"check {check_id}: signal{named} is not one of {', '.join(SIGNALS)}")
     principal = obj.get("principal", "")
     if principal != "" and (not isinstance(principal, str) or not LABEL.fullmatch(principal)):
@@ -311,7 +323,7 @@ def parse_check(obj: Mapping[str, Any]) -> RecordedCheck:
         raise ValueError(f"check {check_id}: request must be an object")
     op = request.get("op")
     if not isinstance(op, str) or op not in CHECK_OPS:
-        named = op if isinstance(op, str) and _CODE.fullmatch(op) else "the op"
+        named = op if isinstance(op, str) and CODE.fullmatch(op) else "the op"
         raise ValueError(
             f"check {check_id}: {named} is not a read the replay runs "
             f"(one of: {', '.join(sorted(CHECK_OPS))})"
@@ -382,16 +394,35 @@ def _unanswered(op: str, answer: Mapping[str, Any], pointer: str, value: Any) ->
 def _continued(
     op: str, answer: Mapping[str, Any], pointer: str
 ) -> tuple[Mapping[str, Any], dict[str, Any]] | None:
-    """The innermost block on the pointer's path below the answer whose `cut.next` calls
-    `op` again, such as a graph past its node cap, and that call's arguments: its answer
-    holds the rest of the figure. The answer's own `cut.next` reads on through the text
-    and would read the figure again, so it is not followed."""
-    for block in reversed(_path(answer, pointer)[1:-1]):
-        cut = block.get("cut") if isinstance(block, dict) else None
-        nxt = cut.get("next") if isinstance(cut, dict) else None
-        if isinstance(nxt, dict) and nxt.get("op") == op and isinstance(nxt.get("arguments"), dict):
-            return block, nxt["arguments"]
+    """The op's `_READ_ON` block, when the figure is under it and its `cut.next` calls `op`
+    again, and that call's arguments: its answer holds the rest of the figure. The
+    answer's own `cut.next` reads on through the text and would read the figure again, so
+    it is not followed."""
+    tokens = _tokens(pointer)
+    if len(tokens) < 2 or tokens[0] != _READ_ON.get(op):
+        return None
+    block = answer.get(tokens[0])
+    if not isinstance(block, dict):
+        return None
+    cut = block.get("cut")
+    nxt = cut.get("next") if isinstance(cut, dict) else None
+    if isinstance(nxt, dict) and nxt.get("op") == op and isinstance(nxt.get("arguments"), dict):
+        return block, nxt["arguments"]
     return None
+
+
+def _truncated(block: object, read_on: Mapping[str, Any] | None) -> bool:
+    """Whether an object on the figure's path says it was cut: `truncated`, or, on the
+    graph a further page read on from, a node it lists that was cut on its own (a hub, or
+    a node past `links.limit`), which no further page reads on."""
+    if not isinstance(block, dict):
+        return False
+    if block is not read_on:
+        return block.get("truncated") is True
+    nodes = block.get("nodes")
+    return isinstance(nodes, list) and any(
+        isinstance(n, dict) and n.get("truncated") is True for n in nodes
+    )
 
 
 def _cut(
@@ -399,32 +430,33 @@ def _cut(
 ) -> bool:
     """Whether the answer says it holds part of the figure: the op's coverage block not
     complete (`history_coverage` on `knowledge.get`), a `knowledge.query` result not
-    complete, a cursor to a further page, `truncated` on the answer or on any object on
-    the path to the figure but `read_on`, the block a further page read on from, a cut
-    beside a field on the path (a hit's `linked_cut` beside its `linked`), a `live.query`
-    call that stopped before its end, or `entity.history` matches, read by the figure, as
-    many as the op lists at most."""
+    complete, a cursor to a further page, `truncated` on any object on the path to the
+    figure (`_truncated`, which reads past `read_on`, the graph a further page read on
+    from), a cut beside a field on the path (a hit's `linked_cut` beside its `linked`), a
+    `live.query` call that stopped before its end, or `entity.history` matches, read by
+    the figure, as many as the op lists at most. The cursor of `entity.history` pages its
+    decisions and joins, never its matches, so a matches figure reads past it."""
     timed = ops.PAST_TIME_OPS.get(op)
     coverage = answer.get(timed[1] if timed else "coverage")
     if isinstance(coverage, dict) and coverage.get("complete") is False:
         return True
     if op == "knowledge.query" and answer.get("complete") is False:
         return True
-    if answer.get("next_cursor") or _live_call(op, answer, pointer).get("status") in _CALL_CUT:
+    if _live_call(op, answer, pointer).get("status") in _CALL_CUT:
         return True
     if op == "entity.history" and _tokens(pointer)[:1] == ["matches"]:
         matches = answer.get("matches")
         if isinstance(matches, list) and len(matches) >= ENTITY_MATCHES_MAX:
             return True
+    elif answer.get("next_cursor"):
+        return True
     path = _path(answer, pointer)
     # Each object on the path and the field read from it, whose `<field>_cut` beside it
     # names what the field leaves out.
     beside = zip(path, _tokens(pointer), strict=False)
     if any(isinstance(n, dict) and n.get(f"{t}_cut") for n, t in beside):
         return True
-    return any(
-        isinstance(n, dict) and n is not read_on and n.get("truncated") is True for n in path
-    )
+    return any(_truncated(n, read_on) for n in path)
 
 
 def _address(entry: Any) -> str | None:
@@ -433,9 +465,10 @@ def _address(entry: Any) -> str | None:
 
 
 def _merged(values: Sequence[Any]) -> Any:
-    """The figure over every page read: lists concatenated, counts summed. A graph lists
-    its item on every page, and a node on each page that holds one of its links, so an
-    entry naming an `address` an earlier page listed is left out."""
+    """The figure over every page of a graph read on (`_continued`): lists concatenated,
+    counts summed. A graph lists its item on every page, and a node on each page that
+    holds one of its links, so a node whose `address` an earlier page listed is left
+    out."""
     if len(values) == 1:
         return values[0]
     if all(isinstance(v, list) for v in values):
@@ -638,7 +671,7 @@ async def run_check(
     `when` on an op whose `request_fields` in `served` (`Capabilities.ops`, read from
     `ops.capabilities`) list it, unless the check asks for what the op answers only for
     the present (`_reads_present`); any other check reads the present and its row says
-    `live`. The `cut.next` of a block on the figure's path (`_continued`) is followed
+    `live`. The `cut.next` of a cut graph the figure is under (`_continued`) is followed
     with the check's `_CARRIED` fields, up to CHECK_PAGES_MAX pages in all, the figure's
     pages merged (`_merged`). A `live.query` call that answered no rows is an error row
     naming its status and reason. `detail` adds the links by relation, the facet values
@@ -652,7 +685,7 @@ async def run_check(
     body = {**check.arguments, **fixed}
     pointer = check.figure.pointer
     answers: list[Mapping[str, Any]] = []
-    # Of each page but the last, the block whose cut the next page read on from.
+    # Of each page but the last, the graph whose cut the next page read on from.
     read_on: list[Mapping[str, Any] | None] = []
     ids: list[str] = []
 

@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, TypeVar, get_args
 
 from loom._not_applied import not_applied
-from loom.capabilities import Capabilities
+from loom.capabilities import Capabilities, read_every_op
 from loom.errors import (
     AuthInsufficient,
     AuthInvalid,
@@ -653,19 +653,26 @@ class _Run:
 
     async def _served(self, checks: Sequence[RecordedCheck]) -> dict[str, dict[str, Any]]:
         """The ops `ops.capabilities` lists, with their request fields, read under the
-        first check label's token: whether a check's op takes `known_as_of` is the
-        server's to say."""
+        first check label's token to the catalogue's end, as `Agent.capabilities` reads
+        it (`read_every_op`): whether a check's op takes `known_as_of` is the server's to
+        say."""
         label = self.readers[min(label_of(c) for c in checks)]
-        rid = request_id(self.digest, "capabilities", label, "")
-        try:
+
+        async def read(body: dict[str, Any]) -> dict[str, Any]:
+            rid = request_id(self.digest, "capabilities", label, body.get("cursor", ""))
             result = await self.transports[label].post_with_meta(
-                "/v1/ops.capabilities", {}, request_id=rid
+                "/v1/ops.capabilities", body, request_id=rid
             )
+            return result.data
+
+        try:
+            raw = await read_every_op(read)
         except LoomError as e:
             raise ReplayStopped(
                 f"ops.capabilities was not answered ({e.code}); the checks need it"
             ) from e
-        return Capabilities.from_response(result.data, None).ops
+        assert raw is not None  # `read` answers a dict or raises
+        return Capabilities.from_response(raw, None).ops
 
     async def check(self, i: int, c: RecordedCheck) -> None:
         """One recorded check under its principal's token: a refused read is an error row;

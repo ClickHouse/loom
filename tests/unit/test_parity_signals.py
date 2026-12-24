@@ -1,8 +1,8 @@
 """The parity replay's checks against a fake server: check rows read or are refused by line,
 the fixture's answers are answers the server gives, each signal's figures match the
 hand-computed report, `known_as_of` goes only where the op answers it for that time, the
-documented check runs, each check reads under its label's read-only token, a cut figure is
-read on through its block's `cut.next` and is otherwise incomplete and never equal, a
+documented check runs, each check reads under its label's read-only token, a cut graph is
+read on through its `cut.next` and any other cut figure is incomplete and never equal, a
 refused read or a live call that answered no rows is an error row, a field not applied or
 a rerank stops the run, the report is deterministic and names nobody, and the command and
 the harness agree."""
@@ -47,7 +47,7 @@ EXPOSURE_QUERY = "release checklist"
 # named-read cells and the exposure check's query and passages.
 PERSONS = ("Ada.Lovelace", "ada.lovelace", "grace.hopper", "linus.t", "margaret.h", "alan.t")
 FACET_VALUES = ("shipped", "in_review", "triage", "blocked")
-CELLS = ("zone-amber", "zone-cobalt", "zone-sienna", "zone-teal")
+CELLS = ("zone-a", "zone-b", "zone-c", "zone-d")
 TEXT = (EXPOSURE_QUERY, "Release checklist")
 
 
@@ -158,6 +158,10 @@ def write(tmp_path: Path, *rows: dict[str, Any]) -> Path:
         ({"request": links_request(org="acme")}, "arguments hold org: the token's org is used"),
         ({"request": links_request(known_as_of=RECORDED)}, "the replay sets known_as_of"),
         ({"request": links_request(revision=2)}, "arguments hold revision: the replay sets"),
+        (
+            {"request": {"op": "knowledge.search", "arguments": {"query": "q", "rewrite": "on"}}},
+            "arguments hold rewrite: it asks for a model call",
+        ),
         ({"request": links_request(content="text")}, "content is not a request field of"),
         ({"figure": links_figure(pointer="graph/edges")}, "figure.pointer is not an RFC 6901"),
         ({"figure": links_figure(pointer="/graph/~2")}, "figure.pointer is not an RFC 6901"),
@@ -301,6 +305,27 @@ async def test_an_op_the_server_lists_without_known_as_of_reads_live(
     assert {r["as_of"] for r in rows(tmp_path).values()} == {"live"}
 
 
+async def test_the_ops_catalogue_is_read_to_its_end(srv: ParityServer, tmp_path: Path) -> None:
+    """A catalogue cut to its reply budget names the rest in `next_cursor`: the replay reads
+    on, so an op listed on a later page is still sent `known_as_of`."""
+    catalogue = srv.answers["capabilities"]
+    listed = catalogue["ops"]
+    assert [op["name"] for op in listed[3:]] == ["knowledge.search", "live.query"]
+    first = {**catalogue, "ops": listed[:3], "next_cursor": "knowledge.query"}
+    rest = {**catalogue, "ops": listed[3:]}
+
+    def paged(path: str, body: dict[str, Any], token: str) -> httpx.Response | None:
+        if path != "/v1/ops.capabilities":
+            return None
+        return httpx.Response(200, json=rest if body.get("cursor") else first)
+
+    srv.override = paged
+    await run(tmp_path)
+    sent = [body for path, body, _ in srv.requests if path == "/v1/ops.capabilities"]
+    assert [body.get("cursor") for body in sent] == [None, "knowledge.query"]
+    assert rows(tmp_path)["exposure-1"]["as_of"] == RECORDED
+
+
 def exposure(op: str, arguments: dict[str, Any], pointer: str) -> signals.RecordedCheck:
     return signals.parse_check(
         {
@@ -325,6 +350,12 @@ SEARCH = {"namespace": "docs", "query": EXPOSURE_QUERY}
         ("knowledge.get", {**ITEM, "explain": "facets"}, "/facet_explain", False),
         ("knowledge.get", ITEM, "/facets/owner", False),
         ("knowledge.get", {**ITEM, "fresh": True}, "/sections", False),
+        (
+            "knowledge.get",
+            {"namespace": "docs", "items": [{"source_uri": "doc:runbook-7"}]},
+            "/items",
+            False,
+        ),
         ("knowledge.get", {**ITEM, "lines": {"start": 1, "end": 9}}, "/sections", True),
         ("knowledge.get", {**ITEM, "include_turns": False}, "/sections", True),
         ("knowledge.get", ITEM, "/sections", True),
@@ -501,28 +532,36 @@ def node(address: str) -> dict[str, Any]:
     return {"address": address, "kind": "document", "namespace": "docs", "state": "live", "hop": 1}
 
 
+def read(
+    check: signals.RecordedCheck, *answers: dict[str, Any]
+) -> tuple[signals.SignalRow, list[dict[str, Any]]]:
+    """The check's row, read from `answers` one page each, and the bodies it sent."""
+    sent: list[dict[str, Any]] = []
+
+    async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
+        sent.append(body)
+        return copy.deepcopy(answers[page]), f"r{page}"
+
+    return asyncio.run(signals.run_check(call, {}, check, RECORDED)), sent
+
+
+def scripted_answer(token: str, op: str) -> dict[str, Any]:
+    """The first answer the fake server scripts for `op` under `token`."""
+    scripted = json.loads((FIXTURES / "answers.json").read_text())["checks"]
+    answer: dict[str, Any] = scripted[TOKENS[token]][op][0]["answer"]
+    return answer
+
+
 def test_a_graph_cut_is_read_on_and_the_answers_own_cut_is_not() -> None:
     """A graph cut at the node cap is read on to its last page, whose figure is whole, every
     page sent for the check's audience and each node counted once; the answer's own
     `cut.next` reads on through the text, so its figure stays incomplete."""
     check = signals.parse_check(check_line("links-1"))
-    scripted = json.loads((FIXTURES / "answers.json").read_text())["checks"]
-    first = scripted[TOKENS["BOT_TOKEN"]]["knowledge.get"][0]["answer"]
+    first = scripted_answer("BOT_TOKEN", "knowledge.get")
     body = check_line("links-1")["request"]["arguments"]
     nxt = {"op": "knowledge.get", "arguments": {**ITEM, "links": body["links"], "reply_offset": 9}}
     texts = {**first, "truncated": True, "cut": {"reason": "reply_budget", "next": nxt}}
     OPERATIONS_BY_NAME["knowledge.get"].output_model.model_validate(texts)
-
-    def read(
-        check: signals.RecordedCheck, *answers: dict[str, Any]
-    ) -> tuple[signals.SignalRow, list[dict[str, Any]]]:
-        sent: list[dict[str, Any]] = []
-
-        async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
-            sent.append(body)
-            return copy.deepcopy(answers[page]), f"r{page}"
-
-        return asyncio.run(signals.run_check(call, {}, check, RECORDED)), sent
 
     row, sent = read(check, graph_cut(body, first, "c1"), first)
     assert (row.state, row.request_ids) == ("compared", ("r0", "r1"))
@@ -544,6 +583,47 @@ def test_a_graph_cut_is_read_on_and_the_answers_own_cut_is_not() -> None:
     assert sent[1] == {**ITEM, "links": {**body["links"], "cursor": "c1"}, **audience}
 
 
+def test_a_node_cut_on_a_graph_read_on_is_still_a_cut() -> None:
+    """A graph read on from is cut by its node cap, which the next page reads past, and also
+    by a hub it lists, whose links no later page lists: the figure is incomplete."""
+    check = signals.parse_check(check_line("links-1"))
+    first = scripted_answer("BOT_TOKEN", "knowledge.get")
+    body = check_line("links-1")["request"]["arguments"]
+    page = copy.deepcopy(graph_cut(body, first, "c1"))
+    hub = page["graph"]["nodes"][-1]
+    walk = {"op": "knowledge.get", "arguments": {**ITEM, "source_uri": hub["address"]}}
+    hub |= {"hub": True, "truncated": True, "cut": {"reason": "hub", "next": walk}}
+    OPERATIONS_BY_NAME["knowledge.get"].output_model.model_validate(page)
+    row, _ = read(check, page, first)
+    assert (row.state, row.request_ids) == ("incomplete", ("r0", "r1"))
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        # The rows past the reply budget, from the stored handle.
+        {"reason": "reply_budget", "next": {"handle": "h1", "offset": 2, "limit": 2}},
+        # A reduced call capped by its plan's limit: every group again, under a wider one.
+        {
+            "reason": "limit",
+            "next": {"handle": "h1", "reduce": {"group_by": ["zone"], "limit": 10}},
+        },
+    ],
+)
+def test_a_cut_live_call_is_incomplete_and_not_read_on(cut: dict[str, Any]) -> None:
+    """A `live.query` call's `next` reads a stored handle's page or reads every group again,
+    and the answer says it was cut whatever page is read: the row is incomplete after one
+    request."""
+    answer = scripted_answer("BOT_TOKEN", "live.query")
+    (call,) = answer["calls"]
+    nxt = {"op": "live.query", "arguments": cut["next"]}
+    cut_call = {**call, "truncated": True, "cut": {**cut, "next": nxt}}
+    cut_answer = {**answer, "truncated": True, "calls": [cut_call]}
+    OPERATIONS_BY_NAME["live.query"].output_model.model_validate(cut_answer)
+    row, sent = read(signals.parse_check(check_line("named-read-1")), cut_answer)
+    assert (row.state, len(sent), row.figures["loom_rows"]) == ("incomplete", 1, 2)
+
+
 @pytest.mark.parametrize(("cut", "state"), [(False, "compared"), (True, "incomplete")])
 def test_a_hits_links_are_counted_through_their_edge_and_their_cut_is_a_cut(
     cut: bool, state: str
@@ -551,8 +631,7 @@ def test_a_hits_links_are_counted_through_their_edge_and_their_cut_is_a_cut(
     """A hit served under `expand.links` lists each link as `{edge, node}`, counted by
     `/edge/relation`, and names the links past its `linked` in `linked_cut` beside it,
     whose `next` reads them with `knowledge.get`: the figure is incomplete, never equal."""
-    scripted = json.loads((FIXTURES / "answers.json").read_text())["checks"]
-    found = scripted[TOKENS["PERSON_TOKEN"]]["knowledge.search"][0]["answer"]
+    found = scripted_answer("PERSON_TOKEN", "knowledge.search")
     hit = dict(found["results"][0])
     hit["linked"] = [
         {"edge": edge(hit["source_uri"], a, "blocks"), "node": node(a)}
@@ -586,9 +665,8 @@ def checked(check_id: str, **changed: Any) -> signals.SignalRow:
     """The row of a fixture check read in one page: the answer the fake server scripts for
     it, with `changed` laid over it."""
     check = signals.parse_check(check_line(check_id))
-    token = TOKENS["BOT_TOKEN"] if check.principal == "bot" else TOKENS["PERSON_TOKEN"]
-    scripted = json.loads((FIXTURES / "answers.json").read_text())["checks"][token][check.op]
-    answer = {**scripted[0]["answer"], **changed}
+    token = "BOT_TOKEN" if check.principal == "bot" else "PERSON_TOKEN"
+    answer = {**scripted_answer(token, check.op), **changed}
 
     async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
         return copy.deepcopy(answer), f"r{page}"
@@ -601,7 +679,8 @@ def checked(check_id: str, **changed: Any) -> signals.SignalRow:
     [
         ("links-1", {}, "compared"),
         ("facets-1", {"complete": False}, "incomplete"),
-        ("persons-1", {"next_cursor": "c2"}, "incomplete"),
+        # entity.history's cursor pages its decisions and joins, never its matches.
+        ("persons-1", {"next_cursor": "c2"}, "compared"),
         # entity.history lists at most 20 matches, and says nothing when more match.
         ("persons-1", {"matches": [{"name": f"p{n}"} for n in range(20)]}, "incomplete"),
         ("persons-1", {"matches": [{"name": f"p{n}"} for n in range(19)]}, "compared"),
@@ -643,29 +722,31 @@ def test_each_op_says_its_answer_was_cut_its_own_way(
 def test_a_live_call_that_answered_no_rows_is_an_error_row(
     call: dict[str, Any], state: str, error: str
 ) -> None:
-    answers = json.loads((FIXTURES / "answers.json").read_text())["checks"]
-    (answered,) = answers[TOKENS["BOT_TOKEN"]]["live.query"][0]["answer"]["calls"]
+    (answered,) = scripted_answer("BOT_TOKEN", "live.query")["calls"]
     row = checked("named-read-1", calls=[{**answered, **call}])
     assert (row.state, row.error, row.figures == {}) == (state, error, state == "error")
 
 
 async def test_a_refused_check_is_an_error_row(srv: ParityServer, tmp_path: Path) -> None:
+    """A refused read is an error row naming the status and codes alone; an item the
+    principal cannot read answers as missing, as `knowledge.get` answers it, so its figure
+    is missing."""
     said = "the address doc:runbook-7 is held by another team"
+    hidden = {"found": False, "source_uri": ITEM["source_uri"]}
+    OPERATIONS_BY_NAME["knowledge.get"].output_model.model_validate(hidden)
 
     def refuse(path: str, body: dict[str, Any], token: str) -> httpx.Response | None:
         if path == "/v1/entity.history":
             detail = {"code": "AUTH_INSUFFICIENT", "reason": "audience_required", "message": said}
             return httpx.Response(403, json={"detail": detail})
         if path == "/v1/knowledge.get" and "links" in body:
-            return httpx.Response(
-                404, json={"detail": {"code": "RESOURCE_NOT_FOUND", "message": said}}
-            )
+            return httpx.Response(200, json=hidden)
         return None
 
     srv.override = refuse
     assert await run(tmp_path) == 1
     got = rows(tmp_path)
-    assert (got["links-1"]["state"], got["links-1"]["error"]) == ("error", "404 RESOURCE_NOT_FOUND")
+    assert (got["links-1"]["state"], got["links-1"]["error"]) == ("error", "figure_missing")
     assert got["persons-1"]["error"] == "403 AUTH_INSUFFICIENT audience_required"
     assert got["persons-1"]["figures"] == {} and len(got["persons-1"]["request_ids"]) == 1
     others = {k: r["state"] for k, r in got.items() if k not in ("links-1", "persons-1")}
@@ -756,7 +837,7 @@ async def test_report_is_deterministic_and_name_free(srv: ParityServer, tmp_path
     await run(tmp_path, "--show-queries")
     shown, markdown = written(tmp_path)
     assert all(v in shown for v in FACET_VALUES)
-    assert "zone-teal" in shown and "zone-amber" not in shown  # only the rows that differ
+    assert "zone-d" in shown and "zone-a" not in shown  # only the rows that differ
     assert not [w for w in (*PERSONS, *TEXT) if w in shown]
     assert not [w for w in (*PERSONS, *FACET_VALUES, *CELLS, *TEXT) if w in markdown]
     got = rows(tmp_path)
