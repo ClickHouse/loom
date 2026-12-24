@@ -1646,7 +1646,10 @@ async def commit_text(
         # Another label's document under the name the write lands in: its effects and
         # chunks go with a delete of it, so none of it carries into the new row.
         with own_write_reads():
-            await _remove_unserved(org, [head])
+            try:
+                await _remove_unserved(org, [head])
+            except STORE_REFUSALS as e:  # it stays, and the row lands above it
+                log.info("knowledge: another label's document was left: %s", error_summary(e))
             head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
         over = documents_repo.version_of(head)
         plan = replace(plan, revision=next_revision(head))
@@ -2600,7 +2603,7 @@ async def handle_knowledge_delete(
                 # The delete has landed: a failure over a document the caller is not served
                 # stays out of the answer, one over a served document fails the call.
                 await _remove_hidden(org, pair.hidden)
-                await _remove_unserved(org, removed, served=True)
+                await _remove_unserved(org, removed)
             return out
 
 
@@ -2619,35 +2622,23 @@ async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
             )
 
 
-async def _remove_unserved(org: str, docs: Sequence[DocumentRow], *, served: bool = False) -> int:
+async def _remove_unserved(org: str, docs: Sequence[DocumentRow]) -> None:
     """Delete each of `docs`, live documents at one address under a target or its derived
     shadow that a write or delete of the address leaves behind (under the other name than
     the one it acted on, or not served to its caller), under the address's claim, which
     the caller holds: unjudged, and named in no answer, webhook or count, as a delete
-    removes a version it does not serve. One a legal hold covers stays, and so does one
-    whose holds cannot be read, or that moved since its read: reads resolve the two names
-    by the served one. With `served`, `docs` are documents a delete's caller is served
-    under the other name, which reads would serve next, so one that stays fails the call
-    instead: a hold on it with LegalHoldError (423), unread holds with HoldsUnreadableError
-    (503), a moved head with HeadMoved (409) and any other failure as raised. One erased
-    since its read is gone either way. Returns how many were deleted."""
+    removes a version it does not serve. One erased since its read is gone. One that stays
+    raises and leaves the rest: LegalHoldError (423) for a legal hold on it,
+    HoldsUnreadableError (503) for unread holds, HeadMoved (409) for a head moved since its
+    read, and any other failure as raised. A caller that may leave the document catches
+    `STORE_REFUSALS`: reads resolve the two names by the served one."""
     # not served: a write's prior rows; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
-    done = 0
     for doc in docs:
         try:
             await _remove_document(org, doc, now)
         except DocumentErased:
             continue  # gone with its erasure
-        except STORE_REFUSALS as e:
-            if served:
-                raise
-            log.info("knowledge: a document under the other name was left: %s", error_summary(e))
-            continue
-        done += 1
-    if done:
-        log.debug("document pair: %d document(s) removed unannounced", done)
-    return done
 
 
 async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:

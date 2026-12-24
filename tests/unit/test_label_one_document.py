@@ -271,6 +271,7 @@ async def _unreadable_holds(org: str, namespace: str) -> Any:
     [
         ("store", RuntimeError),
         ("holds unread", HoldsUnreadableError),
+        ("held", LegalHoldError),
         ("held since", LegalHoldError),
         ("moved", HeadMoved),
     ],
@@ -285,8 +286,9 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
     """Fails when the other name's document that stays after the served one was deleted is
     answered wrongly: one the caller is not served must leave the delete's answer as it
     is, and one it is served must fail the call, since that document would still be
-    served. It stays on a backend error, holds that cannot be read, a hold placed since
-    the call's check, or a head that moved since its read."""
+    served. It stays on a backend error, holds that cannot be read, a hold of the target
+    its removal reads, one placed after that read (the store's refusal of its tombstone),
+    or a head that moved since its read."""
     world.put(_doc(SHADOW, 1, "source:wiki"))
     world.put(_doc(NS, 2))
     _scope(monkeypatch, served=served)
@@ -294,17 +296,18 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
         monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _failing_count)
     elif failure == "holds unread":
         monkeypatch.setattr(legal_holds, "held_set", _unreadable_holds)
-    elif failure == "held since":
+    elif failure == "held":
         world.held_sources.add("wiki")
-    else:
+    else:  # the store refuses the shadow's tombstone
         found = writes._delete_found
+        refused = HeadMoved(URI) if failure == "moved" else LegalHoldError("held", namespace=NS)
 
-        async def moved(input: KnowledgeDeleteInput, namespace: str, *args: Any) -> Any:
+        async def refusing(input: KnowledgeDeleteInput, namespace: str, *args: Any) -> Any:
             if namespace == SHADOW:
-                raise HeadMoved(URI)
+                raise refused
             return await found(input, namespace, *args)
 
-        monkeypatch.setattr(writes, "_delete_found", moved)
+        monkeypatch.setattr(writes, "_delete_found", refusing)
     if served:
         with pytest.raises(refusal):
             await _delete()
