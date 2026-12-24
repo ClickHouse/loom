@@ -421,6 +421,8 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
             degradations.partial("memory.ask", "completion_row_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read, for the pool and the authority
+        # The prompt dates these rows by their write; a comparison of dates needs their own.
+        hit._own_valid_at = str(r.get("valid_at") or "")[:19]
         out.append(hit)
     return out
 

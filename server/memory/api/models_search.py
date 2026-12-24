@@ -748,6 +748,10 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The row's own `valid_at`, where a leg of memory.ask put the time of its write in that
+    # field; '' when the row or the read has none. Private, never on the wire. None = the
+    # field holds the row's own.
+    _own_valid_at: str | None = None
     # The id of the head the guidance read found holding the served body, private: a
     # decision hit's trust fields name its own lineage edges by it. '' when none was read.
     _memory_id: str = ""

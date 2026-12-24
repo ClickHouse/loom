@@ -804,7 +804,8 @@ document, record, precedent or cached answer, and a `coverage` block
 ([past-time reads](./past-time-reads.md#search-and-ask)).
 
 `recent_messages` (up to 40 turns, never stored) lets a follow-up resolve its referents.
-`max_answer_chars` bounds the answer. Synthesis needs a real LLM provider; the stock fake
+`max_answer_chars` bounds the answer, the sentence that opens it under an `outdated`
+premise included. Synthesis needs a real LLM provider; the stock fake
 provider's answer text is not meaningful.
 
 ```bash

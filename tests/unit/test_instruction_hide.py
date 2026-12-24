@@ -551,8 +551,8 @@ async def test_ask_pool_searches_name_no_repository(monkeypatch: pytest.MonkeyPa
     async def nothing(_run: Any) -> None:
         return None
 
-    monkeypatch.setattr(pipeline, "_retrieve", search)
-    monkeypatch.setattr(pipeline, "_widen_by_question", search)
+    for name in ("_retrieve", "_widen_by_question", "_compare_assumption"):
+        monkeypatch.setattr(pipeline, name, search)
     for name in ("_order_pool", "_inject_named_evidence", "_complete_options"):
         monkeypatch.setattr(pipeline, name, nothing)
     for name in ("_complete_bridges", "_complete_facets", "_mark_definitions"):
@@ -564,7 +564,7 @@ async def test_ask_pool_searches_name_no_repository(monkeypatch: pytest.MonkeyPa
         ranked=[], target_k=5, window=5, search_input=SimpleNamespace(namespace=NS)
     )
     await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
-    assert seen == ["", ""]
+    assert seen == ["", "", ""]
     assert current_request_repo() == REPO
 
 

@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.app.ask.completion import _completion_hits
+from server.memory.app.ask.identifiers import _injected_hits
 from server.memory.domain import ask_timeline
 from server.memory.domain import assumption as asm
 from tests.unit.memory_ask_world import ask_memory, make_env
@@ -111,6 +113,19 @@ def _row(key: str, text: str, day: str, **kw: Any) -> _MemorySearchHit:
         }
     )
     hit._row_identity = (hit.agent, hit.user_id, hit.session_id)
+    return hit
+
+
+def _stored(row: _MemorySearchHit, written: str = "2024-08-20") -> dict[str, Any]:
+    """The stored row of a hit, in a history imported on the day `written`."""
+    names = ("agent", "user_id", "session_id", "memory_key", "content_excerpt", "valid_at")
+    return {**{name: getattr(row, name) for name in names}, "created_at": written}
+
+
+def _completed(row: _MemorySearchHit) -> Any:
+    """The row as a completion leg brings it, under the day of its write."""
+    (hit,) = _completion_hits([_stored(row)], [], "bridge completion")
+    assert hit.valid_at == "2024-08-20"
     return hit
 
 
@@ -411,6 +426,61 @@ async def test_a_row_of_the_pool_and_its_hit_of_the_search_are_one(world: World)
     world.pool, world.dated = [_home(), _job()], [_job(namespace="ns")]
     await world.ask()
     assert world.later() == ["job"] and world.prompt.count(_job().content_excerpt) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_later_memory_is_judged_as_the_search_read_it(world: World) -> None:
+    # A completion leg brought each before the search did, without its speaker and whose it is.
+    imported = {"created_at": "2024-08-20"}
+    said = _job("said", speaker="assistant", **imported)
+    friend = _job("friend", about_other=True, **imported)
+    job = _job(**imported)
+    world.pool = [_home(**imported), *map(_completed, (said, friend, job))]
+    world.dated = [said, friend, job]
+    await world.ask()
+    assert world.later() == ["job"]
+    assert "[2024-05-02] [job]" in world.prompt and "[2024-08-20] [job]" not in world.prompt
+
+
+@pytest.mark.asyncio
+async def test_a_row_only_a_completion_leg_brought_counts_under_its_own_day(world: World) -> None:
+    world.pool = [_completed(_home()), _completed(_job())]
+    await world.ask()
+    assert world.later() == ["job"]
+    assert "[home], dated 2024-01-10" in world.prompt and "[2024-05-02] [job]" in world.prompt
+
+
+@pytest.mark.asyncio
+async def test_the_day_of_an_import_makes_no_older_memory_a_later_one(world: World) -> None:
+    turn = {
+        "memory_key": "chunk:s-old:0",
+        "content_excerpt": "I start at desk 4711 every day",
+        "created_at": "2024-08-20",
+        "valid_at": "2024-08-20",
+    }
+    world.pool = [
+        _home(created_at="2024-08-20"),
+        _completed(_job("before", "2023-05-02")),
+        *_injected_hits([turn], []),
+    ]
+    await world.ask(observation_date="")
+    assert len(world.searches) == 2 and UNDER_THE_QUESTION not in world.prompt
+
+
+@pytest.mark.asyncio
+async def test_the_change_and_a_whole_sentence_of_the_answer_share_the_asked_length(
+    world: World,
+) -> None:
+    changed = "On 2024-05-02 you started a job with office days all week [job]."
+    plan = "Pack a lunch for the office. " * 10
+    world.env.llm._text = f"Premise: {GIVEN} — outdated — {changed}\n\n{plan}"
+    world.pool, world.dated = [_home()], [_job()]
+    out = await world.ask(max_answer_chars=200)
+    assert out.answer == f"{changed}\n\n" + " ".join(["Pack a lunch for the office."] * 4)
+    system, _ = world.env.llm.synth_calls()[-1]
+    assert "counts toward the 200 characters" in system
+    await world.ask()
+    assert "counts toward" not in world.env.llm.synth_calls()[-1][0]
 
 
 @pytest.mark.asyncio

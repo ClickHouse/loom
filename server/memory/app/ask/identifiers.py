@@ -517,6 +517,8 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
             degradations.partial("memory.ask", "identifier_rows_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
+        if hit.source == "chunk":
+            hit._own_valid_at = ""  # the read dates a chunk by its write
         out.append(hit)
     return out
 

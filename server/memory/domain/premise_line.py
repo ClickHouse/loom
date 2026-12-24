@@ -72,6 +72,11 @@ _PREMISE_OUTDATED_RE = re.compile(
     re.IGNORECASE,
 )
 _CITED_RE = re.compile(r"\[([^\[\]]+)\]")
+# Where an answer can stop: after a sentence and the keys cited behind it, or at a line's
+# end. The number of a list's item ends no sentence.
+_STOP_RE = re.compile(
+    r"(?<!^\d)(?<!^\d\d)[.!?][\"'”’)*]*(?:\s*\[[^\[\]]+\])*(?=\s|$)|(?=\n)", re.MULTILINE
+)
 
 # An answer that already opens with a refusal needs no reordering.
 REFUSAL_OPEN_RE = re.compile(
@@ -148,18 +153,33 @@ def _as_refusal(sentence: str) -> str:
     return s
 
 
-def apply(answer: str, verdict: str | None, sentence: str, key: str = "") -> tuple[str, str]:
+def _within(text: str, room: int) -> str:
+    """`text` in at most `room` characters: up to the last sentence or line that ends there,
+    or the last word when none does."""
+    if len(text) <= room:
+        return text
+    end = max((m.end() for m in _STOP_RE.finditer(text) if m.end() <= room), default=0)
+    return text[: end or max(text.rfind(" ", 0, max(room + 1, 0)), 0)].rstrip()
+
+
+def apply(
+    answer: str, verdict: str | None, sentence: str, key: str = "", cap: int = 0
+) -> tuple[str, str]:
     """Reorder so the refusal comes first when the model declared the premise
     unsupported, and what changed when it declared it outdated. Returns
     (answer, reason): reason is "" when nothing moved, "premise_<verdict>" when
     the sentence was put in front, and "premise_<verdict>:already_first" when
     the answer already opened with one; for an outdated premise, with that
     sentence or a paragraph that cites its `key`. A supported or missing verdict
-    leaves the answer alone, as an outdated one without a sentence does."""
+    leaves the answer alone, as an outdated one without a sentence does. Behind an
+    outdated premise's sentence the answer gets what `cap` characters leave (0 = all)
+    and stops at the end of a sentence."""
     text = (answer or "").strip()
     if verdict == "outdated" and sentence:
         if text.startswith(sentence) or (key and _cited(text.partition("\n\n")[0], {key})):
             return answer, "premise_outdated:already_first"
+        if cap:
+            text = _within(text, cap - len(sentence) - 2)
         # The model was told that its sentence goes first, so the answer does not say it.
         return f"{sentence}\n\n{text}".strip(), "premise_outdated"
     if verdict != "unsupported":

@@ -695,6 +695,12 @@ async def _complete_facets(run: _AskRun) -> None:
     run.facets, run.facet_added = facets, facet_added
 
 
+def _under_own_date(row: Any) -> Any:
+    """`row` dated by its own `valid_at`, where its leg put the time of its write there."""
+    own = row._own_valid_at
+    return row if own is None else row.model_copy(update={"valid_at": own})
+
+
 def _comparable(row: Any, last_day: str) -> bool:
     """Whether a row can record an assumption or come after the one that did: a fact, chunk
     or summary with a date up to `last_day`, not the assistant's own, and no definition,
@@ -763,9 +769,10 @@ async def _compare_assumption(run: _AskRun) -> None:
         # A digest names no user: the leg read it for the request's.
         return hit_row_key(row, namespace).user_id or str(search_input.user_id or SENTINEL)
 
+    pool = [_under_own_date(row) for row in run.ranked]
     restating = [
         (words, _recorded_date(row), row)
-        for row in run.ranked
+        for row in pool
         if _comparable(row, last_day)
         and (words := words_restated(run.given, row.content_excerpt or ""))
     ]
@@ -793,12 +800,14 @@ async def _compare_assumption(run: _AskRun) -> None:
             and (not own or user_of(row) == user_of(recorder))
         )
 
-    pooled = {hit_row_key(row, namespace): row for row in reversed(run.ranked)}
-    hits = await _dated_after(run, recorded_on, asked_on)
-    found = [pooled.get(hit_row_key(hit, namespace), hit) for hit in hits]
+    found = await _dated_after(run, recorded_on, asked_on)
+    hits = {hit_row_key(hit, namespace): hit for hit in found}
+    # A row both hold is judged as the search read it: the ask's own legs read no speaker and
+    # not whom a fact is about.
+    pool = [hits.get(hit_row_key(row, namespace), row) for row in pool]
     # The search and the pool in turn: the search serves fact rows only, so a chunk or a
     # summary that holds the change is in the pool alone.
-    in_turn = zip_longest(filter(comes_after, found), filter(comes_after, run.ranked))
+    in_turn = zip_longest(filter(comes_after, found), filter(comes_after, pool))
     later: dict[RowKey, Any] = {}
     for row in chain.from_iterable(in_turn):
         if row is not None:
@@ -806,10 +815,12 @@ async def _compare_assumption(run: _AskRun) -> None:
     later = dict(islice(later.items(), MAX_LATER))
     if not later:
         return
-    shown = {id(row) for row in run.ranked[: run.window]}
     # The recording memory goes in first, so that a token budget cuts the later ones before it.
-    added = {id(row): row for row in (recorder, *later.values()) if id(row) not in shown}
-    rest = [row for row in run.ranked if id(row) not in added]
+    named = {recorded_by: recorder, **later}
+    ranked = [named.get(hit_row_key(row, namespace), row) for row in run.ranked]
+    shown = {id(row) for row in ranked[: run.window]}
+    added = {id(row): row for row in named.values() if id(row) not in shown}
+    rest = [row for row in ranked if id(row) not in added]
     run.ranked = _insert_at_window(rest, list(added.values()), run.window)
     run.window += len(added)
     run.assumption = Assumption(run.given, recorded_by, recorded_on, namespace, frozenset(later))

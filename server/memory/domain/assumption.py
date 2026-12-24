@@ -149,11 +149,12 @@ class Assumption:
         )
 
 
-def instruction(*, unrecorded: bool) -> str:
+def instruction(*, unrecorded: bool, max_chars: int = 0) -> str:
     """The premise line's note for a request with an assumption, in place of
     `premise_line.instruction`. It asks for the comparison of the named memories and says
     what is no reason for doubt. `unrecorded` offers the `unsupported` verdict too, which an
-    advice request never gets."""
+    advice request never gets. `max_chars` is the length a note above asks for, 0 when none
+    does."""
     return (
         " FIRST LINE OF YOUR REPLY: `Premise: <what the question takes as given> — <verdict>`. "
         "This verdict decides over every premise rule above: a premise a memory records can "
@@ -182,5 +183,12 @@ def instruction(*, unrecorded: bool) -> str:
         "the answer, before anything another rule asks for first, so do not repeat it: answer "
         "for the situation the later memory describes, say which part of the request no longer "
         "applies, and give the plan as asked at most as what to do if the quoted words still "
-        "hold. Do not repeat the Premise line anywhere else."
+        "hold. "
+        + (
+            f"Your sentence counts toward the {max_chars} characters asked for above: keep it "
+            "and the answer together within them. "
+            if max_chars > 0
+            else ""
+        )
+        + "Do not repeat the Premise line anywhere else."
     )

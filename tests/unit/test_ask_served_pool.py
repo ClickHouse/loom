@@ -127,7 +127,7 @@ async def test_the_pool_is_checked_after_the_last_leg_that_adds_a_row(monkeypatc
     async def _nothing(run: Any, *_a: Any) -> None:
         return None
 
-    async def _facets(run: Any) -> None:
+    async def _last(run: Any) -> None:
         run.ranked.append(deleted)
 
     async def _belt(ranked: list[Any], search_input: Any) -> list[Any]:
@@ -146,7 +146,8 @@ async def test_the_pool_is_checked_after_the_last_leg_that_adds_a_row(monkeypatc
         "_inject_named_evidence": _nothing,
         "_complete_options": _nothing,
         "_complete_bridges": _nothing,
-        "_complete_facets": _facets,
+        "_complete_facets": _nothing,
+        "_compare_assumption": _last,
         "_tag_belt": _belt,
     }.items():
         monkeypatch.setattr(pipeline, name, fake)

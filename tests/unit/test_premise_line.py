@@ -218,6 +218,27 @@ def test_an_answer_that_opens_with_the_change_is_left_alone() -> None:
     assert pl.apply("", "outdated", CHANGED) == (CHANGED, "premise_outdated")
 
 
+@pytest.mark.parametrize(
+    ("answer", "room", "kept"),
+    [
+        ("Pack soup. Take bread.", 22, "Pack soup. Take bread."),
+        ("Pack soup. Take bread.", 21, "Pack soup."),
+        ("Pack soup. [tea] Take bread.", 20, "Pack soup. [tea]"),
+        ("Pack soup at 12.30 or later. Take bread.", 30, "Pack soup at 12.30 or later."),
+        ("Pack:\n1. soup\n2. bread and a cup", 20, "Pack:\n1. soup"),
+        ("A warm lunch [soup] [job]", 22, "A warm lunch [soup]"),
+        ("Pack soup.", 0, ""),
+        ("Pack soup.", -40, ""),
+    ],
+)
+def test_an_answer_behind_the_change_ends_where_the_cap_leaves_a_whole_sentence(
+    answer: str, room: int, kept: str
+) -> None:
+    cap = len(CHANGED) + 2 + room
+    capped, _ = pl.apply(answer, "outdated", CHANGED, "new_job", cap)
+    assert capped == f"{CHANGED}\n\n{kept}".strip()
+
+
 def test_advice_is_never_refused() -> None:
     reply = f"Premise: Fridays at home — unsupported — The memories do not record it.\n\n{PLAN}"
     assert pl.read_reply(reply, LATER, refusable=False) == (PLAN, pl.NO_LINE)

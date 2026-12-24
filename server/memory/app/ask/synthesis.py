@@ -581,7 +581,7 @@ async def _synthesize(
     # the entity; a refusal-first opener would deny what a retrieval miss hid.
     premise_line_on = bool(presupposition or assumption) and not _forced_choice and not hedge_ident
     if premise_line_on and assumption:
-        _notes.append(_asm.instruction(unrecorded=presupposition))
+        _notes.append(_asm.instruction(unrecorded=presupposition, max_chars=max_answer_chars))
         max_tokens += 150
     elif premise_line_on:
         # The inference clause rides only the world_knowledge="allow" posture:
@@ -639,7 +639,7 @@ async def _synthesize(
         # After the fold, which moves the ANSWER line to the front and adds the keys its items
         # cite: a key there does not say that the answer tells of the change.
         key = "" if structured_mode else premise.key
-        text, _ = _pl.apply(text, premise.verdict, premise.sentence, key)
+        text, _ = _pl.apply(text, premise.verdict, premise.sentence, key, hard_cap)
     return text[:hard_cap]
 
 
