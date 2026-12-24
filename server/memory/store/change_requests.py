@@ -258,15 +258,21 @@ async def texts(
 
 
 # A request or decision row `loom restore-carry` names as one its store holds, which a copy
-# keeps (`KeptAsks`): its memory id, fingerprint and requester.
-HeldRow = tuple[str, str, str]
+# keeps (`KeptAsks`): its memory id, fingerprint, requester and the hash of the text it
+# holds (`ROW_TEXT_SHA`).
+HeldRow = tuple[str, str, str, str]
+# The hash of what a row holds that may quote a text, its suggested value and its reason:
+# a copy's row is kept only where the store's holds the same.
+ROW_TEXT_SHA = (
+    "lower(hex(SHA256(concat(toString(length(suggested_value)), ':', suggested_value, reason))))"
+)
 
 
 class KeptAsks(NamedTuple):
     """The rows a store holds on the keys a `loom restore-carry` purge covers, by each key
     in the namespace (`HeldRow`), and the time past which a copy's row of one is kept: an
-    ask replaces the row of the same change and requester, so a copy's earlier ask of it,
-    after the store's redaction, was the store's too until it did."""
+    ask replaces the row of the same change and requester, so a copy's earlier ask of it
+    with the same text, after the store's redaction, was the store's too until it did."""
 
     rows: Mapping[KeyInNamespace, Collection[HeldRow]]
     after: datetime
@@ -311,7 +317,7 @@ async def purge_keys(
         f"DELETE FROM loom.memory_change_requests WHERE {where}"
         " SETTINGS lightweight_deletes_sync = 2"
     )
-    if kept:
+    if "kept_after" in params:  # the kept rows of the keys are bound
         await (ch or _default_client()).execute(sql, params=params, form_params=True)
     else:
         await (ch or _default_client()).execute(sql, params=params)
@@ -325,7 +331,7 @@ def _keys_where(
     kept: KeptAsks | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The rows on the memories at `keys`, asked by `through` when given, but those `kept`
-    names of the keys, asked after its time."""
+    names of the keys, with the same text, asked after its time."""
     where = (
         f"{_NS} AND (agent, user_id, session_id, memory_key)"
         " IN {keys:Array(Tuple(String, String, String, String))}"
@@ -338,10 +344,10 @@ def _keys_where(
     if kept is not None and rows:
         # Cut to fit the form fields: a key can hold many requests.
         held, bound = none_of(
-            "(toString(memory_id), toString(fingerprint), requester)",
+            f"(toString(memory_id), toString(fingerprint), requester, {ROW_TEXT_SHA})",
             rows,
             "kept",
-            of="Tuple(String, String, String)",
+            of="Tuple(String, String, String, String)",
         )
         where += f" AND ({held} OR asked_at <= {{kept_after:DateTime64(3)}})"
         params |= bound | {"kept_after": kept.after}

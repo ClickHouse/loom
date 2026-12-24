@@ -441,18 +441,19 @@ _KEPT_HEADS = (
 # The reason a kept head's entry names: the apply's row holds the caller's as a digest.
 KEPT_REASON = "restore-carry"
 # Every change request row the store holds on a key of the org a redaction marked a version
-# of, or an apply's `memory.redact` row names the head of (`_KEPT_HEADS`), each once.
+# of, or an apply's `memory.redact` row names the head of (`_KEPT_HEADS`), each once, with
+# the hash of its text (`{text_sha}`, `change_requests.ROW_TEXT_SHA`).
 _HELD_REQUESTS = (
     "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, "
-    "toString(memory_id) AS mid, toString(fingerprint) AS fp, requester "
-    "FROM loom.memory_change_requests "
+    "toString(memory_id) AS mid, toString(fingerprint) AS fp, requester, "
+    "{text_sha} AS text_sha FROM loom.memory_change_requests "
     "WHERE org = {org:String} AND (namespace, agent, user_id, session_id, memory_key) IN ("
     "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory_versions "
     "WHERE org = {org:String} AND (redacted_at IS NOT NULL OR memory_id IN ("
     "SELECT toUUIDOrNull(JSONExtractString(subject, 'memory_id')) FROM loom.audit_log "
     "WHERE org = {org:String} AND event_type = 'memory.redact' "
     "AND JSONExtractBool(subject, 'restore_carry')))) "
-    "ORDER BY namespace, agent, user_id, session_id, memory_key, mid, fp, requester"
+    "ORDER BY namespace, agent, user_id, session_id, memory_key, mid, fp, requester, text_sha"
 )
 # The shared versions a redaction scrubbed, every row of each in either table holding the
 # scrubbed value, with the sources each was promoted from and the next shared version of
@@ -1222,11 +1223,15 @@ async def _held_requests(ch: Any, org: str) -> dict[tuple[str, ...], list[list[A
     from server.core.ch_stream import stream_rows
 
     held: dict[tuple[str, ...], list[list[Any]]] = {}
-    async for r in stream_rows(ch, _HELD_REQUESTS, {"org": org}):
+    from server.memory.store.change_requests import ROW_TEXT_SHA
+
+    sql = _HELD_REQUESTS.replace("{text_sha}", ROW_TEXT_SHA)
+    async for r in stream_rows(ch, sql, {"org": org}):
         key = tuple(
             str(r[c]) for c in ("namespace", "agent", "user_id", "session_id", "memory_key")
         )
-        held.setdefault(key, []).append([str(r["mid"]), str(r["fp"]), str(r["requester"])])
+        row = [str(r["mid"]), str(r["fp"]), str(r["requester"]), str(r["text_sha"])]
+        held.setdefault(key, []).append(row)
     return held
 
 
@@ -2917,9 +2922,10 @@ class _Apply:
     # and the change request rows the store holds on each key, which a copy keeps.
     asked_through: dict[tuple[str, ...], datetime] = field(default_factory=dict)
     requests_kept: dict[tuple[str, ...], set[HeldRow]] = field(default_factory=dict)
-    # The actor each redaction call's row names, by the mark's time and text: a version a
-    # call marked beside the one its row names, a profile's, shares them (`_attribution`).
-    actors: dict[tuple[str, str], str] = field(default_factory=dict)
+    # The actor each redaction call's row names, by the org and namespace and the mark's
+    # time and text: a version a call marked beside the one its row names, a profile's,
+    # shares them (`_attribution`).
+    actors: dict[tuple[str, ...], str] = field(default_factory=dict)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
     # The erasures this run named not carried, by id (`_erasure`): their removal is the
     # operator's to send again.
@@ -3197,7 +3203,7 @@ def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
         min(derived.before, before),
         types,
         derived.cleared or _cleared_only(run, key),
-        None if None in reaches else min(r for r in reaches if r is not None),
+        min(whole) if len(whole := [r for r in reaches if r is not None]) == 2 else None,
     )
 
 
@@ -3515,7 +3521,7 @@ def _key_carries(path: Path) -> dict[str, Any]:
     asked: dict[tuple[str, ...], datetime] = {}
     kept: dict[tuple[str, ...], set[HeldRow]] = {}
     shared_kept: dict[tuple[str, ...], set[tuple[str, int]]] = {}
-    actors: dict[tuple[str, str], str] = {}
+    actors: dict[tuple[str, ...], str] = {}
     for e in _read(path, "redaction"):
         key = _entry_key(e)
         if "key_history" in e:
@@ -3525,9 +3531,9 @@ def _key_carries(path: Path) -> dict[str, Any]:
         if "shared_kept" in e:
             shared_kept[key] = {(str(k), int(v)) for k, v in e["shared_kept"]}
         rows = e.get("requests_kept") or []
-        kept.setdefault(key, set()).update((str(m), str(f), str(r)) for m, f, r in rows)
+        kept.setdefault(key, set()).update((str(m), str(f), str(r), str(t)) for m, f, r, t in rows)
         if "redacted_by" in e:
-            actors[(str(e["at"]), str(e["redaction_reason"]))] = str(e["redacted_by"])
+            actors[(*key[:2], str(e["at"]), str(e["redaction_reason"]))] = str(e["redacted_by"])
         ended = _naive(e.get("asked_through") or e["ended_at"] or e["at"])
         asked[key] = max(asked.get(key, ended), ended)
     return {
@@ -4561,22 +4567,23 @@ async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[An
 
 
 def _attribution(
-    e: dict[str, Any], actors: dict[tuple[str, str], str] | None = None
+    e: dict[str, Any], actors: dict[tuple[str, ...], str] | None = None
 ) -> tuple[str, str]:
     """The reason and actor of the entry's redaction. The version's mark holds them cut and
     joined, `reason|actor`, and either may hold the separator: the actor the `memory.redact`
     row that ended the mark names (`_REDACTION_ENDS`) ends it, or, for a version the call
     marked beside the one its row names (a profile's), that row's actor as `actors` holds
-    it by the mark's time and text. A mark with neither, of a call whose row the audit log
-    no longer holds, is split at its one separator; of more, the actor is not known: the
-    mark is the reason, whole, and the actor is left empty. They name the apply's own row:
+    it by the org, the namespace and the mark's time and text. A mark with neither, of a
+    call whose row the audit log no longer holds, is split at its one separator; of more,
+    the actor is not known: the mark is the reason, whole, and the actor is left empty.
+    They name the apply's own row:
     the version's mark is the store's as it is (`reason_mark`)."""
     from server.memory.app.curation import REDACTED_BY_MAX
 
     mark = str(e["redaction_reason"])
     by = e.get("redacted_by")
     if by is None and actors:
-        by = actors.get((str(e["at"]), mark))
+        by = actors.get((str(e["org"]), str(e["namespace"]), str(e["at"]), mark))
     if by is not None:
         joined = "|" + str(by)[:REDACTED_BY_MAX]
         if mark.endswith(joined):

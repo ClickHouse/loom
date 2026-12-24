@@ -3141,6 +3141,80 @@ async def test_a_request_asked_since_and_asked_again_stays(
     assert _count(ch_client, asked, o.org) == 1, out
 
 
+async def test_a_request_asked_before_the_redaction_and_again_after_it_goes(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent asked to change the memory, quoting its text, just before the store's
+    redaction, which deleted the ask, and asked the same change again after it in other
+    words, which the store holds. The backup copied the first ask: the apply deletes it, as
+    the store holds no row of its text."""
+    from server.cli import restore_carry
+    from server.core.datetimes import naive_utc_now
+    from server.core.hashing import sha256_text
+    from server.memory.domain.protection import RefusedChange
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.memory.store import change_requests
+
+    _quiet_workers(monkeypatch)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"reask-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    fact = await o.call("memory.set", {**k, "value": f"the fact: {_HEAD_SECRET}"})
+    await o.set("u", key, "the second fact")
+
+    def request(reason: str) -> dict[str, Any]:
+        asked = RefusedChange(
+            o.org, o.ns, fact["memory_id"], key, int(fact["version"]), "text", "x"
+        )
+        return change_requests.ask_row(
+            asked,
+            fingerprint=sha256_text(f"{key}:later"),
+            requester="later",
+            identity={"agent": "a", "user_id": "u", "session_id": "-"},
+            reason=reason,
+            base_sha256="",
+            asked_by="process:bot",
+            asked_agent="bot",
+            asked_session="",
+            now=naive_utc_now(),
+        )
+
+    await change_requests.put([request(f"it says {_HEAD_SECRET}")], ch=store)
+    backup["memory_change_requests"] = _rows(ch_client, o.org, "memory_change_requests")
+    scrub = {"memory_id": fact["memory_id"], "version": str(fact["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    quoted = (
+        "SELECT count() FROM loom.memory_change_requests WHERE org = {o:String} "
+        "AND position(reason, {s:String}) > 0"
+    )
+    assert _count(ch_client, quoted, o.org, s=_HEAD_SECRET) == 0  # the store's redaction
+    await asyncio.sleep(1.1)
+    await change_requests.put([request("it should say x")], ch=store)  # asked again
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, quoted, o.org, s=_HEAD_SECRET) == 1  # the backup's first ask
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _count(ch_client, quoted, o.org, s=_HEAD_SECRET) == 0, out
+
+
 async def test_a_held_version_s_set_aside_note_leaves_the_head_s_search_row(
     control_plane_url: str,
     mint_test_token: Any,
@@ -3215,7 +3289,7 @@ async def test_a_purge_leaves_kept_rows_past_one_form_field(store: Any, n: int) 
     both run."""
     from server.memory.store import change_requests
 
-    rows = [(str(uuid.uuid4()), f"{i:064x}", f"agent-{i}") for i in range(n)]
+    rows = [(str(uuid.uuid4()), f"{i:064x}", f"agent-{i}", f"{i:064x}") for i in range(n)]
     keys = [("a", "u", "-", "k")]
     kept = change_requests.KeptAsks({keys[0]: rows}, datetime(2029, 1, 1))
     bound = {"through": datetime(2030, 1, 1), "kept": kept, "ch": store}

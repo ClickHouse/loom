@@ -8423,14 +8423,14 @@ def test_the_kept_change_request_rows_are_cut_to_fit_the_form_fields() -> None:
     from server.core.ch_params import FIELD_BYTES, fits
     from server.memory.store import change_requests
 
-    kept = [(str(uuid.UUID(int=i)), f"{i:064x}", f"agent-{i}") for i in range(1000)]
+    kept = [(str(uuid.UUID(int=i)), f"{i:064x}", f"agent-{i}", f"{i:064x}") for i in range(1000)]
     assert not fits(kept)
     keys = [("a", "u", "-", "k")]
-    other = {("b", "u", "-", "k"): [("x", "y", "z")]}
+    other = {("b", "u", "-", "k"): [("x", "y", "z", "t")]}
     asks = change_requests.KeptAsks({keys[0]: kept, **other}, NOW.replace(tzinfo=None))
     where, params = change_requests._keys_where("o", "n", keys, datetime(2026, 1, 1), asks)
     parts = [v for name, v in params.items() if name.startswith("kept") and name != "kept_after"]
-    assert len(parts) > 1 and "{kept_1:Array(Tuple(String, String, String))}" in where
+    assert len(parts) > 1 and "{kept_1:Array(Tuple(String, String, String, String))}" in where
     assert all(fits(p, limit=FIELD_BYTES) for p in parts)
     assert sorted(r for p in parts for r in p) == sorted(kept)
     assert "asked_at <= {kept_after:DateTime64(3)}" in where
