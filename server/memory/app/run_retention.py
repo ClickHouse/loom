@@ -30,6 +30,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
+from server.core.shielded import finish_cleanup
 from server.memory.app import webhooks
 from server.memory.domain.webhook_events import memory_change
 
@@ -156,10 +157,12 @@ async def apply(
     expire_days: int,
     limit: int = 1000,
     memory_ids: list[str] | None = None,
+    source_operation: str,
 ) -> Counts:
     """Apply the retention to the run's rows, or to those of `memory_ids` alone
     (the rows one write added after the close). Fail-open per run: an error
-    logs and returns what was counted so far; run.complete never fails on it."""
+    logs and returns what was counted so far; run.complete never fails on it.
+    `source_operation` names the write in the record of a failed search mirror."""
 
     counts = Counts()
     if mode not in ACTING_MODES or not run_id or run_id == "-":
@@ -168,6 +171,7 @@ async def apply(
         return counts
     import server.memory.store as memory_repo
     from server.memory.app.apply import mirror
+    from server.memory.app.expiry import FailedMirrors
 
     now = now or naive_utc_now()
     try:
@@ -228,8 +232,13 @@ async def apply(
         await webhooks.announce([("memory.revised", change) for change in revised])
         # The embeddings row is what search reads: mirror the same change, from the head
         # the write revised (`mirror` skips a 'high' one, which keeps no vector).
-        for head, change in mirrors:
-            await mirror(head, **change)
+        failed = FailedMirrors(source_operation)
+        try:
+            for head, change in mirrors:
+                await mirror(head, failed=failed, **change)
+        finally:
+            # Once for the run's rows, to its end through a cancellation.
+            await finish_cleanup(failed.record(), name="run_retention.mirror_failures")
         log.info(
             "run retention (%s): %d rows acted on, %d retained for run %s in %s/%s",
             mode,
