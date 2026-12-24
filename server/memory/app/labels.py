@@ -38,7 +38,6 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator,
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import batched
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
@@ -71,7 +70,7 @@ from server.memory.domain.labels import (
 from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
 from server.memory.store import label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
-from server.memory.store.reads import shadow_rows
+from server.memory.store.reads import shadow_set_rows
 from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -644,12 +643,13 @@ async def shadow_rows_withheld(org: str, namespace: str) -> int:
             label_scope.GrantChange("grant", namespace, subject=PUBLIC),
         )
     )
-    withheld = [i for i, names in sets if not names <= public]
-    # One statement binds at most `SHADOW_IDS_BOUND_MAX` ids, as a label scope's term does.
-    total = 0
-    for ids in batched(withheld, label_scope.SHADOW_IDS_BOUND_MAX):
-        total += await shadow_rows(org, shadow, ids)
-    return total
+    withheld = {i for i, names in sets if not names <= public}
+    if not withheld:
+        return 0
+    # One read of the shadow, counted by label set: it binds no id, and stops at the first
+    # `SETS_READ_MAX` ids, as one read of the sets does.
+    rows = await shadow_set_rows(org, shadow, limit=namespace_labels.SETS_READ_MAX)
+    return sum(n for i, n in rows.items() if i in withheld)
 
 
 async def label_for_copy(

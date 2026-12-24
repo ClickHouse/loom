@@ -189,6 +189,26 @@ async def test_the_entries_a_confirm_hashes_are_every_lapsing_one_uncut(world: A
     )
 
 
+async def test_one_read_answers_the_hashed_entries_and_the_preview_alike(world: Any) -> None:
+    """Fails when `lapse_decision`, the one read a dry run hashes and counts from, answers
+    other entries than `lapse_entries` or other places than `lapse_preview`: past the cut,
+    with an entry a count cleared, and with a place the caller does not read."""
+    summary, reach = world
+    names = [f"t{i:03}" for i in range(202)]
+    reach.update(dict.fromkeys(names, True))
+    reach["t000"] = False
+    summary.entries = [
+        *(Removal(t, "n", 0, "everyone", est_rows=1) for t in names),
+        Removal("t001", "n2", 0, "everyone", est_rows=7, cleared=True),
+        Removal("t300", "n2", 0, "everyone", cleared=True),
+    ]
+    reach["t300"] = True
+    entries, preview = await namespace_labels.lapse_decision(ORG, REVOKE)
+    assert entries == await namespace_labels.lapse_entries(ORG, REVOKE)
+    assert preview == await namespace_labels.lapse_preview(ORG, REVOKE)
+    assert preview[1] is True and ("t300:n2#0", "everyone") in entries
+
+
 async def test_a_count_that_clears_an_entry_leaves_the_hashed_entries_as_they_were(
     world: Any,
 ) -> None:

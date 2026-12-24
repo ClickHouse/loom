@@ -8,9 +8,10 @@ from typing import Any, Final
 
 from server.core.ch import decision_settings, sequential_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.identity.domain.public_grant_audit import PREVIEW_EVENT
 
 # The event of the dry run's audit row.
-EVENT: Final = "grants.public_preview"
+EVENT: Final = PREVIEW_EVENT
 
 # The caller's newest record on the collection within a day that carries the hash, on the
 # table's sort key.

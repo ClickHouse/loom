@@ -24,9 +24,15 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import GrantChange
-from server.identity.api.models_grants import GrantsCreateInput, PublicGrantCounts
+from server.identity.api.models_grants import (
+    GrantsCreateInput,
+    PublicGrantCounts,
+    WithheldTarget,
+)
 from server.identity.api.ops_grants import _public_person_fields
 from server.identity.app import grants, namespace_classification, public_grant
+from server.identity.domain.public_grant_audit import PREVIEW_EVENT as PREVIEW
+from server.identity.domain.public_grant_audit import counted_places
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import public_previews
@@ -64,6 +70,9 @@ class World:
         self.in_claim = False
         # Each read of the stored classification: (inside the claim, read sequentially).
         self.classified: list[tuple[bool, bool]] = []
+        # Reads of what the grant lapses, and of the collection's counts.
+        self.lapse_reads = 0
+        self.counted = 0
 
 
 @pytest.fixture
@@ -89,13 +98,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.classified.append((w.in_claim, sequential_reads_active()))
         return dict.fromkeys(namespaces, w.classification)
 
-    async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], bool]:
+    def lapsed(change: GrantChange) -> tuple[list[Withheld], bool]:
         assert change == GrantChange("grant", COL, subject="public")
-        found = [Withheld(e.split(":")[0], 4, True, {rule: 4}) for e, rule in w.lapsing]
-        return found, False
+        w.lapse_reads += 1
+        return [Withheld(e.split(":")[0], 4, True, {rule: 4}) for e, rule in w.lapsing], False
+
+    async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], bool]:
+        return lapsed(change)
 
     async def lapse_entries(org: str, change: GrantChange) -> list[tuple[str, str]]:
+        w.lapse_reads += 1
         return list(w.lapsing)
+
+    async def lapse_decision(
+        org: str, change: GrantChange
+    ) -> tuple[list[tuple[str, str]], tuple[list[Withheld], bool]]:
+        return list(w.lapsing), lapsed(change)
 
     async def stored_settings(org: str, namespace: str) -> NamespaceLabelFacts:
         return NamespaceLabelFacts(default_label=w.default_label)
@@ -110,7 +128,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def published_reads(org: str, names: Sequence[str], *_: Any) -> AsyncIterator[None]:
         yield
 
-    async def memory_tally(org: str, namespace: str) -> tuple[int, None]:
+    async def memory_tally(org: str, namespace: str, *, stored_only: bool) -> tuple[int, None]:
+        # The collection's own rows: its shadow's are counted apart.
+        assert stored_only
+        w.counted += 1
         return w.memories, None
 
     async def record_tally(org: str, namespace: str) -> tuple[int, None]:
@@ -156,6 +177,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(namespaces_repo, "classifications", classifications)
     monkeypatch.setattr(namespace_labels, "lapse_preview", lapse_preview)
     monkeypatch.setattr(namespace_labels, "lapse_entries", lapse_entries)
+    monkeypatch.setattr(namespace_labels, "lapse_decision", lapse_decision)
     monkeypatch.setattr(namespace_labels, "stored_settings", stored_settings)
     monkeypatch.setattr(grants_repo, "active_on", active_on)
     monkeypatch.setattr(public_grant, "source_syncs", source_syncs)
@@ -195,7 +217,7 @@ async def test_a_dry_run_grants_nothing_and_writes_one_record(world: World) -> N
     assert [(t.namespace, t.by_rule) for t in out.preview.lapsed_withheld] == [
         ("t1", {"public": 4})
     ]
-    assert (world.stored, world.claims) == ([], [])
+    assert (world.stored, world.claims, world.lapse_reads) == ([], [], 1)
     (row,) = world.audit
     assert (row["event_type"], row["org"], row["namespace"], row["actor"]) == (
         "grants.public_preview",
@@ -258,7 +280,7 @@ async def test_a_change_while_the_dry_run_counts_refuses_its_confirm(
     confirm would grant on them."""
     landed = False
 
-    async def memory_tally(org: str, namespace: str) -> tuple[int, None]:
+    async def memory_tally(org: str, namespace: str, *, stored_only: bool) -> tuple[int, None]:
         nonlocal landed
         if not landed:
             landed = True
@@ -295,11 +317,13 @@ async def test_a_changed_collection_refuses_the_confirm(world: World) -> None:
 
 async def test_a_confirm_without_a_dry_run_of_its_caller_is_refused(world: World) -> None:
     """Fails when a confirm grants with a hash no dry run of its caller recorded: a hash
-    computed elsewhere, or another admin's dry run."""
+    computed elsewhere, or another admin's dry run; or when it counts the collection
+    before it finds no record."""
     h = await public_grant.decision_hash(ORG, COL)
     with pytest.raises(PreconditionFailedError) as e:
         await grants.handle_grants_create(_ask(preview_sha256=h))
     assert (e.value.status_code, _reason(e)) == (409, "preview_required")
+    assert (world.counted, world.claims) == (0, [])
     world.actor = BO
     assert await _dry_run() == h
     world.actor = ANA
@@ -564,10 +588,9 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
     from server.core import label_scope, naming
 
     shadow = naming.shadow_of(COL)
-    asked: list[list[int]] = []
 
     async def scope(org: str, names: Sequence[str]) -> Any:
-        return label_scope.LabelScope(targets=(COL,), shadows={shadow: (1, 2, 3)})
+        return label_scope.LabelScope(targets=(COL,), shadows={shadow: (1, 2, 3, 5)})
 
     async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, Any]:
         return {
@@ -576,53 +599,170 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
                 (2, (f"{COL}#0",)),
                 (3, (f"{COL}#0", "user:ana@example.com")),
                 (4, ("team#0",)),
+                (5, (f"{COL}#0", "team#0")),
             )
         }
 
     async def primitives(org: str, names: Any) -> label_scope.Primitives:
         return label_scope.Primitives(public_direct=frozenset({"wiki"}))
 
-    async def shadow_rows(org: str, at: str, ids: Sequence[int]) -> int:
-        assert at == shadow
-        asked.append(sorted(ids))
-        return 5
+    async def shadow_set_rows(org: str, at: str, *, limit: int) -> dict[int, int]:
+        assert (at, limit) == (shadow, namespace_labels.SETS_READ_MAX)
+        return {1: 2, 2: 3, 3: 5, 4: 7, 5: 11}
 
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "primitives", primitives)
-    monkeypatch.setattr(labels, "shadow_rows", shadow_rows)
-    assert await labels.shadow_rows_withheld(ORG, COL) == 5
-    assert asked == [[3]]
+    monkeypatch.setattr(labels, "shadow_set_rows", shadow_set_rows)
+    assert await labels.shadow_rows_withheld(ORG, COL) == 5 + 11
 
 
-async def test_shadow_rows_withheld_binds_a_bounded_list_per_statement(
+async def test_shadow_rows_withheld_reads_the_shadow_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when one count binds more label set ids than a label scope's term does, or
-    when the counts of a shadow read in several statements are not summed."""
+    """Fails when the count reads the shadow more than once however many label sets are
+    withheld, or reads it when none is."""
     from server.core import label_scope, naming
 
     shadow = naming.shadow_of(COL)
     ids = range(1, 2 * label_scope.SHADOW_IDS_BOUND_MAX + 2)
-    bound: list[int] = []
+    named = {"team#0"}
+    reads: list[str] = []
 
     async def scope(org: str, names: Sequence[str]) -> Any:
         return label_scope.LabelScope(targets=(COL,), shadows={shadow: tuple(ids)})
 
     async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, Any]:
-        return {shadow: tuple((i, ("team#0",)) for i in ids)}
+        return {shadow: tuple((i, tuple(named)) for i in ids)}
 
     async def primitives(org: str, names: Any) -> label_scope.Primitives:
-        return label_scope.Primitives()
+        return label_scope.Primitives(public_direct=frozenset({"wiki"}))
 
-    async def shadow_rows(org: str, at: str, chunk: Sequence[int]) -> int:
-        bound.append(len(chunk))
-        return len(chunk)
+    async def shadow_set_rows(org: str, at: str, *, limit: int) -> dict[int, int]:
+        reads.append(at)
+        # A set the scope does not admit counts nothing.
+        return {0: 9, **dict.fromkeys(ids, 2)}
 
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "primitives", primitives)
-    monkeypatch.setattr(labels, "shadow_rows", shadow_rows)
-    assert await labels.shadow_rows_withheld(ORG, COL) == len(ids)
-    most = label_scope.SHADOW_IDS_BOUND_MAX
-    assert bound == [most, most, 1]
+    monkeypatch.setattr(labels, "shadow_set_rows", shadow_set_rows)
+    assert await labels.shadow_rows_withheld(ORG, COL) == 2 * len(ids)
+    assert reads == [shadow]
+    named = {"wiki#0"}
+    assert await labels.shadow_rows_withheld(ORG, COL) == 0
+    assert reads == [shadow]
+
+
+async def test_the_shadow_is_counted_by_label_set_in_one_statement() -> None:
+    """Fails when the shadow's rows are read with a bound id list, or without the served
+    memory rows and current documents of the shadow, by label set, in id order."""
+    from server.memory.store import reads
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"label_set_id": 7, "n": 3}, {"label_set_id": 2**63 + 1, "n": 1}]
+
+    ch = RecordingCH().on("loom.memory", answer)
+    shadow = "col-launch~derived"
+    found = await reads.shadow_set_rows(ORG, shadow, limit=50_000, ch=ch)  # type: ignore[arg-type]
+    assert found == {7: 3, 2**63 + 1: 1}
+    (read,) = ch.calls
+    sql = " ".join(read.sql.split())
+    assert read.params == {"org": ORG, "shadow": shadow, "cap": 50_000}
+    for term in (
+        "FROM loom.memory FINAL",
+        "FROM loom.documents FINAL",
+        "superseded_at IS NULL",
+        "tombstoned_at IS NULL",
+        "UNION ALL",
+        "GROUP BY label_set_id ORDER BY label_set_id LIMIT {cap:UInt64}",
+    ):
+        assert term in sql, term
+    assert "Array(" not in sql
+
+
+def _counts(*places: str, **fields: Any) -> dict[str, Any]:
+    """Counts as a public grant's audit row stores them, with `places` lapsing."""
+    lapsed = [WithheldTarget(namespace=p, rows=40, by_rule={"everyone": 40}) for p in places]
+    counts = PublicGrantCounts(
+        items_readable=3, rows_readable=4, lapsed_withheld=lapsed, shadow_rows_withheld=7
+    )
+    return {**counts.model_dump(mode="json"), **fields}
+
+
+def _record(counts: dict[str, Any]) -> str:
+    return json.dumps({"preview_sha256": "a" * 64, "counts": counts})
+
+
+def test_an_audit_reader_is_told_only_the_places_it_reads() -> None:
+    """Fails when a public grant's dry run record or its confirm's row, as `audit.list`,
+    `erasure.export` and a snapshot return it, names a place its reader does not read, or
+    tells the counts taken over the dry run caller's whole reach; or when its bytes differ
+    with what such a place holds."""
+    from server.erasure.domain.failure_reason import caller_audit_subject
+
+    mine = frozenset({COL})
+    record = _record(_counts("col-w", COL))
+    alone = caller_audit_subject(PREVIEW, record, readable_places=mine)
+    shown = json.loads(alone)["counts"]
+    assert [p["namespace"] for p in shown["lapsed_withheld"]] == [COL]
+    assert (shown["items_readable"], shown["rows_readable"], shown["caller_counts"]) == (
+        3,
+        4,
+        "withheld",
+    )
+    assert "shadow_rows_withheld" not in shown and "lapsed_withheld_truncated" not in shown
+    # Whether the place the reader cannot read is listed, and what the counts over the
+    # caller's whole reach hold; a field no rule classes is dropped.
+    for other in (_counts(COL), _counts(COL, shadow_rows_withheld=0), _counts(COL, foo=1)):
+        assert caller_audit_subject(PREVIEW, _record(other), readable_places=mine) == alone
+    both = caller_audit_subject(PREVIEW, record, readable_places=frozenset({COL, "col-w"}))
+    assert [p["namespace"] for p in json.loads(both)["counts"]["lapsed_withheld"]] == [
+        "col-w",
+        COL,
+    ]
+    assert "col-w" not in caller_audit_subject(PREVIEW, record)
+    confirm = json.dumps(
+        {"subject": "public", "dry_run": False, "previewed": _counts("col-w"), "applied": None}
+    )
+    scoped = json.loads(caller_audit_subject("grants.create", confirm))
+    assert scoped["previewed"]["lapsed_withheld"] == [] and scoped["applied"] is None
+    for stored in (json.dumps({"subject": "group:eng", "role": "viewer"}), "not json"):
+        assert caller_audit_subject("grants.create", stored) == stored
+
+
+def test_a_cut_list_of_places_is_withheld_whole() -> None:
+    """Fails when a list cut at its bound is shown in part: which places it holds follows
+    the places of the caller's reach, read or not."""
+    from server.erasure.domain.failure_reason import caller_audit_subject
+
+    record = _record(_counts("col-w", COL, lapsed_withheld_truncated=True))
+    assert counted_places(PREVIEW, record) == []
+    shown = json.loads(
+        caller_audit_subject(PREVIEW, record, readable_places=frozenset({COL, "col-w"}))
+    )
+    assert "lapsed_withheld" not in shown["counts"]
+
+
+async def test_the_places_of_an_audit_page_are_checked_with_its_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the places a public grant's rows list are not checked against the
+    caller's reach in the one check of the page's copy sources."""
+    from server.memory.app import copy_rule_audit
+
+    asked: list[list[str]] = []
+
+    async def named_namespaces(org: str, names: Any, *, op: str, transport: str) -> frozenset[str]:
+        asked.append(sorted(n for n in names if n))
+        return frozenset({COL})
+
+    monkeypatch.setattr(copy_rule_audit, "named_namespaces", named_namespaces)
+    page = [
+        (PREVIEW, _record(_counts("col-w", COL))),
+        ("grants.create", json.dumps({"subject": "public", "applied": _counts(COL)})),
+        ("memory.copy_to", json.dumps({"from_namespace": "team"})),
+    ]
+    readable = await copy_rule_audit.readable_sources(ORG, page, op="audit.list")
+    assert readable == frozenset({COL})
+    assert asked == [[COL, COL, "col-w", "team"]]

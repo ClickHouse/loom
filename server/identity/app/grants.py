@@ -47,8 +47,11 @@ log = logging.getLogger(__name__)
 # A revoke that finds the grant made admin under it starts over this many times.
 _REVOKE_TRIES = 3
 # The refusal of a grant written under the reserved subject `public`
-# (`principals.PUBLIC`), however it would be written.
-PUBLIC_RESERVED = "public is a reserved subject: no grant is written under it"
+# (`principals.PUBLIC`), however it would be written but as a confirmed public grant.
+PUBLIC_RESERVED = (
+    "public is a reserved subject: no grant is written under it but a collection's "
+    "confirmed public grant (grants.create with its dry run's preview_sha256)"
+)
 
 
 def _public_reserved(message: str = PUBLIC_RESERVED) -> ValidationError:

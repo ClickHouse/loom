@@ -83,9 +83,10 @@ class PublicGrantCounts(BaseModel):
 
     Each count is taken over what the caller reads."""
 
-    # The collection's current documents written for no one user.
+    # The collection's own current documents written for no one user.
     items_readable: int = Field(ge=0)
-    # Its live memory rows and active records.
+    # Its own live memory rows and active records. A row of its derived shadow is not
+    # counted here: `shadow_rows_withheld` counts those that stay withheld.
     rows_readable: int = Field(ge=0)
     # The sources that write into it, by name, at most 200.
     feeding_sources: list[FeedingSource] = Field(default_factory=list, max_length=200)

@@ -926,19 +926,9 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
     listed only when it holds rows, or entries no count has estimated yet, and the caller
     reads it: one the gate refuses or cannot verify leaves no trace, its name, its count
     or its absence."""
-    lapsing = await _readable_lapsing(
-        org, change, cleared=False, limit=LAPSE_PREVIEW_TARGETS_MAX + 1
+    return _withheld(
+        await _readable_lapsing(org, change, cleared=False, limit=LAPSE_PREVIEW_TARGETS_MAX + 1)
     )
-    out = [
-        Withheld(
-            target,
-            sum(r.est_rows for r in live),
-            all(r.est_rows for r in live),
-            _rows_by_rule(live),
-        )
-        for target, live in lapsing
-    ]
-    return out[:LAPSE_PREVIEW_TARGETS_MAX], len(out) > LAPSE_PREVIEW_TARGETS_MAX
 
 
 async def lapse_entries(org: str, change: GrantChange) -> list[tuple[str, str]]:
@@ -947,8 +937,32 @@ async def lapse_entries(org: str, change: GrantChange) -> list[tuple[str, str]]:
     confirmed change covers, so an entry that starts to lapse between a dry run and its
     confirm refuses the confirm, and a count that clears an entry, or a write that
     stores it again, does not."""
+    return _hashed_entries(await _readable_lapsing(org, change, cleared=True))
+
+
+async def lapse_decision(
+    org: str, change: GrantChange
+) -> tuple[list[tuple[str, str]], tuple[list[Withheld], bool]]:
+    """`lapse_entries` and `lapse_preview` of `change` from one read of what it lapses: a
+    dry run's hash and the places it lists rest on the same entries."""
     lapsing = await _readable_lapsing(org, change, cleared=True)
+    return _hashed_entries(lapsing), _withheld(lapsing)
+
+
+def _hashed_entries(lapsing: list[tuple[str, list[Removal]]]) -> list[tuple[str, str]]:
     return [(f"{target}:{r.holder}", r.rule) for target, entries in lapsing for r in entries]
+
+
+def _withheld(lapsing: list[tuple[str, list[Removal]]]) -> tuple[list[Withheld], bool]:
+    """`lapse_preview` of `lapsing`: each target that holds an entry no count cleared,
+    at most `LAPSE_PREVIEW_TARGETS_MAX`, and whether more did."""
+    out = []
+    for target, entries in lapsing:
+        # A cleared entry lists no place: a count found it on no row.
+        if live := [r for r in entries if not r.cleared]:
+            rows = sum(r.est_rows for r in live)
+            out.append(Withheld(target, rows, all(r.est_rows for r in live), _rows_by_rule(live)))
+    return out[:LAPSE_PREVIEW_TARGETS_MAX], len(out) > LAPSE_PREVIEW_TARGETS_MAX
 
 
 async def _readable_lapsing(

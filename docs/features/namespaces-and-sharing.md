@@ -337,8 +337,8 @@ no dry run: sent with `dry_run` or `preview_sha256`, it is refused with 422
 
 | Field                  | Holds                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `items_readable`       | The collection's current documents written for no one user                                                                                                                                                                                                                                                                                                |
-| `rows_readable`        | Its live memory rows and active records                                                                                                                                                                                                                                                                                                                   |
+| `items_readable`       | The collection's own current documents written for no one user                                                                                                                                                                                                                                                                                            |
+| `rows_readable`        | Its own live memory rows and active records. A row of its derived shadow is not counted here: `shadow_rows_withheld` counts those that stay withheld                                                                                                                                                                                                      |
 | `feeding_sources`      | The sources that write into it, each with how its last sync pass ended and when, as `knowledge.source.list` shows them to a reader; at most 200, `feeding_sources_truncated` past them                                                                                                                                                                    |
 | `lapsed_withheld`      | Each place the caller reads, the collection or a working namespace labelled with it, holding rows written from a namespace everyone in the org reads: once the public reaches the place, only readers of that namespace are served them. With their estimated rows by removal rule (`by_rule`); at most 200 places, `lapsed_withheld_truncated` past them |
 | `shadow_rows_withheld` | Rows of the collection's derived shadow the caller reads that stay withheld from `public`, each written from a namespace the public does not reach; a lower bound for a shadow of more than 50,000 label sets                                                                                                                                             |
@@ -353,6 +353,13 @@ hours, which the dry run records in the audit log: another admin's, or an older 
 refused with `reason: "preview_required"`. The answer carries the dry run's counts
 (`previewed`) and the same counts taken again as it grants (`applied`), and the op's audit
 row holds both.
+
+Every reader of the collection reads its audit rows, so `audit.list` and `erasure.export`
+answer the dry run's record and the confirm's row with the counts that reader may be told.
+`lapsed_withheld` lists only the places the reader reads, and is left out when the list was
+cut, since which places a cut list holds follows all the dry run's caller reads;
+`lapsed_withheld_truncated` and `shadow_rows_withheld` are left out for the same reason. The
+counts carry `caller_counts: "withheld"`. A snapshot's audit tail lists no place.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`. A person runs the pair from the command line:

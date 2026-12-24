@@ -12960,11 +12960,12 @@ in ClickHouse as before.
      `public` as the public principal every caller holds, and such a row, the grant of an
      older account whose handle is `public`, would open its collection to every caller.
      N-1 reads such a row as that account's own grant (rule 590); none is live once the
-     statement ran, and neither build writes one. A keyed content write sent with no
-     audience hashes its body without the `audience` key, as N-1 does, so its key replays
-     on either build; one sent with an audience is a different request on N than on N-1,
-     which drops the field, so a resend to the other build answers `IDEMPOTENT_CONFLICT`
-     and never replays an answer served for another audience. A delegation token's
+     statement ran, and neither build writes one (rule 595 writes the first). A keyed
+     content write sent with no audience hashes its body without the `audience` key, as
+     N-1 does, so its key replays on either build; one sent with an audience is a
+     different request on N than on N-1, which drops the field, so a resend to the other
+     build answers `IDEMPOTENT_CONFLICT` and never replays an answer served for another
+     audience. A delegation token's
      principal digest also covers its bot and its consent, so the quota key a live read
      sends its upstream for such a token differs between the builds; every other token's
      digest is the one N-1 computes. N records a person audience by login handle
@@ -12980,6 +12981,30 @@ in ClickHouse as before.
      `tests/integration/test_grant_cache_spellings.py` the statement on both stores; the
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
+
+595. **A collection is granted to `public` only once every process reads public grants**
+     (no migration; `reach.AUDIENCE_MIGRATION`). N writes the first grant rows under
+     `public`: `grants.create` of `public` answers a dry run, and grants on a confirm that
+     sends back the dry run's `preview_sha256` (`server/identity/app/public_grant.py`),
+     both only once `machines.fleet_at` says every live process runs migration 325; until
+     then each answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, a retry after
+     30 s) and writes nothing. Every build with migration 325 reads such a row on its
+     collection alone, at most as viewer (rule 594), so no replica serves a child of the
+     collection under `public`. N-1 knows neither `dry_run` nor `preview_sha256` on
+     `grants.create`: it refuses a call that sends either with 422 `UNKNOWN_ARGUMENT`
+     before its handler runs (`arg_check.refusal`), so a confirm that reaches it grants
+     nothing, and a grant to `public` sent without them with 422 `public_reserved`. Only a
+     build that carries that guard refuses the unknown arguments, and one without it drops
+     them and serves the call as a plain grant, so N merges only into a release after a
+     tagged release that carries the guard. A rollback to N-1 leaves the rows written,
+     which N-1 serves as N does, and the dry runs' `grants.public_preview` audit rows,
+     which only N's confirm reads; a rollback to a build before migration 325 first
+     revokes every grant to `public`, which such a build reads as the grant of an account
+     whose login handle is `public` (rule 590). `tests/unit/test_public_grant.py` checks
+     N's refusals and the fleet gate; the mixed-version gate checks N-1's refusals of a
+     grant to `public` and of its dry run, N's 503 while a base build without migration 325
+     serves, and beside one with it N's grant, which the base build's read for the
+     audience `public` serves on the collection and never on its child.
 
 ## What checks them
 
@@ -13079,6 +13104,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   no echo and the field in `ignored_args`, while this build narrows it, refuses the
   namespace as one that does not exist and reports `audience: pending`
   (`audience_across`, rule 594; skipped where the base build has the gate);
+- a grant of a collection to `public` is refused by a base build as a grant to the
+  reserved subject, 422 `public_reserved`, and its dry run with a 422; while a base build
+  without the audience gate serves, this build refuses the dry run with a 503
+  `rollout_incomplete` and a 30-second retry, and beside one with the gate it grants the
+  collection after its dry run, which the base build serves, and never its child, to a
+  read for the audience `public` (`public_grant_across`, rule 595; a base build that
+  answers the dry run itself is printed and not judged);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

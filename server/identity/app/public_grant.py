@@ -10,9 +10,9 @@ and is refused. The hash covers the collection's grants, its label settings and 
 removal entries the grant lapses, never a count: a document synced between the two calls
 changes nothing, a new grant or a newly lapsing entry refuses the confirm. A dry run
 hashes before it counts, so a change that lands while it counts refuses its confirm. A
-confirm counts first, then checks the classification as stored, the hash and the record
-and grants under the collection's account claim, so two confirms never pass the same
-check and a restriction that lands first refuses the grant.
+confirm finds its caller's record and counts first, then checks the classification as
+stored and the hash and grants under the collection's account claim, so two confirms never
+pass the same check and a restriction that lands first refuses the grant.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from pydantic import ValidationError as ModelInvalid
 from server.auth import authz, machines, namespace_labels, reach
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change
+from server.auth.namespace_labels import Withheld
 from server.core import label_scope, naming
 from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
@@ -80,9 +81,12 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     actor = writer_actor()
     if input.dry_run or not input.preview_sha256:
         # Hashed before counting: a change that lands while the counts run makes the
-        # confirm's hash differ, so counts never stand under a hash taken before them.
-        preview_sha256 = await decision_hash(org, ns)
-        counted = await counts(org, ns)
+        # confirm's hash differ, so the counts never stand under a hash taken after them.
+        # One read of the lapsing entries gives the hash its entries and the counts their
+        # places.
+        entries, lapsed = await namespace_labels.lapse_decision(org, _grant(ns))
+        preview_sha256 = await decision_hash(org, ns, entries)
+        counted = await counts(org, ns, lapsed)
         await record_preview(org, ns, counted, preview_sha256, actor)
         return GrantsCreateOutput(
             org=org,
@@ -91,6 +95,15 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
             role="viewer",
             granted=False,
             preview=PublicGrantPreview(**dict(counted), preview_sha256=preview_sha256),
+        )
+    # The caller's own record never changes once written, so it is read before anything
+    # is counted: a hash of no dry run of the caller's costs no count.
+    previewed = await find_preview(org, ns, input.preview_sha256, actor)
+    if previewed is None:
+        raise PreconditionFailedError(
+            "no dry run of yours on this collection with this preview_sha256 in the last "
+            "24 hours: run it again and confirm its preview_sha256",
+            reason="preview_required",
         )
     # Counted before the claim: the confirm checks no count, and counting a large
     # collection could outlast the claim's bound.
@@ -104,13 +117,6 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
                 "the dry run: run it again and confirm its preview_sha256",
                 reason="preview_changed",
             )
-        previewed = await find_preview(org, ns, input.preview_sha256, actor)
-        if previewed is None:
-            raise PreconditionFailedError(
-                "no dry run of yours on this collection with this preview_sha256 in the last "
-                "24 hours: run it again and confirm its preview_sha256",
-                reason="preview_required",
-            )
         granted_at, _ = await store_grant(
             input.model_copy(update={"subject": PUBLIC}), public_grant=True
         )
@@ -123,6 +129,11 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
         previewed=previewed,
         applied=counted,
     )
+
+
+def _grant(namespace: str) -> label_scope.GrantChange:
+    """The grant of `namespace` to `public`, as the label rules read a change."""
+    return label_scope.GrantChange("grant", namespace, subject=PUBLIC)
 
 
 def _restricted() -> ValidationError:
@@ -141,14 +152,20 @@ async def stored_restricted(org: str, namespace: str) -> bool:
     return stored.get(namespace) == namespace_classification.RESTRICTED
 
 
-async def counts(org: str, namespace: str) -> PublicGrantCounts:
+async def counts(
+    org: str, namespace: str, lapsed: tuple[list[Withheld], bool] | None = None
+) -> PublicGrantCounts:
     """What a grant of `namespace` to `public` opens and leaves withheld, counted over what
-    the request reads."""
-    change = label_scope.GrantChange("grant", namespace, subject=PUBLIC)
+    the request reads; `lapsed`, the places its lapse preview lists, is read with the rest
+    when not given."""
+
+    async def lapse() -> tuple[list[Withheld], bool]:
+        if lapsed is not None:
+            return lapsed
+        return await namespace_labels.lapse_preview(org, _grant(namespace))
+
     (withheld, cut), (sources, sources_cut), (items, rows, shadow) = await asyncio.gather(
-        namespace_labels.lapse_preview(org, change),
-        feeding_sources(org, namespace),
-        _published_counts(org, namespace),
+        lapse(), feeding_sources(org, namespace), _published_counts(org, namespace)
     )
     return PublicGrantCounts(
         items_readable=items,
@@ -162,15 +179,15 @@ async def counts(org: str, namespace: str) -> PublicGrantCounts:
 
 
 async def _published_counts(org: str, namespace: str) -> tuple[int, int, int]:
-    """The collection's readable documents, its readable rows and its shadow rows withheld
-    from the public: ClickHouse counts, taken once it holds every revision committed in
-    the collection and its shadow."""
+    """The collection's own readable documents, its own readable rows and its shadow rows
+    withheld from the public: ClickHouse counts, taken once it holds every revision
+    committed in the collection and its shadow."""
     async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
         # The label scope the counts share, built before they are gathered: their tasks
         # share the request's memo once it holds one.
         await label_scope.scope(org, [namespace])
         (memories, _), (records, _), items, shadow = await asyncio.gather(
-            memory_tally(org, namespace),
+            memory_tally(org, namespace, stored_only=True),
             record_tally(org, namespace),
             shared_document_count(org, namespace),
             shadow_rows_withheld(org, namespace),
@@ -178,11 +195,14 @@ async def _published_counts(org: str, namespace: str) -> tuple[int, int, int]:
     return items, memories + records, shadow
 
 
-async def decision_hash(org: str, namespace: str) -> str:
+async def decision_hash(
+    org: str, namespace: str, removals: list[tuple[str, str]] | None = None
+) -> str:
     """The hash a confirm of a grant of `namespace` to `public` checks: over the
     collection's live grants, its label settings and the removal entries the grant
-    lapses, never a count."""
-    change = label_scope.GrantChange("grant", namespace, subject=PUBLIC)
+    lapses (`removals`, read first when not given), never a count."""
+    if removals is None:
+        removals = await namespace_labels.lapse_entries(org, _grant(namespace))
     # Read past this process's copy, so a change of the settings that another replica
     # committed just before the confirm refuses it.
     stored = await namespace_labels.stored_settings(org, namespace)
@@ -194,7 +214,7 @@ async def decision_hash(org: str, namespace: str) -> str:
             "default_label": list(stored.default_label),
             "working_for": list(stored.working_for),
         },
-        removals=await namespace_labels.lapse_entries(org, change),
+        removals=removals,
     )
 
 

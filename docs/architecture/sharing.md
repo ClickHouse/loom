@@ -234,15 +234,24 @@ would lapse (`namespace_labels.lapse_entries`), never a count: the hash computed
 must match (else 409 `preview_changed`), and the caller's own record with that hash must
 exist from the last day (else 409 `preview_required`). A dry run hashes before it counts,
 so a change that lands while it counts makes the confirm's hash differ and the person never
-confirms counts the hash does not stand for. A confirm counts first, since a count of a
-large collection could outlast the claim's bound, then under the collection's account claim
-reads the directory row's classification as stored, past the process's snapshot (else 422
-`public_grant_restricted`), computes the hash again, checks the record and writes: a
-change of the directory row holds the same claim, so a restriction that lands first
-refuses the grant, and two confirms never pass the same check. The confirm writes the row
-as any grant (`store_grant` with `public_grant`), whose governance journal record widens.
-Over MCP the subject `public` is a field only a person gives (`Operation.person_fields`),
-so an agent's call is refused with `OP_NOT_ON_MCP`.
+confirms counts the hash does not stand for; one read of the entries the grant lapses gives
+the hash its entries and the counts their places. A confirm first finds its caller's
+record, which never changes once written, and counts, since a count of a large collection
+could outlast the claim's bound; then under the collection's account claim it reads the
+directory row's classification as stored, past the process's snapshot (else 422
+`public_grant_restricted`), computes the hash again and writes: a change of the directory
+row holds the same claim, so a restriction that lands first refuses the grant, and two
+confirms never pass the same check. The confirm writes the row as any grant (`store_grant`
+with `public_grant`), whose governance journal record widens. Over MCP the subject
+`public` is a field only a person gives (`Operation.person_fields`), so an agent's call is
+refused with `OP_NOT_ON_MCP`.
+
+The counts are taken over what the dry run's caller reads, and every reader of the
+collection reads its audit rows. So a dry run's record and a confirm's row are answered
+per reader (`public_grant_audit.scoped_subject`, through `caller_audit_subject`): a place
+of `lapsed_withheld` only to a reader of it, a cut list to no one, since which places it
+holds follows the caller's whole reach, and `lapsed_withheld_truncated` and
+`shadow_rows_withheld` to no one, for the same reason.
 
 `collection.move` is journalled by its effect on who reads the collection: each side's
 reach is that of the collection's lineage under the parent (`sharing.reach_map`), the

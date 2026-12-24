@@ -543,9 +543,10 @@ async def _as_the_caller_reads(
     org: str, evt_rows: list[dict[str, object]], aud_rows: list[dict[str, object]]
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """The ledger and audit sections as the caller reads them: an erasure failure an
-    older build wrote with the driver's text is cut, a copy's source is named only to a
-    caller who reads it, with one check per source of both sections, and a repository
-    group's members only to one `code.repos` lists them to."""
+    older build wrote with the driver's text is cut, a copy's source, and a place a public
+    grant's counts list, is named only to a caller who reads it, with one check per name
+    of both sections, and a repository group's members only to one `code.repos` lists
+    them to."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_sources(org, events, op="erasure.export", ledger_rows=evt_rows)
     listed = await listed_members(org, events)
@@ -554,7 +555,11 @@ async def _as_the_caller_reads(
         {
             **r,
             "subject": caller_audit_subject(
-                event, subject, readable_sources=readable, listed_members=listed
+                event,
+                subject,
+                readable_sources=readable,
+                listed_members=listed,
+                readable_places=readable,
             ),
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)

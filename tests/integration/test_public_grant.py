@@ -160,19 +160,35 @@ def _searched(namespace: str) -> dict[str, Any]:
     return {"namespace": namespace, "namespace_scope": "this", "query": PHRASE, "top_k": 10}
 
 
-def _served_to_public(org: Org, token: str, case: Case) -> set[str]:
-    """The collections of the case a search for the audience `public` serves."""
+def _served_to(org: Org, token: str, case: Case, audience: str = "public") -> set[str]:
+    """The collections of the case a search for `audience` serves."""
     body = {
         "namespace": case.p,
         "namespace_scope": "all_mine",
         "query": PHRASE,
         "top_k": 50,
         "coverage": "full",
-        "audience": "public",
+        "audience": audience,
     }
     answer = org.post(token, "knowledge.search", body)
     assert answer.status_code == 200, answer.text[:400]
     return {ns for ns, word in case.words.items() if word in answer.text}
+
+
+def _group(org: Org, members: tuple[str, ...]) -> str:
+    """A new group of the org with `members`, made through SCIM as an identity provider
+    makes it."""
+    group = f"g{uuid.uuid4().hex[:6]}"
+    idp = org.mint(org=org.org, namespaces=["*"], roles=["org_admin"], subject=f"idp-{group}")
+    r = httpx.post(
+        f"{org.base}/scim/v2/Groups",
+        json={"externalId": group, "members": [{"value": m} for m in members]},
+        headers={"Authorization": f"Bearer {idp}"},
+        timeout=30,
+    )
+    assert r.status_code == 201, r.text[:400]
+    acl_change_adopted()
+    return group
 
 
 def _audited(ch_client: Any, org: Org, case: Case) -> list[dict[str, Any]]:
@@ -248,13 +264,45 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     n0 = preview["items_readable"]
     assert (out["previewed"]["items_readable"], out["applied"]["items_readable"]) == (n0, n0 + 1)
     assert "public" in _subjects(org, ana, case)
-    assert _served_to_public(org, ana, case) == {case.p}
+    assert _served_to(org, ana, case) == {case.p}
     (audited,) = _audited(ch_client, org, case)
     assert audited["preview_sha256"] == preview["preview_sha256"]
     assert audited["previewed"]["items_readable"] == n0
     assert audited["applied"]["items_readable"] == n0 + 1
     _granted(org, ana, case.c)
-    assert _served_to_public(org, ana, case) == {case.p, case.c}
+    assert _served_to(org, ana, case) == {case.p, case.c}
+
+
+def test_each_audience_is_served_what_it_reads_of_a_public_collection(org: Org, ana: str) -> None:
+    """W is granted to everyone, P to the public, and C, P's child, to no one. Fails when a
+    read for the audience `public` serves W or C, when one for `everyone` or for a group
+    does not serve P and W or serves C, or when an org member with no grant of their own is
+    not served P, or is answered on C other than as for a collection that does not exist."""
+    case = _case(org, ana)
+    tag = uuid.uuid4().hex[:6]
+    w, word = f"col-w-{tag}", f"zqpub{uuid.uuid4().hex[:10]}"
+    org.ok(ana, "collection.create", {"namespace": w})
+    org.ok(
+        ana,
+        "knowledge.upsert",
+        {"namespace": w, "source_uri": "doc/w", "content": f"{word} {PHRASE}"},
+    )
+    case.words[w] = word
+    org.ok(ana, "grants.create", {"namespace": w, "subject": "everyone", "role": "viewer"})
+    group = _group(org, ("bob",))
+    _granted(org, ana, case.p)
+    assert _served_to(org, ana, case) == {case.p}
+    for audience in ("everyone", f"group:{group}"):
+        assert _served_to(org, ana, case, audience) == {case.p, w}, audience
+    eve = org.token(f"eve-{tag}", "writer")
+    read = org.post(eve, "knowledge.search", _searched(case.p))
+    assert read.status_code == 200 and case.words[case.p] in read.text, read.text[:400]
+    absent = f"col-none-{tag}"
+    held = org.post(eve, "knowledge.search", _searched(case.c))
+    missing = org.post(eve, "knowledge.search", _searched(absent))
+    assert held.status_code == missing.status_code != 200, held.text[:400]
+    as_missing = json.loads(json.dumps(without_request_id(missing)).replace(absent, case.c))
+    assert without_request_id(held) == as_missing
 
 
 def test_a_changed_collection_or_another_admins_dry_run_refuses_the_confirm(
@@ -365,7 +413,9 @@ def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
     """W, a collection only `cy` reads, is a working namespace whose default label is P,
     and holds the removal of a collection everyone reads: a grant of P to the public
     lapses it. Fails when `ana`'s dry run names W, or answers other bytes when W's
-    removal holds 40 rows than when it holds none; `cy`, who reads W, is shown it."""
+    removal holds 40 rows than when it holds none; `cy`, who reads W, is shown it. Fails
+    too when `ana` reads W in P's audit log, which holds `cy`'s dry run, or `cy` does
+    not."""
     _skip_under_postgres(org.base)
     world = Org(base=org.base, org=unique_org("public-grant-unread"), mint=org.mint)
     tag = uuid.uuid4().hex[:6]
@@ -405,6 +455,10 @@ def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
     assert replies[0] == replies[1]
     shown = _dry_run(world, cy, p)["lapsed_withheld"]
     assert [(t["namespace"], t["rows"], t["by_rule"]) for t in shown] == [(w, 40, {"everyone": 40})]
+    for token, told in ((owner, False), (cy, True)):
+        audit = {"namespace": p, "event_type": "grants.public_preview"}
+        rows = world.ok(token, "audit.list", audit)["rows"]
+        assert len(rows) == 3 and (w in json.dumps(rows)) is told, rows
 
 
 def _child_token(org: Org, kind: str, person: str, ceiling: dict[str, str]) -> str:
@@ -507,7 +561,7 @@ def test_a_collection_moved_under_a_public_one_stays_closed_to_the_public(
     )
     case.words[moved] = word
     org.ok(ana, "collection.move", {"namespace": moved, "parent": case.p})
-    assert _served_to_public(org, ana, case) == {case.p}
+    assert _served_to(org, ana, case) == {case.p}
     eve = org.token("eve", "writer")
     read = org.post(eve, "knowledge.search", _searched(moved))
     assert read.status_code == 200 and word in read.text, read.text[:400]
