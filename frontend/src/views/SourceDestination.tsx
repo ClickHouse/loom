@@ -335,12 +335,10 @@ export function AddSourceToDestination({
   // The opening place offered Add, so it takes sources.
   const taking = elsewhere === null ? "yes" : takes?.namespace === elsewhere ? takes.answer : "reading";
   // Members of each private team, offered where the pick's source list offers it: the opening
-  // place's as its view read it, another pick's once its read answered. None while that read
-  // runs, when it failed, or with nothing picked.
+  // place's as its view read it, another pick's once that place's list has answered. None
+  // before that, when the read failed, or with nothing picked.
   const teamMembers =
-    elsewhere !== null
-      ? takes?.namespace === elsewhere && takes.answer === "yes" && takes.teamMembers
-      : pick !== null && opened?.teamMembers === true;
+    elsewhere !== null ? takes?.namespace === elsewhere && takes.teamMembers : pick !== null && !!opened?.teamMembers;
 
   // Who can see the pick, in the review's words, and what a check of it answers for. A
   // collection the list does not hold, or whose grants are unread, has neither.

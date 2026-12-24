@@ -3013,13 +3013,14 @@ describe("SourcesList", () => {
     );
     /** Adds design-docs to `label`, describing `repo` when given, and waits for the dialog
      *  to close or to say what the source was added without. */
+    const item = (text: string) =>
+      [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === text);
+    /** Picks the item `text` of the open select. */
+    const pick = async (text: string) => {
+      await waitFor(() => expect(item(text)).toBeTruthy());
+      await userEvent.click(item(text) as HTMLElement);
+    };
     const addTo = async (label: string, repo?: string) => {
-      const item = (text: string) =>
-        [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === text);
-      const pick = async (text: string) => {
-        await waitFor(() => expect(item(text)).toBeTruthy());
-        await userEvent.click(item(text) as HTMLElement);
-      };
       await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
       await userEvent.click(await screen.findByRole("button", { name: /Destination/ }));
       await pick(label);
@@ -3049,7 +3050,7 @@ describe("SourcesList", () => {
       const [message, , opts] = vi.mocked(toast).mock.calls.at(-1) ?? [];
       return { message, action: opts?.action };
     };
-    return { addTo, listed, added, onOpenPlace };
+    return { addTo, listed, added, onOpenPlace, pick };
   }
 
   const ADDED_IN_VIEW = "Added design-docs. The first sync runs at the next scheduled pass.";
@@ -3144,7 +3145,7 @@ describe("SourcesList", () => {
   });
 
   it("offers members of each private team where the list of the place picked offers it", async () => {
-    const { listed } = library({ enabled: true, policy: "collection_wide", members: ["col-team"] });
+    const { listed, pick } = library({ enabled: true, policy: "collection_wide", members: ["col-team"] });
     await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
     await userEvent.click(await screen.findByRole("radio", { name: "Linear" }));
     await userEvent.click(screen.getByRole("radio", { name: "Teams" }));
@@ -3154,10 +3155,7 @@ describe("SourcesList", () => {
     // Research, by the list the dialog reads for it, once that answered.
     const select = screen.getByRole("button", { name: /Destination/ });
     await userEvent.click(select);
-    const item = (text: string) =>
-      [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === text);
-    await waitFor(() => expect(item("Research")).toBeTruthy());
-    await userEvent.click(item("Research") as HTMLElement);
+    await pick("Research");
     const described = () => must(document.getElementById(select.getAttribute("aria-describedby") ?? ""), "its note");
     await waitFor(() => expect(described()).not.toHaveAttribute("aria-busy"));
     expect(listed("col-research")).toBe(1);

@@ -777,7 +777,10 @@ pick's own grants were read whole and none names the person as writer or admin, 
 Account field says that a connected account needs a grant in their own name. Link
 parsing, Check and Add go to the pick. A passed check shows the destination with who can
 see it, the account and what was found, then the server's rule under "Of the people who
-can see" the destination. Changing the pick asks for a new check. Add reads who can see
+can see" the destination. Changing the pick asks for a new check and clears each
+statement given for the earlier pick, which the person gives again for the new one: a
+tracker's for every reader of the namespace, a github source's for its private
+repositories, and a slack source's that the members were told. Add reads who can see
 the pick once more: with the same people the source is added there; with other people,
 or when that read fails or is refused, nothing is added and the dialog says which. A
 source added to another place than the one in view is reported with the place's title
@@ -5121,9 +5124,9 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   team** where the source list of the namespace the source goes to offers it: where the
   deployment runs sign-in and mirrored sources, to an admin of that namespace. That holds
   on the Documents page, for the **Destination** picked, **My files** included, and in a
-  repository card's Sources; while the list of a new pick is read, or when that read
-  fails, the choice is not offered. **Every reader of the namespace** comes with the
-  attestation to tick. With the CLI:
+  repository card's Sources. The choice is not offered until the list of the place picked
+  has answered, nor when that read fails. **Every reader of the namespace** comes with the
+  attestation to tick, given again after another **Destination** is picked. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).

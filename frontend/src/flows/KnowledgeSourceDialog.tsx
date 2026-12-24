@@ -298,7 +298,8 @@ type AddSourceProps = DialogProps & {
    *  channels of a restricted place. */
   slackPrivateChannels?: boolean;
   /** `knowledge.source.list`'s `linear_private_team_members`: a tracker source of teams may
-   *  keep its private teams for each team's members. With a `destination`, the pick's list's. */
+   *  keep its private teams for each team's members. With a `destination`, the answer of the
+   *  list of the place picked. */
   linearPrivateTeamMembers?: boolean;
 };
 
@@ -456,6 +457,13 @@ function SourceRegistration({
   useEffect(() => {
     // The line belongs to the pick whose audience changed.
     setAudienceChanged(false);
+    // Each statement is given for the place picked: the tracker's and the github source's
+    // name its readers, and the notice the slack members were told names its title.
+    setForm((f) =>
+      f.privateTeamsAttested || f.privateAttested || f.membersNotified
+        ? { ...f, privateTeamsAttested: false, privateAttested: false, membersNotified: false }
+        : f,
+    );
   }, [picked]);
   // Once the failed Add has let go of the buttons, Check is where the person goes next.
   useEffect(() => {
