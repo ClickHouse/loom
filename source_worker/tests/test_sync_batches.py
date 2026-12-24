@@ -4,9 +4,10 @@ A claim answer lists `put_batch` among its `server_features` when the server tak
 500 uploads a call. The engine sends the batch before each commit, so no checkpoint
 passes an upload that was not answered, counts each entry's answer as a put's, and keys
 each call with a digest of the claim and the batch's number. The turn's first upload to
-an id with no copy is answered before the turn fetches more, and the batch a deadline
-cuts is answered before the last commit's reserve. A server that answers the op as
-unknown, or lists no such word, takes every upload by put.
+an id with no copy, and its first past the room the claim names, are answered before the
+turn fetches more, and the batch a deadline cuts is answered before the last commit's
+reserve. A server that answers the op as unknown, or lists no such word, takes every
+upload by put.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from typing import Any
 import pytest
 from loom_source_worker.loom_client import BATCH_TIMEOUT_S
 from loom_source_worker.sync import COMMIT_RESERVE_S, PUT_BATCH, SyncLimits, TurnReport
-from loom_source_worker.sync_types import ReaderError, SyncAccess, SyncDocument
+from loom_source_worker.sync_types import ReaderError, SyncAccess, SyncDocument, ToolResult
 from test_sync_engine import (
     _NO_COUNTS,
     _Clock,
@@ -526,6 +527,28 @@ async def test_a_capped_source_fetches_no_more_new_documents_by_batch_than_by_pu
     assert by_batch.counts == by_put.counts == {**_NO_COUNTS, "listed": 6, stop: 6}
 
 
+async def test_a_source_that_reaches_its_cap_fetches_no_more_by_batch_than_by_put() -> None:
+    """Six documents with no copy at a source with room for three more. Fails when a
+    batching turn queues the documents past that room, each fetched from the upstream
+    and uploaded only to be answered `over_cap`, where a turn of puts stops fetching at
+    the first one the server refuses."""
+
+    def filling() -> tuple[_Server, _Upstream]:
+        server = _Server()
+        server.cap = 3
+        return server, _ids(6)
+
+    (by_put, _, put_upstream), (by_batch, batch_server, batch_upstream) = await _both_lanes(filling)
+
+    assert batch_upstream.fetched == put_upstream.fetched == [f"doc-{i:02d}" for i in range(4)]
+    assert (
+        by_batch.counts
+        == by_put.counts
+        == {**_NO_COUNTS, "listed": 6, "uploaded": 3, "over_cap": 3}
+    )
+    assert _batches(batch_server) == [["doc-00"], ["doc-01", "doc-02", "doc-03"]]
+
+
 @pytest.mark.parametrize("batching", [False, True], ids=["puts", "batches"])
 async def test_a_reader_failure_keeps_what_the_turn_read(batching: bool) -> None:
     """The fetch of the fourth of six documents on one page fails with the upstream's
@@ -552,6 +575,50 @@ async def test_a_reader_failure_keeps_what_the_turn_read(batching: bool) -> None
 
     assert upstream.fetched == ["doc-03", "doc-04", "doc-05"]
     assert _current(server, upstream) == sorted(upstream.documents)
+
+
+@pytest.mark.parametrize(
+    ("refusal", "outcome", "paced"),
+    [
+        (_refused("INTERNAL_ERROR"), "done", 0),
+        (_refused("RATE_LIMITED", retry_after_s=90), "done", 90),
+        (_refused("CLAIM_LOST"), "lost", 0),
+    ],
+    ids=["refused", "paced", "lost"],
+)
+async def test_a_batch_a_reader_failure_sends_that_fails_keeps_the_readers_error(
+    refusal: ToolResult, outcome: str, paced: int
+) -> None:
+    """The fetch of the fourth of six documents on one page fails with the upstream's
+    outage, and the batch of the three read before it is refused whole, answered with a
+    wait over the client's bound, or answered `CLAIM_LOST`. Fails when the last commit
+    reports `internal` in place of the reader's code, which the source's status and its
+    backoff read, when it moves the checkpoint past the page, or when a lost claim is
+    sent a commit."""
+    upstream = _ids(6)
+    upstream.fails = {"doc-03": "upstream_unavailable"}
+    server = _held(_batching(), upstream)
+    server.scripted["put_batch"] = [refusal]
+
+    report = await _turn(server, upstream)
+
+    assert _batches(server) == [["doc-00", "doc-01", "doc-02"]]
+    assert _current(server, upstream) == [] and server.checkpoint == ""
+    if outcome == "lost":
+        assert report.outcome == "lost" and server.commits == []
+        return
+    assert (report.outcome, report.error, report.listing, report.retry_after_s) == (
+        "done",
+        "upstream_unavailable",
+        "partial",
+        paced,
+    )
+    last = server.commits[-1]
+    assert (last["done"], last["error"], last["listing"]) == (
+        True,
+        "upstream_unavailable",
+        "partial",
+    )
 
 
 @pytest.mark.parametrize("code", ["reconnect_required", "access_revoked"])
@@ -638,6 +705,30 @@ async def test_the_batch_a_deadline_cuts_is_answered_before_the_last_commit(
     assert len(server.sent("put_batch")) == 1 and server.commits[-1]["done"]
     assert len(_current(server, upstream)) == stored and server.checkpoint == ""
     assert clock.t == server.turn_ends_in_s - COMMIT_RESERVE_S
+
+
+async def test_a_wait_the_cut_batch_asks_ends_the_turn_paced() -> None:
+    """Thirteen documents fetched by the deadline of a 600 s turn, and the batch the cut
+    sends answered with a 30 s wait for its sixth entry. Fails when the turn sleeps and
+    sends the rest again: past the deadline only the time kept for one call is left, so
+    the call after the wait could outlast the claim, be refused at its write and end the
+    turn lost."""
+    upstream, clock = _ids(20), _Clock()
+    upstream.clock, upstream.fetch_s = clock, 30.0
+    server = _held(_batching(), upstream)
+    server.entry_result = _failing("doc-05", error_code="PROVIDER_UNAVAILABLE", retry_after_s=30)
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert (report.outcome, report.listing, report.error, report.retry_after_s) == (
+        "done",
+        "partial",
+        "",
+        30,
+    )
+    assert server.waits == [] and _batches(server) == [[f"doc-{i:02d}" for i in range(13)]]
+    assert _current(server, upstream) == [f"doc-{i:02d}" for i in range(5)]
+    assert server.checkpoint == "" and server.commits[-1]["done"]
 
 
 async def test_a_batching_turns_absence_check_has_the_time_of_a_turn_of_puts() -> None:
