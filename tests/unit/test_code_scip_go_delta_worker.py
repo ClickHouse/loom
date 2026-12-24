@@ -3294,9 +3294,10 @@ async def test_a_held_pass_keeps_the_refusal_s_line_a_replica_behind_the_record_
     monkeypatch, tmp_path: Path
 ) -> None:
     """A held run's record keeps the line of the refusal that holds it, which only the
-    record the refusal left holds: the pass builds the record it writes from the one it
-    reads (`_record_pass`), so it reads that as the newest any replica holds. A read that
-    missed it would write the hold's record without the cap to raise."""
+    record the refusal left holds: the pass takes that line, and whether it writes a
+    record at all, from the one it reads (`_record_pass`), so it reads that as the newest
+    any replica holds. A read that missed it would write the hold's record without the
+    cap to raise."""
     from server.code.app.index.compiler_tier import _refusal_hold
     from server.code.app.index.delta_file import delta_caps
     from server.code.app.index.scip_delta import ScipApplyStats

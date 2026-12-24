@@ -704,10 +704,10 @@ class SymbolsMixin(CodeRepoBase):
         file can hold edges and no symbol (one of only `#include` lines), so the paths
         `scip_covered_paths` lacks are read again from the edges, the live version of
         each edge's key as `live_edges_for_paths` reads it, in lists that each fit one
-        HTTP form field (`chunks`). Read as the newest any replica holds
-        (`own_write_reads`): a compiler-tier pass marks, retires or rebuilds by the paths
-        found, and its move vouches for the rows of the rest."""
-        with own_write_reads():  # a row a lagging replica misses would read current past a move
+        HTTP form field (`chunks`). Read with sequential consistency (`own_write_reads`): a
+        compiler-tier pass marks, retires or rebuilds by the paths found, and its move
+        vouches for the rows of the rest."""
+        with own_write_reads():
             rowed = await self.scip_covered_paths(org, ns, paths)
             for part in chunks([p for p in dict.fromkeys(paths) if p not in rowed]):
                 rows = await self._ch.query_all(
@@ -1247,9 +1247,9 @@ class SymbolsMixin(CodeRepoBase):
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row: one namespace-wide
-        distinct read, the symbol half of `live_scip_rowed_paths`, read as
-        `scip_rowed_paths` reads its paths."""
-        with own_write_reads():  # a row a lagging replica misses would read current past a move
+        distinct read, the symbol half of `live_scip_rowed_paths`, with sequential
+        consistency, as `scip_rowed_paths` reads."""
+        with own_write_reads():
             rows = await self._ch.query_all(
                 """
                 SELECT DISTINCT path
@@ -1270,10 +1270,10 @@ class SymbolsMixin(CodeRepoBase):
         Beside `live_scip_paths`, one distinct read of the namespace's compiler-tier edge
         paths without `FINAL` (the `by_path` projection serves it), a superset, as an
         unmerged key's older live version can stand beside its tombstone; the paths that
-        read alone found are confirmed by point reads (`scip_rowed_paths`). Each read is
-        made as `scip_rowed_paths` makes its own."""
-        rowed = await self.live_scip_paths(org, ns)
-        with own_write_reads():  # a row a lagging replica misses would read current past a move
+        read alone found are confirmed by point reads (`scip_rowed_paths`). Every read is
+        made with sequential consistency, as `scip_rowed_paths` reads."""
+        with own_write_reads():
+            rowed = await self.live_scip_paths(org, ns)
             rows = await self._ch.query_all(
                 """
                 SELECT DISTINCT path
@@ -1283,8 +1283,8 @@ class SymbolsMixin(CodeRepoBase):
                 """,
                 {"org": org, "ns": ns},
             )
-        if edged := sorted({str(r["path"]) for r in rows} - rowed):
-            rowed |= await self.scip_rowed_paths(org, ns, edged)
+            if edged := sorted({str(r["path"]) for r in rows} - rowed):
+                rowed |= await self.scip_rowed_paths(org, ns, edged)
         return rowed
 
     async def types_for_paths(
