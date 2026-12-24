@@ -2585,7 +2585,12 @@ Restores, rollback reinstatements and consolidated summaries run the current tar
 blacklist before writing. A namespace restore checks its payload before creating the
 target or its grants, then rechecks the values after its own grant writes. A rollback
 checks all planned live reinstatements in bounded slices before its first batch, then
-reads each batch's heads afresh. Under Postgres each commit holds the
+reads each batch's heads afresh. Both also read the refusal ledger for the rows they
+would write (`refusals.without_forgotten`) before their first batch: a restore a batch
+at a time after its grant writes, outside the claim on the target, and a rollback in the
+same slices as its blacklist check. A refusal of either kind names the refused rows by
+key and agent (`refused_rows`, the first 50, and `refused_rows_total`); the write fence
+still refuses a deletion that lands after the read. Under Postgres each commit holds the
 policy generations captured before the guard; a changed policy refuses the commit.
 ClickHouse namespace restores write bounded batches so their Keeper holders remain
 live through admission and insertion. A failed later batch leaves earlier inserts in

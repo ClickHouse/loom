@@ -765,6 +765,33 @@ def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
         ]
 
 
+def test_a_refused_restore_lists_the_rows_it_names(wire, capsys) -> None:
+    """Fails when `loom call` prints the sentence of a refused namespace restore or
+    rollback, which names one row, and not the rows the server listed nor how many it
+    counted beyond them: the person takes one row out and is refused again."""
+    call = ["call", "namespace.restore", "target_namespace=n", "--org", "acme"]
+    said = "'k2' (agent 'a'): the value is refused by a previous deletion; 4 more rows are refused"
+    refused = {"code": "VALIDATION_FAILED", "message": said, "reason": "forgotten"}
+    rows = [{"memory_key": "k2", "agent": "a"}, {"memory_key": "k\x1b[2J4", "agent": "b"}]
+    wire.status = 422
+    wire.body = {"detail": {**refused, "refused_rows": rows, "refused_rows_total": 5}}
+    assert cli.main(call) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.splitlines() == [
+        f"loom call: [VALIDATION_FAILED] {said}",
+        "  reason: forgotten",
+        "  k2 (agent a)",
+        "  k\\x1b[2J4 (agent b)",
+        "  and 3 more not listed",
+    ]
+    # Every refused row listed, or a count that is not a whole number: no count line.
+    for total in (2, None, True, "5"):
+        wire.body["detail"]["refused_rows_total"] = total
+        assert cli.main(call) == 1
+        assert capsys.readouterr().err.splitlines()[-1] == "  k\\x1b[2J4 (agent b)"
+
+
 def test_token_create_sends_the_namespaces_in_flag_order(wire) -> None:
     argv = ["token", "create", "--name", "ci", "--namespace-role", "support=writer"]
     argv += ["--namespace", "docs", "--namespace-role", "ops=viewer", "--ttl-days", "0"]

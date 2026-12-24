@@ -23,10 +23,10 @@ from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.record_kinds import state_value
+from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_memory, protection_gate
-from server.memory.store.rows import stored_value_text
+from server.memory.store import pg_memory, protection_gate, refusals
 
 log = logging.getLogger(__name__)
 
@@ -186,18 +186,27 @@ async def apply_rollback(
     from server.memory.domain.memory_types import is_embedded
     from server.memory.domain.trust import attests
 
-    # Check every slice before any write, retaining only one slice's full rows. The
-    # apply pass reads current heads afresh and holds this single captured policy.
+    # Check every slice before any write, retaining only one slice's full rows and the
+    # keys of the refused ones. The apply pass reads current heads afresh and holds this
+    # single captured policy.
     policy = await blacklist_guard.capture_policy(org) if plan.reinstate else {}
+    blacklisted, forgotten = blacklist_guard.Blacklisted(), RefusedRows()
     for start in range(0, len(plan.reinstate), _INSERT_BATCH):
-        values = (
-            {"org": org, "namespace": namespace, "value": stored_value_text(historical)}
+        # The rows the apply writes, so the refusal ledger reads what its fence reads.
+        rows = [
+            _reinstate_row(historical, head, applied_at)
             for historical, head in await _reinstated(
                 org, namespace, plan.reinstate[start : start + _INSERT_BATCH], ch=ch
             )
-            if head is not None and historical.tombstoned_at is None
-        )
-        await blacklist_guard.enforce_rows(values, policy=policy)
+            if head is not None
+        ]
+        await blacklist_guard.enforce_rows(rows, policy=policy, refused=blacklisted)
+        _, gone = await refusals.without_forgotten(ch, rows, rows)
+        for row in gone:
+            forgotten.add(row)
+    blacklisted.refuse()
+    if forgotten.total:
+        raise forgotten.forgotten()
     embedder = get_embedder()
     # Empty: the insert gives it the width its coded column takes.
     stub_vector: list[float] = []

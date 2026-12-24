@@ -18,6 +18,7 @@ from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 KEYS = {
     "cli.refused",
     "cli.refused_field",
+    "cli.refused_row",
     "cli.refused_more",
     "cli.usage",
     "cli.not_supported",

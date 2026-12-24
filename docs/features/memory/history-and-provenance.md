@@ -1019,6 +1019,13 @@ versions, so it can be undone the same way.
   audit row records what was written with `completed: false`, and the same rollback can
   be sent again: its dry run lists the held key.
 - When the suites cannot be read, the dry run and the apply answer 503.
+- `dry_run=false` on a plan that would reinstate a text the namespace refuses answers
+  422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
+  pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
+  namespace's writers deleted. The refusal lists the refused rows in `refused_rows`, up
+  to 50 in the plan's order, each with its `memory_key` and `agent`, and counts them all
+  in `refused_rows_total`, as a [refused restore](#snapshots-namespacesnapshot-and-namespacerestore)
+  does. Roll back the other keys by naming them in `memory_keys`.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/namespace.rollback \
@@ -1050,6 +1057,19 @@ counts them all in `held_total`, and changes nothing: no memory is written, a
 soft-deleted target stays inactive, no grant is written and the `snapshot_id` is not
 recorded. Record the results and send the same payload again. Text a key already serves
 is not held, and a namespace the restore creates has no suite.
+
+A restore is refused whole, with 422, while the target refuses the text of a row:
+`BLACKLISTED` for a text a [blacklist pattern](./conflicts-and-refusal.md#refusal-the-blacklist)
+matches, and `VALIDATION_FAILED` with `reason: "forgotten"` for a text the target's
+writers [deleted](./retention-and-erasure.md#delete-is-not-erase). Either refusal lists
+the refused rows in `refused_rows`, up to 50 in payload order, each with the `memory_key`
+and `agent` it would be written under, and counts them all in `refused_rows_total`. It
+serves no value, and of the patterns it names only the one that matched the first listed
+row. No memory is written and the `snapshot_id` is not recorded: take the listed rows out
+of the payload and send it again. A deleted text is found after the target's namespace
+row and the caller's admin grant are written, so a namespace that restore created or
+reactivated stays. A payload whose values are too long to check against the regex
+patterns in one request is refused as one such value is, with no row list.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).

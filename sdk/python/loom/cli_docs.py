@@ -67,13 +67,17 @@ if TYPE_CHECKING:
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
 # Every string a `loom docs` command prints of its own, by key; `loom call` prints
 # `cli.no_terminal` and `cli.declined` too, and a command that prints a refusal through
-# `refused_lines` prints `cli.refused_field` and `cli.refused_more` under it.
+# `refused_lines` prints `cli.refused_field`, `cli.refused_row` and `cli.refused_more`
+# under it.
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
     # One line a field of a refused request, under the refusal.
     "cli.refused_field": "  {where}: {message}",
-    # After the field lines: how many errors the server counted and did not list. The
-    # server package's commands and the dashboard count in the same words.
+    # One line a memory row a refused restore or rollback names, under the refusal.
+    "cli.refused_row": "  {key} (agent {agent})",
+    # After the field lines: how many errors the server counted and did not list, and
+    # after the row lines how many rows. The server package's commands and the dashboard
+    # count in the same words.
     "cli.refused_more": "  and {n} more not listed",
     # What a command refuses before it sends a request.
     "cli.usage": "loom docs {cmd}: {message}",
@@ -907,7 +911,9 @@ def refused_lines(detail: Mapping[str, Any]) -> list[str]:
     refusal lists, in the server's order, as its field and what is wrong with it, then how
     many errors the server counted and did not list (`errors_more`, a whole number of 1 or
     more). An entry of `errors` that is not an object (a policy refusal lists texts) has
-    no line."""
+    no line. A refused namespace restore or rollback lists memory rows in place of errors
+    (`refused_rows`): each prints its key and agent, then how many of the rows the server
+    counted (`refused_rows_total`) it did not list."""
     listed = detail.get("errors")
     lines = []
     for named in listed if isinstance(listed, list) else []:
@@ -917,10 +923,22 @@ def refused_lines(detail: Mapping[str, Any]) -> list[str]:
             # A refusal of the whole call names no field: its sentence alone.
             field = CLI_TEXT["cli.refused_field"].format(where=where, message=message)
             lines.append(field if where else f"  {message}")
-    more = detail.get("errors_more")
-    if isinstance(more, int) and not isinstance(more, bool) and more >= 1:
+    more = _whole(detail.get("errors_more"))
+    rows = detail.get("refused_rows")
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, Mapping):
+                key, agent = row.get("memory_key") or "", row.get("agent") or ""
+                lines.append(CLI_TEXT["cli.refused_row"].format(key=key, agent=agent))
+        more = _whole(detail.get("refused_rows_total")) - len(rows)
+    if more >= 1:
         lines.append(CLI_TEXT["cli.refused_more"].format(n=more))
     return [_escaped(text) for text in lines]
+
+
+def _whole(n: object) -> int:
+    """`n` when a refusal's detail holds a whole number there, else 0."""
+    return n if isinstance(n, int) and not isinstance(n, bool) else 0
 
 
 def refuse_not_applied(fields: Sequence[str], *, what: Done) -> int:

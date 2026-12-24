@@ -210,7 +210,7 @@ async def _restore_payload(
         )
     )
     rows, protected = await memory_snapshot.without_protected(rows, ch=get_client())
-    await blacklist_guard.enforce_rows(rows)
+    await blacklist_guard.enforce_named(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
     # whole here, counting each key whose last restored row is live as a new head.
     last: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -366,6 +366,9 @@ async def handle_namespace_restore(
         await _write_target_row(input, target_existing, caller, now)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
+    # Outside the claim on the target: the read grows with the payload and with what the
+    # target's writers deleted, and the claim bounds a change to seconds.
+    await memory_snapshot.refuse_forgotten(rows, ch=ch)
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
     pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)

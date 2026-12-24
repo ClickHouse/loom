@@ -6740,7 +6740,7 @@ async def test_a_restore_commits_in_batches_and_leaves_a_pending_rest_to_the_wor
     calls: list[tuple[int, bool]] = []
     checked_policy = {("", "*"): 1, ("o", "*"): 4}
 
-    async def checked(rows: Any) -> dict[tuple[str, str], int]:
+    async def checked(rows: Any, **_: Any) -> dict[tuple[str, str], int]:
         return checked_policy
 
     monkeypatch.setattr(blacklist_guard, "enforce_rows", checked)

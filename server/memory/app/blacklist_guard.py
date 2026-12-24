@@ -45,6 +45,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
+from server.memory.domain.refused_rows import RefusedRows
 from server.memory.store import blacklist as _repo
 from server.settings import settings
 
@@ -727,13 +728,36 @@ async def capture_policy(org: str) -> dict[tuple[str, str], int]:
     return await pg_memory.policy_generations(org) if pg.enabled() else {}
 
 
+@dataclass
+class Blacklisted:
+    """The rows of a copy the blacklist refuses, kept while the check goes on over the
+    rest: `refuse` raises the first row's refusal as a single write's, with every refused
+    row named. The other rows' patterns are not served."""
+
+    rows: RefusedRows = field(default_factory=RefusedRows)
+    first: dict[str, Any] | None = None
+
+    def add(self, row: Mapping[str, Any], detail: dict[str, Any]) -> None:
+        self.rows.add(row)
+        self.first = self.first or detail
+
+    def refuse(self) -> None:
+        if self.first is None:
+            return
+        named = {"message": self.rows.message(self.first["message"]), **self.rows.detail()}
+        raise HTTPException(status_code=422, detail={**self.first, **named})
+
+
 async def enforce_rows(
     rows: Iterable[Mapping[str, Any]],
     *,
     policy: Mapping[tuple[str, str], int] | None = None,
+    refused: Blacklisted | None = None,
 ) -> dict[tuple[str, str], int]:
     """Check every live value before a copy writes anything; return its commit policy.
-    A bounded preflight reuses one supplied policy across all its slices."""
+    A bounded preflight reuses one supplied policy across all its slices. With
+    `refused`, a row a pattern matches is added to it and the check goes on, so the
+    caller refuses once, naming every row (`Blacklisted.refuse`)."""
     from server.core import pg
 
     generations = dict(policy or {})
@@ -746,14 +770,31 @@ async def enforce_rows(
             generations.update(await capture_policy(org))
             captured.add(org)
         value = row["value"]
-        await enforce_on_insert(
-            org=org,
-            namespace=namespace,
-            value=value
-            if isinstance(value, str)
-            else json.dumps(value, ensure_ascii=False, default=str),
-            policy=generations if pg.enabled() else None,
-        )
+        try:
+            await enforce_on_insert(
+                org=org,
+                namespace=namespace,
+                value=value
+                if isinstance(value, str)
+                else json.dumps(value, ensure_ascii=False, default=str),
+                policy=generations if pg.enabled() else None,
+            )
+        except HTTPException as refusal:
+            detail = refusal.detail
+            # A value too long to check matched no pattern, and no row after it is
+            # checked within this request: a list and a count would not be the copy's.
+            if refused is None or not isinstance(detail, dict) or detail.get("pattern_id") == "":
+                raise
+            refused.add(row, detail)
+    return generations
+
+
+async def enforce_named(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], int]:
+    """`enforce_rows` for a copy that holds all its rows: one refusal names every row a
+    pattern matches."""
+    refused = Blacklisted()
+    generations = await enforce_rows(rows, refused=refused)
+    refused.refuse()
     return generations
 
 

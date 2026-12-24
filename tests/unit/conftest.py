@@ -84,7 +84,7 @@ def no_blacklisted_values(monkeypatch):
     encoded values and commit generations are covered in test_blacklist_restore_paths."""
     from server.memory.app import blacklist_guard
 
-    async def allow(rows, *, policy=None):
+    async def allow(rows, *, policy=None, refused=None):
         return {}
 
     async def capture(org):
@@ -1806,11 +1806,11 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
-    """An extraction write, and an instance import, read the refusal policy for the
-    values they are about to write (`refusals.without_forgotten`). Their unit tests stub
-    the writer and hold no policy, so the read finds nothing deleted unless a test is
-    marked `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of
-    the settings guard."""
+    """An extraction write, an instance import, a namespace restore and a namespace
+    rollback read the refusal policy for the values they are about to write
+    (`refusals.without_forgotten`). Their unit tests stub the writer and hold no policy,
+    so the read finds nothing deleted unless a test is marked `deleted_value_check`. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
     if request.node.get_closest_marker("deleted_value_check"):
         yield
         return
