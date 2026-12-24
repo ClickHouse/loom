@@ -9593,6 +9593,13 @@ pub enum KnowledgeLiveHitSourceClass {
     External,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeLiveHitAudienceLabel {
+    #[serde(rename = "personal")]
+    Personal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeLiveHit {
@@ -9605,6 +9612,8 @@ pub struct KnowledgeLiveHit {
     pub source: LiveSourceRef,
     #[serde(default = "default_knowledge_live_hit_source_class")]
     pub source_class: KnowledgeLiveHitSourceClass,
+    #[serde(default = "default_knowledge_live_hit_audience_label")]
+    pub audience_label: KnowledgeLiveHitAudienceLabel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12691,6 +12700,8 @@ pub struct MemorySearchHit {
     pub source_resource_id: String,
     #[serde(default = "default_memory_search_hit_source_class")]
     pub source_class: String,
+    #[serde(default = "default_memory_search_hit_audience_label")]
+    pub audience_label: String,
     #[serde(default = "default_memory_search_hit_verified")]
     pub verified: bool,
     #[serde(default = "default_memory_search_hit_use_guidance")]
@@ -64823,6 +64834,12 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub uri_contains: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_superseded: Option<bool>,
     #[serde(
         default,
@@ -64958,6 +64975,7 @@ impl KnowledgeListInput {
             since: None,
             until: None,
             uri_prefix: None,
+            uri_contains: None,
             include_superseded: None,
             property_equals: None,
             exclude_replaced: None,
@@ -65038,6 +65056,10 @@ impl KnowledgeListInput {
     }
     pub fn uri_prefix(mut self, uri_prefix: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.uri_prefix = Some(uri_prefix.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn uri_contains(mut self, uri_contains: impl Into<String>) -> Self {
+        self.uri_contains = Some(uri_contains.into());
         self
     }
     pub fn include_superseded(mut self, include_superseded: bool) -> Self {
@@ -137604,6 +137626,13 @@ pub enum LiveSearchHitSourceClass {
     External,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSearchHitAudienceLabel {
+    #[serde(rename = "personal")]
+    Personal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSearchHit {
@@ -137619,6 +137648,8 @@ pub struct LiveSearchHit {
     pub source_class: LiveSearchHitSourceClass,
     #[serde(default = "default_live_search_hit_source")]
     pub source: Option<LiveSourceRef>,
+    #[serde(default = "default_live_search_hit_audience_label")]
+    pub audience_label: LiveSearchHitAudienceLabel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -137784,6 +137815,8 @@ pub struct CatalogSearchHit {
     pub evidence: CatalogSearchHitEvidence,
     #[serde(default = "default_catalog_search_hit_next")]
     pub next: Option<SearchOutputNextCall>,
+    #[serde(default = "default_catalog_search_hit_audience_label")]
+    pub audience_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154071,6 +154104,9 @@ fn default_knowledge_live_hit_content() -> String {
 fn default_knowledge_live_hit_source_class() -> KnowledgeLiveHitSourceClass {
     serde_json::from_str("\"external\"").expect("schema default")
 }
+fn default_knowledge_live_hit_audience_label() -> KnowledgeLiveHitAudienceLabel {
+    serde_json::from_str("\"personal\"").expect("schema default")
+}
 fn default_knowledge_live_results_results() -> Vec<KnowledgeLiveHit> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -154438,6 +154474,9 @@ fn default_memory_search_hit_source_resource_id() -> String {
 }
 fn default_memory_search_hit_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_search_hit_audience_label() -> String {
+    serde_json::from_str("\"unknown\"").expect("schema default")
 }
 fn default_memory_search_hit_verified() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -173507,6 +173546,9 @@ fn default_live_search_hit_source_class() -> LiveSearchHitSourceClass {
 fn default_live_search_hit_source() -> Option<LiveSourceRef> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_live_search_hit_audience_label() -> LiveSearchHitAudienceLabel {
+    serde_json::from_str("\"personal\"").expect("schema default")
+}
 fn default_live_search_results_results() -> Vec<LiveSearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -173582,6 +173624,9 @@ fn default_catalog_search_hit_evidence() -> CatalogSearchHitEvidence {
 }
 fn default_catalog_search_hit_next() -> Option<SearchOutputNextCall> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_search_hit_audience_label() -> String {
+    serde_json::from_str("\"unknown\"").expect("schema default")
 }
 fn default_search_output_catalog() -> Option<CatalogSearchSection> {
     serde_json::from_str("null").expect("schema default")

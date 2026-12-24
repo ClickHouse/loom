@@ -1838,8 +1838,8 @@ class HistoryGuard:
     # Keys no version of which is listed: the erasure fence drops the key, or `head_verdict` answers
     # anything but `serve` (`pending` too: the version the history lacks may withhold those below).
     hidden: frozenset[KeyId]
-    # Per key, the newest version an expiry anonymized, with its redaction time and reason.
-    anonymized: dict[KeyId, tuple[int, datetime | None, str]]
+    # Per key, the newest version an expiry anonymized, with its redaction time.
+    anonymized: dict[KeyId, tuple[int, datetime | None]]
     # The (memory_id, version) of each revision whose text matches a deletion.
     refused_rows: frozenset[tuple[str, int]]
     # The (memory_id, version) of each revision the retention window has removed
@@ -1849,7 +1849,7 @@ class HistoryGuard:
     def _key(self, r: HistoryVersion) -> KeyId:
         return (r.agent, r.user_id, r.session_id, self.memory_key)
 
-    def _marker(self, r: HistoryVersion) -> tuple[int, datetime | None, str] | None:
+    def _marker(self, r: HistoryVersion) -> tuple[int, datetime | None] | None:
         mark = self.anonymized.get(self._key(r))
         return mark if mark is not None and r.version <= mark[0] else None
 
@@ -1868,8 +1868,13 @@ class HistoryGuard:
         return r.redacted_at or (mark[1] if mark else None)
 
     def redaction_reason(self, r: HistoryVersion) -> str:
-        mark = self._marker(r)
-        return str(r.redaction_reason or (mark[2] if mark else ""))
+        """`r`'s own reason, else the expiry's marker alone on a version an anonymized one
+        redacts: the anonymized version's reason quotes the expiry reason its write gave,
+        which may be copied text, and only that version names the class it was written
+        under."""
+        if r.redaction_reason:
+            return str(r.redaction_reason)
+        return ANONYMIZED_REASON if self._marker(r) is not None else ""
 
 
 async def history_guard(
@@ -1900,19 +1905,13 @@ async def history_guard(
         or head_verdict(heads.get(key), bounds.get(key), window, now) != "serve"
     )
     aged = frozenset((r.memory_id, r.version) for r in rows if aged_out(r.created_at, window, now))
-    anonymized: dict[KeyId, tuple[int, datetime | None, str]] = {}
-    for key, bound in bounds.items():
-        through = bound.anonymized_through
-        if through is None:
-            continue
-        # The marker's time is read with the bounds: a page of a period, or one a
-        # cursor continues, may start below the anonymized version.
-        at = next((r for r in by_key[key] if r.version == through), None)
-        anonymized[key] = (
-            through,
-            bound.anonymized_at,
-            str(at.redaction_reason) if at is not None else ANONYMIZED_REASON,
-        )
+    # The marker's time is read with the bounds: a page of a period, or one a cursor
+    # continues, may start below the anonymized version.
+    anonymized = {
+        key: (bound.anonymized_through, bound.anonymized_at)
+        for key, bound in bounds.items()
+        if bound.anonymized_through is not None
+    }
     guard = HistoryGuard(memory_key, hidden, anonymized, frozenset(), aged)
     # A version at or below its key's newest delete is retained history of a deleted
     # key: only an erasure's refusal withholds it.

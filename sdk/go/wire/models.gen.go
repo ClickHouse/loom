@@ -1378,19 +1378,20 @@ type CatalogItem struct {
 
 // CatalogSearchHit is a model used by Loom operations.
 type CatalogSearchHit struct {
-	Type        string             `json:"type"`
-	Name        string             `json:"name"`
-	Namespace   string             `json:"namespace"`
-	Kind        string             `json:"kind"`
-	Description Optional[string]   `json:"description,omitempty"`
-	Mode        Optional[string]   `json:"mode,omitempty"`
-	State       string             `json:"state"`
-	SourceURI   *string            `json:"source_uri,omitempty"`
-	Ref         *string            `json:"ref,omitempty"`
-	MatchedBy   *[]string          `json:"matched_by,omitempty"`
-	ProbeState  Optional[string]   `json:"probe_state,omitempty"`
-	Evidence    *string            `json:"evidence,omitempty"`
-	Next        Optional[NextCall] `json:"next,omitempty"`
+	Type          string             `json:"type"`
+	Name          string             `json:"name"`
+	Namespace     string             `json:"namespace"`
+	Kind          string             `json:"kind"`
+	Description   Optional[string]   `json:"description,omitempty"`
+	Mode          Optional[string]   `json:"mode,omitempty"`
+	State         string             `json:"state"`
+	SourceURI     *string            `json:"source_uri,omitempty"`
+	Ref           *string            `json:"ref,omitempty"`
+	MatchedBy     *[]string          `json:"matched_by,omitempty"`
+	ProbeState    Optional[string]   `json:"probe_state,omitempty"`
+	Evidence      *string            `json:"evidence,omitempty"`
+	Next          Optional[NextCall] `json:"next,omitempty"`
+	AudienceLabel *string            `json:"audience_label,omitempty"`
 }
 
 // CatalogSearchSection is a model used by Loom operations.
@@ -12715,6 +12716,7 @@ type KnowledgeListInput struct {
 	Since             Optional[string]   `json:"since,omitempty"`
 	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
+	URIContains       *string            `json:"uri_contains,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
 	PropertyEquals    *map[string]string `json:"property_equals,omitempty"`
 	ExcludeReplaced   *bool              `json:"exclude_replaced,omitempty"`
@@ -12754,13 +12756,14 @@ type KnowledgeListOutput struct {
 
 // KnowledgeLiveHit is a model used by Loom operations.
 type KnowledgeLiveHit struct {
-	ID          string        `json:"id"`
-	Title       string        `json:"title"`
-	URL         string        `json:"url"`
-	Provider    string        `json:"provider"`
-	Content     *string       `json:"content,omitempty"`
-	Source      LiveSourceRef `json:"source"`
-	SourceClass *string       `json:"source_class,omitempty"`
+	ID            string        `json:"id"`
+	Title         string        `json:"title"`
+	URL           string        `json:"url"`
+	Provider      string        `json:"provider"`
+	Content       *string       `json:"content,omitempty"`
+	Source        LiveSourceRef `json:"source"`
+	SourceClass   *string       `json:"source_class,omitempty"`
+	AudienceLabel *string       `json:"audience_label,omitempty"`
 }
 
 // KnowledgeLiveResults is a model used by Loom operations.
@@ -15985,14 +15988,15 @@ type LiveRowHit struct {
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit struct {
-	ID          string                  `json:"id"`
-	Title       string                  `json:"title"`
-	URL         string                  `json:"url"`
-	Provider    string                  `json:"provider"`
-	Content     *string                 `json:"content,omitempty"`
-	Live        *bool                   `json:"live,omitempty"`
-	SourceClass *string                 `json:"source_class,omitempty"`
-	Source      Optional[LiveSourceRef] `json:"source,omitempty"`
+	ID            string                  `json:"id"`
+	Title         string                  `json:"title"`
+	URL           string                  `json:"url"`
+	Provider      string                  `json:"provider"`
+	Content       *string                 `json:"content,omitempty"`
+	Live          *bool                   `json:"live,omitempty"`
+	SourceClass   *string                 `json:"source_class,omitempty"`
+	Source        Optional[LiveSourceRef] `json:"source,omitempty"`
+	AudienceLabel *string                 `json:"audience_label,omitempty"`
 }
 
 // LiveSearchResults is a model used by Loom operations.
@@ -19524,6 +19528,7 @@ type MemorySearchHit struct {
 	Next               *string                  `json:"next,omitempty"`
 	SourceResourceID   *string                  `json:"source_resource_id,omitempty"`
 	SourceClass        *string                  `json:"source_class,omitempty"`
+	AudienceLabel      *string                  `json:"audience_label,omitempty"`
 	Verified           *bool                    `json:"verified,omitempty"`
 	UseGuidance        Optional[UseGuidance]    `json:"use_guidance,omitempty"`
 	Event              Optional[EventFlag]      `json:"event,omitempty"`
