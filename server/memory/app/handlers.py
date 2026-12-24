@@ -99,7 +99,7 @@ from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import key_write_lock, pg_delete_checks, protection_gate
+from server.memory.store import key_write_lock, pg_delete_checks, protection_gate, written_value
 from server.memory.store.delete_checks import (
     WITHDRAWAL_MIGRATION,
     checked_state_sha256,
@@ -2008,7 +2008,9 @@ async def _restore_newer_chunks(
     far as `reach`, the key's chunk rows, go."""
     from server.memory.app import set_chunks as _set_chunks
 
-    removed = _set_chunks.passage_identities(existing.value, existing.memory_type, at_least=reach)
+    removed = _set_chunks.passage_identities(
+        written_value(existing), existing.memory_type, at_least=reach
+    )
     if not removed:
         return  # a value of no searchable type wrote no chunks
     ch = get_client()

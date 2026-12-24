@@ -264,7 +264,13 @@ def _row_chunks(row: Any, only_its_own: bool, reach: int = 0) -> dict[str, Any]:
     user. `only_its_own` names only the chunk rows this row's value's passages can hold
     (`passage_identities`) up to `reach` passages, so another value's chunks of the key
     stay."""
-    only = passage_identities(row.value, row.memory_type, at_least=reach) if only_its_own else None
+    from server.memory.store import written_value
+
+    only = (
+        passage_identities(written_value(row), row.memory_type, at_least=reach)
+        if only_its_own
+        else None
+    )
     return {
         "org": row.org,
         "namespace": row.namespace,
@@ -324,7 +330,7 @@ async def copy_heads_chunks(
         )
     heads = [(memory_repo.parse_memory_value(str(r["value"])), str(r["memory_type"])) for r in rows]
     if head is not None:
-        heads.append((head.value, head.memory_type))
+        heads.append((memory_repo.written_value(head), head.memory_type))
     if not heads:
         return frozenset()
     reach = await memory_repo.set_chunk_count(

@@ -253,6 +253,7 @@ from server.memory.store.rows import (
     version_over,
     version_time,
     written_now,
+    written_value,
 )
 from server.memory.store.sql import (
     _MEMORY_FINAL_PROJECTION,
@@ -482,5 +483,6 @@ __all__ = [
     "versions_by_ids",
     "write_versions_by_ids",
     "written_now",
+    "written_value",
     "ZERO_UUID",
 ]

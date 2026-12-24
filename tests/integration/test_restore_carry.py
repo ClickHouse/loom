@@ -1486,6 +1486,7 @@ async def test_a_delete_a_split_backup_copied_across_leaves_none_of_the_value_li
 
 
 @pytest.mark.parametrize("another_head", [False, True])
+@pytest.mark.parametrize("with_null", [False, True])
 async def test_a_delete_version_carried_under_a_lower_chunk_cap_retires_every_chunk_it_wrote(
     control_plane_url: str,
     mint_test_token: Any,
@@ -1495,12 +1496,15 @@ async def test_a_delete_version_carried_under_a_lower_chunk_cap_retires_every_ch
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     another_head: bool,
+    with_null: bool,
 ) -> None:
     """The copy holds a long version and its chunks, written under the default chunk cap;
     after the backup the store removed that version by a memory.delete_version. The apply
     runs under a cap of one chunk and retires every chunk the version wrote, not only those
     today's cap would write; with another agent's head of the key holding the same value,
-    which search still serves, it puts every one of them back."""
+    which search still serves, it puts every one of them back. `with_null`: the value is an
+    object with a null member, which the JSON column's rendering of the row drops: the
+    passages are those of the stored text, which the write chunked."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1519,7 +1523,8 @@ async def test_a_delete_version_carried_under_a_lower_chunk_cap_retires_every_ch
     o = _Org(control_plane_url, mint_test_token)
     key = f"capped-{uuid.uuid4().hex[:8]}"
     k = {"agent": "a", "user_id": "u", "memory_key": key}
-    value = f"the long head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
+    text = f"the long head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
+    value: Any = {"z": None, "a": text} if with_null else text
     if another_head:
         await o.call("memory.set", {**k, "agent": "b", "value": value, "memory_type": "semantic"})
     written = await o.call("memory.set", {**k, "value": value, "memory_type": "semantic"})

@@ -1067,6 +1067,15 @@ def read_memory_value(raw: Any) -> Any:
         return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
 
 
+def written_value(row: Any) -> Any:
+    """`row`'s value as its write chunked it: the stored text read back
+    (`read_memory_value`). `row.value` from a full read is the JSON type's rendering,
+    which drops a null or empty-object member, so passages cut from it are not the ones
+    the write stored (`compared_value`). A row read without its text gives its `value`."""
+    text = getattr(row, "value_text", "") or ""
+    return read_memory_value(text) if text else getattr(row, "value", None)
+
+
 def serves_unread_text(row: MemoryRow) -> bool:
     """Whether a read gave `row.value` a string that its stored text does not hold: the
     text, or the JSON column's rendering of it, nested deeper than the parser read
