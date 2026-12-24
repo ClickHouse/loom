@@ -4314,6 +4314,20 @@ describe("ReviewQueue", () => {
     expect(screen.queryByRole("button", { name: "Open retired memory user_city" })).toBeNull();
     expect(clearMemoryExpiry).not.toHaveBeenCalled();
     expect(vi.mocked(restoreMemory).mock.calls[0][2]).toMatchObject({ if_superseded_by: "id-user_city-new" });
+
+    // A drawer write refreshes status before the audit history necessarily shows the restore.
+    vi.mocked(autoResolvedNow).mockResolvedValueOnce([
+      retired("user_city", {
+        reason: "same_key_newest_wins",
+        current: { status: "active", superseded_by: "", expired: true },
+      }),
+    ]);
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await waitFor(() => expect(listUnsuperseded).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Restored")).toBeVisible();
+    expect(screen.getByText("Expired")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Undo retirement of user_city" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open retired memory user_city" })).toBeNull();
   });
 
   it("offers Undo only for a record that names the row it retired behind", async () => {

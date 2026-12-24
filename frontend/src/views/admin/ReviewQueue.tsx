@@ -2533,8 +2533,9 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
           for (const r of refreshed) {
             const key = entryKey(r);
             if (outcome.get(key) !== "restored" || current.get(key) !== "restored") continue;
-            if (r.current?.expired || r.current?.status === "deleted" || r.current?.status === "superseded")
-              next.delete(key);
+            // Only an automatic cleanup undo cleared the expiry in the first place.
+            const expiredAgain = r.current?.expired && CLEAN_UP_REASONS.includes(r.reason);
+            if (expiredAgain || r.current?.status === "deleted" || r.current?.status === "superseded") next.delete(key);
           }
           return next;
         });
