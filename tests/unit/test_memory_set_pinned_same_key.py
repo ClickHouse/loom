@@ -242,7 +242,10 @@ async def test_a_conditional_write_changes_only_what_the_head_it_is_built_over_p
 
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     write = _set(_OLD, if_match_sha256=_mw.served_sha256(due)).model_copy(update=change)
-    rows = lambda: [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]  # noqa: E731
+
+    def rows() -> list[dict[str, Any]]:
+        return [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]
+
     if not refused:
         await write_mod.handle_memory_set(write)
         assert rows()
