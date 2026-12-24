@@ -205,6 +205,29 @@ async def test_index_status_reports_lag_and_refresh_breadcrumb() -> None:
 
 
 @pytest.mark.asyncio
+async def test_index_status_reads_the_namespace_state_once_a_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call reads the namespace's state for its own fields and hands that read to the
+    status computation: with no kept status it sends one state statement, not two, and
+    with one kept its own read alone."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    reads: list[str] = []
+
+    class Counted(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            reads.append(ns)
+            return await super().all_state(org, ns)
+
+    monkeypatch.setattr(index_status, "CodeRepo", Counted)
+    cold = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert cold.git_head == "a" * 40 and reads == ["code-clickhouse"]
+    await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert reads == ["code-clickhouse"] * 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("primary", "extra", "go_warning"),
     [

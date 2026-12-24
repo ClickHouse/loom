@@ -2939,7 +2939,7 @@
           "default": 60.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an entry's chunk counts are cached while it is still building: they move then without a watermark moving."
+          "description": "Seconds an entry's chunk counts, and the compiler producers its tree calls for, are cached while it is still building: the counts move then without a watermark moving."
         },
         "code_status_ledger_passes_ttl_s": {
           "default": 15.0,
@@ -2957,7 +2957,7 @@
           "default": 600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an indexed entry's chunk counts are cached once it is no longer building."
+          "description": "Seconds an indexed entry's chunk counts, and the compiler producers its tree calls for, are cached once it is no longer building."
         },
         "code_status_symbol_stats_ttl_s": {
           "default": 600.0,

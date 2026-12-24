@@ -2811,10 +2811,11 @@ class CodeSettings(BaseModel):
     code_mirror_gc_timeout_s: Annotated[float, LIVE] = Field(default=4 * 3600.0, gt=0)
     # Seconds before a failed compiler-tier full re-index of an entry is tried again.
     code_scip_full_retry_s: Annotated[int, LIVE] = Field(default=6 * 3600, gt=0)
-    # Seconds an entry's chunk counts are cached while it is still building: they move
-    # then without a watermark moving.
+    # Seconds an entry's chunk counts, and the compiler producers its tree calls for, are
+    # cached while it is still building: the counts move then without a watermark moving.
     code_status_building_counts_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
-    # Seconds an indexed entry's chunk counts are cached once it is no longer building.
+    # Seconds an indexed entry's chunk counts, and the compiler producers its tree calls
+    # for, are cached once it is no longer building.
     code_status_steady_counts_ttl_s: Annotated[float, LIVE] = Field(default=600.0, gt=0)
     # Milliseconds the history stage of the backport-gap check may run: one grep per
     # path and a few `-S` reads per undecided branch.

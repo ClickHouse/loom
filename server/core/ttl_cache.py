@@ -172,6 +172,7 @@ CACHE_NAMES = frozenset(
         "code.symbol_stage",
         "code.symbol_stats",
         "code.table_counts",
+        "code.tree_producers",
         "code.tsconfig",
         "code.unit_risk",
         "code.unknown_indexer_logged",

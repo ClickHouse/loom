@@ -3244,12 +3244,13 @@ settings:
   # [live]
   # code_scip_full_retry_s: 21600
 
-  # Seconds an entry's chunk counts are cached while it is still building: they move
-  # then without a watermark moving. [live]
+  # Seconds an entry's chunk counts, and the compiler producers its tree calls for, are
+  # cached while it is still building: the counts move then without a watermark moving.
+  # [live]
   # code_status_building_counts_ttl_s: 60.0
 
-  # Seconds an indexed entry's chunk counts are cached once it is no longer building.
-  # [live]
+  # Seconds an indexed entry's chunk counts, and the compiler producers its tree calls
+  # for, are cached once it is no longer building. [live]
   # code_status_steady_counts_ttl_s: 600.0
 
   # Milliseconds the history stage of the backport-gap check may run: one grep per path

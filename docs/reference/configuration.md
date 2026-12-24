@@ -945,8 +945,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_MIRROR_CLONE_WAIT_S` | `float` | `10.0` | live | The longest a history read waits for a clone it started; less when its op's budget is. |
 | `LOOM_CODE_MIRROR_GC_TIMEOUT_S` | `float` | `14400.0` | live | Seconds one `git gc` of a mirror may run. |
 | `LOOM_CODE_SCIP_FULL_RETRY_S` | `int` | `21600` | live | Seconds before a failed compiler-tier full re-index of an entry is tried again. |
-| `LOOM_CODE_STATUS_BUILDING_COUNTS_TTL_S` | `float` | `60.0` | live | Seconds an entry's chunk counts are cached while it is still building: they move then without a watermark moving. |
-| `LOOM_CODE_STATUS_STEADY_COUNTS_TTL_S` | `float` | `600.0` | live | Seconds an indexed entry's chunk counts are cached once it is no longer building. |
+| `LOOM_CODE_STATUS_BUILDING_COUNTS_TTL_S` | `float` | `60.0` | live | Seconds an entry's chunk counts, and the compiler producers its tree calls for, are cached while it is still building: the counts move then without a watermark moving. |
+| `LOOM_CODE_STATUS_STEADY_COUNTS_TTL_S` | `float` | `600.0` | live | Seconds an indexed entry's chunk counts, and the compiler producers its tree calls for, are cached once it is no longer building. |
 | `LOOM_CODE_BACKPORT_HISTORY_BUDGET_MS` | `int` | `8000` | live | Milliseconds the history stage of the backport-gap check may run: one grep per path and a few `-S` reads per undecided branch. |
 | `LOOM_CODE_BACKPORT_PATCH_BUDGET_MS` | `int` | `1000` | live | Milliseconds the hunk-level stage of the backport-gap check may run: one chunk read per branch, all at once. |
 | `LOOM_CODE_BACKPORT_PRESENCE_BUDGET_MS` | `int` | `1200` | live | Milliseconds the presence stage of the backport-gap check may run. |

@@ -3,7 +3,7 @@ process cache within their TTL."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -202,6 +202,205 @@ async def test_callers_that_ask_while_a_status_is_computed_share_the_computation
 
 
 @pytest.mark.asyncio
+async def test_a_caller_joins_a_computation_only_within_a_ttl_of_its_start(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A caller shares a running computation that began less than `code_status_ttl_s`
+    before it asked. One that arrives later computes for itself, since the running one's
+    reads are older than the status it may be answered; the callers after it join that
+    later computation, whose answer is the one kept."""
+    import asyncio
+
+    index_status.reset_repo_status_cache()
+    gates = [asyncio.Event(), asyncio.Event()]
+    n = {"calls": 0}
+
+    async def _status(cfg: Any):
+        n["calls"] += 1
+        mine = n["calls"]
+        await gates[mine - 1].wait()
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=mine)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+
+    async def _asking() -> asyncio.Task[Any]:
+        call = asyncio.create_task(index_status._repo_status_cached(cfg))
+        for _ in range(3):  # it waits on a computation before the clock moves again
+            await asyncio.sleep(0)
+        return call
+
+    first = await _asking()
+    clock.advance(settings.code_status_ttl_s - 1)
+    inside = await _asking()
+    assert n["calls"] == 1
+    clock.advance(1)
+    late = await _asking()
+    assert n["calls"] == 2
+    after = await _asking()
+    assert n["calls"] == 2
+    gates[1].set()
+    assert [(await call).v for call in (late, after)] == [2, 2]
+    gates[0].set()
+    assert [(await call).v for call in (first, inside)] == [1, 1]
+    # the older computation ended a TTL after it began: it replaced nothing
+    assert (await index_status._repo_status_cached(cfg)).v == 2 and n["calls"] == 2
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_shared_computation_draws_on_the_org_quota_not_its_first_caller_s(
+    monkeypatch,
+) -> None:
+    """Every caller of the namespace reads the computed status, so its reads are charged
+    to the org's quota bucket (`<org>:`), and the caller that started it keeps its own."""
+    import asyncio
+
+    from server.core import ch
+
+    index_status.reset_repo_status_cache()
+    charged: list[str] = []
+
+    async def _status(cfg: Any):
+        charged.append(ch.quota_key_var.get())
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+
+    async def _call() -> str:
+        ch.set_quota_key("acme:alice")  # a request of its own
+        await index_status._repo_status_cached(SimpleNamespace(org="acme", namespace="code-x"))
+        return ch.quota_key_var.get()
+
+    assert await asyncio.create_task(_call()) == "acme:alice"
+    assert charged == ["acme:"]
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_published_status_is_dated_from_the_start_of_its_computation(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """The row another process's listing reads is dated when the computation began, not
+    when it was published: a status computed in 10 s reaches that process 10 s old, and
+    is refused there under a TTL shorter than that."""
+    import asyncio
+
+    from server.code.api.models_status import CodeIndexStatusOutput
+    from server.core.datetimes import naive_utc_now
+
+    index_status.reset_repo_status_cache()
+    rows: list[dict[str, Any]] = []
+
+    class _Repo:
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = "", at: Any = None
+        ) -> None:
+            rows.append({"key": key, "value": value, "updated_at": at})
+
+    async def _slow(cfg: Any):
+        clock.advance(10)
+        return CodeIndexStatusOutput(
+            org=cfg.org, namespace=cfg.namespace, repo="acme/x", branch="main"
+        )
+
+    monkeypatch.setattr(index_status, "CodeRepo", _Repo)
+    monkeypatch.setattr(index_status, "_repo_status", _slow)
+    monkeypatch.setattr(settings, "code_status_ttl_s", 30.0)
+    took = timedelta(seconds=10)
+    before = naive_utc_now()
+    await index_status._repo_status_cached(SimpleNamespace(org="acme", namespace="code-x"))
+    await asyncio.sleep(0)  # the publish is a task of its own
+    after = naive_utc_now()
+    assert [r["key"] for r in rows] == [index_status.STATUS_SNAPSHOT_KEY]
+    at = rows[0]["updated_at"]
+    assert at is not None and before - took <= at <= after - took
+    state = {index_status.STATUS_SNAPSHOT_KEY: rows[0]}
+    assert index_status.published_status_snapshot(state) is not None
+    monkeypatch.setattr(settings, "code_status_ttl_s", 5.0)
+    assert index_status.published_status_snapshot(state) is None
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_status_computed_for_longer_than_the_ttl_is_not_published(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A computation that outlasts `code_status_ttl_s` answers the calls that waited for
+    it and none after: it is neither kept nor published. Every reader would refuse its
+    row by age, and the row would replace the one a later computation published."""
+    import asyncio
+
+    index_status.reset_repo_status_cache()
+    n = {"calls": 0}
+    published: list[int] = []
+
+    async def _slow(cfg: Any):
+        n["calls"] += 1
+        clock.advance(settings.code_status_ttl_s if n["calls"] == 1 else 1)
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=n["calls"])
+
+    async def _publish(cfg: Any, st: Any, began: float) -> None:
+        published.append(st.v)
+
+    monkeypatch.setattr(index_status, "_repo_status", _slow)
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", _publish)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+    assert (await index_status._repo_status_cached(cfg)).v == 1
+    await asyncio.sleep(0)  # a publish would be a task of its own
+    assert published == []
+    assert (await index_status._repo_status_cached(cfg)).v == 2
+    await asyncio.sleep(0)
+    assert published == [2]
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_the_producers_scan_is_remembered_while_the_indexed_head_stands(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A status computed for the call that asks waits for its reads, and the producers
+    scan is two of them, one over every file row of a tree with no root `go.mod`. Its
+    answer moves when the index does: at the same head it is read once per counts
+    ceiling, which bounds a repair that leaves the head in place, at a moved head again,
+    and an index with no head yet is never remembered."""
+    from tests.unit.code_fixtures import repo_config
+
+    index_status.reset_repo_status_cache()
+    scans: list[str] = []
+
+    class _Tree:
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            scans.append("manifests")
+            return {"package.json"}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            scans.append(name)
+            return []
+
+    cfg = repo_config(org="acme", namespace="code-x", repo="acme/x")
+
+    async def _candidates(head: str) -> list[str]:
+        state = {"git_head": {"value": head}}
+        found, _ = await index_status._index_quality(
+            _Tree(), cfg, state, git_head=head, fetch_overdue=False
+        )
+        return found
+
+    one_scan = ["manifests", "go.mod"]
+    assert await _candidates("a" * 40) == ["typescript"] and scans == one_scan
+    clock.advance(settings.code_status_steady_counts_ttl_s - 1)
+    assert await _candidates("a" * 40) == ["typescript"] and scans == one_scan
+    clock.advance(1)
+    assert await _candidates("a" * 40) == ["typescript"] and scans == one_scan * 2
+    assert await _candidates("b" * 40) == ["typescript"] and scans == one_scan * 3
+    for _ in range(2):
+        assert await _candidates("") == ["typescript"]
+    assert scans == one_scan * 5
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
 async def test_a_computation_that_fails_past_the_ttl_fails_the_call_and_keeps_nothing(
     monkeypatch, clock: ManualClock
 ) -> None:
@@ -283,7 +482,7 @@ async def test_a_status_a_read_left_smaller_names_it_on_every_answer_and_is_not_
             degradations.partial("code_index", "worker_ledger_unread", ConnectionError("x"))
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
 
-    async def _publish(cfg: Any, st: Any) -> None:
+    async def _publish(cfg: Any, st: Any, began: float) -> None:
         published.append(cfg.namespace)
 
     monkeypatch.setattr(index_status, "_repo_status", _status)
@@ -327,7 +526,7 @@ async def test_statuses_that_share_a_failed_ledger_read_each_name_it_and_none_is
         await index_status._worker_passes_from_ledger()
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
 
-    async def _publish(cfg: Any, st: Any) -> None:
+    async def _publish(cfg: Any, st: Any, began: float) -> None:
         published.append(cfg.namespace)
 
     monkeypatch.setattr(status_store, "pass_summaries", _down)
@@ -389,7 +588,7 @@ async def test_a_lag_the_clone_cannot_count_is_noted_only_when_git_cannot_read_i
         _, lags = await index_status._clone_lags(c, {}, {"git_head": -1}, lambda k: absent)
         return SimpleNamespace(org=c.org, namespace=c.namespace, lags=lags)
 
-    async def _publish(c: Any, st: Any) -> None:
+    async def _publish(c: Any, st: Any, began: float) -> None:
         published.append(c.namespace)
 
     tip = "" if mirror == "tip_unread" else head  # no clone_head row: git reads the tip
