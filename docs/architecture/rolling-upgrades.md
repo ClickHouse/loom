@@ -18319,7 +18319,7 @@ in ClickHouse as before.
      the unnamed label, and `tests/unit/test_speaker_prepare_refusals.py` the gate; the
      mixed-version gate does not check this rule.
 
-773. **A top-level Go package is named after the top level `/`** (no migration; the Go lane
+774. **A top-level Go package is named after the top level `/`** (no migration; the Go lane
      is outside the extractor stamp). N names the definitions of a Go package at the top of
      a repository under the scope `/.<clause>` (`/.main::Run` of `package main` in
      `main.go`), and N-1 under `root.<clause>`, the scope the package of a top-level `root/`
