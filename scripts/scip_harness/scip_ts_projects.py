@@ -3848,7 +3848,8 @@ def _relinked_at(checkout: Path, base: str | None, changed: frozenset[str]) -> f
         return frozenset()
     listed = _git_out(
         checkout,
-        *("diff", "--raw", "-z", "--no-renames", "--diff-filter=ADMT"),
+        *("diff", "--no-ext-diff", "--no-textconv"),
+        *("--raw", "-z", "--no-renames", "--diff-filter=ADMT"),
         *("--end-of-options", base, "HEAD"),
     )
     fields = listed.split(b"\0")
@@ -3868,7 +3869,8 @@ def _added_at(checkout: Path, base: str | None, changed: frozenset[str]) -> froz
         return changed
     listed = _git_out(
         checkout,
-        *("diff", "--name-only", "-z", "--no-renames", "--diff-filter=A"),
+        *("diff", "--no-ext-diff", "--no-textconv"),
+        *("--name-only", "-z", "--no-renames", "--diff-filter=A"),
         *("--end-of-options", base, "HEAD"),
     )
     return changed & {posix_path(os.fsdecode(name)) for name in listed.split(b"\0") if name}

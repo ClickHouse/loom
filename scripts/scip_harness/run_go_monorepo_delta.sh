@@ -267,7 +267,7 @@ module_failed() {
 handed_on() {
   local dir=$1 prefix=$2 work=$3 spec removed r f
   literal_pathspec spec "$prefix"
-  (cd "$CHECKOUT" && git_paths diff --name-only -z --no-renames --diff-filter=D \
+  (cd "$CHECKOUT" && git_paths diff --no-ext-diff --no-textconv --name-only -z --no-renames --diff-filter=D \
     --end-of-options "$BASE" "$HEAD_SHA" -- "${prefix:+$spec/}*/go.mod") >"$work/removed.txt" || {
     echo "$(dir_token "$dir"): git diff of its removed modules failed" >&2
     return 1
@@ -389,7 +389,7 @@ run_module() {
         manifests+=("$name")
       done <"$work/link_reads.txt"
     done
-    ((unread)) || git -C "$CHECKOUT" diff --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
+    ((unread)) || git -C "$CHECKOUT" diff --no-ext-diff --no-textconv --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
       "${manifests[@]}" || rc=$?
     if ((unread || rc == 1)); then
       every=1
