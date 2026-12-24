@@ -10,19 +10,16 @@ import sys
 import unicodedata
 from typing import Any
 
-
-def _served_value(text: str) -> str:
-    """The value memory.get serves, `text` naming the stored `value` column. An object is
-    the stored text parsed as the JSON column parses it, with every string kept as
-    written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row stored with date inference
-    on holds a string that reads as a date as a Date, and renders it in another spelling.
-    The column serves a row whose text is no object (an import keeps one beside a
-    string), and a text the JSON type cannot parse; any other value is the stored text."""
-    parsed = f"toString(accurateCastOrNull({text}, 'JSON'))"
-    return f"if(length(toString(value_json)) > 2, ifNull({parsed}, toString(value_json)), {text})"
-
-
-SERVED_VALUE = _served_value("value")
+# The value memory.get serves. An object is the stored text parsed as the JSON column parses
+# it, with every string kept as written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row
+# stored with date inference on holds a string that reads as a date as a Date, and renders
+# it in another spelling. The column serves a row whose text is no object (an import keeps
+# one beside a string), and a text the JSON type cannot parse; any other value is the
+# stored text.
+SERVED_VALUE = (
+    "if(length(toString(value_json)) > 2, "
+    "ifNull(toString(accurateCastOrNull(value, 'JSON')), toString(value_json)), value)"
+)
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.

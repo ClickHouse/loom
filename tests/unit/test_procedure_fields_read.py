@@ -6,6 +6,7 @@ guidance, for the procedures alone."""
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from server.memory.app.search import guidance
 from server.memory.app.use_guidance import procedure_status_for_row
 from server.memory.store import code_plane_reads, reads
 from server.observability import degradations
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_search_use_guidance import _INPUT as SG_INPUT
 from tests.unit.test_search_use_guidance import _KEY as SG_KEY
 from tests.unit.test_search_use_guidance import _head as sg_head
@@ -277,3 +279,35 @@ async def test_the_file_and_lesson_reads_name_no_value_json(
     )
 
     assert len(seen) == 1 and "value_json" not in seen[0]
+
+
+def _version(name: str, version: int, value: str, memory_type: str = "procedural") -> str:
+    """One version of `name` in `loom.memory`."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, version) VALUES ('o', 'n', 'a', '-', '-', '{name}',"
+        f" '{memory_type}', '{value}', {version})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_fields_read_runs_on_clickhouse_at_the_version_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On ClickHouse a key read at its head's version gets that version's fields, a head that
+    holds no procedure gets '', and a key whose head moved past the version asked for gets
+    none."""
+    ch = LocalCH(
+        ddl("memory"),
+        _version("held", 1, QUARANTINED),
+        _version("moved", 1, QUARANTINED),
+        _version("moved", 2, '{"steps": []}'),
+        _version("fact", 1, "plain", memory_type="semantic"),
+    )
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+
+    fields = await reads.procedure_fields({_key("held"): 1, _key("moved"): 1, _key("fact"): 1})
+
+    assert set(fields) == {_key("held"), _key("fact")}
+    assert json.loads(fields[_key("held")])["quarantined"] == {}
+    assert fields[_key("fact")] == ""
