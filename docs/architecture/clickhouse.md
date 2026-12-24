@@ -3359,8 +3359,8 @@ and the lineage links `assert_lineage_links` erases.
   serves as its tokens claim, and the rows it wrote in a unit copied again would go: the
   plan of a pass while the source serves says to use none until the last run lands. In
   the last pass the source no longer changes, so a unit is copied again there only when a
-  run ended inside it. The
-  table name is the unit's, so the inventory test, which reads `loom.<table>` in a
+  run ended inside it. The table name is the unit's, so the inventory test
+  (`tests/unit/test_clickhouse_mutation_inventory.py`), which reads `loom.<table>` in a
   statement, does not list it
   ([deployment moves](deployment-moves.md#absorbing-an-installation)).
 

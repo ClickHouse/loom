@@ -2704,31 +2704,39 @@ def test_a_seed_by_this_build_requires_its_derived_memory_in_the_shadow() -> Non
 _SEED_ARGS = ["seed", "--url", "http://a", "--org", "acme", "--tag", "a"]
 
 
-@pytest.mark.parametrize("labels", [True, False])
-def test_the_seed_command_with_require_label_fails_on_a_memory_stored_unlabelled(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    labels: bool,
-) -> None:
-    """`--require-label` reaches the seed: what the gate passes for a deployment serving
-    this checkout with sign-in on. A failure writes no expectation file and says why on
-    stderr."""
+def _seed_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, labels: bool
+) -> tuple[int, Path]:
+    """`scenario seed … --label-from team --require-label`, what the gate runs on a
+    deployment serving this checkout with sign-in on, against a deployment that labels
+    writes or not: its exit code and its expectation file."""
     deployment = _Deployment()
     deployment.labels = labels
     monkeypatch.setattr(deployment_scenario, "_api", lambda args: deployment)
     monkeypatch.setattr(deployment_scenario, "_wait_ready", lambda api: None)
     out = tmp_path / "exp-a.json"
     args = [*_SEED_ARGS, "--namespace", "team", "--namespace", "notes", "--out", str(out)]
-    code = deployment_scenario.main([*args, "--label-from", "team", "--require-label"])
-    if labels:
-        assert code == 0
-        [[_, _, names]] = json.loads(out.read_text())["namespaces"]["notes"]["labelled"]
-        assert names == ["team"]
-    else:
-        assert code == 1
-        assert not out.exists()
-        assert capsys.readouterr().err.startswith("seed: ")
+    return deployment_scenario.main([*args, "--label-from", "team", "--require-label"]), out
+
+
+def test_the_seed_command_with_require_label_records_the_memory_in_the_shadow(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    code, out = _seed_command(monkeypatch, tmp_path, labels=True)
+    assert code == 0
+    [[_, _, names]] = json.loads(out.read_text())["namespaces"]["notes"]["labelled"]
+    assert names == ["team"]
+
+
+def test_the_seed_command_with_require_label_refuses_a_memory_stored_unlabelled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--require-label` reaches the seed: a failure writes no expectation file and says
+    why on stderr."""
+    code, out = _seed_command(monkeypatch, tmp_path, labels=False)
+    assert code == 1
+    assert not out.exists()
+    assert capsys.readouterr().err.startswith("seed: ")
 
 
 def test_the_seed_command_refuses_require_label_without_label_from(
