@@ -9,6 +9,7 @@ the handlers of the two reports it runs, which write nothing."""
 from __future__ import annotations
 
 import ast
+import inspect
 from pathlib import Path
 
 from server.operations.registry import ALL_OPERATIONS
@@ -56,9 +57,18 @@ VALUES = {"Caller", "CorrectionLink"}
 
 def _handlers() -> set[str]:
     """The name of every operation's handler function, and of the function a handler
-    named `<function>_op` hands its call to."""
-    names = {op.handler.__name__ for op in ALL_OPERATIONS}
-    return names | {name.removesuffix("_op") for name in names}
+    named `<function>_op` hands its call to: the function of that name in the
+    handler's module."""
+    names: set[str] = set()
+    for op in ALL_OPERATIONS:
+        name = op.handler.__name__
+        names.add(name)
+        if name.endswith("_op"):
+            behind = name.removesuffix("_op")
+            # A renamed function would leave a name here that no module can import.
+            assert callable(inspect.unwrap(op.handler).__globals__.get(behind)), name
+            names.add(behind)
+    return names
 
 
 def _named(tree: ast.AST) -> set[str]:
@@ -82,6 +92,13 @@ def _defined(tree: ast.AST) -> set[str]:
         for node in ast.walk(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
+
+
+def _reads(node: ast.AST) -> bool:
+    """Whether the node reads `ALLOWED`: by its name, or as an attribute of a module."""
+    return (isinstance(node, ast.Name) and node.id == ALLOWED) or (
+        isinstance(node, ast.Attribute) and node.attr == ALLOWED
+    )
 
 
 def _is_dry_run(call: ast.Call) -> bool:
@@ -126,10 +143,11 @@ def _correction_calls(tree: ast.AST) -> set[str]:
 
 def test_the_curator_writes_only_drafts_and_corrections() -> None:
     """Fails when a module of the curator imports or names the handler of any operation
-    or a function one hands its call to, other than the one `memory.set`'s hands its
-    write to, calls that one without `dry_run=True`, names the module that accepts a
-    plan, or calls a correction function other than open, checkpoint, close, cancel and
-    the three reads: each would let a pass change a fact, which only a person's review
+    other than the two reports a pass counts, or the function behind a handler named
+    `<function>_op` other than `memory.set`'s, names that one anywhere but as the
+    function of a call with `dry_run=True`, names the module that accepts a plan, or
+    calls a correction function other than open, checkpoint, close, cancel and the
+    three reads: each would let a pass change a fact, which only a person's review
     may."""
     handlers = _handlers()
     assert {ALLOWED, *OTHER_WRITES} <= handlers and len(handlers) > 300
@@ -157,17 +175,17 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
         beyond = _correction_calls(tree) - CORRECTION_CALLS
         assert not beyond, (path.name, sorted(beyond))
         corrected |= _correction_calls(tree)
+        called: set[int] = set()
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-            if name == ALLOWED:
+            if isinstance(node, ast.Call) and _reads(node.func):
                 calls += 1
+                called.add(id(node.func))
                 assert _is_dry_run(node), f"{path.name}:{node.lineno} is not a dry run"
-            # The handler is never handed on as a value to be called elsewhere.
-            for arg in [*node.args, *(k.value for k in node.keywords)]:
-                assert not (isinstance(arg, ast.Name) and arg.id == ALLOWED), path.name
+        # The function is read only to be called there: never bound to another name or
+        # handed on as a value, to be called elsewhere.
+        for node in ast.walk(tree):
+            if _reads(node):
+                assert id(node) in called, f"{path.name}:{getattr(node, 'lineno', 0)}"
     # The draft step's one call, so the check above is over a call that exists.
     assert calls == 1
     # The correction step's calls, so the check of them is over calls that exist.
