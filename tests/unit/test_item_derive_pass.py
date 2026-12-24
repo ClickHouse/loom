@@ -15,8 +15,9 @@ idle source included, an address tried twice in a pass, a deleted item's pending
 left unread after a lap, a repair that reads the same pending records at every check,
 addresses to try again past one page left to later passes, a lap page reading the
 source's other pending records, a lap ended over items a gate that read closed left
-underived, a later build's lap walked or ended, a rewrite attributed to no org, a
-mirrored failure's text or a mirrored source's counts shown, or the alias catch-up
+underived, a later build's lap walked or ended, an item derived from the stored text
+after its source's lap left underived, a rewrite attributed to no org, a mirrored
+failure's text or a mirrored source's counts shown, or the alias catch-up
 reading a namespace again once done, writing in a deactivated one, one deactivated while
 under way included, held in place by a wave that fails past its deadline at every pass,
 running its repair, a failed one too, more than once an hour, starting a repair cut
@@ -332,6 +333,18 @@ class _World:
             and domain.behind(self.records.get((org, ns, r.source_uri)), r.revision, wanted)
         ][:n]
 
+    async def behind_on_alone(self, org: str, ns: str, tag: str, wanted: Any, cls: str) -> bool:
+        self._read("behind_on_alone", org)
+        others = {c: d for c, d in wanted.items() if c != cls}
+        return any(
+            (r := self.records.get((org, ns, d.source_uri))) is not None
+            and r.revision == d.revision
+            and r.state == "current"
+            and domain.behind(r, d.revision, wanted)
+            and not domain.behind(r, d.revision, others)
+            for d in self._live(org, ns, tag)
+        )
+
     async def source_max_version(self, org: str, ns: str, tag: str) -> int:
         self._read("max_version", org)
         return self._top(org, ns)
@@ -510,6 +523,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "keys_at",
         "live_count",
         "behind_uris",
+        "behind_on_alone",
         "directory_orgs",
         "next_namespace",
         "page_all_keys",
@@ -1232,6 +1246,54 @@ async def test_a_served_text_lap_is_left_to_a_process_that_reads_the_gate_open(
     await _run()
     assert world.state(src) == lap and world.derived == []
     assert not {"page_keys", "behind_uris", "live_count"} & set(world.names())
+
+
+async def test_an_item_derived_from_the_stored_text_after_the_lap_is_derived_again(
+    world: _World,
+) -> None:
+    """A rollback below the gate: the earlier build derives an item from the stored text
+    after the source's lap ended, so its record holds no `text` part while the lap's
+    target holds it, and no lap starts. The repair check, at most once an hour, finds a
+    live item behind on that part alone and starts a catch-up lap, which derives every
+    item behind; one behind on another class too, as one whose rewrite a lap gave up on,
+    starts none, so no lap starts again at every check. Before the gate no check reads
+    the records."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    world.doc(src, "kb://a")
+    world.doc(src, "kb://b")
+    world.settled(src)
+    _no_alias_work(world)
+    await _run()
+    assert "behind_on_alone" not in world.names()  # the gate reads closed
+    world.served_on = True
+    world.settled(src)
+    world.statements.clear()
+    await _run()
+    assert world.derived == [] and "behind_on_alone" in world.names()
+    assert world.sequential["behind_on_alone"] == {True}
+    assert not {"page_keys", "behind_uris", "live_count"} & set(world.names())
+    earlier = {c: d for c, d in world.wanted(src).items() if c != TEXT_CLASS}
+    other = next(c for c, d in earlier.items() if d)
+    world.record(src, "kb://a", {**earlier, other: "0"})
+    world.clock.advance(REPAIR_EVERY_S)
+    await _run()
+    assert world.derived == [] and world.state(src).phase is Phase.IDLE
+    world.record(src, "kb://b", earlier)
+    world.statements.clear()
+    await _run()
+    assert world.derived == [] and "behind_on_alone" not in world.names()
+    world.clock.advance(REPAIR_EVERY_S)
+    await _run()
+    assert world.derived == [["kb://a", "kb://b"]]
+    assert {digest_parts(r.profile_digest)[TEXT_CLASS] for r in world.records.values()} == {
+        SERVED_TEXT
+    }
+    assert world.state(src).phase is Phase.IDLE
+    world.derived.clear()
+    world.clock.advance(REPAIR_EVERY_S)
+    await _run()
+    assert world.derived == []
 
 
 async def test_a_cancel_answers_the_counts_only_of_a_source_shown_to_its_namespace(

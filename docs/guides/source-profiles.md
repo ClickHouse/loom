@@ -361,21 +361,21 @@ not shown.
 
 Apply writes the profile and records the change in the audit log. A profile equal to the
 stored one writes nothing. An apply that changes the profile starts a backfill: a
-background pass walks the source's stored items in address order and derives again,
-from the stored text and with no upstream fetch, each one derived under the old profile.
-An item whose key outputs change is written again through the sync's write path, with
-its stored vectors reused. The rewrite keeps the item's title and text, so a fact that
-cites the item is not listed under the worklist's `evidence_changed`; a definition taken
-from it is, as `source_changed`, since that rule lists a definition whose document was
-written after it, as after any other write of the same text. The answer names the
-backfill (`derivation`, state `backfill`, at the new profile version), and the source's
-list entry shows its progress: how many items it examined of how many, and the items it
-gave up on by reason (`unprocessed`, such as `too_large` for an item that no longer fits
-after a rewrite, or `checks_required` for one whose rewrite a required check suite
-holds; once the backfill ends, the items the hourly repair of failed derives gives up on
-are added). Items the sync writes meanwhile take the new profile at once, and the sync
-turns of a Google Drive, Notion or recording source that is not
-[mirrored](../features/knowledge.md#who-reads-a-sources-copies) also derive the
+background pass walks the source's stored items in address order and derives again, from
+the text a read serves of each and with no upstream fetch, each one derived under the
+old profile. An item whose key outputs change is written again through the sync's write
+path, with its stored vectors reused. The rewrite keeps the item's title and text, so a
+fact that cites the item is not listed under the worklist's `evidence_changed`; a
+definition taken from it is, as `source_changed`, since that rule lists a definition
+whose document was written after it, as after any other write of the same text. The
+answer names the backfill (`derivation`, state `backfill`, at the new profile version),
+and the source's list entry shows its progress: how many items it examined of how many,
+and the items it gave up on by reason (`unprocessed`, such as `too_large` for an item
+that no longer fits after a rewrite, or `checks_required` for one whose rewrite a
+required check suite holds; once the backfill ends, the items the hourly repair of
+failed derives gives up on are added). Items the sync writes meanwhile take the new
+profile at once, and the sync turns of a Google Drive, Notion or recording source that
+is not [mirrored](../features/knowledge.md#who-reads-a-sources-copies) also derive the
 unchanged copies they compare. A build that applies a new profile class, or a new
 version of an extractor Loom ships, starts the same walk as a catch-up.
 

@@ -576,6 +576,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.discussion_turns:source_document_count",
             "server.knowledge.store.discussion_turns:source_max_version",
             "server.knowledge.store.discussion_turns:unlinked_keys",
+            "server.knowledge.store.item_derive:behind_on_alone",
             "server.knowledge.store.item_derive:behind_uris",
             "server.knowledge.store.item_derive:keys_at",
             "server.knowledge.store.item_derive:live_count",

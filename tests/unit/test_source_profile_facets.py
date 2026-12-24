@@ -701,6 +701,30 @@ async def test_no_facet_value_spans_the_place_a_passage_was_cut(
     assert links.live_facet_values(row.source_uri) == {"owner": ["Beta", "Gamma"]}
 
 
+async def test_a_facet_value_that_ends_where_a_passage_was_cut_is_kept_before_it(
+    links: Store,
+) -> None:
+    """A value whose served span ends at the place a passage was cut reads no text of
+    the passage: it is given, and its stored span ends where the passage starts. A
+    defect: the join at its end drops it, or its end maps past the passage, so
+    `knowledge.get` judges it against a cut it does not touch."""
+    owner = {
+        "id": "owner",
+        "field": "owner",
+        "type": "keyword",
+        "rule": {"kind": "capture", "pattern": r"Owner (?P<value>\w+)"},
+    }
+    cut = "[x: one]"
+    text = f"Owner Alpha{cut}. Seen."
+    row = _hiding(_ticket_doc(content=text), cut)
+    _store_profile(links, _profile(facets=[owner]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {"owner": ["Alpha"]}
+    (written,) = [f for f in links.facets if f["field"] == "owner"]
+    at = text.index("Alpha")
+    assert json.loads(written["explain"]) == {"input": "text", "span": [at, text.index(cut)]}
+
+
 async def test_a_derived_values_sources_keep_their_spans_in_the_stored_text(
     links: Store,
 ) -> None:

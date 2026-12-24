@@ -570,14 +570,15 @@ of the item, whose derive reads the text it now serves. A derive also writes the
 lookup alias and its derivation record. The lookup alias maps the canonical form of the
 item's address to its stored address, so a link that names the canonical form finds a
 mirrored copy. A derive never fails the document write it follows: a failed wave is
-logged and counted (`loom.links.derive_deferred`), and its items' records read `pending`.
-The next sync turn the server runs for the source that wrote an item takes its `pending`
-record up again (`catch_up`, below): it derives a live item from its stored row, as a
-read serves it, and retracts a deleted one by its record. A source assigned to a worker subject has no such
-turn, since its turns run through the worker's ops (`source_worker_turns`). Its live item
-is derived again at its next write, and a deleted one keeps its rows until its address is
-written again or purged. A document no source wrote gets its lookup alias and record at
-its next write or from the re-derivation's alias pass
+logged and counted (`loom.links.derive_deferred`), and its items' records read
+`pending`. The next sync turn the server runs for the source that wrote an item takes
+its `pending` record up again (`catch_up`, below): it derives a live item from its
+stored row, as a read serves it, and retracts a deleted one by its record. A source
+assigned to a worker subject has no such turn, since its turns run through the worker's
+ops (`source_worker_turns`). Its live item is derived again at its next write, and a
+deleted one keeps its rows until its address is written again or purged. A document no
+source wrote gets its lookup alias and record at its next write or from the
+re-derivation's alias pass
 ([re-deriving after a profile change](#re-deriving-after-a-profile-change)), which also
 retracts one deleted in a failed wave by its `pending` record; a deleted document whose
 `pending` mark failed too keeps its rows until its address is written again or purged.
@@ -665,7 +666,7 @@ or a worker source, reads the derivation records of the stored copies it compare
 one whose record is not `current` or was derived under another profile digest
 ([profiles and trust](#profiles-and-trust)) unless it is set aside after a derive that
 failed alone (below): when it is unchanged upstream, the turn derives it again from its
-stored text once its listing ends (`catch_up`), 100 copies at a time under their
+stored row once its listing ends (`catch_up`), 100 copies at a time under their
 claims, with no fetch. The catch-up runs
 after the turn's revalidation pass, on what the pass's bound leaves, so it never takes
 the bound from the source's own freshness, and it derives at most 2,000 copies a turn,
@@ -874,7 +875,7 @@ that does not decode defers that wave alone.
 A record a build before the profile writers wrote holds no digest, and the defaults'
 `links` digest is not empty, so the first turns after the upgrade mark every stored copy
 of a source whose turns compare their copies behind: each is derived again from its
-stored text, as a profile change derives it, at most 2,000 copies a turn
+stored row, as a profile change derives it, at most 2,000 copies a turn
 (`CATCH_UP_WAVES` waves of `WAVE_MAX`). Each copy derived writes a new record version
 and the links its text states. The re-derivation's first lap derives the copies of a
 source whose turns compare none.
@@ -1502,16 +1503,24 @@ when its highest document version moved since the last read of every record a fa
 wave left `pending` started, a new read of them starts, and those records are tried
 again first, a deleted item's included, which no read of live items finds. The read
 takes 1,000 records a check, each page past the last address of the one before
-(`repaired_to`), until a page comes back short, so records the lap gave up on never
-hide the ones behind them and are read again only once a document changed. It reads
-the records the sync's catch-up sets aside for an hour after a derive that failed alone
-too, since the failed passes bound what the pass tries again. A lap's end is no such
-check, so the first check after a lap reads them. The failed passes of the addresses a
-page spans that it does not find are dropped, since no derive of theirs waits, and so
-are a retried address's failed passes at a revision other than its live one: an item
-the lap gave up on that a later write derived keeps no entry. A settled source costs
-one state read and its org's profile read a pass, and at most once an hour
-its turn lease, a read of its rows, that check and a state write; it reads no text. The
+(`repaired_to`), until a page comes back short, so records the lap gave up on never hide
+the ones behind them and are read again only once a document changed. It reads the
+records the sync's catch-up sets aside for an hour after a derive that failed alone too,
+since the failed passes bound what the pass tries again. A lap's end is no such check,
+so the first check after a lap reads them. The failed passes of the addresses a page
+spans that it does not find are dropped, since no derive of theirs waits, and so are a
+retried address's failed passes at a revision other than its live one: an item the lap
+gave up on that a later write derived keeps no entry. Once every replica derives from
+the text a read serves ([rolling upgrade](#rolling-upgrade)), the check first looks for
+a live item whose `current` record at its revision is behind on the `text` part alone
+(`behind_on_alone`): one a build that derives from the stored text derived after the lap
+ended, as after a rollback below the gate. Finding one starts a catch-up lap. An item
+behind on another class too, such as one whose rewrite a lap gave up on, starts none, so
+no lap starts again at every check. That read joins the source's live copies with its
+namespace's records, as the lap's end check does, and stops at the first item it finds,
+so a source with none reads both whole. A settled source costs one state read and its
+org's profile read a pass, and at most once an hour its turn lease, a read of its rows,
+that read once the gate is open, the check and a state write; it reads no text. The
 pass's state read leaves out each state's failed passes and all but the first address to
 try again, which decide nothing it reads them for; a page reads its source's rows whole.
 
@@ -1789,20 +1798,22 @@ no statement (`item_links_write.served_open`, whose answer each process keeps 30
 seconds). Until then it digests a profile as an earlier build does, so neither marks the
 other's records behind, and a derive the earlier build runs can still link, mention or
 give a facet value from what a hidden passage states. Once the gate opens, every item
-derived before reads behind and is derived again by the paced catch-ups: a sync turn
-derives the copies it lists, up to 2,000 a turn, and the `knowledge_item_derive` pass
-starts a catch-up lap of every source
-([re-deriving after a profile change](#re-deriving-after-a-profile-change)). Each derive
-retracts what a passage gave, which no read filters, since a link row holds no offset
-that would tell which text it came from. A process whose answer still reads closed
-compares no `text` part and takes no page of a lap that targets one. Chunk keys are not
-keyed again: the earlier build's key step dropped every match whose span overlaps a
-passage, so no key holds a passage's text, and an item takes this build's keys at its
-next write. After a rollback below the gate the earlier build ignores the parts already
-stamped, and a record it writes holds none. Once the gate reopens, the sources' laps
-already target the part, so no lap starts: such an item is derived again at the next
-sync turn that lists it, and a full listing lists every copy
-([rule 747](rolling-upgrades.md#the-rules)).
+derived before reads behind, and the `knowledge_item_derive` pass starts a catch-up lap
+of every source, which derives each of them again
+([re-deriving after a profile change](#re-deriving-after-a-profile-change)); a sync turn
+of a source whose turns compare their copies ([writing links](#writing-links)) derives
+the copies it lists first, up to 2,000 a turn. Each derive retracts what a passage gave,
+which no read filters, since a link row holds no offset that would tell which text it
+came from. A process whose answer still reads closed compares no `text` part and takes
+no page of a lap that targets one. Chunk keys are not keyed again: the earlier build's
+key step dropped every match whose span overlaps a passage, so no key holds a passage's
+text, and an item takes this build's keys at its next write. After a rollback below the
+gate the earlier build ignores the parts already stamped, and a record it writes holds
+none. Once the gate reopens, the sources' laps already target the part, so the profile
+check starts no lap. The repair check of each idle source, at most an hour later, finds
+a live item behind on the part alone (`item_derive.behind_on_alone`) and starts a
+catch-up lap, which derives each such item again; a sync turn of a source whose turns
+compare their copies may derive one first ([rule 747](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

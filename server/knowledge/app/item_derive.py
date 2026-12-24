@@ -78,6 +78,7 @@ from server.knowledge.domain.item_links import AliasReason, LiveAlias
 from server.knowledge.domain.legal_holds import source_names_of
 from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
+    TEXT_CLASS,
     ProfileUnreadable,
     StoredProfile,
     class_digests,
@@ -372,7 +373,9 @@ async def _source_lease(src: KnowledgeSource) -> AsyncIterator[None]:
 async def _source_page(w: _Work, figures: Tally, exhausted: Callable[[], bool]) -> bool:
     """One page of the source's lap, or its repair check, with its state and control rows
     read again under the lease, whose holder alone writes the state; the state filed when
-    it changed. Whether the lap has more page work."""
+    it changed. A repair check that finds a record without the `text` part the lap
+    targeted (`_Page.unstamped`) starts a catch-up lap instead. Whether the lap has more
+    page work."""
     src = w.src
     namespace, tag = home(src)
     key, control_key = item_derive_keys(src)
@@ -382,9 +385,12 @@ async def _source_page(w: _Work, figures: Tally, exhausted: Callable[[], bool]) 
     control = Control.of(held.get((namespace, control_key), {}), src.source_id)
     now = time.time()
     st, work, started = due(was, control, w.profile.version, w.wanted, now)
+    page = _Page(namespace, tag, w, st, figures)
+    if not work and repair_due(st, now) and await page.unstamped():
+        st.start(Phase.CATCH_UP, w.profile.version, w.wanted, now)
+        st.checked_at, work, started = now, True, True
     if started:
         st.total = await store.live_count(src.org, namespace, tag)
-    page = _Page(namespace, tag, w, st, figures)
     lost = sum(st.unprocessed.values())
     more = False
     if work:
@@ -699,6 +705,21 @@ class _Page:
             st.swept = len(found) < RETRY_KEPT
         if st.swept and not st.retry:
             st.finish(time.time())
+
+    async def unstamped(self) -> bool:
+        """Whether a live item's `current` record lacks the `text` part every record holds
+        once every replica derives from the text a read serves, and is behind on nothing
+        else (`store.behind_on_alone`): one a build that derives from the stored text wrote
+        after this source's lap ended, as after a rollback below the gate, which no lap
+        would find, since the lap's target holds the part already. An item behind on
+        another class too, such as one whose rewrite the lap gave up on, starts no lap, so
+        no lap starts again at every check. At most once per REPAIR_EVERY_S of an idle
+        source; none before the gate."""
+        if TEXT_CLASS not in self.work.wanted:
+            return False
+        org, ns, tag = self.work.src.org, self.namespace, self.tag
+        with sequential_reads():
+            return await store.behind_on_alone(org, ns, tag, self.work.wanted, TEXT_CLASS)
 
     async def repair(self, now: float) -> None:
         """An idle source's check for derives a failed wave left `pending`, a deleted
