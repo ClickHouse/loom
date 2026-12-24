@@ -862,6 +862,10 @@ async def _check_branch_claims(
         raise BackendUnavailableError(
             "the repository registry could not be read", operation="code_repos"
         )
+    if is_platform(subject_in(auth, org)):
+        # Neither a platform grant nor platform reach admits the operator, and
+        # `namespace.join` refuses its subject: the generic words, with no join hint.
+        raise PermissionError(_denied_message(auth, org, namespace))
 
     raise _claims_refusal(
         auth,
@@ -887,8 +891,10 @@ async def _platform_grant_admits(
     `platform:<subject>` there), on a namespace that is neither a collection nor restricted,
     where the org's admin granted that spelling the role, writer at most. `grants` is that
     spelling's grant map when the caller holds it (`CachedGate`). Where it does not admit,
-    the gate goes on as for any token; a namespace whose classification cannot be read is
-    left to the restricted gate, which refuses it."""
+    the gate goes on to platform reach, reads no grant row for the operator (`_grant_role`)
+    and refuses what that reach does not admit in the generic words (`_denied_message`); a
+    namespace whose classification cannot be read is left to the restricted gate, which
+    refuses it."""
     subject = subject_in(auth, org)
     if not is_platform(subject) or sharing.is_collection(namespace):
         return False

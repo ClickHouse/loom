@@ -140,19 +140,45 @@ async def test_an_admin_platform_row_admits_the_operator_at_no_admin_check(
 ) -> None:
     """A `platform:` row naming admin, on a repository, where platform reach admits no admin
     check, and on a standard namespace with platform reach taken away: fails when the gate's
-    grant step, or the grant the cached gate hands it, admits the operator there."""
+    grant step, or the grant the cached gate hands it, admits the operator there, or when
+    the refusal is not the generic one."""
     _grant_operator(held, "admin")
     if namespace == NS:
         monkeypatch.setattr(authz, "_platform_covers", _covers_nothing)
     request_work.begin()
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError) as refused:
         await authz.check_authorized(_operator(), Role.ADMIN, ORG, namespace)
+    assert str(refused.value) == authz._denied_message(_operator(), ORG, namespace)
     assert not await authz.CachedGate(_operator(), ORG).admits(namespace, Role.ADMIN)
     assert request_work.take_platform_access() == []
 
 
 async def _covers_nothing(*_a: Any) -> bool:
     return False
+
+
+async def test_a_refused_operator_gets_the_generic_words(
+    held: dict[tuple[str, str], dict[str, str]],
+) -> None:
+    """A viewer `platform:` row on a repository and a writer check: fails when the refusal
+    names the grant, which goes no further than viewer on a repository, or a join, which
+    refuses every `platform:` subject."""
+    _grant_operator(held, "viewer")
+    with pytest.raises(PermissionError) as refused:
+        await authz.check_authorized(_operator(), Role.WRITER, ORG, REPO)
+    assert str(refused.value) == authz._denied_message(_operator(), ORG, REPO)
+
+
+async def test_the_cached_gate_answers_an_admin_platform_row_as_the_gate_does(
+    held: dict[tuple[str, str], dict[str, str]],
+) -> None:
+    """An admin `platform:` row on a standard namespace, where platform reach admits the
+    admin check: fails when the cached gate hands the gate the row's role as a known grant,
+    which skips platform reach and then refuses what the gate admits."""
+    _grant_operator(held, "admin")
+    request_work.begin()
+    await authz.check_authorized(_operator(), Role.ADMIN, ORG, NS)
+    assert await authz.CachedGate(_operator(), ORG).admits(NS, Role.ADMIN)
 
 
 async def test_the_default_pick_counts_a_platform_grant_alone(
