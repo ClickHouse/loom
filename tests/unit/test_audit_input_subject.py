@@ -1,11 +1,11 @@
 """An op that declares `audit` with no `audit_subject` gets an audit row whose subject
-names what the call acted on and hashes every text value: `loom.audit_log` is not
-covered by erasure, so it must never hold memory content."""
+names what the call acted on and keeps every other value as its length alone, never a
+hash: `loom.audit_log` is not covered by erasure and any viewer of the namespace reads it,
+so it must never hold memory content or a hash that confirms a guess of a text."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from datetime import UTC, date, datetime
 from enum import StrEnum
@@ -35,16 +35,6 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import post_rows
 
 SECRET = "the merger closes on 12 March at 40 dollars a share"
-
-
-def _digest(value: Any) -> dict[str, Any]:
-    text = json.dumps(value, sort_keys=True, separators=(",", ":"))
-    size = (
-        len(value)
-        if isinstance(value, str)
-        else len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-    )
-    return {"sha256": hashlib.sha256(text.encode()).hexdigest(), "chars": size}
 
 
 def _audited_subject(monkeypatch: pytest.MonkeyPatch, op_name: str, body: Any) -> dict[str, Any]:
@@ -185,7 +175,7 @@ def test_memory_apply_audit_row_keeps_the_rows_it_named(monkeypatch) -> None:
     assert SECRET not in json.dumps(subject)
 
 
-def test_a_free_form_dict_is_hashed_whole(monkeypatch) -> None:
+def test_a_free_form_dict_keeps_its_length_whole(monkeypatch) -> None:
     body = MemoryRecordWriteInput(
         org="o",
         namespace="n",
@@ -196,6 +186,7 @@ def test_a_free_form_dict_is_hashed_whole(monkeypatch) -> None:
     subject = _audited_subject(monkeypatch, "memory.record.write", body)
     dumped = json.dumps(subject)
     assert SECRET not in dumped and "P-123" not in dumped
+    assert list(subject["fields"]) == ["chars"]
     assert (subject["schema_name"], subject["memory_key"]) == ("patient", "p1")
 
 
@@ -253,7 +244,7 @@ def test_a_verify_audit_row_names_its_attester(monkeypatch) -> None:
     assert (subject["memory_id"], subject["actor"]) == ("m1", "human:alice")
 
 
-def test_a_credential_named_field_is_hashed_whatever_its_suffix() -> None:
+def test_a_credential_named_field_keeps_its_length_whatever_its_suffix() -> None:
     class Body(BaseModel):
         api_key: str
         signing_key: str
@@ -269,7 +260,7 @@ def test_a_credential_named_field_is_hashed_whatever_its_suffix() -> None:
     subject = input_subject(body)
     assert SECRET not in json.dumps(subject)
     assert {name: subject[name] for name in credentials} == dict.fromkeys(
-        credentials, _digest(SECRET)
+        credentials, {"chars": len(SECRET)}
     )
     assert subject["item_key"] == "k"
 
@@ -298,7 +289,7 @@ def test_an_enum_and_an_optional_nested_model_are_shaped_by_their_type() -> None
     )
     assert input_subject(body) == {
         "colour": "red",
-        "inner": {"item_key": "k", "note": _digest(SECRET)},
+        "inner": {"item_key": "k", "note": {"chars": len(SECRET)}},
         "stages": ["a"],
         "until": "2026-09-12T08:30:00Z",
         "on": "2026-09-12",
@@ -343,7 +334,9 @@ def test_a_deferred_delete_version_writes_the_ops_audit_row(monkeypatch) -> None
     assert kw["subject"]["outcome"] == "deferred"
 
 
-def test_a_webhook_registration_names_where_events_go_and_hashes_the_url(monkeypatch) -> None:
+def test_a_webhook_registration_names_where_events_go_and_keeps_the_urls_length(
+    monkeypatch,
+) -> None:
     url = "https://hooks.example.com/services/T1/B2/the-token"
     body = WebhookRegisterInput(
         org="o",
@@ -355,7 +348,7 @@ def test_a_webhook_registration_names_where_events_go_and_hashes_the_url(monkeyp
     subject = _audited_subject(monkeypatch, "webhook.register", body)
     assert "the-token" not in json.dumps(subject)
     assert subject["url_host"] == "https://hooks.example.com"
-    assert subject["url"] == _digest(url)
+    assert subject["url"] == {"chars": len(url)}
     assert (subject["secret_ref"], subject["events"]) == (
         "LOOM_WEBHOOK_SECRET_O__CI",
         ["memory.written"],

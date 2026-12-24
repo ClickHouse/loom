@@ -238,9 +238,9 @@ class Operation:
     # `loom_fetch`). A former name answers as any unknown tool does.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
-    # the input as `audit.input_subject` shapes it (naming fields as sent, other text
-    # hashed). `loom.audit_log` outlives erasures, so an op whose input carries a
-    # credential leaves it out.
+    # the input as `audit.input_subject` shapes it (naming fields as sent, other values
+    # as their length). `loom.audit_log` outlives erasures, so an op whose input carries
+    # a credential leaves it out.
     audit_subject: Callable[[Any, Any], dict[str, Any]] | None = None
     # The namespace an `audit=True` row is filed under, from the input and the
     # response, when the op picks it (a collection created from its title); None

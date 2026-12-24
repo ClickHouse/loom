@@ -17282,43 +17282,49 @@ in ClickHouse as before.
      `skill.get` row alone, digests a caller's `outcome` text where the op declares no
      fixed words, and keeps no `out_extract_prompt_keys` where it withholds a capture's
      text or a restricted namespace's redaction left out a text the mark would withhold.
-     N's audit subject built from an op's input keeps a marked field, and an argument named
-     for a SHA-256 at any depth, as lengths alone; its `memory.set`, `memory.update`,
-     `memory.update_by_id`, `memory.bulk_set`, `memory.append_batch` and `memory.revision`
-     receipts of a `high` row leave `content_sha256` out (`''` in a bulk row's list); its
-     `memory.amend`, `decision.review` and `knowledge.suites.submit_results` rows keep no
-     content hash; and its `memory.user_corrections.undecline` row keeps a subject's
-     length, and its `memory.cross_promote`, `memory.copy_to` and proposal rows a
-     rationale's or a reason's, in place of a digest. N-1 keeps all of these. So the two
-     builds store another map and `_sha256` for a call that sends a field N withholds,
-     every `memory.set`, `memory.pin`, `memory.lock` and `memory.apply` among them, an
-     argument named for a SHA-256, a record's text or a free-text `outcome`, a conditional
-     text over 4 KiB included, and for an answer that holds a `content_sha256` but on
-     `skill.get`; they store the same map only for a call with none of these. Each build
-     writes its own rows and no build rewrites one, so a row N-1 wrote, or a build before
-     it, keeps its hash of such a text, which a reader can test a guess against, until the
-     ledger's retention removes it (the window of rule 712) or, for an audit row, the audit
-     retention. Readers change while both builds serve. A history rule whose leaf names
-     `_sha256` in `args_equal` matches such a call only against the rows of the build that
-     judges it, until every replica runs N and the leaf's window has passed. A leaf whose
-     `args_equal` reads such a key from the judged call (`"value": "$args.value"`: a
-     withheld field, `memory.set`'s `value` among them, or an argument named for a SHA-256)
-     does not hold on N (`skipped: args reference unresolved`); on N-1 it resolves to the
-     digest N-1 computes, which no row N writes holds, so there it matches only the rows
-     N-1 wrote. One that compares such a key, or `out_content_sha256` on another op than
-     `skill.get`, with a literal (`"value": "sha256:…"`) is compiled to a comparison
+     N's audit subject built from an op's input (`audit.input_subject`) keeps every value it
+     does not name in clear, at any depth, as its length alone, never as a hash: a marked
+     field, an argument named for a SHA-256, and any other text, list, free-form object or
+     credential, a `memory.apply` preview's search query among them; its `memory.set`,
+     `memory.update`, `memory.update_by_id`, `memory.bulk_set`, `memory.append_batch` and
+     `memory.revision` receipts of a `high` row leave `content_sha256` out (`''` in a bulk
+     row's list); its `memory.amend`, `decision.review` and
+     `knowledge.suites.submit_results` rows keep no content hash; and its
+     `memory.user_corrections.undecline` row keeps a subject's length, and its
+     `memory.cross_promote`, `memory.copy_to` and proposal rows a rationale's or a reason's,
+     in place of a digest. N-1 keeps all of these. So the two builds store another map and
+     `_sha256` for a call that sends a field N withholds, every `memory.set`, `memory.pin`,
+     `memory.lock` and `memory.apply` among them, an argument named for a SHA-256, a
+     record's text or a free-text `outcome`, a conditional text over 4 KiB included, and for
+     an answer that holds a `content_sha256` but on `skill.get`; they store the same map
+     only for a call with none of these. Their audit subjects differ for every audited call
+     that sends a value N keeps as its length. Each build writes its own rows and no build
+     rewrites one, so a row N-1 wrote, or a build before it, keeps its hash of such a text,
+     which a reader can test a guess against, until the ledger's retention removes it (the
+     window of rule 712) or, for an audit row, the audit retention. Readers change while
+     both builds serve. A history rule whose leaf names `_sha256` in `args_equal` matches
+     such a call only against the rows of the build that judges it, until every replica runs
+     N and the leaf's window has passed. A leaf whose `args_equal` reads such a key from the
+     judged call (`"value": "$args.value"`: a withheld field, `memory.set`'s `value` among
+     them, or an argument named for a SHA-256) does not hold on N
+     (`skipped: args reference unresolved`); on N-1 it resolves to the digest N-1 computes,
+     which no row N writes holds, so there it matches only the rows N-1 wrote. One that
+     compares such a key, or `out_content_sha256` on another op than `skill.get`, with a
+     literal (`"value": "sha256:…"`) is compiled to a comparison
      (`policy_rules.compile_leaf`): it matches none of the rows N writes, and still matches
      the rows N-1 wrote while they are in its window. N's mentor counts large and huge
      `memory.set` values from `_withheld` and from the digest of a row N-1 wrote
-     (`server/insights/store/mentor.py`). N-1's mentor reads the digest alone and finds
-     `''` in every `memory.set` row N writes, so while both builds serve and after a
-     rollback it counts none of N's large or huge sets. No server reader reads an answer
-     hash N drops or an audit hash N leaves out: `skill.get`'s fetch count reads the hash
-     its own row keeps on both builds. Rolled back, N-1 reads the rows N wrote for such a
-     call as rows of another call, and digests the text again in the rows it writes.
-     `tests/unit/test_ledger_withheld_text.py` checks N's side, and holds each field of an
-     op that reaches one of those writers to a mark or to a reason it holds no such text;
-     the mixed-version gate does not check this rule.
+     (`server/insights/store/mentor.py`). N-1's mentor reads the digest alone and finds `''`
+     in every `memory.set` row N writes, so while both builds serve and after a rollback it
+     counts none of N's large or huge sets. No server reader reads an answer hash N drops or
+     an audit hash N leaves out: `skill.get`'s fetch count reads the hash its own row keeps
+     on both builds. Rolled back, N-1 reads the rows N wrote for such a call as rows of
+     another call, and digests the text again in the rows it writes.
+     `tests/unit/test_ledger_withheld_text.py` checks N's side: it holds each place of the
+     input of an op that reaches one of those writers, a field of a record the input holds
+     included, to a mark or to a reason it holds no such text, and finds no hash in the
+     audit subject built from any audited op's input; the mixed-version gate does not check
+     this rule.
 
 741. **GitHub issues retire on their own lookup, and a GitHub source keeps a retention**
      (`376_github_retention_gate.sql`, no statement;

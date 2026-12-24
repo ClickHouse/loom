@@ -25,34 +25,24 @@ import functools
 import hashlib
 import inspect
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
+import re
+from collections.abc import Callable, Iterable, Iterator
+from datetime import UTC, datetime
 from enum import Enum, StrEnum
-from types import NoneType, SimpleNamespace, UnionType
-from typing import (
-    Annotated,
-    Any,
-    Literal,
-    TypeAliasType,
-    TypedDict,
-    Union,
-    get_args,
-    get_origin,
-    get_type_hints,
-)
+from types import SimpleNamespace, UnionType
+from typing import Annotated, Any, Literal, TypedDict, Union, get_args, get_origin
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel, EmailStr, Field, HttpUrl, TypeAdapter
-from typing_extensions import NoExtraItems, is_typeddict
+from pydantic import AwareDatetime, BaseModel, EmailStr, Field, HttpUrl, TypeAdapter
+from pydantic.fields import FieldInfo
 
 from server.core import ch as ch_core
 from server.core.hashing import sha256_value
 from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, namespace_classification, policy_gate
 from server.knowledge.domain import screen
-from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
+from server.memory.api.models_apply import ApplySearch, ApplyTarget, MemoryApplyInput
 from server.memory.app import bulk_set, update, webhooks
 from server.memory.app.bulk_verdicts import BulkVerdictPlan
 from server.memory.app.decision import handle_decision_record
@@ -71,6 +61,7 @@ from server.observability.event_args import IDENTITY_KEYS, WITHHELD_KEY, project
 from server.observability.events import AgentEvent, EventEmitter
 from server.observability.instance import stamps
 from server.observability.token_estimate import estimate_value
+from server.operations import content
 from server.operations.base import LEDGER_WITHHELD, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
@@ -613,11 +604,13 @@ def test_every_field_an_input_marks_ledger_withheld_is_listed() -> None:
 
 # Why the ledger row may keep a place in a field of an op in the census below that can
 # hold text: no place named here holds text a secret's screen or the `high` tier keeps
-# from a reader. A place is a path from the field (`_text_paths`): `a.b` is the field `b`
-# of what `a` holds, a list's items sit at the list's path, and `a{key}` and `a{}` are the
-# keys and the values of an object, a model's undeclared ones included. The identity keys,
-# which are columns of the row, and a field named for a SHA-256, which the ledger leaves
-# out at any depth, need no entry.
+# from a reader. A place is a field of the input, or a field of a model, a TypedDict or a
+# dataclass the input holds, by its path (`_text_places`): `a.b` is the field `b` of the
+# record `a` holds, `a[].b` of each record of the list `a`, `a{}.b` of each record a
+# mapping `a` holds, and `a.*` the undeclared keys of a record that keeps them. A field
+# whose own type holds text (a string, a list of strings, a free-form object) is one place
+# however deep the text sits in it. The identity keys, which are columns of the row, and a
+# field named for a SHA-256, which the ledger leaves out at any depth, need no entry.
 _A_KEY = "a key, an id, a version or a cursor of a row, a candidate, an offer or a rule"
 _A_SCOPE = "a scope: an org, a namespace, an identity or who reads the answer"
 _A_NAME = "a name the memory key is made of"
@@ -626,12 +619,15 @@ _A_ADDRESS = "an address: a path, a URI, a commit, a provenance tag or a check's
 _A_WHO = "who acted or graded: a person's, an agent's, a tool's or an integration's name"
 _A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
 _A_TIME = "a date or a time"
-_STEP = "an extraction step's id or option, which no row holds: a step reads its id and `judge`"
+_STEP = (
+    "the ids and options of the extraction steps, which no memory row or decision record"
+    " holds: a step reads its id and `judge` alone"
+)
 _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "blacklist.add": {"created_by": _A_WHO},
     "blacklist.sweep": {"pattern_id": _A_KEY},
     "code.refresh": {"consumer": _A_WHO, "expected_head": _A_ADDRESS},
-    "conflicts.bulk_accept": {"items.memory_id": _A_KEY, "items.peer_id": _A_KEY},
+    "conflicts.bulk_accept": {"items[].memory_id": _A_KEY, "items[].peer_id": _A_KEY},
     "conflicts.resolve": {"memory_id": _A_KEY, "peer_id": _A_KEY, "resolved_by": _A_WHO},
     "decision.outcome": {"audience": _A_SCOPE, "memory_key": _A_KEY},
     "decision.record": {
@@ -652,7 +648,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "depends_on": _A_KEY,
         "memory_key": _A_KEY,
         "tags": _A_LABEL,
-        "tests.key": _A_KEY,
+        "tests[].key": _A_KEY,
     },
     "hypothesis.record": {
         "audience": _A_SCOPE,
@@ -678,10 +674,13 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "target.filter.tags_all": _A_LABEL,
         "target.filter.tags_any": _A_LABEL,
         "target.keys": _A_KEY,
-        "target.rows.memory_key": _A_KEY,
-        "target.rows.version": _A_KEY,
-        "target.search.query": "the query that picks the rows, which no row holds: a search"
-        " keeps the digest of its query alike",
+        "target.rows[].memory_key": _A_KEY,
+        "target.rows[].version": _A_KEY,
+        "target.search.query": "the query that picks the rows, which no memory row or decision"
+        " record holds: the ledger digests it as it digests a search's query, the audit row"
+        " keeps its length alone (`audit.input_subject`), and only an operator's opt-in"
+        " keeps it in clear (`search_trace_log_enabled`, `memory_query_nodes_enabled`, each"
+        " also behind the namespace's capture consent)",
     },
     "memory.apply_everywhere": {"memory_id": _A_KEY, "memory_key": _A_KEY},
     "memory.bulk_set": {"audience": _A_SCOPE},
@@ -790,16 +789,15 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "memory.set_aside": {"audience": _A_SCOPE, "memory_key": _A_KEY},
     "memory.set_from_messages": {
         "audience": _A_SCOPE,
-        "changed_files.definitions": "the name of a definition a changed line is in",
-        "changed_files.modified_at": _A_TIME,
-        "changed_files.path": _A_ADDRESS,
+        "changed_files[].definitions": "the names of the definitions the changed lines are in",
+        "changed_files[].modified_at": _A_TIME,
+        "changed_files[].path": _A_ADDRESS,
         "extra_tags": _A_LABEL,
         "memory_key": _A_KEY,
         "observation_date": _A_TIME,
-        "pipeline_steps{key}": _STEP,
-        "pipeline_steps{}": _STEP,
-        "record_schema{key}": "the name of a field of the record to extract",
-        "record_schema{}": "a field's type, or the words a category field takes",
+        "pipeline_steps": _STEP,
+        "record_schema": "the field names and types of the record to extract, and the words"
+        " a category field takes",
         "served_keys": _A_KEY,
     },
     "memory.suggest_change": {"if_version": _A_KEY, "memory_id": _A_KEY, "memory_key": _A_KEY},
@@ -869,117 +867,42 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
 }
 
 
-# The classes whose values hold no text: a number, a switch, null, a date or a time, a
-# duration and an id.
-_NO_TEXT_CLASSES = (bool, int, float, Decimal, NoneType, date, time, timedelta, UUID)
-# The formats of a JSON schema string that holds no text.
-_NO_TEXT_FORMATS = frozenset({"date", "date-time", "time", "duration", "uuid"})
+def _withheld_here(info: FieldInfo) -> bool:
+    """Whether the field carries a `LedgerWithheld` mark in its own metadata, the one place
+    the ledger reads a mark (`event_args._ledger_withheld`)."""
+    return any(isinstance(mark, LedgerWithheld) for mark in info.metadata)
 
 
-def _schema_holds_text(schema: dict[str, Any]) -> bool:
-    """Whether a value of a JSON schema can be text: one that is no fixed word, number,
-    switch, null, date, time or id."""
-    if "enum" in schema or "const" in schema:
-        return False
-    if branches := schema.get("anyOf") or schema.get("oneOf"):
-        return any(_schema_holds_text(branch) for branch in branches)
-    kind = schema.get("type")
-    if kind == "string":
-        return schema.get("format") not in _NO_TEXT_FORMATS
-    return kind not in ("integer", "number", "boolean", "null")
-
-
-def _class_holds_text(cls: type) -> bool:
-    """Whether a value of `cls`, a class with no fields, can hold text: a str of any
-    subclass but an Enum, bytes, or what pydantic reads as a string that is no date or id
-    (`EmailStr`, `HttpUrl`)."""
-    if issubclass(cls, Enum):
-        return False
-    if issubclass(cls, str | bytes | bytearray):
-        return True
-    if issubclass(cls, _NO_TEXT_CLASSES):
-        return False
-    try:
-        schema = TypeAdapter(cls).json_schema()
-    except Exception:  # noqa: BLE001 — a class pydantic cannot describe is taken to hold text
-        return True
-    return _schema_holds_text(schema)
-
-
-def _fields_of(cls: type) -> tuple[dict[str, Any], Any] | None:
-    """The fields of a model, a TypedDict or a dataclass with the type of each, and the
-    type of the values under the undeclared keys it keeps (None when it keeps none); None
-    for another class."""
-    config: Any = getattr(cls, "__pydantic_config__", None) or {}
-    if issubclass(cls, BaseModel):
-        fields = {name: info.annotation for name, info in cls.model_fields.items()}
-        config = cls.model_config
-    elif is_typeddict(cls):
-        fields = get_type_hints(cls, include_extras=True)
-        extra_items = getattr(cls, "__extra_items__", NoExtraItems)
-        if extra_items is not NoExtraItems:
-            return fields, extra_items
-    elif dataclasses.is_dataclass(cls):
-        hints = get_type_hints(cls, include_extras=True)
-        fields = {field.name: hints[field.name] for field in dataclasses.fields(cls)}
-    else:
-        return None
-    return fields, Any if config.get("extra") == "allow" else None
-
-
-def _text_paths(annotation: Any, path: str, seen: frozenset[type] = frozenset()) -> Iterator[str]:
-    """Each place below `path` where a value of `annotation` can hold text, as the paths of
-    `_NOT_A_TEXT` name it: through `Annotated`, aliases, unions, lists, sets, tuples, the
-    keys and values of objects, and the fields of models, TypedDicts and dataclasses, but
-    a field named for a SHA-256. A class already on the path adds no place its first visit
-    did not."""
-    origin = get_origin(annotation)
-    if origin is Annotated:
-        yield from _text_paths(get_args(annotation)[0], path, seen)
-    elif isinstance(alias := origin or annotation, TypeAliasType):
-        yield from _text_paths(alias.__value__, path, seen)
-    elif origin is Literal:
-        return
-    elif annotation is dict or (isinstance(origin, type) and issubclass(origin, Mapping)):
-        key, value = get_args(annotation) or (Any, Any)
-        yield from _text_paths(key, f"{path}{{key}}", seen)
-        yield from _text_paths(value, f"{path}{{}}", seen)
-    elif origin is not None:  # a union, a list, a set or a tuple
-        for arg in get_args(annotation):
-            if arg is not Ellipsis:
-                yield from _text_paths(arg, path, seen)
-    elif annotation is Any or not isinstance(annotation, type):
+def _text_places(tp: Any, path: str, seen: frozenset[type] = frozenset()) -> Iterator[str]:
+    """Each place below `path` where a value of `tp` can hold text, by the walk that
+    classifies content (`content.text_shape`, `content.record_fields`): the path itself
+    when a leaf of `tp` outside the records nested in it holds text, then each field of
+    such a record, but a field named for a SHA-256, which the ledger and an audit row
+    built from the input leave out at any depth. A record already on the path adds no
+    place its first visit did not."""
+    text, records = content.text_shape(tp)
+    if text:
         yield path
-    elif annotation in seen:
-        return
-    elif (shape := _fields_of(annotation)) is not None:
-        fields, extra = shape
-        for name, field in fields.items():
-            if not names_a_hash(name):
-                yield from _text_paths(field, f"{path}.{name}", seen | {annotation})
-        if extra is not None:
-            yield f"{path}{{key}}"
-            yield from _text_paths(extra, f"{path}{{}}", seen | {annotation})
-    elif annotation in (object, list, set, frozenset, tuple) or _class_holds_text(annotation):
-        yield path
+    for record, suffix in records:
+        if record not in seen:
+            for name, field in content.record_fields(record):
+                if not names_a_hash(name):
+                    yield from _text_places(field, f"{path}{suffix}.{name}", seen | {record})
 
 
 def _unmarked_text(model: type[BaseModel]) -> set[str]:
     """Each place where a call of an op whose input is `model` can send text its ledger row
     keeps: in a field the input does not mark `LedgerWithheld`, at any depth, and under a
-    key it does not declare where it keeps such keys. A mark below a field withholds
-    nothing: the ledger reads the marks of the input's own fields."""
-    places = {
+    key it does not declare (`*`) where it keeps such keys."""
+    infos = model.model_fields
+    return {
         place
-        for name, info in model.model_fields.items()
+        for name, field in content.record_fields(model)
         if name not in IDENTITY_KEYS
         and not names_a_hash(name)
-        and not any(isinstance(mark, LedgerWithheld) for mark in info.metadata)
-        for place in _text_paths(info.annotation, name)
+        and not (name in infos and _withheld_here(infos[name]))
+        for place in _text_places(field, name, frozenset({model}))
     }
-    if model.model_config.get("extra") == "allow":
-        places |= {"{key}", "{}"}
-    return places
 
 
 # What writes a memory row or a decision record: the point write, the record, the
@@ -1055,6 +978,10 @@ class _Handle(str):
     pass
 
 
+class _Opaque:
+    pass
+
+
 class _Point(TypedDict):
     label: str
     count: int
@@ -1064,6 +991,12 @@ class _Point(TypedDict):
 class _Pair:
     left: _Handle
     when: datetime
+
+
+@dataclasses.dataclass
+class _Envelope[T]:
+    note: str
+    count: int
 
 
 class _Node(BaseModel):
@@ -1077,38 +1010,53 @@ class _Open(BaseModel, extra="allow"):
     size: int = 0
 
 
+type _Tree = int | list[_Tree]
+type _Notes = str | list[_Notes]
+
+
 class _Probe(BaseModel, arbitrary_types_allowed=True):
     count: int
     choice: Literal["a", "b"]
     word: _Word
     stamp: datetime
+    aware: AwareDatetime
     ident: UUID
     proof_sha256: str
+    tree: _Tree
+    notes: _Notes
     site: HttpUrl
     handle: _Handle
+    opaque: _Opaque
     point: _Point
     pairs: list[_Pair]
+    env: _Envelope[int]
     nodes: dict[_Word, _Node] | None = None
     opened: _Open
     either: int | Annotated[list[_Handle], Field(max_length=2)]
 
 
-def test_the_census_finds_text_at_any_depth_and_in_any_string_class() -> None:
+def test_the_census_finds_text_at_any_depth_and_in_any_class_it_does_not_know() -> None:
     """Fails when the census reads a place that can hold text as one that cannot: a str
-    subclass, an `EmailStr` or an `HttpUrl`, a field of a TypedDict, a dataclass or a
-    model held in a list, an object or a union, an undeclared key a model keeps; or reads
-    a fixed word, a number, a date or an id as text, or a field named for a SHA-256."""
+    subclass, a URL, a class it does not know, a field of a TypedDict, a dataclass (a
+    generic one by its class) or a model held in a list, a mapping or a union, the
+    undeclared keys of a model that keeps them, a self-naming alias of text; or reads a
+    fixed word, a number, a date or time (an `AwareDatetime` too), an id or a self-naming
+    alias of numbers as text, or keeps a field named for a SHA-256 at any depth."""
     assert _unmarked_text(_Probe) == {
+        "notes",
         "site",
         "handle",
+        "opaque",
         "point.label",
-        "pairs.left",
+        "pairs[].left",
+        "env.note",
         "nodes{}.name",
-        "opened{key}",
-        "opened{}",
+        "opened.*",
         "either",
     }
-    assert list(_text_paths(EmailStr, "to")) == ["to"]
+    # A class the walk does not know reads as text, whatever pydantic needs to validate
+    # it: `EmailStr` without the email validator installed, as here, or with it.
+    assert list(_text_places(EmailStr, "to")) == ["to"]
 
 
 def test_a_text_added_below_a_listed_field_needs_its_own_entry() -> None:
@@ -1137,6 +1085,53 @@ def test_a_row_writer_a_decorator_wraps_is_still_a_row_writer() -> None:
     assert decorated is not build_memory_version_row
     assert _writer_test([decorated])(build_memory_version_row)
     assert not _writer_test([decorated])(build_embedding_row)
+
+
+def _marked_in(tp: Any) -> bool:
+    """Whether a `LedgerWithheld` mark sits on `tp` or on a type inside it."""
+    if get_origin(tp) is Annotated and any(isinstance(m, LedgerWithheld) for m in tp.__metadata__):
+        return True
+    return any(_marked_in(arg) for arg in get_args(tp))
+
+
+def _buried_marks(model: type[BaseModel]) -> set[str]:
+    """Each place of an input that carries a `LedgerWithheld` mark the ledger does not
+    read: inside a field's type, or on a field of a record the input holds."""
+    found: set[str] = set()
+
+    def walk(record: type, prefix: str, seen: frozenset[type]) -> None:
+        infos = record.model_fields if issubclass(record, BaseModel) else {}
+        for name, tp in content.record_fields(record):
+            path = prefix + name
+            if (prefix and name in infos and _withheld_here(infos[name])) or _marked_in(tp):
+                found.add(path)
+            for inner, suffix in content.text_shape(tp)[1]:
+                if inner not in seen:
+                    walk(inner, f"{path}{suffix}.", seen | {inner})
+
+    walk(model, "", frozenset({model}))
+    return found
+
+
+def test_no_input_carries_a_ledger_withheld_mark_the_ledger_does_not_read() -> None:
+    """Fails when an op's input carries a `LedgerWithheld` mark anywhere but in the metadata
+    of one of its own fields: inside a field's type (`list[Annotated[str, mark]]`) or on a
+    field of a model, a TypedDict or a dataclass it holds. The ledger reads the marks of
+    the input's own fields alone, so such a mark withholds nothing from the row, though an
+    audit row built from the input honours one on a nested model's field (`audit._shape`):
+    mark the input's own field instead."""
+
+    class Inner(BaseModel):
+        note: Annotated[str, LEDGER_WITHHELD] = ""
+
+    class Body(BaseModel):
+        inner: Inner
+        notes: list[Annotated[str, LEDGER_WITHHELD]] = []
+        own: Annotated[str, LEDGER_WITHHELD] = ""
+
+    assert _buried_marks(Body) == {"inner.note", "notes"}
+    buried = {op.name: found for op in ALL_OPERATIONS if (found := _buried_marks(op.input_model))}
+    assert buried == {}
 
 
 @pytest.mark.parametrize(("op_name", "field", "kind"), _WITHHELD, ids=_WITHHELD_IDS)
@@ -1545,6 +1540,75 @@ def test_an_audit_row_keeps_no_hash_an_argument_or_the_answer_names(
 
     assert subject("4471") and subject("4471") == subject("9052")
     assert not _holds(subject("4471"), sha256_value(_SECRET.format(pin="4471")))
+
+
+def _hashes_of(subject: Any, text: str) -> list[str]:
+    """Where `subject` keeps a hash: each object in it with a `sha256` key, and each value
+    that is a hash of `text` as the server or a reader computes one."""
+    guesses = {sha256_value(text), hashlib.sha256(text.encode()).hexdigest()}
+    found: list[str] = []
+
+    def walk(value: Any, at: str) -> None:
+        if isinstance(value, dict):
+            found.extend([at] if "sha256" in value else [])
+            for key, item in value.items():
+                walk(item, f"{at}.{key}")
+        elif isinstance(value, list):
+            for item in value:
+                walk(item, f"{at}[]")
+        elif isinstance(value, str) and any(guess in value for guess in guesses):
+            found.append(at)
+
+    walk(subject, "")
+    return found
+
+
+def _place_steps(place: str) -> tuple[str, ...]:
+    """The steps of a place of `_text_places` (`items[].note`) as `_sent_at` takes them."""
+    return tuple(re.findall(r"\[\]|\{\}|[^.\[\]{}]+", place))
+
+
+_AUDITED_TEXTS = sorted(
+    (op.name, place)
+    for op in ALL_OPERATIONS
+    if op.audit
+    for name, field in content.record_fields(op.input_model)
+    if not names_a_hash(name)
+    for place in _text_places(field, name, frozenset({op.input_model}))
+)
+
+
+def test_an_audit_row_built_from_an_input_keeps_no_hash_of_any_text() -> None:
+    """Fails when the audit subject `audit.input_subject` builds from the input of an
+    audited op keeps a hash of a text sent at any place of it, a nested field or a list
+    of records included, marked `LedgerWithheld` or not: any viewer of the namespace reads
+    `audit.list`, and an unkeyed hash of a short text, such as a `high` memory's text a
+    `memory.apply` preview searched for, confirms a guess of it."""
+    assert ("memory.apply", "target.search.query") in _AUDITED_TEXTS
+    text = _SECRET.format(pin="4471")
+    hashed = [
+        (op_name, place, at)
+        for op_name, place in _AUDITED_TEXTS
+        for at in _hashes_of(
+            audit._shape(
+                OPERATIONS_BY_NAME[op_name].input_model, _sent_at(_place_steps(place), text)
+            ),
+            text,
+        )
+    ]
+    assert hashed == []
+
+
+def test_a_memory_apply_preview_keeps_no_hash_of_its_search_query() -> None:
+    """Fails when the audit row of a `memory.apply` preview whose target is a search keeps
+    the query other than as its length: a writer can search for a `high` memory's text,
+    and a viewer below the tier would confirm a guess of it against a hash."""
+    text = _SECRET.format(pin="4471")
+    given = {"target": ApplyTarget(search=ApplySearch(query=text)), "action": "lock", "limit": 5}
+    subject = _audit_subject_of("memory.apply", {**given, "reason": "r"}, sha256_value(text))
+    assert subject["dry_run"] is True
+    assert subject["target"]["search"]["query"] == {"chars": len(text)}
+    assert _hashes_of(subject, text) == [] and text not in json.dumps(subject)
 
 
 def test_a_receipt_keeps_no_hash_of_a_high_row() -> None:

@@ -3999,13 +3999,16 @@ no search leg returns it. The other reads that could serve its value follow thre
   audit log (`audit.list`), so the `memory.set`, `memory.update`, `memory.update_by_id`,
   `memory.bulk_set`, `memory.append_batch` and `memory.revision` rows of a `high` row
   leave `content_sha256` out (`sensitivity.receipt_hash`), and a `memory.amend` row keeps
-  none. An audit row built from an op's input keeps an argument named for a SHA-256
-  (`if_match_sha256`, `approved_sha256`), at any depth, as its length alone, and the rows of
-  `decision.review` and `knowledge.suites.submit_results` keep no content hash. A row an
-  earlier build wrote keeps its hash, and other audit events that name a value's hash
-  (`memory.restates_flagged`, a copy rule's run, `memory.unsupersede`, and the proposal
-  events `memory.proposal_accept`, `memory.proposal_reject` and `memory.proposal_reopen`)
-  keep it.
+  none. An audit row built from an op's input (`audit.input_subject`) keeps every value it
+  does not name in clear as its length alone, at any depth: a text, a list, a free-form
+  object, a credential and an argument named for a SHA-256 (`if_match_sha256`,
+  `approved_sha256`). It keeps no hash, so a `memory.apply` preview that searches for a
+  `high` row's text leaves nothing a viewer below the tier can test a guess against. The
+  rows of `decision.review` and `knowledge.suites.submit_results` keep no content hash. A
+  row an earlier build wrote keeps its hash, and other audit events that name a value's
+  hash (`memory.restates_flagged`, a copy rule's run, `memory.unsupersede`, and the
+  proposal events `memory.proposal_accept`, `memory.proposal_reject` and
+  `memory.proposal_reopen`) keep it.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any
@@ -4990,33 +4993,34 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   the namespace's patterns, a write that restates a held row (a refused one included) and a
   revision keep the stored row's tier, a change request reads the memory's, and a record's
   tier reads a statement the server composes, none of which the call tells.
-  `tests/unit/test_ledger_withheld_text.py` holds each field of an op whose handler reaches
-  `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, a
-  redaction that rewrites a stored version, or the Postgres commit of a revision to a mark,
-  or to a reason, under the op, that it holds no such text (a key, an id, a tag, a path);
-  it does not follow a read that waits for the publication pump or scores a document in
-  memory, which writes nothing the call sent. A conversation's text, a capture's messages,
-  a correction's reason and external sources, and a set-aside note are withheld when they
-  read as high, a label in one message and its value in the next included. The mark decides
-  from the call alone, so the policy gate, a `policy.check` dry run and the stored row
-  agree; it reads at most 4 KiB of a text on the event loop, withholds a longer one unread,
-  and withholds a text its check fails on. An argument named for a SHA-256
-  (`if_match_sha256`, `approved_sha256`), at any depth, is left out of every call: it holds
-  the hash the server answered of a stored text. Of an answer, only `skill.get`'s row keeps
-  `content_sha256`, which its fetch count reads; on the row of a `memory.get` or a write it
-  would be the hash of a value a viewer may not read. A reader of such a row, a viewer
-  below the tier included, confirms no guess of the withheld text from it; a row an earlier
-  build wrote keeps its digest until the ledger's retention. An `outcome` is kept as a word
-  only where the op declares a fixed set of them, and as a digest only where it is a text.
-  A call left with no argument to digest has no `_sha256`. The identity keys are columns of
-  the row, never part of the map. A key the transports read or the mark of a restricted
-  namespace stays, whether the op declares it or not, with text, a number, a switch or
-  nothing (the mark as the server writes it), and is left out with an object or a list. The
-  row of a `policy.check` call reads the call it judges the same way, an identity key of
-  that call under the same rule, without those keys and the identity keys where the judged
-  op does not declare them, and keeps no other argument that `policy.check` does not
-  declare, nor an `operation` that names no op. The `error` entry of a call its input model
-  refused names the field and the rule it broke.
+  `tests/unit/test_ledger_withheld_text.py` holds each place of the input, a field of a
+  record the input holds included, of an op whose handler reaches `handle_memory_set`,
+  `handle_decision_record`, a memory row's builder or insert, a redaction that rewrites a
+  stored version, or the Postgres commit of a revision to a mark, or to a reason, under the
+  op, that it holds no such text (a key, an id, a tag, a path); it does not follow a read
+  that waits for the publication pump or scores a document in memory, which writes nothing
+  the call sent. A conversation's text, a capture's messages, a correction's reason and
+  external sources, and a set-aside note are withheld when they read as high, a label in
+  one message and its value in the next included. The mark decides from the call alone, so
+  the policy gate, a `policy.check` dry run and the stored row agree; it reads at most
+  4 KiB of a text on the event loop, withholds a longer one unread, and withholds a text
+  its check fails on. An argument named for a SHA-256 (`if_match_sha256`,
+  `approved_sha256`), at any depth, is left out of every call: it holds the hash the server
+  answered of a stored text. Of an answer, only `skill.get`'s row keeps `content_sha256`,
+  which its fetch count reads; on the row of a `memory.get` or a write it would be the hash
+  of a value a viewer may not read. A reader of such a row, a viewer below the tier
+  included, confirms no guess of the withheld text from it; a row an earlier build wrote
+  keeps its digest until the ledger's retention. An `outcome` is kept as a word only where
+  the op declares a fixed set of them, and as a digest only where it is a text. A call left
+  with no argument to digest has no `_sha256`. The identity keys are columns of the row,
+  never part of the map. A key the transports read or the mark of a restricted namespace
+  stays, whether the op declares it or not, with text, a number, a switch or nothing (the
+  mark as the server writes it), and is left out with an object or a list. The row of a
+  `policy.check` call reads the call it judges the same way, an identity key of that call
+  under the same rule, without those keys and the identity keys where the judged op does
+  not declare them, and keeps no other argument that `policy.check` does not declare, nor
+  an `operation` that names no op. The `error` entry of a call its input model refused
+  names the field and the rule it broke.
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
   It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+
@@ -5294,9 +5298,8 @@ meanwhile.
   except a chunk that holds only part of a key; see Sensitivity for the reads that serve
   it as written.
 - Every memory write leaves an audit row that carries no value. Its receipt keeps no hash
-  of a `high` row's value, and an audit row built from an op's input keeps no hash of a
-  field the op marks `LedgerWithheld` or of an argument named for a SHA-256, only
-  lengths; see Sensitivity for the events that still name a hash.
+  of a `high` row's value, and an audit row built from an op's input keeps no hash of any
+  value of it, only lengths; see Sensitivity for the events that still name a hash.
 - An erasure saga succeeds only when its residue census finds nothing.
 - A SQL user of the SQL surface reads only the views, and only the scope rows granted to
   its own login.

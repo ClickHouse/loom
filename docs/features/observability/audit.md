@@ -71,27 +71,27 @@ on or who acted (the identity fields, the principals `subject`, `actor`, `grante
 `owner_email`, `requester`, `approver` and `decision_maker`, `version`, and names ending
 in an id, key, URI, name, org, agent, namespace or `_by` suffix) and fields typed as a
 number, a boolean, a date or time, a Literal or an Enum stay as sent; a field whose name
-marks a credential (`audit.is_credential` in `server/observability/audit.py`) is hashed
-whatever its suffix. A field holding one nested model follows the same rule, and a list of
-models is hashed whole. The principals and the `_by` fields kept as sent are personal data
-that an erasure does not remove from `loom.audit_log`. Every other value (a record's
-free-form fields, a reason the op does not mark) is stored as `{"sha256", "chars"}`, its
-SHA-256 and length, since erasure does not reach `loom.audit_log`; a field the op marks
+marks a credential (`audit.is_credential` in `server/observability/audit.py`) keeps its
+length alone whatever its suffix. A field holding one nested model follows the same rule,
+field by field. The principals and the `_by` fields kept as sent are personal data that an
+erasure does not remove from `loom.audit_log`. Every other value (a text, a list, a
+record's free-form fields, a search query) is stored as `{"chars"}`, its length alone (a
+string's characters, else its compact JSON's), and so is any value of a field the op marks
 `LedgerWithheld` (a memory value, a document's text, a decision's, a lock's or an apply's
-reason, the rows of a restored snapshot) keeps lengths alone, whatever was sent. Rows a
-handler writes itself store text under the field's name: `memory.cross_promote`'s and
-`memory.copy_to`'s `rationale` and the `reason` of `memory.proposal_accept`,
-`memory.proposal_reject` and `memory.proposal_reopen` as `{"chars"}`, its length alone (a
-`memory.proposal_reject` row the owner's policy writes records the policy's mode and
-thresholds instead; a `memory.proposal_accept` row of a key a regression suite covers also
-holds `checks`, the suite, its revision and the state the acceptance read, and one of a
-session memory its writer kept, `self_review: true`), and
+reason, the rows of a restored snapshot). Erasure does not reach `loom.audit_log` and any
+viewer of the namespace reads it, so it keeps no hash of a value: an unkeyed hash of a
+short text confirms a guess of it. Rows a handler writes itself store text under the
+field's name: `memory.cross_promote`'s and `memory.copy_to`'s `rationale` and the `reason`
+of `memory.proposal_accept`, `memory.proposal_reject` and `memory.proposal_reopen` as
+`{"chars"}`, its length alone (a `memory.proposal_reject` row the owner's policy writes
+records the policy's mode and thresholds instead; a `memory.proposal_accept` row of a key
+a regression suite covers also holds `checks`, the suite, its revision and the state the
+acceptance read, and one of a session memory its writer kept, `self_review: true`), and
 `triple.follows_row_supersession`'s `closed` as `{"sha256", "chars"}`, whose actor is the
-writing principal or `process:loom`. A hash of a short value can be recovered by guessing;
-the rule keeps long
-text out of the trail, not every word. An op whose input carries a credential (a tracker
-source's password, a repository's access token) declares an `audit_subject` that leaves it
-out. Grant `loom.audit_log` like the data it describes.
+writing principal or `process:loom`. A hash of a short value can be recovered by guessing,
+which is why a row built from the input keeps lengths alone. An op whose input carries a
+credential (a tracker source's password, a repository's access token) declares an
+`audit_subject` that leaves it out. Grant `loom.audit_log` like the data it describes.
 
 The ops that change how an org's people and services sign in, its org admins and its
 default retention, and a live source's removal, declare an `audit_subject` that names the
@@ -138,7 +138,7 @@ below.
 | `org.domain.remove`   | `removed`, false when the org did not hold the domain, and the domain the call named: as stored when the call removed it, else `null`                                                                                                                                                                                                                                            |
 | `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                                                                                                                                                                                  |
 | `org.scim.revoke`     | `revoked`, how many live tokens the call revoked, and the token id the call named: in clear when the org holds a token under it, live or revoked, empty for every token of the org, else `null`                                                                                                                                                                                  |
-| `person.alias_add`    | the person as the call named them and the address in lower case, as the alias is stored, each as `{"sha256", "chars"}`, and `changed`, false when the person already held the alias                                                                                                                                                                                              |
+| `person.alias_add`    | the person as the call named them, as `{"chars"}`, the address in lower case, as the alias is stored, as `{"sha256", "chars"}`, so an add and its removal give one digest, and `changed`, false when the person already held the alias                                                                                                                                           |
 | `person.alias_remove` | `removed`, false when the person held no such alias, and the person and the address: in that shape when the call removed the alias, else `null`                                                                                                                                                                                                                                  |
 | `live.source.remove`  | the source, `removed`, whether it was there, `dry_run`, true for a call that only said what it would remove, `operations`, how many approved operations it held, and `cards_retired` and `cards_kept`, how many schema cards under its name the call retired from search and kept, or a dry run says it would; an applied remove of a name no source holds retires its cards too |
 

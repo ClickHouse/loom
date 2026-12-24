@@ -1,8 +1,8 @@
 """What the audit rows of the org's identity ops, of its default retention and of a live
 source's removal record: the configuration the call changed, in clear; the call's outcome;
-never a secret; an alias's person and address only as a digest; a name the call sent that
-matched nothing stored as null, with no hash and no length. `loom.audit_log` outlives an
-erasure."""
+never a secret; an alias's person only as its length and its address only as a digest; a
+name the call sent that matched nothing stored as null, with no hash and no length.
+`loom.audit_log` outlives an erasure."""
 
 from __future__ import annotations
 
@@ -193,7 +193,7 @@ def _retention(changed: bool) -> OrgRetentionOutput:
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
 # The row of a set that created the issuer.
 _CREATED_ROW = _ISSUER_ROW | {"enabled": True, "version": 1, "created": True}
-_PERSON_ROW = {"org": "acme", "person": audit.digest(PERSON), "address": audit.digest(ADDRESS)}
+_PERSON_ROW = {"org": "acme", "person": {"chars": len(PERSON)}, "address": audit.digest(ADDRESS)}
 _SOURCE = {"org": "acme", "namespace": "team", "name": "events"}
 # What a removal answers, and its row records: of a source it removed, and of a name no
 # source holds with no card left under it.

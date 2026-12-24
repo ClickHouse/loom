@@ -84,7 +84,7 @@ const SYSTEM_EVENT_TYPES = new Set<string>(["budget.violated", "ratelimit.exceed
  * Format the audit row into one human-readable line.
  *
  * The raw `subject` blob is the event's subject: for an audited op without
- * its own `audit_subject`, its input with text values hashed
+ * its own `audit_subject`, its input with text values kept as their length
  * (`audit.input_subject`) — useful for debugging but unreadable in a feed.
  * This formatter pulls 1-3 load-bearing fields per event type and
  * synthesizes a sentence.
@@ -92,7 +92,7 @@ const SYSTEM_EVENT_TYPES = new Set<string>(["budget.violated", "ratelimit.exceed
  * Unknown event types fall through to a generic, readable fallback.
  */
 export function summarize(event_type: string, subject: Record<string, unknown>, actor = ""): string {
-  // A hashed text value is `{sha256, chars}`: it reads as no value, never "[object Object]".
+  // A text kept as `{chars}` or `{sha256, chars}` reads as no value, never "[object Object]".
   const s = (k: string) => {
     const v = subject[k];
     return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "";
