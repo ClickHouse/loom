@@ -2173,7 +2173,9 @@ def sources_moved_for(
     patches, so the compiler resolves a package such a config reaches through a link as
     it does without the rewrite. So does a config the rewrite patches, for an entry it can
     resolve through a link (`_through_link`): one with no source at an end of the window,
-    or a subpath below an entry of a pattern export, which it never aliases; one an alias
+    the bare name of a package whose `exports` lists subpaths alone among them, which
+    Node10 resolves by its fields, or a subpath below an entry of a pattern export, which
+    it never aliases; one an alias
     in effect for the config takes, its own or one its `extends` chain gives it, which
     the rewrite leaves as it is and which is not resolved here, so it counts whether it
     finds a file or not; or one whose alias names a file no module suffix of the config
@@ -3002,7 +3004,7 @@ def _taken_through_links(
     match share one `_through_link` answer; one whose answer adds no key to those counted
     needs no look at what it reaches."""
     name, pkg_dir, data = package
-    every = {key for key, _target in rewrite.export_entries(data)}
+    every = set(_entry_keys(rewrite, data))
     found: dict[int, frozenset[str]] = {}
     keys: set[str] = set()
     for reaching, options, shape in takers:
@@ -3028,7 +3030,8 @@ def _through_link(
     patches, with the options `options` in effect (`scip_ts_paths.InEffect`), can resolve
     through a link in a window that maps the package to `head` at its head and to `base`
     at its base (`package_sources`): each pattern key, as the rewrite maps no subpath
-    below an entry it lists; each other key it maps no source for at an end; each key an
+    below an entry it lists; each other key it maps no source for at an end, `.` among
+    them where `exports` lists subpaths alone (`_entry_keys`); each key an
     alias in effect for the config takes, its own or one its `extends` chain gives it
     (`InEffect.takes`), which the rewrite leaves as it is, and which is not resolved
     here, so it counts whether it finds a file or not; and each key whose alias names a
@@ -3040,7 +3043,7 @@ def _through_link(
     alias, and any other through the alias, before a link."""
     both = head.keys() & base.keys()
     keys: set[str] = set()
-    for key, _target in rewrite.export_entries(data):
+    for key in _entry_keys(rewrite, data):
         spec = name if key == "." else name + key[1:]
         if (
             "*" in key
@@ -3053,6 +3056,17 @@ def _through_link(
         ):
             keys.add(key)
     return frozenset(keys)
+
+
+def _entry_keys(rewrite: Any, data: dict[str, Any]) -> list[str]:
+    """The keys of the entries of a package whose `package.json` holds `data`
+    (`scip_ts_paths.export_entries`, of the module `rewrite`), and `.` where its `exports`
+    lists subpaths alone: Node10, which reads no `exports`, resolves the bare name through
+    a link all the same, by the package's own path as a file, its `types`, `main` and
+    `index` (`resolution_candidates`), while the rewrite maps it to no source
+    (`package_sources`). Under a resolution that reads `exports` the bare name then finds
+    no file at either end; counting it there rebuilds more, never less."""
+    return list(dict.fromkeys([".", *(key for key, _target in rewrite.export_entries(data))]))
 
 
 def _alias_names(

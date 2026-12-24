@@ -1282,8 +1282,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   project under its own options, so a package such a config or project reaches through a
   link from a file's directory counts as it does without the rewrite. So does a package a
   config the rewrite patches reaches through a link, for an entry the compiler can resolve
-  through that link: one with no source at an end of the window, or a subpath below an
-  entry of a pattern export, which the rewrite never aliases; one an alias in effect for
+  through that link: one with no source at an end of the window, the bare name of a
+  package whose `exports` lists subpaths alone among them, which Node10, reading no
+  `exports`, resolves by the package's own path as a file, its `types`, `main` and
+  `index`, or a subpath below an entry of a pattern export, which the rewrite never
+  aliases; one an alias in effect for
   the config takes, its own or one its `extends` chain gives it, which the rewrite leaves
   as it is and the check does not resolve, so it counts whether that alias finds a file or
   not; or one whose alias names a file no `moduleSuffixes` entry of the config finds, as

@@ -6164,6 +6164,51 @@ def test_a_subpath_import_through_a_link_reads_the_package_s_path_joined_with_it
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
+@pytest.mark.parametrize(
+    ("fields", "held", "added"),
+    [
+        ({}, True, "packages/lib.ts"),
+        ({"main": "./main.js"}, True, "packages/lib/main.ts"),
+        ({"types": "./types/api.d.ts"}, True, "packages/lib/types/api.d.ts"),
+        ({}, False, "packages/lib/index.ts"),
+    ],
+    ids=["beside", "main", "types", "index"],
+)
+def test_a_bare_import_through_a_link_of_a_package_that_exports_subpaths_alone_reads_its_fields(
+    tmp_path: Path, fields: dict[str, str], held: bool, added: str, rewrite: bool
+) -> None:
+    """`@x/lib`, in `packages/lib`, exports `./feature` from `./feature.js` and nothing for
+    `.`, holds `feature.ts`, and `index.ts` or not, and `node_modules/@x` is a link to
+    `packages`. `app`'s config sets Node10, which reads no `exports`, and its `src/use.ts`
+    imports the bare `@x/lib` through the link: the compiler tries the package's path as a
+    file, `packages/lib.ts`, then its `types` or `main`, then `index.ts`, and the rewrite,
+    which maps `.` to no source, writes the alias of `./feature` alone. So the import takes
+    `index.ts`, or no file, at the base and the `added` the window adds at the head, under
+    the rewrite or without it (tsc 5.9.3), which moves it."""
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    manifest = {"name": "@x/lib", "exports": {"./feature": "./feature.js"}, **fields}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/lib/feature.ts", "export const g = 1;\n")
+    if held:
+        _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/app"], paths=rewrite)
+    assert moved == (True, frozenset())
+    paths = ["--workspace-paths"] if rewrite else []
+    out = _run("has-config", tmp_path, added, "--base", base, *paths, "packages/app")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("arbitrary", [False, True], ids=["plain", "arbitrary-extensions"])
 @pytest.mark.parametrize(
     ("key", "added"),
