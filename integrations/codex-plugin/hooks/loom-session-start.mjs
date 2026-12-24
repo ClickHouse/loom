@@ -619,7 +619,11 @@ function attentionFor(
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
   const vocabulary = vocabularyAttention({ count: vocabularyStale, serverUrl, namespace: scope.namespace });
-  const offers = userCorrectionsAttention(corrections, { serverUrl, namespace: scope.namespace });
+  const offers = userCorrectionsAttention(corrections, {
+    serverUrl,
+    namespace: scope.namespace,
+    systemMessage: ownsMcpEntry(),
+  });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
   const items = [

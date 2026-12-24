@@ -76,7 +76,7 @@ function sessionsNamed(sessions) {
  *  server that does not send it) count as copied. */
 const copiedOffer = (offer) => offer.source_class !== "";
 
-function offerItem(offer, { serverUrl, namespace }) {
+function offerItem(offer, { serverUrl, namespace, systemMessage }) {
   const instruction = oneLine(offer.instruction);
   const copied = copiedOffer(offer);
   const n = Number(offer.n);
@@ -94,10 +94,11 @@ function offerItem(offer, { serverUrl, namespace }) {
     // Counted once in "Also waiting"; shown again when its sessions rose.
     onRise: true,
     rise: n,
-    // Without a systemMessage the agent reads these words in the section too.
+    // Only the person reads a systemMessage. Without one the notice is a line of the
+    // section, which the agent reads, so it names no copied words and no source.
     person:
-      (copied
-        ? `Loom: a correction copied from outside Loom was given ${given}. `
+      (copied && !systemMessage
+        ? `Loom: a correction given ${given}; its words are shown to your agent as data. `
         : `Loom: you corrected the agent on "${instruction}" ${given}. `) +
       `Your agent will ask whether to pin it.${link ? ` ${link}` : ""}`,
     trailer: `${TRAILER}${namespace}; ask first.`,
@@ -107,14 +108,15 @@ function offerItem(offer, { serverUrl, namespace }) {
 
 /** The slot-6 items of the open offers, and the notice telling the person
  *  once that Loom counts their corrections here. Nothing for no reply, or
- *  where the namespace does not count them. */
-export function userCorrectionsAttention(reply, { serverUrl, namespace }) {
+ *  where the namespace does not count them. `systemMessage`: the host shows
+ *  the person the notice, which the agent does not read. */
+export function userCorrectionsAttention(reply, { serverUrl, namespace, systemMessage = false }) {
   if (!reply || reply.counting !== true || !namespace) return { items: [], notices: [] };
   const offers = (Array.isArray(reply.offers) ? reply.offers : []).filter(
     (o) => o && /^uc_[0-9a-f]{16}$/.test(String(o.offer_id)) && Number(o.n) >= 2 && oneLine(o.instruction),
   );
   return {
-    items: offers.map((offer) => offerItem(offer, { serverUrl, namespace })),
+    items: offers.map((offer) => offerItem(offer, { serverUrl, namespace, systemMessage })),
     notices: [
       {
         priority: 3,

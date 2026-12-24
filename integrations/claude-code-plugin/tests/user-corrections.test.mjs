@@ -82,7 +82,7 @@ test("an offer is one slot-6 onRise item asking first, with the trailer and the 
   assert.ok(notices[0].text.includes('LOOM_USER_CORRECTIONS=off, or in Claude Code the plugin option "Count user'));
 });
 
-test("a copied offer's words leave its line and the person's words for a recalled-data block; an asserted one's do not", () => {
+test("a copied offer's words leave its line and the agent-read notice for a recalled-data block; an asserted one's do not", () => {
   const { source_class: _, ...unclassed } = OFFER; // a server that does not send the class
   for (const offer of [{ ...OFFER, source_class: "imported" }, { ...OFFER, source_class: "external" }, unclassed]) {
     const [item] = userCorrectionsAttention(reply([offer]), WHERE).items;
@@ -94,9 +94,13 @@ test("a copied offer's words leave its line and the person's words for a recalle
     assert.ok(tokensOf(item.line) <= MAX_LINE_TOKENS, item.line);
     assert.equal(
       item.person,
-      "Loom: a correction copied from outside Loom was given in 2 sessions (2026-03-05 fix the importer; " +
-        "2026-03-02). Your agent will ask whether to pin it. https://loom.example/memories?namespace=team",
+      "Loom: a correction given in 2 sessions (2026-03-05 fix the importer; 2026-03-02); its words are shown " +
+        "to your agent as data. Your agent will ask whether to pin it. https://loom.example/memories?namespace=team",
     );
+    // A systemMessage only the person reads keeps the words; the line still leaves them out.
+    const [shown] = userCorrectionsAttention(reply([offer]), { ...WHERE, systemMessage: true }).items;
+    assert.match(shown.person, /^Loom: you corrected the agent on "use pnpm, not npm" in 2 sessions /);
+    assert.equal(shown.line, item.line);
     const block = copiedOfferWords(reply([offer]), [item.key], WHERE);
     const id = /^<loom-recalled-data id="([0-9a-f]{16})">\n/.exec(block)?.[1];
     assert.ok(id, block);
