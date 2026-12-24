@@ -312,11 +312,15 @@ def ops(seed: int, org: str, kind: str) -> Iterator[Op]:
         namespace = rng.choice(written)
         user = rng.choice(users)
         session = rng.choice(sessions)
-        # Each session writes keys of its own: memory.delete tombstones a key under any
-        # session of its user when the caller's holds none, and the oracle judges a key per
-        # session.
-        key = f"{session}:k-{rng.randrange(KEYS_PER_SCOPE)}"
-        yield Op(rng.choices(names, weights)[0], org, namespace, user, session, key)
+        key = f"k-{rng.randrange(KEYS_PER_SCOPE)}"
+        name = rng.choices(names, weights)[0]
+        # Each session writes memory keys of its own: memory.delete tombstones a key under
+        # any session of its user when the caller's holds none, and the oracle judges a key
+        # per session. A document is stored under no session, so its key stays shared and
+        # its revisions come from every session.
+        if name.startswith("memory."):
+            key = f"{session}:{key}"
+        yield Op(name, org, namespace, user, session, key)
 
 
 def namespaces(org: str) -> tuple[str, ...]:
