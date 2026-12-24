@@ -95,13 +95,6 @@ if [[ -n "${BROKEN_PROJECT-}" && "$2" == *"$BROKEN_PROJECT"* ]]; then
   echo "error: no files got indexed. To fix this problem, make sure that the TypeScript projects"
   exit 1
 fi
-if [[ -n "${CRASH_PROJECT-}" && "$2" == *"$CRASH_PROJECT"* ]]; then
-  # A process that throws: a diagnostic on stdout, then the stack on stderr.
-  echo "error TS5023: Unknown compiler option 'bogusOption'."
-  echo "TypeError: Cannot read properties of undefined (reading 'fileName')" >&2
-  echo "    at ProjectIndexer.index (indexer.js:1:1)" >&2
-  exit 1
-fi
 exec "$REAL_PYTHON" "$SCIP_WRITER" "$@"
 """
 
@@ -2212,20 +2205,19 @@ def test_a_referenced_indexer_killed_before_its_output_fails_the_pass(tmp_path: 
     assert "convert" not in (tmp_path / "calls").read_text()
 
 
-def test_a_referenced_project_whose_tsconfig_fails_to_load_has_its_files_marked_stale(
+def test_a_referenced_project_whose_tsconfig_fails_to_load_fails_the_pass(
     tmp_path: Path,
 ) -> None:
     """scip-typescript prints a config's diagnostics on stdout and skips the project, then
     ends like an empty run: exit 1, the report on stdout, nothing on stderr. Only a stdout
-    holding nothing but the report is an empty project, so the pass does not drop the
-    project's files: `tools`, which no member names, is a failed run, as every pass fails
-    it until its config loads, and its file goes to the converter as failed, its rows kept
-    and marked stale, while `app` and `lib` are merged."""
+    holding nothing but the report is an empty project, so this pass fails with the exit
+    status instead of dropping the project's files."""
     repo = _closure_repo(tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
-    _indexed, documents = _run_indexing(tmp_path, repo, "--full", head, broken_project="tools")
-    assert documents == {"packages/app/indexed.ts", "packages/lib/indexed.ts"}
-    assert _failed((tmp_path / "calls").read_text()) == ["packages/app/tools/t.ts"]
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        _run_indexing(tmp_path, repo, "--full", head, broken_project="tools")
+    assert failed.value.returncode == 1
+    assert "convert" not in (tmp_path / "calls").read_text()
 
 
 def _shared_errored(tmp_path: Path) -> tuple[Path, str]:
@@ -2253,44 +2245,32 @@ def _shared_errored(tmp_path: Path) -> tuple[Path, str]:
     )
 
 
-@pytest.mark.parametrize("window", ["app drops x.ts", "view.ts deleted"])
-def test_a_shared_project_whose_config_does_not_load_has_its_files_marked_stale(
-    tmp_path: Path, window: str
+def test_a_file_a_config_leaves_to_a_project_whose_config_does_not_load_runs_it_not(
+    tmp_path: Path,
 ) -> None:
-    """`shared` (`_shared_errored`) runs for `m1` when the window drops x.ts from app's
-    `files`, which leaves x.ts to `shared`, or deletes shared/view.ts, which gives the list
-    view.tsx back. Its run fails on its config, as every pass fails it until the config
-    loads, so the pass moves on: the files `shared` owns are skipped, their rows kept and
-    marked stale, by the project that emits them, which no member's directory holds, and
-    the runs that succeeded are merged."""
+    """The window drops x.ts from app's `files`, which leaves x.ts to `shared`
+    (`_shared_errored`), whose config does not load: its run is known to fail, so the
+    window does not rebuild `m1` for it, and rebuilds `app` alone, while x.ts keeps its
+    rows."""
     repo, base = _shared_errored(tmp_path)
-    if window == "app drops x.ts":
-        (repo / "app/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
-    else:
-        (repo / "shared/view.ts").unlink()
-    head = _commit(repo, window)
-    proc = _compiled_status(tmp_path, repo, base, head)
-    assert proc.returncode == 0, proc.stderr
-    assert "shared failed (exit 1)" in proc.stderr
-    delta = json.loads((tmp_path / "delta.json").read_text())
-    if window == "app drops x.ts":
-        assert [f["path"] for f in delta["files"]] == ["app/a.ts", "m1/m.ts"]
-        assert "shared/x.ts" in delta["skipped_files"]
-    else:
-        assert delta["files"] == []
-        assert delta["skipped_files"] == ["shared/view.tsx"]
-        assert delta["deleted_files"] == ["shared/view.ts"]
+    (repo / "app/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
+    head = _commit(repo, "app drops x.ts")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["app"]
+    assert "shared/x.ts" not in delta["deleted_files"]
 
 
-def test_a_shared_project_whose_indexer_throws_fails_the_pass(tmp_path: Path) -> None:
-    """`shared` (`_shared_errored`) runs for `m1` when the window deletes shared/view.ts,
-    and its indexer prints a diagnostic, then throws, its stack on stderr: that is no
-    config that does not load, and a shared project's failure is not one member's to
-    lose, so the pass fails with its exit status."""
+def test_a_namesake_a_project_whose_config_does_not_load_lists_fails_the_pass(
+    tmp_path: Path,
+) -> None:
+    """The window deletes shared/view.ts, which gives `shared` (`_shared_errored`) view.tsx
+    back: the window rebuilds `m1`, whose walk reaches `shared`, as an edit of a file of
+    `shared` does, and the run of `shared`, whose config does not load, fails the pass, as
+    a shared project's failure does."""
     repo, base = _shared_errored(tmp_path)
     (repo / "shared/view.ts").unlink()
     head = _commit(repo, "view.ts deleted")
-    proc = _compiled_status(tmp_path, repo, base, head, {"CRASH_PROJECT": "shared"})
+    proc = _compiled_status(tmp_path, repo, base, head)
     assert proc.returncode == 1
     assert "scip-typescript failed on" in proc.stderr
     assert not (tmp_path / "delta.json").exists()
@@ -2604,8 +2584,8 @@ def test_a_config_no_build_reads_runs_no_indexer_beside_a_member_whose_config_do
     """The root names `app` and `bad`, whose config names an option tsc 5.9.3 rejects
     (TS5025), and the window edits `tools/tsconfig.json` alone, which no reference or
     `extends` reaches: it gives no project a file, so the pass selects no member, runs no
-    indexer and ends with no TypeScript change, where rebuilding `bad`, whose run fails on
-    its config, would mark the files of a member no change touched stale."""
+    indexer and ends with no TypeScript change, where rebuilding `bad` alone, whose run
+    fails on its config, would fail the pass, every member failed."""
     references = [{"path": "app"}, {"path": "bad"}]
     bad = {"compilerOptions": {"strictt": True}, "files": ["b.ts"]}
     repo, base = _layout(
@@ -2720,16 +2700,14 @@ def test_a_deleted_member_with_an_extended_config_rebuilds_no_errored_member(
 
 
 @pytest.mark.parametrize("window", ["app deleted", "bad's own file edited"])
-def test_a_member_whose_config_does_not_load_rebuilt_alone_keeps_its_files_marked_stale(
+def test_a_member_whose_config_does_not_load_runs_only_for_its_own_change(
     tmp_path: Path, window: str
 ) -> None:
     """`bad`'s config names an option tsc 5.9.3 rejects (TS5025) and lists x.ts and b.ts;
     `app` lists x.ts too and owns it, as an error-free holder. The window deletes `app`,
-    which leaves x.ts to `bad`, or edits b.ts, which `bad` alone lists: `bad` is the one
-    member rebuilt, and its run fails on its config, as every pass fails it until the
-    config loads. The pass moves on as it does beside a member that runs: bad's files the
-    window converts are skipped, their rows kept and marked stale, and nothing is read
-    from the failed run."""
+    which leaves x.ts to `bad`: bad's run is known to fail, so the pass rebuilds no member
+    for it and exits 0, x.ts keeping its rows. Or the window edits b.ts, which `bad` alone
+    lists: `bad` is the one member rebuilt, and with every member failed the pass fails."""
     references = [{"path": "app"}, {"path": "bad"}]
     bad = {"compilerOptions": {"strictt": True}, "files": ["x.ts", "b.ts"]}
     repo, base = _layout(
@@ -2749,17 +2727,17 @@ def test_a_member_whose_config_does_not_load_rebuilt_alone_keeps_its_files_marke
         (repo / "bad/b.ts").write_text("export const b = 2;\n")
     head = _commit(repo, window)
     proc = _compiled_status(tmp_path, repo, base, head)
-    assert proc.returncode == 0, proc.stderr
-    assert _targets(_runs((tmp_path / "calls").read_text())) == ["bad"]
-    delta = json.loads((tmp_path / "delta.json").read_text())
-    assert delta["files"] == []
+    calls = tmp_path / "calls"
+    runs = _targets(_runs(calls.read_text() if calls.exists() else ""))
     if window == "app deleted":
-        # a config rebuild converts every file of the members it ran
-        assert delta["skipped_files"] == ["bad/b.ts", "bad/x.ts"]
+        assert proc.returncode == 0, proc.stderr
+        assert runs == []
+        delta = json.loads((tmp_path / "delta.json").read_text())
         assert delta["deleted_files"] == ["app/a.ts"]
     else:
-        assert delta["skipped_files"] == ["bad/b.ts"]
-        assert delta["deleted_files"] == []
+        assert proc.returncode == 1
+        assert runs == ["bad"]
+        assert "every member failed" in proc.stderr
 
 
 def test_a_file_a_config_drops_takes_its_document_from_the_project_that_owns_it_now(
@@ -3032,106 +3010,46 @@ def _assert_kept(tmp_path: Path, delta: dict[str, Any], kept: list[str], live: s
     assert not set(kept) & set(gone)
 
 
-@pytest.mark.parametrize("window", ["keep.ts edited", "the option added", "full"])
-def test_a_covered_member_whose_config_does_not_load_keeps_its_own_files(
-    tmp_path: Path, window: str
+@pytest.mark.parametrize("shape", ["covered member", "root member"])
+@pytest.mark.parametrize("window", ["a file edited", "the option added", "full"])
+def test_a_members_own_run_whose_config_does_not_load_fails_the_pass(
+    tmp_path: Path, shape: str, window: str
 ) -> None:
-    """`app` (`_umbrella_with_a_nested_member`) runs its own files alone, through a
-    generated config, as `worker` beneath it is a member: no other member reads that run,
-    so the plan names no other emitter for it. Its config names an option tsc 5.9.3
-    rejects (TS5025) at both ends of a window that edits keep.ts, from the head of one
-    that adds the option, or on a full pass: its run fails on the config, and the files
-    the window converts are skipped, their rows kept and marked stale, retired by neither
-    the delta nor, after a full pass, the worker."""
-    repo, base = _umbrella_with_a_nested_member(tmp_path)
-    app = repo / "packages/app/tsconfig.json"
-    strict = {**json.loads(app.read_text()), **_STRICTT}
+    """A member whose directory holds another member's runs its own files alone, through a
+    generated config, a run no other member reads: `app` above `worker`
+    (`_umbrella_with_a_nested_member`), or the root's own files beside `packages/a`. Its
+    config names an option tsc 5.9.3 rejects (TS5025) at both ends of a window that edits
+    one of its files, from the head of one that adds the option, or on a full pass: its
+    run fails, a run no one member's merge owns, and the pass fails, keeping each of its
+    files' rows."""
+    if shape == "covered member":
+        repo, base = _umbrella_with_a_nested_member(tmp_path)
+        config, edited = repo / "packages/app/tsconfig.json", repo / "packages/app/src/keep.ts"
+    else:
+        root = {"include": ["src", "packages"], "references": [{"path": "packages/a"}]}
+        repo, base = _layout(
+            tmp_path,
+            {
+                "tsconfig.json": json.dumps(root),
+                "src/root.ts": "export const r = 1;\n",
+                "packages/a/tsconfig.json": json.dumps({"include": ["."]}),
+                "packages/a/a.ts": "export const a = 1;\n",
+            },
+        )
+        config, edited = repo / "tsconfig.json", repo / "src/root.ts"
+    strict = {**json.loads(config.read_text()), **_STRICTT}
     if window != "the option added":
-        app.write_text(json.dumps(strict))
-        base = _commit(repo, "app names an option tsc rejects")
-    if window == "keep.ts edited":
-        (repo / "packages/app/src/keep.ts").write_text("export function k() { return 1; }\n")
+        config.write_text(json.dumps(strict))
+        base = _commit(repo, "the config names an option tsc rejects")
+    if window == "a file edited":
+        edited.write_text("export const edited = 1;\n")
     elif window == "the option added":
-        app.write_text(json.dumps(strict))
+        config.write_text(json.dumps(strict))
     head = _commit(repo, window) if window != "full" else base
-    delta = _compiled_delta(tmp_path, repo, "--full" if window == "full" else base, head)
-    app_files = ["packages/app/src/consumer.ts", "packages/app/src/keep.ts"]
-    skipped = ["packages/app/src/keep.ts"] if window == "keep.ts edited" else app_files
-    assert delta["skipped_files"] == skipped
-    assert delta["deleted_files"] == []
-    if window == "full":
-        live = {*app_files, "packages/app/worker/w.ts", "packages/lib/src/b.ts"}
-        _assert_kept(tmp_path, delta, app_files, live)
-
-
-@pytest.mark.parametrize("window", ["root.ts edited", "the option added", "full"])
-def test_a_root_member_whose_config_does_not_load_keeps_its_own_files(
-    tmp_path: Path, window: str
-) -> None:
-    """The root's config includes `src` and `packages` and references `packages/a`: the
-    root's own files are a member of their own, which runs alone. Its config names an
-    option tsc 5.9.3 rejects (TS5025) at both ends of a window that edits src/root.ts,
-    from the head of one that adds the option, or on a full pass: its run fails on the
-    config, and src/root.ts is skipped, kept and marked stale, while `packages/a`
-    converts where the window rebuilds it."""
-    root = {"include": ["src", "packages"], "references": [{"path": "packages/a"}]}
-    repo, base = _layout(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps(
-                root if window == "the option added" else {**root, **_STRICTT}
-            ),
-            "src/root.ts": "export const r = 1;\n",
-            "packages/a/tsconfig.json": json.dumps({"include": ["."]}),
-            "packages/a/a.ts": "export const a = 1;\n",
-        },
-    )
-    if window == "root.ts edited":
-        (repo / "src/root.ts").write_text("export const r = 2;\n")
-    elif window == "the option added":
-        (repo / "tsconfig.json").write_text(json.dumps({**root, **_STRICTT}))
-    head = _commit(repo, window) if window != "full" else base
-    delta = _compiled_delta(tmp_path, repo, "--full" if window == "full" else base, head)
-    if window != "root.ts edited":
-        assert [f["path"] for f in delta["files"]] == ["packages/a/a.ts"]
-    assert delta["skipped_files"] == ["src/root.ts"]
-    assert delta["deleted_files"] == []
-    if window == "full":
-        _assert_kept(tmp_path, delta, ["src/root.ts"], {"src/root.ts", "packages/a/a.ts"})
-
-
-@pytest.mark.parametrize("window", ["base.json deleted", "full"])
-def test_a_shared_project_whose_extended_config_goes_keeps_the_files_it_gave(
-    tmp_path: Path, window: str
-) -> None:
-    """`m` references `shared`, which no member names, and shared's config extends
-    `base.json`, which sets `allowJs`, so tsc 5.9.3 lists shared/x.ts and shared/j.js. The
-    window deletes `base.json`, or a full pass runs without it: shared's config does not
-    load (TS5083), tsc lists x.ts alone for it, and no error-free list holds j.js, which
-    the project would list once its config loads. Its run fails on the config, and both
-    files are skipped, kept and marked stale, retired by neither the delta nor the
-    worker."""
-    repo, base = _layout(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "m"}]}),
-            "m/tsconfig.json": json.dumps(
-                {"include": ["."], "references": [{"path": "../shared"}]}
-            ),
-            "m/m.ts": "export const m = 1;\n",
-            "base.json": json.dumps({"compilerOptions": {"allowJs": True}}),
-            "shared/tsconfig.json": json.dumps({"extends": "../base.json", "include": ["."]}),
-            "shared/x.ts": "export const x = 1;\n",
-            "shared/j.js": "export const j = 1;\n",
-        },
-    )
-    (repo / "base.json").unlink()
-    head = _commit(repo, "base.json goes")
-    delta = _compiled_delta(
-        tmp_path, repo, base if window == "base.json deleted" else "--full", head
-    )
-    kept = ["shared/j.js", "shared/x.ts"]
-    _assert_kept(tmp_path, delta, kept, {*kept, "m/m.ts"})
+    proc = _compiled_status(tmp_path, repo, "--full" if window == "full" else base, head)
+    assert proc.returncode == 1
+    assert "scip-typescript failed on" in proc.stderr
+    assert not (tmp_path / "delta.json").exists()
 
 
 @pytest.mark.parametrize("window", ["tsconfig.lib.json deleted", "full"])
@@ -3167,47 +3085,67 @@ def test_a_member_whose_extended_config_goes_keeps_the_file_it_gave(
     _assert_kept(tmp_path, delta, kept, {*kept, "lib/l.ts"})
 
 
-def test_a_root_project_a_named_project_references_keeps_its_files(tmp_path: Path) -> None:
-    """`SCIP_TS_PROJECTS` names `app`, which references the root's config; that config
-    includes `src` and names an option tsc 5.9.3 rejects (TS5025). A full pass runs the root
-    project for `app`, and its run fails on the config: src/r.ts is skipped, kept and
-    marked stale, by the root project's name in the ownership map, `.`."""
+def test_a_file_no_list_holds_beside_a_member_whose_config_does_not_load_keeps_its_rows(
+    tmp_path: Path,
+) -> None:
+    """`d` excludes `gen`, and `a` extends `base.json`, whose `files` names
+    `../d/gen/z.ts`; `b` stands beside them. The first window deletes `base.json`: a's
+    config does not load (TS5083), and its run fails beside b's and d's, so no list at the
+    head holds z.ts. The next window edits z.ts alone and rebuilds `d` alone, which no
+    failed run is beside: while the ownership pool holds a's config, which carries a
+    diagnostic and can give `a` any file once it loads, z.ts is skipped and kept, marked
+    stale, where a rebuild would retire it as compiled by no build."""
+    references = [{"path": "a"}, {"path": "b"}, {"path": "d"}]
     repo, base = _layout(
         tmp_path,
         {
-            "tsconfig.json": json.dumps({"include": ["src"], **_STRICTT}),
-            "src/r.ts": "export const r = 1;\n",
-            "app/tsconfig.json": json.dumps({"include": ["."], "references": [{"path": ".."}]}),
-            "app/a.ts": "export const a = 1;\n",
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "a/tsconfig.json": json.dumps({"extends": "./base.json", "include": ["."]}),
+            "a/base.json": json.dumps({"files": ["../d/gen/z.ts"]}),
+            "a/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["."]}),
+            "b/b.ts": "export const b = 1;\n",
+            "d/tsconfig.json": json.dumps({"include": ["."], "exclude": ["gen"]}),
+            "d/d.ts": "export const d = 1;\n",
+            "d/gen/z.ts": "export const z = 1;\n",
         },
     )
-    delta = _compiled_delta(tmp_path, repo, "--full", base, {"SCIP_TS_PROJECTS": "app"})
-    assert [f["path"] for f in delta["files"]] == ["app/a.ts"]
-    _assert_kept(tmp_path, delta, ["src/r.ts"], {"src/r.ts", "app/a.ts"})
+    (repo / "a/base.json").unlink()
+    first = _commit(repo, "base.json goes")
+    delta = _compiled_delta(tmp_path, repo, base, first)
+    assert {"a/a.ts", "d/gen/z.ts"} <= set(delta["skipped_files"])
+    assert "d/gen/z.ts" not in delta["deleted_files"]
+    (repo / "d/gen/z.ts").write_text("export const z = 2;\n")
+    second = _commit(repo, "z.ts changes")
+    delta = _compiled_delta(tmp_path, repo, first, second)
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["d"]
+    assert delta["skipped_files"] == ["d/gen/z.ts"]
+    assert delta["deleted_files"] == []
 
 
-def test_a_pass_whose_one_member_printed_a_diagnostic_then_threw_fails(tmp_path: Path) -> None:
-    """The window edits `lib`'s file alone, and lib's indexer prints a TypeScript
-    diagnostic on stdout, then throws, its stack on stderr: that is no config that does not
-    load, and every member failed, so the pass fails and the watermark stays."""
+def test_a_member_named_by_its_tsconfig_keeps_its_files_outside_its_directory(
+    tmp_path: Path,
+) -> None:
+    """The root references `packages/f/tsconfig.json`, which lists f.ts and
+    `../../shared/s.ts`, and `packages/g`. A full pass: f's indexer fails, g's runs. The
+    ownership map names f's project `packages/f`, as the merge names the member, so
+    shared/s.ts, outside f's directory, is skipped, kept and marked stale, not retired."""
+    references = [{"path": "packages/f/tsconfig.json"}, {"path": "packages/g"}]
     repo, base = _layout(
         tmp_path,
         {
-            "tsconfig.json": json.dumps(
-                {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
-            ),
-            "app/tsconfig.json": json.dumps({"include": ["."]}),
-            "app/a.ts": "export const a = 1;\n",
-            "lib/tsconfig.json": json.dumps({"include": ["."]}),
-            "lib/l.ts": "export const l = 1;\n",
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "packages/f/tsconfig.json": json.dumps({"files": ["f.ts", "../../shared/s.ts"]}),
+            "packages/f/f.ts": "export const f = 1;\n",
+            "shared/s.ts": "export const s = 1;\n",
+            "packages/g/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/g/g.ts": "export const g = 1;\n",
         },
     )
-    (repo / "lib/l.ts").write_text("export const l = 2;\n")
-    head = _commit(repo, "lib changes")
-    proc = _compiled_status(tmp_path, repo, base, head, {"CRASH_PROJECT": "lib"})
-    assert proc.returncode == 1
-    assert "every member failed" in proc.stderr
-    assert not (tmp_path / "delta.json").exists()
+    delta = _compiled_delta(tmp_path, repo, "--full", base, {"BROKEN_PROJECT": "packages/f"})
+    assert [f["path"] for f in delta["files"]] == ["packages/g/g.ts"]
+    kept = ["packages/f/f.ts", "shared/s.ts"]
+    _assert_kept(tmp_path, delta, kept, {*kept, "packages/g/g.ts"})
 
 
 def test_a_member_rebuild_retires_only_the_files_no_member_left_out_compiles(

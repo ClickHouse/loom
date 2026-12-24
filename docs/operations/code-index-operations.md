@@ -1358,7 +1358,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   each project it reached there that no walk reaches now. A file counts where the config's
   project would own it if it listed it: an error-free project comes before one with a
   config diagnostic, then one whose directory holds the file, then the most specific, then
-  the first by name. The config at the base bounds the files to those below the paths its
+  the first by name. A project whose config holds a diagnostic is not rebuilt for such a
+  file: its run fails, and the file keeps its rows. The config at the base bounds the files to those below the paths its
   `files` and `include` name, up to a wildcard (`*` or `?`). An entry a relative `extends`
   gives it resolves from the extended config's directory, or from the changed config's
   under `${configDir}`, as the compiler reads the chain. A package's `extends` resolves
@@ -1382,7 +1383,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   that `.ts` file gives the `.tsx` one back, so a window of such a deletion alone runs the
   indexer too. The project selection counts those files as changed as well, so the member
   whose compiler file list holds one rebuilds for it wherever it lies, `app` for a
-  `shared/view.tsx` its `include` reads through `../shared`. Under an umbrella root such
+  `shared/view.tsx` its `include` reads through `../shared`. Where the file's project is one
+  a member reaches through its references and whose config does not load, its run fails
+  the pass, as an edit of that project's own file does. Under an umbrella root such
   a window runs only when it changes a file a member owns, so a changed file no member
   owns is listed only beside one. A
   change to an umbrella tsconfig the member list is read from, the root's or a
@@ -1410,13 +1413,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   tsconfig still extends runs the
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
-  fails, so its files read stale. A run whose config does not load, a member's or that of
-  a project only a member's references reach, is a failed run whose files are marked
-  stale, even when no other run survived, as each later pass would fail it the same way.
-  Its list can lack what its config would give it, so each tracked file no error-free
-  list holds is marked stale too where the index lacks it. Any other failure of such a
-  project fails the pass, as does a pass where every member failed and one of them
-  failed otherwise. With no member list (a root tsconfig that references no
+  fails, so its files read stale. While a config of the projects the members reach holds
+  a diagnostic, as one whose `extends` cannot be read does, its list can lack files it
+  would list once it loads, so each tracked file no list without a diagnostic holds keeps
+  its rows, marked stale, where the index lacks it, and no rebuild retires it. With no
+  member list (a root tsconfig that references no
   project, whose files no other config covers, beside no workspace package with a
   `tsconfig.json`, or a pnpm or Yarn workspace without a root tsconfig) the indexer
   indexes every project in one process and skips

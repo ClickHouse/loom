@@ -1361,15 +1361,21 @@ def _holder_order(name: str) -> tuple[int, str]:
     return (-scope_specificity(name), posix_path(name))
 
 
-def listed_whole(
+def partly_listed(
     tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
 ) -> set[str]:
     """The projects of the ownership pool `ownership_of` reads whose compiler file list the
-    tree holds whole: a config it parsed with no diagnostic. One with a diagnostic can lack
-    what an `extends` the compiler could not read gives it (`_errored`)."""
-    names = _ownership_pool(tree, checkout, extra_projects)
-    parsed = {n for n, c in names.items() if (e := tree.entry(c)) is not None and e["parsed"]}
-    return parsed - _errored(tree, names)
+    tree may hold in part (`_partly_listed`)."""
+    return _partly_listed(tree, _ownership_pool(tree, checkout, extra_projects))
+
+
+def _partly_listed(tree: _Tree, names: dict[str, str]) -> set[str]:
+    """The projects of `names`, each with its config, whose compiler file list the tree may
+    hold in part: a config with a diagnostic (`_errored`), which can lack what an `extends`
+    the compiler could not read gives it, and which scip-typescript refuses, or one the
+    tree did not parse."""
+    unparsed = {n for n, c in names.items() if (e := tree.entry(c)) is None or not e["parsed"]}
+    return _errored(tree, names) | unparsed
 
 
 def ownership_of(
@@ -4132,14 +4138,14 @@ def taken_over(
     holder, comes before the file's owner at the head (`_owner_rank`), among the files
     below the paths its base config, with the configs its relative `extends` entries name
     there, can list them under (`_base_paths`); where those are unknown, as without `base`
-    or behind an `extends` of a package, any file: each file of an errored owner, and each
-    file outside its directory that its owner's does not hold either and whose owner
-    `_holder_order` puts after it. A config the base holds that is not read there names
-    every project of the pool, as the references it named are unknown. Where the paths are
-    known, an errored project is taken only for a file the changed project could have
-    owned, as `bad` is for `bad/x.ts` once `app`, which listed it, is deleted. The owned
-    files are sorted once, so each such project reads the files below its own paths and the
-    owners of a file their own directory does not hold."""
+    or behind an `extends` the base holds unread, any file: each file outside its directory
+    that its owner's does not hold either and whose owner `_holder_order` puts after it. A
+    config the base holds that is not read there names every project of the pool, as the
+    references it named are unknown. A project whose config holds a diagnostic, or that
+    the tree did not parse (`_partly_listed`), is never taken: its run is known to fail,
+    which fails the pass, and a file it can own keeps its rows. The owned files are sorted
+    once, so each such project reads the files below its own paths and the owners of a
+    file their own directory does not hold."""
     stops = {_member_stop_config(project) for project in projects}
     configs = [
         path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
@@ -4151,17 +4157,17 @@ def taken_over(
     if not givers:
         return set()
     listed: dict[str, list[str] | None] = dict.fromkeys(givers)
+    failing = _partly_listed(tree, names)
     if base and checkout is not None:
         found = _listed_at(checkout, base, givers, names)
         if found is None:
-            return set(names)
+            return set(names) - failing
         listed = found
     owner_of = _owners_for_pool(tree, checkout, names)
     errored = _errored(tree, names)
     order = {name: _holder_order(name) for name in {*owner_of.values(), *listed}}
     paths = sorted(owner_of)
-    anywhere = {owner for owner in owner_of.values() if owner in errored}
-    anywhere |= {owner for path, owner in owner_of.items() if not project_owns(owner, path)}
+    anywhere = {owner for path, owner in owner_of.items() if not project_owns(owner, path)}
     taken: set[str] = set()
     for giver, below in listed.items():
         for directory in [project_scope(giver)] if below is None else below:
@@ -4172,11 +4178,9 @@ def taken_over(
                     taken.add(owner)
         if below is None:
             taken.update(
-                owner
-                for owner in anywhere
-                if owner != giver and (owner in errored or order[giver] < order[owner])
+                owner for owner in anywhere if owner != giver and order[giver] < order[owner]
             )
-    return taken
+    return taken - failing
 
 
 def _listed_at(

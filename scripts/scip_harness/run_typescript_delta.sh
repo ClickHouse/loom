@@ -159,20 +159,6 @@ config_not_loaded() {
   grep -qE '(^|\): )error TS[0-9]+: ' "$1"
 }
 
-# unloaded_run <run> <status>: whether run <run> failed on its config alone, as
-# scip-typescript 0.4.0 reports a project whose config does not load: exit 1, no output,
-# nothing on stderr, and a TypeScript diagnostic on stdout (`config_not_loaded`). A
-# process that throws prints its stack on stderr, one killed exits past 128, and neither
-# is read so. The config the indexer is handed throws on a JSON syntax error, its
-# diagnostic in the stack on stderr, and reads as a crash; a config it extends is reported
-# on stdout like any other diagnostic. A warning on stderr makes a run read as a crash
-# too, such as the `UNDICI-EHPA` one node 22 prints where it takes a proxy from the
-# environment: the indexer's stderr must hold none for such a run to move the pass on.
-unloaded_run() {
-  local part="$WORK/index.part.$1"
-  [[ "$2" == 1 && ! -e "$part.scip" && ! -s "$part.err" ]] && config_not_loaded "$part.log"
-}
-
 # paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
 # over every workspace package's tsconfig.json when none is given; the same
 # files are restored on exit.
@@ -344,8 +330,10 @@ JSONEOF
         fi
         "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
           --checkout "$CHECKOUT" --tree "$WORK/tree.json" --paths "$candidates" \
-          --rebuilt-paths "$WORK/rebuilt.txt" "${known_args[@]}" "$WORK/index.scip"
+          --rebuilt-paths "$WORK/rebuilt.txt" --unlisted-paths "$WORK/unlisted.txt" \
+          "${known_args[@]}" "$WORK/index.scip"
         CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+        CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unlisted.txt")
       fi
     fi
     return
@@ -366,14 +354,10 @@ JSONEOF
   # no sibling's document and the sibling's delta does not need its output. A
   # shared project of the closures — one no member owns, or one more than one
   # member's merge reads — is not one member's to lose, so its failure fails the
-  # pass, unless its config does not load. With SCIP_STOP_ON_FAILED_DOCUMENT=1, or a
-  # member killed by a signal, the pass fails too, and so does a pass whose every member
-  # failed, unless each of them failed on a config that does not load (`unloaded_run`):
-  # every pass fails such a run until the config changes, so the pass moves on with the
-  # files of the project each such run emits marked stale, and those no error-free list
-  # holds, as it does beside a member that ran.
+  # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
+  # pass whose every member failed, the pass fails too.
   local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() rc
-  local -a pair_run=() pair_member=() failed_runs=() run_ok=() unloaded_runs=()
+  local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   # The plan is a file of NUL-terminated fields, read here field by field: a member
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
@@ -437,9 +421,8 @@ JSONEOF
     fi
     # A project no member owns, or one more than one member's merge reads: its
     # documents are another member's input too, so its failure is not one
-    # member's to lose, unless its config does not load, which every pass fails alike.
-    unloaded_run "$run" "$rc" && unloaded_runs[run]=1
-    if [[ "${exclusive[run]}" == 0 && "${unloaded_runs[run]:-0}" == 0 ]]; then
+    # member's to lose.
+    if [[ "${exclusive[run]}" == 0 ]]; then
       echo ">> scip-typescript failed on ${runs[run]} (exit $rc)" >&2
       exit "$rc"
     fi
@@ -456,22 +439,16 @@ JSONEOF
   # output of a failed run is not merged, so a killed process cannot write rows.
   # A yes/no question is asked of a boolean: a member directory is a path, and a
   # path flattened into a string and parsed back cannot answer it for every name.
-  local any_survived=0 unloaded=$((${#failed_runs[@]} > 0))
+  local any_survived=0
   for i in "${!pair_run[@]}"; do
     if [[ "${run_ok[${pair_run[i]}]:-0}" == 1 ]]; then
       any_survived=1
       break
     fi
   done
-  for run in "${failed_runs[@]}"; do
-    [[ "${unloaded_runs[run]:-0}" == 1 ]] || unloaded=0
-  done
-  if [[ $any_survived == 0 && $unloaded == 0 ]]; then
+  if [[ $any_survived == 0 ]]; then
     echo ">> every member failed — no delta" >&2
     exit 1
-  fi
-  if [[ $any_survived == 0 ]]; then
-    echo ">> no rebuilt member's config loads: their files keep their rows, marked stale" >&2
   fi
   for i in "${!pair_run[@]}"; do
     case " ${failed_runs[*]} " in
@@ -481,12 +458,6 @@ JSONEOF
     merge_args+=(--emitter "${emitters[${pair_run[i]}]:-${pair_member[i]}}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
-  if [[ ${#parts[@]} -eq 0 ]]; then
-    # every run failed on its config: a zero-byte file is an empty index, which the merge
-    # reads as one part that holds no document
-    : >"$WORK/index.part.none.scip"
-    parts=("$WORK/index.part.none.scip")
-  fi
   # The tracked files the merge sorts by owner, for a failed run or a config rebuild; in
   # another window the files it changed, the only ones its rebuild lists (below).
   # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a quoted
@@ -497,6 +468,15 @@ JSONEOF
     merge_args+=(--paths "$WORK/candidates.txt")
   elif [[ "$BASE" != "--full" ]]; then
     merge_args+=(--paths "$WORK/changed.txt")
+  fi
+  if [[ ${#failed_runs[@]} -gt 0 || "$CONFIG_ONLY_REBUILD" == "1" || "$BASE" != "--full" ]]; then
+    # A config with a diagnostic, as one whose `extends` cannot be read, can lack files
+    # its project would list once it loads, in this pass and in each later one that does
+    # not run it: while the ownership pool holds one, each candidate no whole list holds
+    # keeps its rows, marked stale, where the index lacks it (`unlisted`), and no rebuild
+    # retires it, as in a pass with no member list.
+    merge_args+=(--unlisted-paths "$WORK/unlisted.txt")
+    CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unlisted.txt")
   fi
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
     # Every file the project a failed run emits owns, wherever it lies: the converter
@@ -520,12 +500,6 @@ JSONEOF
     done
     merge_args+=(--failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
-    # A failed run's config can give its project files its list at the head lacks, as an
-    # `extends` it cannot read does: each tracked file no error-free list holds keeps its
-    # rows, marked stale, where the index lacks it (`unlisted`), as in a pass with no
-    # member list, and no rebuild retires one (`rebuilt_by`).
-    merge_args+=(--unlisted-paths "$WORK/unlisted.txt")
-    CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unlisted.txt")
   fi
   if [[ "$BASE" != "--full" ]]; then
     # A window rebuilt the selected members whole: a file only those that did not fail

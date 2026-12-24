@@ -342,6 +342,18 @@ def test_a_failed_member_owns_the_paths_the_merge_would_take_from_it() -> None:
     assert _MOD.owned_by(paths, ["tsconfig.repo.json"], known) == ["eslint.config.mjs", "x/y.ts"]
 
 
+def test_a_failed_member_named_by_its_tsconfig_owns_its_files_outside_its_directory() -> None:
+    """A member named by its `tsconfig.json`, `packages/f/tsconfig.json` or the root's, is
+    the project the ownership map names by its directory, `packages/f` or `.`: a path that
+    map gives it, outside the member's directory, is the failed member's."""
+    owner_of = {"shared/s.ts": "packages/f", "src/r.ts": "."}
+    known = ["packages/f/tsconfig.json", "packages/g"]
+    failed = ["packages/f/tsconfig.json"]
+    assert _MOD.owned_by(["shared/s.ts"], failed, known, owner_of=owner_of) == ["shared/s.ts"]
+    assert _MOD.owned_by(["src/r.ts"], ["tsconfig.json"], known, owner_of=owner_of) == ["src/r.ts"]
+    assert _MOD.rebuilt_by(["shared/s.ts"], known, failed, known, owner_of) == []
+
+
 def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) -> list[str]:
     """Root `tsconfig.app.json` and `tsconfig.node.json`, one indexed, one failed."""
     part = tmp_path / "part.scip"

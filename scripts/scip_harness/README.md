@@ -68,22 +68,15 @@ error the same way: the other members' parts are merged, and the files the
 failed member owns go to the converter as `--failed-files`, NUL-separated so a
 name holding a tab or a newline arrives as the one path it is. Those in the
 delta are warned about, counted and listed in `skipped_files`; a converted
-file that refers to a constant defined in one of them is skipped too. A
-project no member names, or one more than one member reads through its
-references, is not one member's to lose, and its failure fails the pass. A run
-whose config does not load (exit 1, nothing on stderr, a TypeScript diagnostic
-on stdout) counts as a failed member's run, shared or not, as every pass fails it
-the same way until the config changes: the files of the project it emits go to
-the converter as failed, even when no other run survived. Where a failed run's
-config holds a diagnostic, as one whose `extends` cannot be read does, its list
-can lack files the config would give it, so each tracked file no error-free list
-holds keeps its rows, marked stale, where the index lacks it
-(`--failed-unless-indexed`), and no rebuild retires one. A warning on the
-indexer's stderr, such as node 22's `UNDICI-EHPA` one where it takes a proxy from
-the environment, makes such a run read as a crash. The pass fails instead with
-`SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is killed by a signal (exit above
-128: a heap abort, a SIGKILL), when a shared project fails otherwise, or when
-every member failed and one of them failed otherwise.
+file that refers to a constant defined in one of them is skipped too. While a
+config of the projects the members reach holds a diagnostic, as one whose
+`extends` cannot be read does, its list can lack files the config would give it
+once it loads: each tracked file no list without a diagnostic holds keeps its
+rows then, marked stale, where the index lacks it (`--failed-unless-indexed`),
+and no rebuild retires it. The
+pass fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is
+killed by a signal (exit above 128: a heap abort, a SIGKILL), or when every
+member failed.
 
 ## Requirements
 
@@ -306,8 +299,9 @@ added or deleted file's name beside it (`view.tsx` beside a deleted `view.ts`),
 which the compiler's list takes back or leaves out. A config the window changes or
 deletes adds the member whose run emits each project that owns a file at the head
 that the config's project could own at the base (`taken_over`): one the config
-stopped listing, or one of a project a reference it dropped reached. The merge
-keeps a document from the member whose file list holds it.
+stopped listing, or one of a project a reference it dropped reached, but for a
+project whose config holds a diagnostic, whose run fails. The merge keeps a
+document from the member whose file list holds it.
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is

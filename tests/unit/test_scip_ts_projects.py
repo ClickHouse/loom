@@ -566,14 +566,14 @@ def test_a_deleted_member_selects_the_project_that_owns_a_file_it_listed_elsewhe
     assert selected == ["app", "lib"]
 
 
-def test_a_config_that_drops_a_file_selects_an_errored_project_that_owns_it_now(
+def test_a_config_that_drops_a_file_selects_no_project_whose_config_does_not_load(
     tmp_path: Path,
 ) -> None:
     """`lib`'s config names an option tsc 5.9.3 rejects (TS5025), and `app` lists
     `../lib/x.ts`: `app` owns x.ts while it lists it, an error-free holder before one
     scip-typescript refuses, though lib's directory holds the file. The window drops x.ts
-    from app's `files`, and `lib` owns it at the head, so the filter rebuilds `lib`, whose
-    failed run keeps x.ts's rows marked stale, where the merge would keep them as current."""
+    from app's `files`, and `lib` owns it at the head, but its run is known to fail, so
+    the filter rebuilds `app` alone, and x.ts keeps its rows."""
     references = [{"path": "app"}, {"path": "lib"}]
     _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
     _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts", "../lib/x.ts"]}))
@@ -584,10 +584,7 @@ def test_a_config_that_drops_a_file_selects_an_errored_project_that_owns_it_now(
     _commit(tmp_path, "base")
     _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts"]}))
     head = _commit(tmp_path, "app drops x.ts")
-    assert _selected(tmp_path, ["app", "lib"], "app/tsconfig.json", base=f"{head}~1") == [
-        "app",
-        "lib",
-    ]
+    assert _selected(tmp_path, ["app", "lib"], "app/tsconfig.json", base=f"{head}~1") == ["app"]
 
 
 def test_a_config_that_drops_a_reference_selects_the_project_that_owns_its_files_now(
