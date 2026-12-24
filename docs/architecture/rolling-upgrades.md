@@ -12991,8 +12991,9 @@ in ClickHouse as before.
      that an N-1 replica serves is refused there, since `api_version_changed` is no
      error N-1 knows: the turn stops, and the source is claimed again once its claim
      lapses. N-1 neither stores nor shows a hold: one N stored stays in the sync detail,
-     where N-1 does not read it, and N drops it at the source's next turn that ends
-     otherwise.
+     where N-1 does not read it and keeps it when it ends a turn, and N drops it at the
+     source's next turn that ends otherwise. Until then N shows it only beside the reason
+     `api_version_changed`, so a turn N-1 ended with another outcome shows no hold.
      `tests/unit/test_api_version_hold.py` checks N's side,
      `source_worker/tests/test_api_version.py` the worker's choice of error, and the
      mixed-version gate N-1's answer to the commit a worker sends it.

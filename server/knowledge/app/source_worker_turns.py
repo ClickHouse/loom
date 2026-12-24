@@ -920,11 +920,13 @@ def _spec_reported(
             after, input.qualification, profile_digest=digest, done=input.done, now=now
         )
     if input.done:
+        # The stored report is parsed only for a turn that holds the source.
+        held = input.error == "api_version_changed"
         after = schedule.api_version_noted(
             after,
             error=input.error,
             profile_digest=digest,
-            approved=conformance.approved_api_version(after, digest),
+            approved=conformance.approved_api_version(after, digest) if held else "",
             reported=input.observed_api_version,
             now=now,
         )

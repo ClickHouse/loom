@@ -473,10 +473,14 @@ async def assign_person_fields(input: KnowledgeSourceWorkerAssignInput) -> tuple
     """The fields of an assignment only a person gives (`Operation.person_fields`):
     `profile_digest`, unless the source is already assigned exactly that digest. Binding
     a worker profile is a person's act and changing another field of an assignment is
-    not; a name with no assigned source is a new binding. A registration that cannot be
-    read answers as another digest, so the call is refused, never admitted."""
+    not; a name with no assigned source is a new binding. The registration is read as
+    the handler reads it, sequentially, so a replica that has not seen a person's
+    rebinding does not admit the digest it replaced. One that cannot be read answers as
+    another digest, so the call is refused, never admitted."""
     try:
-        held = await store.get_source(input.org, input.namespace, domain.normalize_name(input.name))
+        name = domain.normalize_name(input.name)
+        with sequential_reads(), ch.decision_reads():
+            held = await store.get_source(input.org, input.namespace, name)
         bound = (
             held is not None
             and domain.is_assigned(held)

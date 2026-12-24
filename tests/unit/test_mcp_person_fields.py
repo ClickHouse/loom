@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import ch
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
@@ -108,11 +109,13 @@ def _held(digest: str = DIGEST) -> KnowledgeSource:
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The source `get_source` answers, under "row": None for no source; an exception
-    is raised. Each read's (org, namespace, name) is kept under "reads"."""
-    state: dict[str, Any] = {"row": None, "reads": []}
+    is raised. Each read's (org, namespace, name) is kept under "reads", and whether it
+    read sequentially as a decision statement under "scopes"."""
+    state: dict[str, Any] = {"row": None, "reads": [], "scopes": []}
 
     async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
         state["reads"].append((org, namespace, name))
+        state["scopes"].append((ch.sequential_reads_active(), ch.decision_reads_var.get()))
         if isinstance(state["row"], Exception):
             raise state["row"]
         return state["row"]
@@ -135,21 +138,26 @@ def _refusal(given: Any) -> dict[str, Any] | None:
 def test_binding_a_worker_profile_is_refused_over_mcp(registry: dict[str, Any], row: Any) -> None:
     """Fails when a call that binds a source to a digest it is not assigned, creates an
     assignment, or comes while the registry cannot be read is served over MCP, or the
-    refusal does not name the command a person runs."""
+    refusal does not name the command a person runs and the dashboard form that creates
+    an assignment."""
     registry["row"] = _held("cd" * 32) if row == "other_digest" else row
     shown = _refusal(_assign())
     assert shown is not None and shown["code"] == "OP_NOT_ON_MCP"
     assert shown["fields"] == ["profile_digest"]
     assert "loom knowledge source assign" in shown["instead"]
     assert "--profile-digest" in shown["instead"]
+    assert "Add a source" in shown["instead"]
     assert registry["reads"] == [(ORG, NS, "wiki")]
 
 
 def test_an_assignment_that_keeps_its_digest_is_served_over_mcp(
     registry: dict[str, Any],
 ) -> None:
+    """Fails when the registration is read on a replica that may not have seen a
+    person's rebinding, or as a statement that may answer from the condition cache."""
     registry["row"] = _held()
     assert _refusal(_assign(items=[{"id": "page-2"}], paused=True)) is None
+    assert registry["scopes"] == [(True, True)]
 
 
 def test_a_caller_the_role_gate_refuses_is_told_that_first(

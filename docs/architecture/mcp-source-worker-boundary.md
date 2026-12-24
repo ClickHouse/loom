@@ -127,8 +127,9 @@ digest on a source of the collection proves, null for none. It returns opaque
 identifiers only, never origins, certificates, keys or upstream credentials. The pages
 also hold the collection's active approvals of profiles the routes file no longer
 provisions, in the same order, with no provisioned or approved modes and their stored
-generation, so the administrator can revoke them. The cursor is the last entry shown, and a next page is
-returned exactly when a provisioned profile or such an approval sorts after it.
+generation, so the administrator can revoke them. The cursor is the last entry shown,
+and a next page is returned exactly when a provisioned profile or such an approval
+sorts after it.
 [`knowledge.source.worker_approve`](../reference/operations/knowledge.md#knowledgesourceworker_approve)
 sets the approved modes and team access of one profile, or revokes the approval with an
 empty mode list, and names the generation the administrator read. It applies only to

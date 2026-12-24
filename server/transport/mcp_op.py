@@ -616,10 +616,12 @@ _PERSON_FIELD_INSTEAD = {
         f"document restorably. {_NO_WORKAROUND}"
     ),
     "profile_digest": (
-        "A person binds a source to a worker profile by its digest, over HTTP or with `loom "
-        "knowledge source assign --namespace <ns> --name <source> --profile-digest <digest>` "
-        "and the assignment's other flags (the server CLI). To change another field of an "
-        f"assignment, send the digest it is already bound to. {_NO_WORKAROUND}"
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

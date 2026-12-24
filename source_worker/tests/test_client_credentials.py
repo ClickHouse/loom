@@ -400,6 +400,35 @@ async def test_a_token_file_that_was_not_rotated_is_not_sent_again_after_a_401(
     await upstream.aclose()
 
 
+@pytest.mark.parametrize("via", ["origin", "get"])
+async def test_a_token_file_rotated_since_a_401_is_read_again_and_sent_once_more(
+    tmp_path: Path, via: str
+) -> None:
+    """Fails when a 401 to a credential file's token is not asked once more with the
+    token the file holds after it was rotated."""
+    token = tmp_path / "upstream-token"
+    token.write_text("tok-old\n")
+    os.chmod(token, 0o400)
+    login = _Login()
+    pages = PagesApi(["one"])
+
+    def api(request: httpx.Request) -> httpx.Response:
+        if request.headers["authorization"] == "Bearer tok-new":
+            return pages(request)
+        # The file is rotated while the refused request is answered.
+        token.chmod(0o600)
+        token.write_text("tok-new\n")
+        token.chmod(0o400)
+        return httpx.Response(401)
+
+    login.api = api
+    upstream = _upstream(login, credential_file=str(token))
+    assert await _page_status(login, upstream, via) == 200
+    sent = [request.headers["authorization"] for request in login.site.requests]
+    assert sent == ["Bearer tok-old", "Bearer tok-new"]
+    await upstream.aclose()
+
+
 def _profile(block: Any, **keys: Any) -> bytes:
     document = {
         "reader": "http_mapped",

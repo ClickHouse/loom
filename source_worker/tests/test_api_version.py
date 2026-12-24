@@ -171,6 +171,23 @@ async def test_a_protocol_server_reports_its_version_when_its_session_opens(
         assert _last(loom)["observed_api_version"] == "1"
 
 
+async def test_a_session_that_does_not_open_ends_the_turn() -> None:
+    """Fails when a session opened for the server's version and refused for a code of
+    one document is counted on each selected document, opened again for the next, while
+    the turn ends without an error."""
+    server = ToolServer(list(_TOOLS), _Pages(["one", "two"]))
+    server.protocol_version = "2099-01-01"
+    raw = _tool_mapping(api_version={"value": "1", "server_info": True}, removed={"mode": "none"})
+    del raw["list"]
+    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
+        bound_to("mcp_mapped", raw)
+    )
+    _, report = await _turn(reader, ["api_version_hold"])
+    assert report.error == "upstream_unavailable"
+    assert report.counts["failed"] == report.counts["uploaded"] == 0
+    assert server.methods == ["initialize"]
+
+
 def test_the_approved_version_is_in_the_profile_digest() -> None:
     raw = {**copy.deepcopy(HTTP_MAPPING), "api_version": _HEADER}
     newer = {**raw, "api_version": {**_HEADER, "value": "2026-07"}}

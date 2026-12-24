@@ -18,14 +18,12 @@ the server.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
-from urllib.parse import quote_plus
 
 import httpx
 import jwt
@@ -35,7 +33,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 
 from ._mcp_transport import resolve_public_address
 from ._startup import read_file
-from ._syntax import https_origin, visible_ascii
+from ._syntax import basic_authorization, https_origin, visible_ascii
 from .sync_types import ReaderError
 from .upstream_http import PinnedOrigin, Resolver, is_path
 
@@ -131,13 +129,6 @@ def _secret(path: str, maximum: int) -> bytes:
         raise ReaderError("reconnect_required") from None
 
 
-def _basic(client_id: str, secret: str) -> str:
-    """The Basic authorization of a client (RFC 6749 section 2.3.1): both parts form
-    encoded first."""
-    pair = f"{quote_plus(client_id)}:{quote_plus(secret)}"
-    return "Basic " + base64.b64encode(pair.encode("ascii")).decode("ascii")
-
-
 class TokenSource:
     """The bearer token of one profile's client credentials, for every turn of this
     process. `transport` and `resolve` are what a mint's one request is sent with and
@@ -194,7 +185,7 @@ class TokenSource:
                 raise ReaderError("reconnect_required") from None
             if not secret:
                 raise ReaderError("reconnect_required")
-            headers["authorization"] = _basic(credentials.client_id, secret)
+            headers["authorization"] = basic_authorization(credentials.client_id, secret)
             return form, headers
         assert credentials.key_file is not None  # checked by the model
         form |= {

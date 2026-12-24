@@ -93,19 +93,21 @@ class McpBinder:
     async def verify(self, deadline: float) -> None:
         """Refuse `api_version_changed` when the server names another version than the
         mapping's, and `mapping_changed` unless every tool the mapping names is
-        advertised read-only, under the definition each of its calls pins. A listing
-        that fails for a code of one document is `upstream_unavailable`: it reads no
-        document, and counted on the document whose call it came first in, it would
-        repeat for every other one while the turn ended without an error."""
-        version = self._mapping.api_version
-        if version is not None and version.server_info and isinstance(self._caller, ServesVersion):
-            check_version(version.value, await self._caller.server_version(deadline))
+        advertised read-only, under the definition each of its calls pins. A session or
+        a listing that fails for a code of one document is `upstream_unavailable`: it
+        reads no document, and counted on the document whose call it came first in, it
+        would repeat for every other one while the turn ended without an error."""
+        version, caller = self._mapping.api_version, self._caller
         try:
-            advertised = await _advertised(self._caller)
+            if version is not None and version.server_info and isinstance(caller, ServesVersion):
+                check_version(version.value, await caller.server_version(deadline))
+            advertised = await _advertised(caller)
         except ReaderError as e:
             if e.code not in ONE_DOCUMENT:
                 raise
-            log.warning("the tool listing was refused with %s: upstream_unavailable", e.code)
+            log.warning(
+                "the session or tool listing was refused with %s: upstream_unavailable", e.code
+            )
             raise ReaderError("upstream_unavailable") from None
         for tool, pinned in self._pins.items():
             found = advertised.get(tool)

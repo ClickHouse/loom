@@ -4,9 +4,9 @@ and the fixtures beside it), passes `spec-check` and qualifies offline on its re
 fixtures; the mounted profile's digest, as `--check` prints it, is assigned; the server
 asks the first turn to qualify the spec, which the worker does live and reads the
 upstream with a token it minted from the spec's client credentials; the assignment
-preview then shows what the spec is proven to do; a reader finds a seeded phrase. When the upstream moves to another API version the
-source is held, with the reviewed and the reported version shown, until the source is
-assigned the profile reviewed against it.
+preview then shows what the spec is proven to do; a reader finds a seeded phrase. When
+the upstream moves to another API version the source is held, with the reviewed and the
+reported version shown, until the source is assigned the profile reviewed against it.
 
 The tests import the worker package, which is installed beside the server:
 `uv pip install --python .venv/bin/python --no-deps -e ./source_worker`."""

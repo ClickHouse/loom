@@ -765,8 +765,10 @@ the profile's digest covers it: an edit of the mapping is a new digest to approv
 The mapping is shortened here; `loom-source-sync spec-check --profile FILE` checks a
 whole one ([draft and check a spec](#draft-and-check-a-spec)). An `mcp_mapped` profile
 names the server's `path` at the origin as well, such as `"path": "/mcp"`, and every
-call of its mapping is a tool call. Each profile's origin is `https`, and it takes no
-other key.
+call of its mapping is a tool call. Each profile's origin is `https`. Besides these keys
+it takes only a `credential` block in place of the `credential_file`
+([client credentials](#client-credentials)) and a `conformance` block
+([qualify a profile](#qualify-a-profile)).
 
 - Every request goes to the one public address the origin's name resolved to, with the
   credential file read before it, or a token minted from
@@ -804,9 +806,14 @@ itself. The profile names a `credential` block in place of a `credential_file`:
     "secret_file": "/run/loom-source-sync/credentials/docs-client-secret",
     "scope": "pages.read"
   },
-  "mapping": { "version": 2 }
+  "mapping": {
+    "version": 2,
+    "fetch": { "http": { "path": ["v1", "pages", { "$value": "document_id" }] } }
+  }
 }
 ```
+
+The mapping is shortened as in the profile above.
 
 | Key           | Meaning                                                                                                                                                    |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |

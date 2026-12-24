@@ -1196,10 +1196,11 @@ document and starts no sync.
 
 Binding a source to a profile is a person's act: over MCP, an assignment whose
 `profile_digest` is not the one the source is already assigned, a new source's included,
-is refused with `OP_NOT_ON_MCP` naming `profile_digest`, and HTTP, an SDK and the CLI
-serve it. An agent may still change an assignment's other fields by sending the digest
-it holds. Approving a worker profile (`knowledge.source.worker_approve`) is not on MCP
-at all.
+is refused with `OP_NOT_ON_MCP` naming `profile_digest`. HTTP, an SDK and the CLI serve
+it, and the dashboard creates an assignment (Add a source, with the account A worker
+subject's connection). An agent may still change an assignment's other fields by sending
+the digest it holds. Approving a worker profile (`knowledge.source.worker_approve`) is
+not on MCP at all.
 
 ```bash
 loom knowledge source assign --namespace fleet-scout --name notes \

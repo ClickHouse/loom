@@ -37,7 +37,8 @@ from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
-from server.knowledge.app import access_explain, source_access, source_search
+from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
+from server.knowledge.app import access_explain, assigned_sources, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -453,6 +454,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         after="",
         limit=500,
         ch=c,  # type: ignore[arg-type]
+    ),
+    # Over MCP, an assignment keeps the profile digest its source holds, or is refused.
+    "assigned digest a person binds": lambda c: assigned_sources.assign_person_fields(
+        KnowledgeSourceWorkerAssignInput(
+            org="acme",
+            namespace="docs",
+            name="wiki",
+            worker_subject="sa:fleet:scout",
+            reader="http_mapped",
+            ref="pages-1",
+            generation=1,
+            profile_digest="ab" * 32,
+            selection="selected",
+            items=[{"id": "page-1"}],
+        )
     ),
     "removal change read": lambda c: source_controls.removal_change_of(
         "acme",
