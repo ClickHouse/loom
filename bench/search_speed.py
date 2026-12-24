@@ -10,7 +10,8 @@ versions and two random vectors each, as `bench/scale_load.py` shapes them, unde
 
 `proxy` puts a network round trip in front of that ClickHouse: each request waits `--rtt-ms`
 before its first byte goes on, and a new connection waits `--connect-ms` (TCP and TLS)
-before its first byte. The event loop sleeps whole milliseconds, so a fraction rounds up.
+before its first byte. On Linux the event loop sleeps whole milliseconds, so a fraction
+rounds up there.
 The defaults, 2 ms and 26 ms, model a ClickHouse Cloud service as measured with curl from a
 host in its region: a `SELECT 1` on an open connection began answering after 2.7 to 3.8 ms,
 and on a new connection after 29 to 31 ms. Through the proxy, a local server that answers in
@@ -260,9 +261,11 @@ def statements(
 def _measure(args: argparse.Namespace) -> dict[str, Timings]:
     # A query log that cannot be flushed or read fails before the first request, not after
     # the last.
-    env = harness_env(args.env) if args.env else {}
-    ch = ch_client(env) if args.env else None
-    if ch is not None:
+    env: dict[str, str] = {}
+    ch = None
+    if args.env:
+        env = harness_env(args.env)
+        ch = ch_client(env)
         statements(ch, args.op, [])
     rnd = random.Random(args.seed)
     queries = [" ".join(rnd.sample(WORDS, 5)) for _ in range(args.n + args.warm)]
@@ -295,19 +298,20 @@ def _measure(args: argparse.Namespace) -> dict[str, Timings]:
     return out
 
 
+def _high(values: list[float]) -> float:
+    """The quantile a row shows beside its median: the p99 once `values` bound its
+    interval above (`bounded_samples`), else the maximum."""
+    return 0.99 if len(values) >= bounded_samples(0.99) else 1.0
+
+
 def report(op: str, results: dict[str, Timings]) -> str:
     """A markdown table per server: its build, wall, the wall's paired difference from the
-    first server, statements, serial depth and each stage."""
+    first server, statements, serial depth and each stage. A row shows its p99, or its
+    maximum when it holds too few values to bound the p99 (`_high`); a stage that only
+    some answers report names how many."""
     lines: list[str] = []
     first = next(iter(results.values()), None)
     for url, t in results.items():
-        high = 0.99 if len(t.walls) >= bounded_samples(0.99) else 1.0
-        lines += [
-            f"{op} at {url}, build {t.build or 'unknown'}, {len(t.walls)} requests",
-            "",
-            f"| | p50 | {'p99' if high < 1 else 'max'} |",
-            "|---|---|---|",
-        ]
         rows = [("wall ms", t.walls)]
         paired: list[float] = []
         if t is not first:
@@ -317,8 +321,23 @@ def report(op: str, results: dict[str, Timings]) -> str:
             rows += [("statements", [float(x) for x in t.statements])]
             rows += [("serial depth", [float(x) for x in t.depths])]
         busiest = sorted(t.stages.items(), key=lambda kv: -_pct(kv[1], 0.5))
-        rows += [(f"stage {name} ms", values) for name, values in busiest]
+        for name, values in busiest:
+            counted = "" if len(values) == len(t.walls) else f", {len(values)} requests"
+            rows.append((f"stage {name} ms{counted}", values))
+        highs = {_high(values) for _, values in rows}
+        column = {frozenset({0.99}): "p99", frozenset({1.0}): "max"}.get(
+            frozenset(highs), "p99 or max"
+        )
+        lines += [
+            f"{op} at {url}, build {t.build or 'unknown'}, {len(t.walls)} requests",
+            "",
+            f"| | p50 | {column} |",
+            "|---|---|---|",
+        ]
         for name, values in rows:
+            high = _high(values)
+            if len(highs) > 1 and high == 1.0:
+                name += ", max"
             lines.append(f"| {name} | {_pct(values, 0.5):.1f} | {_pct(values, high):.1f} |")
         if paired:
             low, _, top = quantile_ci(paired, 0.5)

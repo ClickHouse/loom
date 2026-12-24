@@ -9,6 +9,7 @@ import math
 import random
 import socket
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -189,6 +190,20 @@ def test_report_shows_the_slowest_request_until_a_p99_is_bounded(n: int, tail: s
     assert lines[4] == f"| wall ms | {walls[math.ceil(n / 2) - 1]:.1f} | {high:.1f} |"
 
 
+def test_report_bounds_each_row_by_its_own_count() -> None:
+    """600 requests bound the wall's p99; a stage only 300 answers report does not, so its
+    row names its count and shows its maximum, and the column says it holds both."""
+    walls = [float(i) for i in range(1, 601)]
+    some = [float(i) for i in range(1, 301)]
+    t = Timings(build="aaa", walls=walls, stages={"chunks": some})
+
+    lines = report("memory.search", {"http://a": t}).splitlines()
+
+    assert lines[2] == "| | p50 | p99 or max |"
+    assert lines[4] == f"| wall ms | 300.0 | {walls[math.ceil(0.99 * 600) - 1]:.1f} |"
+    assert lines[5] == "| stage chunks ms, 300 requests, max | 150.0 | 300.0 |"
+
+
 def test_report_names_a_query_log_that_holds_none_of_the_requests() -> None:
     t = Timings(build="aaa", walls=[10.0], unlogged="localhost:8123")
 
@@ -327,6 +342,13 @@ def _serve(monkeypatch: pytest.MonkeyPatch, seen: list[tuple[str, str]]) -> None
             headers={"x-request-id": f"{host}-{n}"},
         )
 
+    _mock_servers(monkeypatch, answer)
+
+
+def _mock_servers(
+    monkeypatch: pytest.MonkeyPatch, answer: Callable[[httpx.Request], httpx.Response]
+) -> None:
+    """Every server `measure` calls answers through `answer`."""
     real = httpx.Client
     monkeypatch.setattr(
         search_speed.httpx,
@@ -383,12 +405,7 @@ def test_a_refused_request_stops_the_run_with_the_server_s_reason(
         sent.append(request.url.host)
         return httpx.Response(422, json={"detail": {"code": "unknown_field"}})
 
-    real = httpx.Client
-    monkeypatch.setattr(
-        search_speed.httpx,
-        "Client",
-        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
-    )
+    _mock_servers(monkeypatch, answer)
 
     with pytest.raises(httpx.HTTPStatusError, match="unknown_field"):
         search_speed._measure(_measure_args(env=""))
