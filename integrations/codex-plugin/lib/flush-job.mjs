@@ -146,17 +146,24 @@ export async function appendInOrder(appends, post, startBy = Infinity) {
   return replies;
 }
 
+/** A job's `derivation` (derivationOf) as sendCited takes it: the session and why its
+ *  bodies that cite no run cite none, {sid, noRun}. */
+function citingOf(derivation) {
+  const { session_id: sid = "", cause = "", why = "" } = derivation ?? {};
+  return { sid, noRun: { cause, why } };
+}
+
 /** appendInOrder with each append sent through sendCited (lib/run-hook.mjs) for the
  *  session `derivation` names (derivationOf), `post(op, body)` answering a WireResult.
  *  Resolves to {replies, refused}, `refused` when the server refused an append for want
  *  of a run. */
 export async function appendCited(appends, post, derivation, startBy = Infinity) {
-  const { session_id: sid = "", cause = "", why = "" } = derivation ?? {};
+  const { sid, noRun } = citingOf(derivation);
   let refused = false;
   const replies = await appendInOrder(
     appends,
     async (op, body) => {
-      const answer = await sendCited(post, op, body, sid, { cause, why });
+      const answer = await sendCited(post, op, body, sid, noRun);
       refused ||= answer.refused;
       return bodyOf(answer.res);
     },
@@ -271,8 +278,7 @@ export async function runFlushJob(
   // Extracted inline, a save would land before this session's earlier window
   // still in the queue, whose facts it may restate or update.
   if (posts.length && (await savePending(job, post))) posts[0].body.defer = true;
-  const { session_id: sid = "", cause = "", why = "" } = job.derivation ?? {};
-  const noRun = { cause, why };
+  const { sid, noRun } = citingOf(job.derivation);
   const sent = await Promise.allSettled(
     posts.map((p) => sendCited((op, body) => post(op, body, p.headers), p.op, p.body, sid, noRun)),
   );

@@ -126,6 +126,17 @@ test("a /clear keeps the client's connection: the cleared session cites the run 
   connected("s7", tmp);
   startConnectionRun("s7", "s7", { tmp });
   assert.equal(cite("s7", tmp).run, "cc-s7");
+  // A clear before the first prompt: the cleared session never asked to begin its run and
+  // takes no more prompts, so the connection reads under no run the new session can cite.
+  connected("s8", tmp, null);
+  writeRunBegun("s10", "cc-s10", { tmp });
+  startConnectionRun("s10", "s8", { tmp });
+  assert.deepEqual(cite("s10", tmp), { run: "", cause: "connection_run" });
+  // One that asked may still be answered (its SessionEnd asks again), and is cited once it is.
+  writeJsonFile(sessionStatePath("run", "s8", { tmp }), { attempted: true, body: {}, at: 1 });
+  assert.equal(cite("s10", tmp).cause, "run_not_begun");
+  writeRunBegun("s8", "cc-s8", { tmp });
+  assert.deepEqual(cite("s10", tmp), { run: "cc-s8", cause: "" });
 });
 
 test("the SessionStart hook of a /clear hands the client's connection run to the new session", () => {
@@ -301,11 +312,12 @@ test("the notice names what was not stored, the setting and the cause, once per 
   noteDerivationRefused("s2", NOTE, { namespace: "docs" }, codex, where);
   assert.match(derivationNotice("s2", { systemMessage: false, ...where }).line, /in docs:/);
   const causes = [
-    [{ cause: "ledger_off" }, /LOOM_RUN_LEDGER/],
+    [{ cause: "ledger_off" }, /LOOM_RUN_LEDGER=off\) and restart Claude Code/],
     [{ cause: "connection_run" }, /Restart Claude Code/],
     [{ cause: "run_not_begun" }, /has not begun yet/],
-    [{ cause: "run_refused", why: "HTTP 403" }, /refused to open the session's run \(HTTP 403\)/],
-    [{ cause: "run_unknown" }, /no record of the session's run/],
+    // A /clear keeps the connection and its run: only a restart opens a new one.
+    [{ cause: "run_refused", why: "HTTP 403" }, /refused to open the session's run \(HTTP 403\)\. Restart Claude Code/],
+    [{ cause: "run_unknown" }, /no record of the session's run .*Restart Claude Code/],
   ];
   for (const [i, [noRun, words]] of causes.entries()) {
     noteDerivationRefused(`c${i}`, "conversation.append", { namespace: "team" }, noRun, where);

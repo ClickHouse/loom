@@ -93,25 +93,26 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
 // headers helper notes that run under the session it opens the connection for
 // (`noteConnectionRun`), and SessionStart hands the note to a session that keeps the
 // connection (`startConnectionRun`). Into a namespace whose label_person_writes setting
-// is on, a write that cites no run is refused: that op sends the namespace nothing more
-// while the session cites none for the same cause, and the person is told once on this
-// machine (`derivationNotice`).
+// is on, a personal agent's write that cites no run is refused: that op sends the
+// namespace nothing more while the session cites none for the same cause, and the person
+// is told once on this machine (`derivationNotice`).
 
 const CONNECTION_STATE = "mcp-run";
 const DERIVATION_STATE = "derivation";
 const PERSON_WRITES = "label_person_writes";
 
-/** Why a write cites no run, as the notice ends. */
+/** Why a write cites no run, as the notice ends. A session a /clear opens keeps the
+ *  connection and the run it reads under, so only a restart of Claude Code gives a new one. */
 const NO_RUN_TEXT = {
   no_run_client: () =>
     "this client sends none. A namespace admin turns the setting off in Namespace settings → Governance.",
-  ledger_off: () => "the run ledger is off. Turn it back on (unset LOOM_RUN_LEDGER=off) and start a new session.",
+  ledger_off: () => "the run ledger is off. Turn it back on (unset LOOM_RUN_LEDGER=off) and restart Claude Code.",
   connection_run: () =>
-    "Claude Code's Loom connection reads under no run of this session. Restart Claude Code so its connection opens for the session.",
+    "Claude Code's Loom connection reads under no run this session can cite. Restart Claude Code so its connection opens for the session.",
   run_not_begun: () => "the session's run has not begun yet. What the session writes once it has is stored.",
   run_refused: (why) =>
-    `the server refused to open the session's run${why ? ` (${why})` : ""}. Start a new session once that is fixed.`,
-  run_unknown: () => "the server has no record of the session's run that this token may cite. Start a new session.",
+    `the server refused to open the session's run${why ? ` (${why})` : ""}. Restart Claude Code once that is fixed.`,
+  run_unknown: () => "the server has no record of the session's run that this token may cite. Restart Claude Code.",
 };
 
 /** What each hook write stores, as the notice names it. */
@@ -160,8 +161,9 @@ function connectionRun(sessionId, tmp) {
  * MCP connection reads under, once run.begin answered that id for its session (a run that
  * ended since stays cited: the server keeps its reads). Else {run: "", cause, why?}: another
  * client, whose MCP calls carry no run (`no_run_client`); LOOM_RUN_LEDGER=off
- * (`ledger_off`); a connection the helper noted no run of this session for, or whose run
- * the server opened under another id (`connection_run`); a begin not answered yet
+ * (`ledger_off`); a connection the helper noted no run of this session for, whose run
+ * the server opened under another id, or that a /clear or a resume kept from a session
+ * that never asked to begin its run (`connection_run`); a begin not answered yet
  * (`run_not_begun`) or refused (`run_refused`, `why` the server's reason); a run the
  * server has no record of that the writer may cite (`run_unknown`).
  */
@@ -175,7 +177,10 @@ export function runCitation(sessionId, { tmp = os.tmpdir(), client = hookClient(
   const state = readRunState(conn.session, tmp);
   if (state.run_id === conn.run) return { run: conn.run, cause: "" };
   if (state.refused) return none("run_refused", typeof state.why === "string" ? state.why : "");
-  return none(state.begun || state.run_id ? "connection_run" : "run_not_begun");
+  if (state.begun || state.run_id) return none("connection_run");
+  // The session a kept connection was opened for takes no more prompts: a run it never
+  // asked to begin never begins.
+  return none(conn.session === sessionId || state.attempted ? "run_not_begun" : "connection_run");
 }
 
 /** The run a hook's read goes under (`X-Loom-Run-Id`): the one the session's writes cite

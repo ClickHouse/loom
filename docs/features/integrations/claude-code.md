@@ -1813,7 +1813,8 @@ as before, and are labelled from the same run once they read it.
   what it served labels a write only when that is a later prompt.
 - **No run.** A write cites none with `LOOM_RUN_LEDGER=off`, before the run's begin was
   answered, after the server refused the begin, or when the connection reads under no run of
-  the session (its helper missed the session's start; restarting Claude Code opens a new
+  the session (its helper missed the session's start, or a `/clear` kept it from a session
+  that ended before any prompt began its run; restarting Claude Code opens a new
   connection). A cited run the server answers 422 `derivation_unknown` for (one it has no
   record of that the token may cite) is cited no more in the session, and that write is sent
   once more without it. Codex's hooks send none: they follow their token's rule by
@@ -1836,9 +1837,6 @@ as before, and are labelled from the same run once they read it.
 - The rows the [test report](#the-test-report), [command conventions](#command-conventions)
   and [command cost](#command-cost) store declare `labels: []`, content from outside Loom:
   they hold what the hooks measured in the checkout.
-- On a self-signup token, whose writes follow the rules for bots, a session that read
-  nothing has its labelled writes listed under **External content** in the dashboard's
-  Review queue, and its writes after a read are labelled with what it read.
 
 ### Needs attention at session start
 

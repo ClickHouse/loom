@@ -209,25 +209,27 @@ is JSON on stdin.
   No run is cited, each for its own cause, with `LOOM_RUN_LEDGER=off`, before
   the run's begin was answered, after the server refused it, when the
   connection reads under no run of the session (its helper missed the
-  session's context), and for a run the server answered 422
+  session's context, or a `/clear` kept it from a session that ended before
+  any prompt began its run), and for a run the server answered 422
   `derivation_unknown`: that write is sent once more without it, and the
   session cites the run no more. Codex's hooks send none: they follow their
   token's rule by declaration.
-  A target whose `label_person_writes` setting is on refuses a write that
-  cites no run, 422 `derivation_required` naming that setting. The hook drops
-  that write and notes the op, the namespace and the cause for the session
-  (`derivation` state); while the session cites no run for the same cause the
-  op sends that namespace nothing more and a flusher moves its cursor past
-  the window, and a run that begins later lifts a refusal noted before it. A
-  `derivation_required` that names no setting refuses that write alone. A
-  memory save the person asked for is still sent, and its report says why it
-  was not stored. The next prompt the model answers says so once on the
-  machine per server, org, namespace and cause, naming what was not stored,
-  the setting and the cause: under Claude Code a system message, under Codex
-  a `Tell the user once:` line in the prompt's context, which also names
-  Namespace settings → Governance, where an admin turns the setting off. A
-  repository row (the test report, command conventions, command cost)
-  declares `labels: []`: it holds what the hooks measured in the checkout.
+  A target whose `label_person_writes` setting is on refuses a personal
+  agent's write that cites no run, 422 `derivation_required` naming that
+  setting. The hook drops that write and notes the op, the namespace and the
+  cause for the session (`derivation` state); while the session cites no run
+  for the same cause the op sends that namespace nothing more and a flusher
+  moves its cursor past the window, and a run that begins later lifts a
+  refusal noted before it. A `derivation_required` that names no setting
+  refuses that write alone. A memory save the person asked for is still
+  sent, and its report says why it was not stored. The next prompt the model
+  answers says so once on the machine per server, org, namespace and cause,
+  naming what was not stored, the setting and the cause: under Claude Code a
+  system message, under Codex a `Tell the user once:` line in the prompt's
+  context, which also names Namespace settings → Governance, where an admin
+  turns the setting off. A repository row (the test report, command
+  conventions, command cost) declares `labels: []`: it holds what the hooks
+  measured in the checkout.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
@@ -2636,10 +2638,10 @@ they had already run; none had the flag on its first <program> run.` The
   list, then the brief of a workstream the session just continued.
   While a session is off, every other prompt tells the agent not to call
   the Loom tools: Codex runs the tool hold only once it is trusted, and
-  the generic wiring has none. A prompt the agent answers, other than one
-  that is only a switch, also carries the due refusal of a hook write
-  (**A hook write cites the session's run**, above) as a
-  `Tell the user once:` line.
+  the generic wiring has none. A prompt the agent answers, other than a
+  blocked prompt, which the agent answers with the switch's line alone, also
+  carries the due refusal of a hook write (**A hook write cites the
+  session's run**, above) as a `Tell the user once:` line.
 - **loom-tool-hold.** Claude Code, Codex and Cline: denies a Loom MCP tool
   call while the session is off the record, or no session record can be
   read, with "Off the record: not sent to Loom. …". Under Codex the status
