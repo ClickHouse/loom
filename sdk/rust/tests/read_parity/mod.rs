@@ -72,6 +72,8 @@ parity! {
     "ops.capabilities" => ops_capabilities(OpsCapabilitiesInput),
     "ops.incidents" => ops_incidents(OpsIncidentsInput),
     "search.query" => search_query(SearchInput),
+    "session.list" => session_list(SessionListInput),
+    "session.receipt" => session_receipt(SessionReceiptInput),
     "tracker.contract" => tracker_contract(TrackerContractInput),
     "tracker.source.inspect" => tracker_source_inspect(TrackerSourceInspectInput),
 }

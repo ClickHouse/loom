@@ -1524,13 +1524,13 @@ async def _items_answer(
 
 
 def _check_call(input: KnowledgeGetInput) -> None:
-    """Refuse, before any read, the documents a call names (`_check_items`) and `fresh`
+    """Refuse, before any read, the documents a call names (`check_items`) and `fresh`
     where no read serves it (`_check_fresh`)."""
-    _check_items(input)
+    check_items(input)
     _check_fresh(input)
 
 
-def _check_items(input: KnowledgeGetInput) -> None:
+def check_items(input: KnowledgeGetInput) -> None:
     """Refuse a call that names no document, one that names `items` beside a field of a
     read of one document, one that names more than `knowledge_fetch_max_items` (with
     `links`, `knowledge_links_traverse_max_seeds`) and an item's range a read of one

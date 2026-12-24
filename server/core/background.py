@@ -138,16 +138,15 @@ async def bounded_gather[T](
                     failed = True
                 raise
 
-    pending = list(aws)
+    awaitables = list(aws)
     try:
-        runs = [one(aw) for aw in pending]
+        runs = [one(aw) for aw in awaitables]
         if return_exceptions:
             return await asyncio.gather(*runs, return_exceptions=True)
         return await gather_or_cancel(*runs)
     finally:
-        # Never-started ones only: one a task still runs, after a repeated cancel cut the
-        # join short, would be closed under that task.
-        for aw in pending:
+        # Only never-started ones: a started coroutine belongs to the task awaiting it.
+        for aw in awaitables:
             if inspect.iscoroutine(aw) and inspect.getcoroutinestate(aw) == inspect.CORO_CREATED:
                 aw.close()
 

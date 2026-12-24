@@ -617,8 +617,9 @@ class CursorInvalidError(ValidationError):
 
 class CursorVersionUnknownError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
-    `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form
-    this build does not read: start again without a cursor."""
+    `code.agent_sessions`, `code.session_timeline`, `session.receipt`, `session.list`,
+    `entity.history`) was issued in a form this build does not read: start again without a
+    cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
@@ -626,8 +627,9 @@ class CursorVersionUnknownError(ValidationError):
 
 class CursorFiltersChangedError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
-    `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another
-    query or filters, or for another caller: send those, or start again without it."""
+    `code.agent_sessions`, `code.session_timeline`, `session.receipt`, `session.list`,
+    `entity.history`) was made for another query or filters, or for another caller: send
+    those, or start again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422

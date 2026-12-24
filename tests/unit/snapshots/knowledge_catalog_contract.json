@@ -1971,6 +1971,7 @@
       "enum": [
         "behind",
         "current",
+        "failed",
         "not_syncing",
         "paused",
         "unknown"
@@ -3319,6 +3320,7 @@
       "enum": [
         "behind",
         "current",
+        "failed",
         "not_syncing",
         "paused",
         "unknown"

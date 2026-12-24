@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1827,6 +1827,26 @@ async def namespace_is_own(org: str, namespace: str, auth: AuthInfo | None = Non
     if not row or not row.get("active"):
         return False
     return await caller_owns(org, namespace, str(row.get("owner_email") or ""), auth)
+
+
+async def others_places(org: str, namespaces: Collection[str]) -> frozenset[str]:
+    """The names among `namespaces` that are another person's own place: one by its form
+    (`is_own_namespace`), or one named after its owner, that the caller does not own
+    (`caller_owns`). An admin's role opens none of them. A name with no directory row is
+    judged by its form; a failed read raises."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import caller_owns
+    from server.auth.personal_namespace import is_own_namespace
+    from server.settings import settings
+
+    if not namespaces or not settings.auth_actually_required():
+        return frozenset()
+    auth = current_auth()
+    owners = await namespaces_repo.owners(org, sorted(namespaces))
+    places = [ns for ns in namespaces if is_own_namespace(ns) or owners.get(ns) == ns]
+    return frozenset(
+        [ns for ns in places if not await caller_owns(org, ns, owners.get(ns, ""), auth)]
+    )
 
 
 async def handle_namespace_delete(
