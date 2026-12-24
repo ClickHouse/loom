@@ -175,16 +175,22 @@ def _count_rows_written(client: Any) -> None:
     `server.core.ch.CHClient.execute` would return 0 for every write, and takes an insert
     sent as data to write the rows it read, which chdb-core 26.12 reports as 0. The
     engine's counts include the rows its materialized views wrote, as a server's do. It
-    replaces the driver's private `ChdbBackend._summary` and `_insert_summary`, so a driver
-    release without them is refused here, at the first connection, naming the release to
-    install."""
+    replaces the driver's private `ChdbBackend._summary` and `_insert_summary`, reached
+    through `ChdbClient._backend`, so a driver release that lacks any of them is refused
+    here, at the first connection, naming each one it lacks and the release to install."""
     backend: Any = getattr(client, "_backend", None)
-    missing = [name for name in _DRIVER_SUMMARIES if not callable(getattr(backend, name, None))]
+    if backend is None:
+        missing = ["ChdbClient._backend"]
+    else:
+        missing = [
+            f"ChdbBackend.{name}"
+            for name in _DRIVER_SUMMARIES
+            if not callable(getattr(backend, name, None))
+        ]
     if missing:
-        lacks = " and ".join(f"ChdbBackend.{name}" for name in missing)
         raise ChdbUnavailable(
-            f"this clickhouse-connect's chDB client lacks {lacks}, which Loom replaces to "
-            "count the rows a statement wrote: "
+            f"this clickhouse-connect's chDB client lacks {' and '.join(missing)}, which "
+            "Loom uses to count the rows a statement wrote: "
             f"pip install 'clickhouse-connect=={LOCKED_CLICKHOUSE_CONNECT}'"
         )
     summary = backend._summary

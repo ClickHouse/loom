@@ -114,10 +114,10 @@ def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first()
 
 def test_the_locked_chdb_driver_has_the_summaries_lite_replaces() -> None:
     """Fails when uv.lock moves clickhouse-connect to a release whose chDB client lacks a
-    summary `chdb._count_rows_written` replaces, which would refuse every Lite start, or no
-    longer calls it, which would bring back 0 written rows, or when the refusal still names
-    the old release. The driver's module is read, not imported: it imports chDB, which the
-    unit job does not install."""
+    summary `chdb._count_rows_written` replaces, or the `_backend` it reaches them through,
+    which would refuse every Lite start, or no longer calls one, which would bring back 0
+    written rows, or when the refusal still names the old release. The driver's modules are
+    read, not imported: they import chDB, which the unit job does not install."""
     from server.core import chdb
 
     lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
@@ -142,6 +142,24 @@ def test_the_locked_chdb_driver_has_the_summaries_lite_replaces() -> None:
         and node.func.value.id == "self"
     }
     assert set(chdb._DRIVER_SUMMARIES) <= defined & called
+    (facade,) = [
+        node
+        for node in ast.parse((module.parent.parent / "_chdbclient.py").read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "ChdbClient"
+    ]
+    assert any(
+        isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and (target.value.id, target.attr) == ("self", "_backend")
+            for target in node.targets
+        )
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "ChdbBackend"
+        for node in ast.walk(facade)
+    )
 
 
 def test_lite_checks_both_pypi_pins_before_publication(

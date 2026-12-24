@@ -787,9 +787,13 @@ def _summarize(result: Any) -> dict[str, Any]:
             types.SimpleNamespace(_backend=types.SimpleNamespace(_insert_summary=_summarize)),
             "ChdbBackend._summary",
         ),
-        (types.SimpleNamespace(), "ChdbBackend._summary and ChdbBackend._insert_summary"),
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace()),
+            "ChdbBackend._summary and ChdbBackend._insert_summary",
+        ),
+        (types.SimpleNamespace(), "ChdbClient._backend"),
     ],
-    ids=["no insert summary", "no summary", "no backend"],
+    ids=["no insert summary", "no summary", "neither summary", "no backend"],
 )
 def test_a_driver_without_the_summaries_lite_replaces_is_refused_naming_the_release(
     client: Any, lacks: str
@@ -801,8 +805,8 @@ def test_a_driver_without_the_summaries_lite_replaces_is_refused_naming_the_rele
     with pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb._count_rows_written(client)
     assert str(refused.value) == (
-        f"this clickhouse-connect's chDB client lacks {lacks}, which Loom replaces to count "
-        "the rows a statement wrote: "
+        f"this clickhouse-connect's chDB client lacks {lacks}, which Loom uses to count the "
+        "rows a statement wrote: "
         f"pip install 'clickhouse-connect=={chdb.LOCKED_CLICKHOUSE_CONNECT}'"
     )
 
