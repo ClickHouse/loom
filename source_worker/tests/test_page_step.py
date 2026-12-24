@@ -168,15 +168,23 @@ async def test_the_default_step_asks_a_failing_page_once(caplog: Any) -> None:
 
 
 async def test_the_log_names_codes_sizes_and_tries_alone(caplog: Any) -> None:
-    upstream, time = _Upstream("timeout", "timeout"), _Time()
+    """Fails when a line holds more than codes, sizes and counts, or a retry's line names
+    a size other than the one the retry is sent at."""
+    upstream, time = _Upstream("timeout", "too_large", "timeout"), _Time()
     with caplog.at_level(logging.INFO, logger="loom_source_worker.page_step"):
         with pytest.raises(ReaderError):
-            await _step(upstream, time, step=PageStep(1, 1))
+            await _step(upstream, time, step=PageStep(1, 2))
+    assert upstream.sizes == [8, 4, 2]
     assert [record.getMessage() for record in caplog.records] == [
-        "listing page asked again: code=timeout size=8",
-        "listing page stuck: code=timeout size=4 tries=2",
+        "listing page asked again: code=timeout size=4",
+        "listing page asked again: code=too_large size=2",
+        "listing page stuck: code=timeout size=2 tries=3",
     ]
-    assert [record.levelno for record in caplog.records] == [logging.INFO, logging.WARNING]
+    assert [record.levelno for record in caplog.records] == [
+        logging.INFO,
+        logging.INFO,
+        logging.WARNING,
+    ]
 
 
 @pytest.mark.parametrize(

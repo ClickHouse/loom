@@ -109,8 +109,8 @@ async def call_stepping[T](
                         "listing page stuck: code=%s size=%d tries=%d", e.code, current, tries + 1
                     )
                 raise
+            tries += 1
+            if resizable:
+                current = smaller(current, step.floor)
             log.info("listing page asked again: code=%s size=%d", e.code, current)
-        tries += 1
-        if resizable:
-            current = smaller(current, step.floor)
         await sleep(wait)

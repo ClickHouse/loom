@@ -440,18 +440,19 @@ up to 16, at half the size before and never below the floor, and the level's lat
 pages of the turn are asked at the size that answered. A page still failing after the
 retries, or whose next try would start at or past the step's deadline, ends the listing
 with its last error. Any other code ends it at once, a refusal of the turn's share
-(`rate_limited`) included. Each try after the first waits for the turn's share, and the
-page counts once against `max_pages_per_turn`. A claim without the two fields asks no
-failing page again.
+(`rate_limited`) included. Each call after a page's first waits for the turn's share,
+and the page counts once against `max_pages_per_turn`. A claim without the two fields
+asks no failing page again.
 
 A position holds at any size: an offset or a cursor is sent as it was, with the smaller
-size. A page number listing asks the page at the smaller size that holds its next item
-and leaves out the items before it. Its checkpoint still names a page at the declared
-size, so a turn that resumes there lists some items again and misses none. A `Link`
-header or a `next_url` names its own size: the first page is asked again smaller, and a
-later one again at its link. The step is the worker's copy of the server's own
-(`server/clients/page_step.py`), and `tests/unit/test_page_step_copies.py` holds the two
-to the same sizes and pauses.
+size. A page number names a page of the size asked, so a page number listing reads a
+page asked smaller whole, in parts: each part is the page at the smaller size that holds
+the next item, less the items before it and past the page's end. The parts count as the
+one page, and the checkpoint after it names the next page at the declared size, so each
+page read moves the listing on. A `Link` header or a `next_url` names its own size: the
+first page is asked again smaller, and a later one again at its link. The step is the
+worker's copy of the server's own (`server/clients/page_step.py`), and
+`tests/unit/test_page_step_copies.py` holds the two to the same sizes and pauses.
 
 ## Fetch
 
@@ -617,8 +618,8 @@ rate-limit headers alone to the server.
 
 **Budget and pacing.** A step of the turn (a listing page, a fetch, a removal check) may
 make more than one call: the pages of the levels above the documents', a restart after
-an expired cursor, a listing page asked again smaller ([page size](#page-size)), and the
-follow-ups of a fetch.
+an expired cursor, a listing page asked again smaller or read in parts
+([page size](#page-size)), and the follow-ups of a fetch.
 
 - **The share.** The turn's share of the upstream budget allows the step's first call.
   The reader awaits the share before each call after it (`sync_types.CallsPerStep`), so
@@ -659,11 +660,11 @@ follow-ups of a fetch.
   turn it does not hold reads on.
 - **The session's own requests.** Beside a host the tool listing shares the slot of the
   turn's first call, unless that call is a listing page that sends its page size: the
-  listing then runs before the page's slot, under a call's timeout. A service's protocol session sends requests of its own beside the
-  calls, so it spaces each of its requests by the pacing in the reader's place. The
-  requests that open the session and list its tools keep that rate too: each waits for
-  its start before its deadline starts, and one whose wait would reach the step's
-  deadline is not sent.
+  listing then runs before the page's slot, under a call's timeout. A service's protocol
+  session sends requests of its own beside the calls, so it spaces each of its requests
+  by the pacing in the reader's place. The requests that open the session and list its
+  tools keep that rate too: each waits for its start before its deadline starts, and one
+  whose wait would reach the step's deadline is not sent.
 - **Where the pace is kept.** The pace holds per profile in a service, and per
   connection and mapping beside a host, not per reader. A service's reader class, and
   beside a host each connection under each mapping, holds one spacing for every reader

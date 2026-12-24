@@ -12,18 +12,19 @@ partial document.
 Every call ends by its own deadline, `call_timeout_s` after it starts and never past the
 step's. A step of the turn (a page of the listing, a fetch, a removal check) may make
 more than one call: the pages of a listing level, a listing page asked again smaller
-(`page_step.call_stepping`), and the follow-ups of a fetch. The turn's share of its
-upstream budget allows a step's first call, and the reader awaits `before_call` before
-each call after it (`sync_types.CallsPerStep`). The mapping's `pacing` spaces every call
-at the upstream's own rate as well, with at most its `concurrency` in flight, so the
-slower of the two holds, and a call's deadline starts once its wait is over. A call
-whose wait would reach the step's deadline is not sent (`sync_types.StepSpent`). A
-service's protocol session sends requests of its own beside the calls, its opening and
-tool listing, so it spaces and ends each of its requests itself, and the reader ends a
-call through it by the step's deadline alone (`Binder.spaces_requests`). A reader class
-holds one `Spacing` for every reader and session it builds, so the pace holds across the
-readers of a turn, its live checks and live operations included, across the turns a
-service runs at once, and from one turn to the next.
+(`page_step.call_stepping`) or read in parts at that size, and the follow-ups of a
+fetch. The turn's share of its upstream budget allows a step's first call, and the
+reader awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
+mapping's `pacing` spaces every call at the upstream's own rate as well, with at most
+its `concurrency` in flight, so the slower of the two holds, and a call's deadline
+starts once its wait is over. A call whose wait would reach the step's deadline is not
+sent (`sync_types.StepSpent`). A service's protocol session sends requests of its own
+beside the calls, its opening and tool listing, so it spaces and ends each of its
+requests itself, and the reader ends a call through it by the step's deadline alone
+(`Binder.spaces_requests`). A reader class holds one `Spacing` for every reader and
+session it builds, so the pace holds across the readers of a turn, its live checks and
+live operations included, across the turns a service runs at once, and from one turn to
+the next.
 
 An answer is read in one order: the mapping's error states first, which end the turn;
 then a listing's expired cursor, the mapped denial and the transport's own class of an
@@ -117,8 +118,6 @@ MAX_CHECKPOINT_BYTES = 4096
 _TITLE_BYTES = 4096
 # A page position of the offset and page number styles: a whole number.
 _NUMBER: Final = re.compile(r"0|[1-9][0-9]{0,8}")
-# The pagination styles whose next position the reader counts itself.
-_COUNTED: Final = frozenset({"offset", "page_number"})
 # The template member a follow-up reads a value of the fetch or the listing with.
 _FROM: Final = "$from"
 
@@ -432,6 +431,11 @@ class _Lister:
         )
 
     @property
+    def page_size(self) -> int:
+        """The size the mapping declares for the level's pages; 0 without pagination."""
+        return self.pagination.page_size if self.pagination is not None else 0
+
+    @property
     def style(self) -> str | None:
         """How the level goes on to its next page; None for a level of one page."""
         if self.pagination is not None:
@@ -516,6 +520,14 @@ def _read_walk(cursor: str | None, depth: int) -> tuple[list[_Spot], str | None]
     return read, leaf
 
 
+def _listed(value: Any, path: PathSpec) -> list[Any]:
+    """The items a listing answer holds at `path`; `protocol` for anything but a list."""
+    listed = at(value, path)
+    if not isinstance(listed, list):
+        raise ReaderError("protocol")
+    return listed
+
+
 def _number(position: str | None, first: int) -> int:
     """The offset or page number a position holds; `first` for the first page."""
     if position is None:
@@ -574,9 +586,6 @@ class MappedReader:
         # The size a level's pages are asked at once one of them answered at a smaller
         # size: kept for the rest of the turn.
         self._sizes: dict[int, int] = {}
-        # A page number level read at a smaller size: the position its next page was
-        # given, and how many items of the level the walk has read before it.
-        self._spans: dict[int, tuple[str, int]] = {}
         # Set by the turn: awaited before each call of a step after its first.
         self.before_call: Callable[[], Awaitable[None]] = _go
         # The calls this reader handed to its binder (`_call`).
@@ -676,91 +685,107 @@ class MappedReader:
         not `counted`. An offset or page number level ends at an empty page, or at a
         short one when its call names the page size.
 
-        A failing page of a level whose call names the page size is asked again
-        smaller, and the level's later pages of the turn are asked at the size it
-        answered at. An offset or a cursor holds at any size. A page number level read
-        smaller asks the page that holds its next item and leaves out the items before
-        it; the position it gives is still a page at the declared size, so a turn that
-        resumes there reads some items again and misses none. A link names its own size:
-        a page after the first is asked again at it."""
+        A level whose call names the page size asks a failing page again smaller
+        (`_sized`). An offset or a cursor holds at any size. A page number names a page
+        of the size asked, so such a level reads a page asked smaller whole, in parts:
+        each part is the smaller page that holds the page's next item, less the items
+        before that item and past the page's end. The parts are one page of the turn,
+        and the position after them is the next page at the declared size. A link names
+        its own size: a page after the first is asked again at it."""
         if counted:
             if not self._pages_left:
                 raise _PagesSpent
             self._pages_left -= 1
-        style, pagination, depth = lister.style, lister.pagination, lister.depth
-        declared = pagination.page_size if pagination is not None else 0
+        style, pagination, declared = lister.style, lister.pagination, lister.page_size
         sent: dict[str, Any] = dict(values)
         link = ""
-        start = 0  # a page number level's first item to read
+        page = item = 0  # a page number level's page, and the next item of it to read
         if style == "cursor":
             sent["cursor"] = position
         elif style == "offset":
             sent["offset"] = _number(position, 0)
         elif style == "page_number":
-            span = self._spans.get(depth)
-            if span is not None and span[0] == position:
-                start = span[1]
-            else:
-                start = (_number(position, 1) - 1) * declared
+            page = _number(position, 1)
+            item = (page - 1) * declared
         elif style is not None:
             link = position or ""
         listing = self._mapping.listing
         expired = listing.expired_cursor if listing is not None and position else None
 
-        async def ask(page_size: int) -> Reply:
+        async def ask(size: int) -> Reply:
             if pagination is not None:
-                sent["page_size"] = page_size
+                sent["page_size"] = size
             if style == "page_number":
-                sent["page"] = start // page_size + 1
+                sent["page"] = item // size + 1  # the page at this size that holds `item`
             reply = await self._call(lister.call, sent, deadline, link=link)
             refuse(self._mapping, reply, expired=expired)
             return reply
 
-        if lister.sized:
-            # Verified apart from the page: a smaller page does not answer a failure of
-            # the verification, and the level would keep the smaller size for nothing.
-            await self._verify(deadline)
-            reply, asked = await call_stepping(
-                ask,
-                size=self._sizes.get(depth, declared),
-                step=self._step,
-                deadline=deadline,
-                clock=self._spacing.clock,
-                sleep=self._spacing.sleep,
-                resizable=not link,
-            )
-            if asked < declared:
-                self._sizes[depth] = asked
-        else:
-            reply, asked = await ask(declared), declared
+        if style == "page_number" and lister.sized:
+            listed: list[Any] = []
+            while True:
+                reply, asked = await self._sized(lister, ask, deadline)
+                part = _listed(_value(reply, lister.result), lister.items_path)
+                ended = len(part) < asked
+                if asked == declared:
+                    listed = part  # the whole page, at the declared size
+                    break
+                skip = item % asked
+                listed += part[skip : skip + declared - len(listed)]
+                if ended or len(listed) == declared:
+                    break
+                item = (page - 1) * declared + len(listed)
+            return listed, None if ended else str(page + 1)
+        reply, asked = await self._sized(lister, ask, deadline, resizable=not link)
         value = _value(reply, lister.result)
-        listed = at(value, lister.items_path)
-        if not isinstance(listed, list):
-            raise ReaderError("protocol")
+        listed = _listed(value, lister.items_path)
         following: str | None = None
         ended = not listed or (lister.sized and len(listed) < asked)
         if style == "cursor":
             following = next_cursor(value, lister.next_cursor_path) or None
         elif style == "offset" and not ended:
             following = str(sent["offset"] + len(listed))
-        elif style == "page_number":
-            listed = listed[start % asked :]
-            if asked < declared:
-                read = start + len(listed)
-                following = None if ended else str(read // declared + 1)
-                if following is not None:
-                    self._spans[depth] = (following, read)
-            elif not ended:
-                following = str(sent["page"] + 1)
+        elif style == "page_number" and not ended:
+            following = str(page + 1)
         elif style == "link_header":
             following = _resolved(reply.url, reply.next_link)
         elif style == "next_url" and pagination is not None:
             following = _resolved(reply.url, optional(value, pagination.next_url_path))
-        # A position the reader counts always moves on; one the upstream gives that names
-        # the page just read would loop.
-        if following is not None and following == position and style not in _COUNTED:
+        if following is not None and following == position:
             raise ReaderError("protocol")
         return listed, following
+
+    async def _sized(
+        self,
+        lister: _Lister,
+        ask: Callable[[int], Awaitable[Reply]],
+        deadline: float,
+        *,
+        resizable: bool = True,
+    ) -> tuple[Reply, int]:
+        """`ask`'s answer to a page of `lister`, and the page size it answered at. A
+        level whose call names the page size asks a failing page again smaller
+        (`page_step.call_stepping`), from the size its last page answered at, and keeps
+        a smaller size that answered for its later pages of the turn; a page that is not
+        `resizable` is asked again at its size."""
+        declared = lister.page_size
+        if not lister.sized:
+            return await ask(declared), declared
+        # Verified apart from the page: a smaller page does not answer a failure of the
+        # verification, and the level would keep the smaller size for nothing.
+        await self._verify(deadline)
+        reply, asked = await call_stepping(
+            ask,
+            size=self._sizes.get(lister.depth, declared),
+            step=self._step,
+            deadline=deadline,
+            clock=self._spacing.clock,
+            sleep=self._spacing.sleep,
+            resizable=resizable,
+        )
+        if asked < declared:
+            self._sizes[lister.depth] = asked
+        return reply, asked
 
     async def _ids(
         self,

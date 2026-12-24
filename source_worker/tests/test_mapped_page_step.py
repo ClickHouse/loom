@@ -1,9 +1,9 @@
 """A mapped listing whose call sends its page size asks a failing page again smaller:
-at the same offset, cursor or next item, at the smaller size for the rest of the level's
-turn, through the turn's budget, and never for a failure a smaller page does not answer,
-the verification of the mapping's tools included. A replayed listing the conformance
-harness qualifies asks no page again. No test sends a request over the network or waits
-out a pause."""
+at the same offset or cursor, or, by page number, the whole page in smaller parts, at
+the smaller size for the rest of the level's turn, through the turn's budget, and never
+for a failure a smaller page does not answer, the verification of the mapping's tools
+included. A replayed listing the conformance harness qualifies asks no page again. No
+test sends a request over the network or waits out a pause."""
 
 from __future__ import annotations
 
@@ -115,10 +115,10 @@ def _paused(site: Origin) -> list[float]:
     return [seconds for seconds in site.waits if seconds]
 
 
-async def test_a_page_number_listing_asks_the_page_that_holds_its_next_item() -> None:
-    """Fails when a page asked again smaller skips or repeats an item in the turn, asks
-    the declared size again after the upstream answered a smaller one, or gives a
-    position that is not a page at the declared size."""
+async def test_a_page_number_listing_reads_a_page_asked_smaller_in_parts() -> None:
+    """Fails when a page asked again smaller skips or repeats an item, is not read whole
+    before the listing goes on, asks the declared size again after the upstream answered
+    a smaller one, or gives a position other than the next page at the declared size."""
     api = _Api()
     api.failing = lambda params: params["per_page"] == "4" and params["page"] != "1"
     site = Origin(api)
@@ -133,24 +133,36 @@ async def test_a_page_number_listing_asks_the_page_that_holds_its_next_item() ->
         "/v1/pages?page=5&per_page=2",
         "/v1/pages?page=6&per_page=2",
     ]
-    assert _cursors(pages) == ["2", "2", "3", "3", None]
+    assert _cursors(pages) == ["2", "3", None]
     assert _paused(site) == [1]
 
 
-async def test_a_resumed_page_number_listing_reads_items_again_and_misses_none() -> None:
-    """Fails when a page asked again counts as more than one of the turn's pages, or a
-    turn that resumes at the position a smaller page gave misses an item."""
+@pytest.mark.parametrize("failure", ["too_large", "upstream_unavailable"])
+async def test_each_turn_goes_past_a_page_read_in_parts(failure: str) -> None:
+    """Fails when a page number page read smaller counts as more than one of the turn's
+    pages, or a later turn, with a fresh reader at the checkpoint the last one gave,
+    commits the same position again or misses an item: one page a turn, at the declared
+    size too large to read or failing on the second page."""
     raw = _listing("page_number")
-    raw["limits"]["max_pages_per_turn"] = 2
+    raw["limits"]["max_pages_per_turn"] = 1
     api = _Api()
-    api.failing = lambda params: params["per_page"] == "4" and params["page"] == "2"
-    site = Origin(api)
-    first = await _pages(_reader(site, raw))
-    assert _ids(first) == list("abcdef") and first[-1].more
-    assert len(site.requests) == 3
-
-    rest = await _pages(_reader(Origin(_Api()), raw), first[-1].checkpoint)
-    assert _ids(rest) == list("efghij") and not rest[-1].more
+    if failure == "too_large":
+        fits = len(json_answer({"data": [_item(one) for one in "abc"]}).content)
+        raw["limits"]["max_result_bytes"] = fits
+    else:
+        api.failing = lambda params: params["per_page"] == "4" and params["page"] == "2"
+    listed: list[str] = []
+    cursors: list[str | None] = []
+    checkpoint = None
+    for _turn in _IDS:
+        pages = await _pages(_reader(Origin(api), raw), checkpoint)
+        assert len(pages) == 1
+        listed += _ids(pages)
+        cursors += _cursors(pages)
+        checkpoint = pages[-1].checkpoint
+        if not pages[-1].more:
+            break
+    assert listed == _IDS and cursors == ["2", "3", None]
 
 
 async def test_an_offset_listing_keeps_its_offset_at_a_smaller_size() -> None:
@@ -244,8 +256,8 @@ async def test_a_listing_without_a_size_or_a_step_asks_a_failing_page_once(
 
 
 async def test_each_try_after_the_first_waits_for_the_share() -> None:
-    """Fails when a page asked again is sent without waiting for the turn's share: the
-    turn allowed one call for the page."""
+    """Fails when a page asked again, or a part of a page read smaller, is sent without
+    waiting for the turn's share: the turn allowed one call for the page."""
     api = _Api()
     api.failing = lambda params: params["per_page"] == "4" and params["page"] == "2"
     site = Origin(api)
@@ -258,7 +270,10 @@ async def test_each_try_after_the_first_waits_for_the_share() -> None:
     assert isinstance(reader, CallsPerStep)
     reader.before_call = before_call
     assert _ids(await _pages(reader)) == _IDS
-    assert waited == [["/v1/pages?page=1&per_page=4", "/v1/pages?page=2&per_page=4"]]
+    # Page 2 is asked at 4, then read as pages 3 and 4 at 2; page 3 as pages 5 and 6.
+    sent = site.targets()
+    assert len(sent) == 6
+    assert waited == [sent[:2], sent[:3], sent[:5]]
 
 
 async def test_a_linked_page_is_asked_again_at_the_size_its_link_names() -> None:
@@ -397,6 +412,85 @@ async def test_a_failed_tool_listing_is_no_page_to_ask_again(code: str) -> None:
     with pytest.raises(ReaderError, match=f"^{code}$"):
         await _pages(_spaces_reader(server, waits))
     assert server.calls == [] and waits == []
+
+
+class _NumberedSpaces:
+    """A server of `count` spaces, listed by page number at the size a call asks, each
+    space listing one page; a spaces call above `fits` a page is too large."""
+
+    def __init__(self, count: int, fits: int) -> None:
+        self.spaces = [f"s{n}" for n in range(count)]
+        self.fits = fits
+
+    async def list_tools(self) -> list[Any]:
+        return [tool("spaces"), tool("list"), tool("get")]
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], *, deadline: float
+    ) -> ToolResult:
+        if name == "spaces":
+            size = arguments["size"]
+            if size > self.fits:
+                raise ReaderError("too_large")
+            start = (arguments["page"] - 1) * size
+            value = {"data": [{"id": one} for one in self.spaces[start : start + size]]}
+        else:
+            value = {"data": [{"id": f"{arguments['space']}-page", "rev": "r1"}]}
+        return ToolResult(value, [json.dumps(value)], False)
+
+
+def _numbered_spaces() -> dict[str, Any]:
+    """A mapping of `_NumberedSpaces`: spaces 4 a page by page number, each space's pages
+    in one page, and 3 pages a call."""
+    raw = _spaces()
+    raw["limits"]["max_pages_per_turn"] = 3
+    listing = raw["list"]
+    del listing["next_cursor_path"]
+    listing.update(
+        tool_call(
+            "spaces",
+            space={"$value": "scope"},
+            page={"$value": "page"},
+            size={"$value": "page_size"},
+        )
+    )
+    listing["pagination"] = {"style": "page_number", "page_size": 4}
+    listing["levels"] = [
+        {
+            "call": tool_call("list", space={"$value": "parent"}),
+            "items_path": "$.data",
+            "id_path": "$.id",
+        }
+    ]
+    return raw
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["same_reader", "fresh_reader"])
+async def test_a_walk_resumes_within_a_level_read_in_parts(fresh: bool) -> None:
+    """Fails when a walk that resumes inside a page number level read smaller, through
+    the same reader or a fresh one, reads its frame anywhere but its whole page and so
+    lists a space's pages twice or skips a space."""
+    server = _NumberedSpaces(6, fits=2)
+    mapping = load(json.dumps(_numbered_spaces()).encode())
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    def reader() -> SourceReader:
+        return mcp_reader(mapping, server, items=[], scope="space", step=_STEP, sleep=sleep)
+
+    held = reader()
+    listed: list[str] = []
+    checkpoint = None
+    for _call in range(len(server.spaces)):
+        pages = await _pages(reader() if fresh else held, checkpoint)
+        listed += _ids(pages)
+        checkpoint = pages[-1].checkpoint
+        if not pages[-1].more:
+            break
+    assert listed == [f"s{n}-page" for n in range(6)]
+    assert not pages[-1].more
 
 
 def _recording(directory: Path, size: int) -> None:
