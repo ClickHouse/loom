@@ -214,7 +214,7 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
     p_bf.add_argument(
         "--allow-fake-embedder",
         action="store_true",
-        help="dev only: permit --embed with a fake-ngram-* embedder",
+        help="dev only: permit --embed and --phase embed with a fake-ngram-* embedder",
     )
     p_bf.add_argument(
         "--no-fetch",

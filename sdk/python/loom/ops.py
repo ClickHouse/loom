@@ -8804,8 +8804,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "memory.link": {"reaffirm": "", "successor_key": ""},
-    "memory.pin": {"only_for": "", "stage": "", "audience": "audience"},
-    "memory.set": {"only_for": "", "stage": "", "audience": "audience"},
+    "memory.pin": {"only_for": "", "private": "", "stage": "", "audience": "audience"},
+    "memory.set": {"only_for": "", "private": "", "stage": "", "audience": "audience"},
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
@@ -27144,6 +27144,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     checks_held: NotRequired[list["DocumentChecksHeld"]]
     checks_held_total: NotRequired[int]
     repositories: NotRequired[list["KnowledgeSourceRepositoryState"]]
+    traversal: NotRequired[Optional["KnowledgeSourceTraversal"]]
     held_now: NotRequired[Optional[int]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
@@ -27192,6 +27193,22 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
     last_synced_at: NotRequired[str]
     stamp: NotRequired[str]
     documents: NotRequired[int]
+
+
+class KnowledgeSourceTraversal(TypedDict, total=False):
+    "A notion source's reading of its workspace, as its sync passes left it: ids-free"
+
+    generation: NotRequired[int]
+    phase: NotRequired[Literal["listing", "retiring", "done"]]
+    started_at: NotRequired[str]
+    done_at: NotRequired[str]
+    queue: NotRequired[int]
+    checkpoint_at: NotRequired[str]
+    incomplete: NotRequired[bool]
+    search_incomplete: NotRequired[int]
+    partitioned_queries: NotRequired[int]
+    excluded: NotRequired[int]
+    ancestry_unknown: NotRequired[int]
 
 
 class DependencyHoldOut(TypedDict, total=False):
@@ -37019,6 +37036,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     premise_facts: NotRequired[int]
     learning_candidates: NotRequired[int]
     adopted: NotRequired[int]
+    dropped_private: NotRequired[int]
     ignored_args: NotRequired[list[str]]
     segmenter: NotRequired[str]
     cached_tokens_in: NotRequired[int]

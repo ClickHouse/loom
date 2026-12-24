@@ -113,7 +113,7 @@ async function fillPages() {
   fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
   const user = userEvent.setup();
   await user.click(screen.getByRole("textbox", { name: /^Pages/ }));
-  await user.paste(`https://pages.example/team/Home-${PAGE}`);
+  await user.paste(`https://www.notion.so/team/Home-${PAGE}`);
   fireEvent.change(screen.getByLabelText(/^Integration token/), { target: { value: SECRET } });
 }
 
@@ -811,7 +811,7 @@ describe("AddSourceDialog's kinds", () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
-    await typeInto(/^Pages/, `https://pages.example/team/Home-${PAGE}`);
+    await typeInto(/^Pages/, `https://www.notion.so/team/Home-${PAGE}`);
     await typeInto(/^Databases/, DATABASE);
     const token = screen.getByLabelText(/^Integration token/);
     expect(token).toHaveAttribute("type", "password");
