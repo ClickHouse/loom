@@ -71,6 +71,8 @@ _PREMISE_OUTDATED_RE = re.compile(
     r"(?:\([^()]*\))?\s*\**\s*(?:[.,;—:\-–]+\s*(.*))?$",
     re.IGNORECASE,
 )
+# A first word that takes a capital letter: `user_events` and `main.py` are names and keep theirs.
+_PLAIN_WORD_RE = re.compile(r"[a-z]+(?:['’][a-z]+)?(?=[\s,])")
 _CITED_RE = re.compile(r"\[([^\[\]]+)\]")
 # Where an answer can stop: after a sentence and the keys cited behind it, or at a line's
 # end. The number of a list's item ends no sentence.
@@ -176,7 +178,9 @@ def apply(
     and stops at the end of a sentence."""
     text = (answer or "").strip()
     if verdict == "outdated" and sentence:
-        if text.startswith(sentence) or (key and _cited(text.partition("\n\n")[0], {key})):
+        if text.casefold().startswith(sentence.casefold()) or (
+            key and _cited(text.partition("\n\n")[0], {key})
+        ):
             return answer, "premise_outdated:already_first"
         if cap:
             text = _within(text, cap - len(sentence) - 2)
@@ -204,7 +208,9 @@ def read_reply(
         return answer or sentence, NO_LINE
     if verdict == "outdated":
         # It follows a dash on the model's line and opens the answer here.
-        opening = sentence[:1].upper() + sentence[1:]
+        opening = sentence
+        if _PLAIN_WORD_RE.match(sentence):
+            opening = sentence[:1].upper() + sentence[1:]
         return answer, PremiseLine(verdict, opening, _cited(sentence, later))
     answer, _ = apply(answer, verdict, sentence)
     return answer, PremiseLine(verdict, sentence)

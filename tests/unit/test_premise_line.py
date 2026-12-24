@@ -176,11 +176,23 @@ def test_an_outdated_premise_opens_the_answer_with_the_later_memory(line: str) -
     assert pl.split_premise(text) == (text, None, "")
 
 
-def test_an_outdated_sentence_opens_the_answer_with_a_capital_letter() -> None:
-    lowered = CHANGED[0].lower() + CHANGED[1:]
-    assert lowered != CHANGED
-    reply = f"Premise: you work from home on Fridays — outdated — {lowered}\n\n{PLAN}"
-    assert pl.read_reply(reply, LATER) == (PLAN, pl.PremiseLine("outdated", CHANGED, "new_job"))
+@pytest.mark.parametrize(
+    ("written", "served"),
+    [
+        ("on 2024-05-02 you took a job [new_job].", "On 2024-05-02 you took a job [new_job]."),
+        ("the user's office moved [new_job].", "The user's office moved [new_job]."),
+        ("user_events is split by month [new_job].", "user_events is split by month [new_job]."),
+        ("main.py moved [new_job].", "main.py moved [new_job]."),
+        ("[new_job] records a job.", "[new_job] records a job."),
+    ],
+)
+def test_an_outdated_sentence_opens_with_a_capital_letter_unless_a_name_does(
+    written: str, served: str
+) -> None:
+    reply = f"Premise: you work from home on Fridays — outdated — {written}\n\n{PLAN}"
+    assert pl.read_reply(reply, LATER) == (PLAN, pl.PremiseLine("outdated", served, "new_job"))
+    copied = f"{written} {PLAN}"
+    assert pl.apply(copied, "outdated", served) == (copied, "premise_outdated:already_first")
 
 
 @pytest.mark.parametrize(
