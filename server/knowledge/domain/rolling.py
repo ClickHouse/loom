@@ -123,6 +123,11 @@ class Rolling:
         then is done by the window's end."""
         return timedelta(days=self.days) - PURGE_LEAD
 
+    def rederive_age(self, margin: timedelta) -> timedelta:
+        """The age a copy is derived again at: `margin` before the window ends, never below
+        half the expire age."""
+        return max(timedelta(days=self.days) - margin, self.expire_age / 2)
+
 
 def attested(options: Mapping[str, Any]) -> bool:
     """Whether a source's `kind_options` hold a terms attestation (`answer_attested`)."""
@@ -216,9 +221,8 @@ class Clock:
 
     @property
     def rederive_age(self) -> timedelta:
-        """The age a copy is derived again at: the margin before the window ends, never
-        below half the expire age."""
-        return max(timedelta(days=self.rolling.days) - self.margin, self.expire_age / 2)
+        """The window's `Rolling.rederive_age` at the clock's margin."""
+        return self.rolling.rederive_age(self.margin)
 
     @property
     def settled(self) -> bool:

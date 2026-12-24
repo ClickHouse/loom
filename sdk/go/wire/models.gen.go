@@ -14417,6 +14417,7 @@ type KnowledgeSourceTranscription struct {
 	CostUsdPerWindow    Optional[float64] `json:"cost_usd_per_window,omitempty"`
 	BackfillCostUsd     Optional[float64] `json:"backfill_cost_usd,omitempty"`
 	Route               string            `json:"route"`
+	MeetingTranscripts  *bool             `json:"meeting_transcripts,omitempty"`
 }
 
 // KnowledgeSourceTraversal is a model used by Loom operations.

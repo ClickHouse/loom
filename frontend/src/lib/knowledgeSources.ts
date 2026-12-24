@@ -1216,15 +1216,20 @@ export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | nul
 }
 
 /** A rolling source's window, for its details: whether copies are derived again within it,
- *  and how many were; a connected or crawl source's defaults. "" for any other. */
+ *  how many were and how many media copies were handed to transcription again; a connected
+ *  or crawl source's defaults. "" for any other. */
 export function rollingLine(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "credential_mode"> & {
-    sync?: { rederived_total?: number } | null;
+    sync?: Pick<KnowledgeSourceSync, "rederived_total" | "rederive_queued"> | null;
   },
 ): string {
   if (!isRolling(s)) return "";
   const choice = rollingChoice(s);
-  const count = s.sync?.rederived_total ? `; ${fmtInt(s.sync.rederived_total)} re-derived` : "";
+  const total = s.sync?.rederived_total ?? 0;
+  const queued = s.sync?.rederive_queued ?? 0;
+  const count =
+    (total ? `; ${fmtInt(total)} re-derived` : "") +
+    (queued ? `; ${fmtInt(queued)} handed to transcription again` : "");
   if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
   if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
   return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
@@ -1713,6 +1718,9 @@ export interface KnowledgeSourceTranscription {
   cost_usd_per_window: number | null;
   backfill_cost_usd: number | null;
   route: "local" | "remote" | "none" | "unpriced" | "unread";
+  /** A recording source that keeps the store's own meeting transcripts: a counted meeting
+   *  that has one is not transcribed. Absent from an older server. */
+  meeting_transcripts?: boolean;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -5227,8 +5235,9 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
  *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
  *  in place of them one warning when no transcriber, or no price, would take the media.
- *  "At least" in place of "about" for a floor. With none, the one line saying it could not
- *  be read (`unread`), else []. */
+ *  "At least" in place of "about" for a floor, else "at most" for a recording source that
+ *  keeps the store's own meeting transcripts, with a line saying why. With none, the one
+ *  line saying it could not be read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -5263,7 +5272,7 @@ export function transcriptionLines(
         warning: true,
       },
     ];
-  const about = t.cut || t.estimated ? "at least" : "about";
+  const about = t.cut || t.estimated ? "at least" : t.meeting_transcripts ? "at most" : "about";
   const window = projectedDays(t.window_days ?? 0);
   const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [
@@ -5289,6 +5298,13 @@ export function transcriptionLines(
         : `${first}, about ${projectedDays(t.backfill_days_at_quota)} at the daily quota${cost}.`,
     warning: false,
   });
+  if (t.meeting_transcripts)
+    lines.push({
+      text:
+        "These hours count meetings without a transcript file; one the store has a meeting transcript for is " +
+        "written from it and not transcribed (transcripts: all).",
+      warning: false,
+    });
   if (!t.fits)
     lines.push({
       text:

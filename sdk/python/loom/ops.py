@@ -27789,6 +27789,7 @@ class KnowledgeSourceTranscription(TypedDict, total=False):
     cost_usd_per_window: NotRequired[Optional[float]]
     backfill_cost_usd: NotRequired[Optional[float]]
     route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
+    meeting_transcripts: NotRequired[bool]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):

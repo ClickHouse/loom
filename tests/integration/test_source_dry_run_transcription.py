@@ -79,9 +79,11 @@ async def test_a_drive_dry_run_and_a_check_project_the_folder_s_audio(
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"])
     m.fleet(monkeypatch)
     monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 3600)
-    # One byte a second: the file's 4,099 bytes are 1.1 h.
+    # One byte a second: the file's 4,099 bytes are 1.1 h, transcribed again every 26 days
+    # of the 28-day window (the default 48 h margin).
     monkeypatch.setattr(media_projection, "ASSUMED_BYTES_PER_S", 1)
     hours = round(len(m.AUDIO) / 3600, 1)
+    per_window = round(len(m.AUDIO) / 3600 * 28 / 26, 1)
     add = _drive_add(org, ns)
     async with m.folder(monkeypatch) as drive:
         dry = await _post(client, admin, "knowledge.source.add", add)
@@ -89,7 +91,7 @@ async def test_a_drive_dry_run_and_a_check_project_the_folder_s_audio(
         assert dry["transcription_unread"] is False
         assert (t["route"], t["files_counted"], t["estimated"]) == ("local", 1, True)
         assert (t["audio_hours_per_window"], t["window_days"], t["daily_quota_hours"]) == (
-            hours,
+            per_window,
             28,
             1.0,
         )

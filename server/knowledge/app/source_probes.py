@@ -56,6 +56,9 @@ SAMPLE_TITLES = 5
 _PROBE_AT_ONCE = 8  # not a setting: a bound on one probe's requests at once
 # The users a recording probe looks up, the first named.
 PROBE_USERS = 20  # not a setting: three rounds of lookups within the probe's time bound
+# The people of a recording scope the probe hands to the transcription projection
+# (`Probe.scope_users`), which lists each but the first.
+PROJECTION_USERS = 20  # not a setting: the projection's listings within the probe's bound
 # The documents a probe counts, at most.
 PROBE_DOCUMENTS = 1000  # not a setting: the probe's listing bound
 # The pages of a GitHub installation's list of repositories one probe reads, each after the
@@ -158,9 +161,9 @@ class Probe:
     # What the dry run's transcription projection reads instead of asking again, never
     # answered: for a recording source read by scope the meetings of the newest window it
     # listed, as the store listed them, and whether its page bound cut that listing; for
-    # an id list its listing items; and for one read by scope up to
-    # `media_projection.PROJECTION_USERS` of the people it reads, in the order the probe
-    # read them, the first the one `listed` is of.
+    # an id list its listing items; and for one read by scope up to `PROJECTION_USERS` of
+    # the people it reads, in the order the probe read them, the first the one `listed` is
+    # of.
     listed: list[dict[str, Any]] = field(default_factory=list)
     listed_cut: bool = False
     scope_users: list[str] = field(default_factory=list)
@@ -545,7 +548,6 @@ async def _probe_recording(
 ) -> Probe:
     from server.clients import recording
     from server.knowledge.app import source_sync_recording
-    from server.knowledge.app.media_projection import PROJECTION_USERS
 
     if not isinstance(credential, str):
         raise CredentialRefused("a recording source requires its shared credential")

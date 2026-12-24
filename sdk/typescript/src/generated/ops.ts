@@ -13141,13 +13141,13 @@ export interface ProfileAnswer {
 }
 
 export interface KnowledgeSourceTranscription {
-  /** Hours of audio the source transcribes in one window: every media file once per rolling window, or a recording window's meetings without a transcript; null for a */
+  /** Hours of audio the source transcribes in one window: every media file each time its copy is derived again (knowledge_source_rolling_margin_hours before the roll */
   audio_hours_per_window?: number | null;
   /** The window in days: the source's rolling window, or the recording listing's 30 days; null when audio_hours_per_window is. */
   window_days?: number | null;
   /** Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds). */
   daily_quota_hours: number;
-  /** Whether the window's hours fit the quota over the window; false means copies expire before they are transcribed again, or meetings wait longer for a transcript. */
+  /** Whether the daily quota keeps up: it transcribes every media file of a rolling Drive source within a copy's life (its window less 24 hours), or a recording wind */
   fits: boolean;
   /** The media files or meetings the projection counted. */
   files_counted?: number;
@@ -13167,6 +13167,8 @@ export interface KnowledgeSourceTranscription {
   backfill_cost_usd?: number | null;
   /** The transcriber the source's audio and video would go to: local or remote; none when this deployment has no transcriber for them, so each item is counted no_ext */
   route: "local" | "remote" | "none" | "unpriced" | "unread";
+  /** A recording source that keeps the store's own meeting transcripts (transcripts: all, with the credential's scope for them): a counted meeting the store has one  */
+  meeting_transcripts?: boolean;
 }
 
 export interface KnowledgeSourceAddOutput {

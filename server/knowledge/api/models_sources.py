@@ -1204,12 +1204,13 @@ class KnowledgeSourceTranscription(BaseModel):
     """What transcribing a source's audio and video would take, projected from a listing
     bounded by the probe's time: hours of audio, the namespace's daily quota, and the
     first sync's or backfill's hours, days and cost. A floor when `cut` or `estimated`
-    is set; it never blocks an add."""
+    is set, and a ceiling when `meeting_transcripts` alone is; it never blocks an add."""
 
     audio_hours_per_window: float | None = Field(
         default=None,
         description="Hours of audio the source transcribes in one window: every media file "
-        "once per rolling window, or a recording window's meetings without a transcript; "
+        "each time its copy is derived again (knowledge_source_rolling_margin_hours before "
+        "the rolling window ends), or a recording window's meetings without a transcript; "
         "null for a Drive source that transcribes each file once, as it is new or changed "
         "(a strict rolling window, or none).",
     )
@@ -1222,9 +1223,11 @@ class KnowledgeSourceTranscription(BaseModel):
         description="Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds)."
     )
     fits: bool = Field(
-        description="Whether the window's hours fit the quota over the window; false means "
-        "copies expire before they are transcribed again, or meetings wait longer for a "
-        "transcript. True for a source that transcribes each file once."
+        description="Whether the daily quota keeps up: it transcribes every media file of a "
+        "rolling Drive source within a copy's life (its window less 24 hours), or a "
+        "recording window's hours within the window. False means copies expire before they "
+        "are transcribed again, or meetings wait longer for a transcript. True for a source "
+        "that transcribes each file once."
     )
     files_counted: int = Field(
         default=0, description="The media files or meetings the projection counted."
@@ -1267,6 +1270,13 @@ class KnowledgeSourceTranscription(BaseModel):
         "counted no_extractor and nothing is transcribed; unpriced for a remote one without "
         "knowledge_stt_price_per_minute_usd, so each job ends stt_unpriced; unread when its "
         "capabilities could not be read."
+    )
+    meeting_transcripts: bool = Field(
+        default=False,
+        description="A recording source that keeps the store's own meeting transcripts "
+        "(transcripts: all, with the credential's scope for them): a counted meeting the "
+        "store has one for is written from it and not transcribed, so fewer hours may be "
+        "transcribed than counted.",
     )
 
 

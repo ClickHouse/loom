@@ -1983,9 +1983,10 @@ def _age_words(seconds: int) -> str:
 
 def _rolling_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose rolling window applies (`sync.rolling_since`): its
-    window, how many copies were derived again, or that none is in strict mode, and once
-    the governance pass read them the age of its oldest copy and the copies removed with
-    none derived again. An answer without the fields, an older server's, names none."""
+    window, how many copies were derived again and how many media copies were handed to
+    transcription again, or that none is in strict mode, and once the governance pass read
+    them the age of its oldest copy and the copies removed with none derived again. An
+    answer without the fields, an older server's, names none."""
     from server.knowledge.domain.rolling import DEFAULT_DAYS
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
@@ -2000,8 +2001,11 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
         if options.get("rolling_rederive") is False:
             return [f"{window}: copies not re-derived{tail}"]
-        total = sync.get("rederived_total")
-        return [f"{window}: {total if isinstance(total, int) else 0} copies re-derived{tail}"]
+        total, queued = sync.get("rederived_total"), sync.get("rederive_queued")
+        count = f"{total if isinstance(total, int) else 0} copies re-derived"
+        if isinstance(queued, int) and queued > 0:
+            count += f"; {queued} handed to transcription again"
+        return [f"{window}: {count}{tail}"]
 
     return _source_lines(out, lines_of)
 
@@ -2651,6 +2655,11 @@ def _asked(body: Mapping[str, Any]) -> list[str]:
 _NO_QUOTA = (
     "and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised"
 )
+# Why a recording source's hours may be fewer: the meetings counted have no transcript file.
+_MEETING_TRANSCRIPTS = (
+    "These hours count meetings without a transcript file; one the store has a meeting "
+    "transcript for is written from it and not transcribed (transcripts: all)."
+)
 # What an answer says of a source that transcribes when its projection could not be read.
 _UNREAD = (
     "The audio and video this source transcribes could not be counted just now; a later "
@@ -2674,7 +2683,9 @@ def _transcription_lines(t: object) -> list[str]:
     does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
     warning when the quota does not cover a window; in place of them one warning when no
     transcriber, or no price, would take the media. "At least" in place of "about" for a
-    floor (`cut`, `estimated`). [] for none."""
+    floor (`cut`, `estimated`), else "at most" for a recording source that keeps the
+    store's own meeting transcripts (`meeting_transcripts`), with a line saying why. []
+    for none."""
     if not isinstance(t, dict):
         return []
     recording = t.get("backfill_days") is not None
@@ -2690,7 +2701,10 @@ def _transcription_lines(t: object) -> list[str]:
             "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
             "nothing is transcribed: each job ends stt_unpriced. A platform admin sets the price."
         ]
-    about = "at least" if t.get("cut") or t.get("estimated") else "about"
+    if t.get("cut") or t.get("estimated"):
+        about = "at least"
+    else:
+        about = "at most" if t.get("meeting_transcripts") else "about"
     window = _days(t.get("window_days"))
     quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
     if t.get("audio_hours_per_window") is None:
@@ -2711,6 +2725,8 @@ def _transcription_lines(t: object) -> list[str]:
     else:
         at_quota = _days(t.get("backfill_days_at_quota"))
         lines.append(f"{first}, about {at_quota} at the daily quota{cost}.")
+    if t.get("meeting_transcripts"):
+        lines.append(_MEETING_TRANSCRIPTS)
     if t.get("fits") is False:
         then = (
             "meetings wait longer and longer for a transcript."

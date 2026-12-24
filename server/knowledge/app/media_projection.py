@@ -2,8 +2,10 @@
 add and by a check: the hours of media one window transcribes, whether the namespace's
 daily quota covers them, how long the first sync (a Drive source) or the first backfill (a
 recording source) takes at that quota, and what a priced remote transcriber charges. A
-Drive source whose copies are not derived again (a strict window, or none) transcribes
-each file once, so only its first sync is projected.
+rolling Drive source transcribes each file again at its copy's re-derive age, and its
+files fit the quota when it transcribes them all before a copy's expire age
+(server/knowledge/domain/rolling.py); one whose copies are not derived again (a strict
+window, or none) transcribes each file once, so only its first sync is projected.
 
 The projection runs right after the probe, within what is left of its bound
 (`Probe.deadline`), and starts from what the probe read: a recording source's count of
@@ -22,14 +24,14 @@ import math
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from server.auth import machines
 from server.clients import gdrive, recording, upstream_draw
 from server.clients._vendor import RateLimited, VendorError
 from server.core import upstream_budget
-from server.knowledge.app import extractors, media_sources, source_probes, source_sync_recording
+from server.knowledge.app import extractors, source_probes, source_sync_recording
 from server.knowledge.domain import media, recording_scope, rolling
 from server.knowledge.domain.sources import (
     GDRIVE_MEDIA_KINDS,
@@ -42,10 +44,9 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 PROJECTION_FILES = 2000  # not a setting: the files or meetings one projection counts
-PROJECTION_USERS = 20  # not a setting: the people of a recording scope it lists
 ASSUMED_BYTES_PER_S = 16_000  # not a setting: 128 kbit/s, for media the store gives no length
 # What a Drive file's length is read from: a video's own, else its size.
-_FILE_FIELDS = "id,mimeType,size,trashed,videoMediaMetadata(durationMillis)"
+_FILE_FIELDS = "id,mimeType,size,videoMediaMetadata(durationMillis)"
 # The pages of one person's dated listing it reads.
 _PAGES = -(-PROJECTION_FILES // recording.RECORDINGS_PAGE) + 1
 
@@ -69,6 +70,9 @@ class Transcription:
     cost_usd_per_window: float | None  # None but for a priced remote route
     backfill_cost_usd: float | None
     route: Route
+    # A recording source that keeps the store's own meeting transcripts: a meeting counted
+    # here that has one is written from it and not transcribed.
+    meeting_transcripts: bool = False
 
 
 @dataclass(slots=True)
@@ -95,12 +99,9 @@ class _Read:
 async def project(
     src: KnowledgeSource, credential: str, probe: source_probes.Probe
 ) -> Transcription | None:
-    """The projection of `src`, read with its shared `credential` from what `probe` read
-    and within its deadline; None for a source that transcribes nothing (a Drive source
-    whose include names neither audio nor video, a recording source without transcribe,
-    any other kind) and when a read failed but for the deadline or a rate limit."""
-    if not media_sources.transcribes(src):
-        return None
+    """The projection of `src`, a source that transcribes (`media_sources.transcribes`),
+    read with its shared `credential` from what `probe` read and within its deadline; None
+    when a read failed but for the deadline or a rate limit."""
     rs = recording_scope.stored_or_none(src.config) if src.kind == "recording" else None
     read = _Read()
     route: Route = "unread"
@@ -125,12 +126,42 @@ async def project(
         log.info("transcription projection of a %s source not read: %s", src.kind, type(e).__name__)
         return None
     if rs is None:
-        # Each copy is transcribed again within a window that derives again; else once.
-        window = rolling.rolling_of(src)
-        days = window.days if window is not None and window.rederive else None
-        per_window = read.seconds if days is not None else None
-        return _answer(per_window, read.seconds, days, None, read, route, backend)
-    # A window shorter than the store's span is the whole backfill: it stands for a span.
+        return _drive_answer(src, read, route, backend)
+    return _recording_answer(rs, probe, read, route, backend)
+
+
+def _drive_answer(src: KnowledgeSource, read: _Read, route: Route, backend: str) -> Transcription:
+    """A Drive source's projection from the files `read`. A window that derives again
+    transcribes each file again at its copy's re-derive age, so a window of `days` days
+    transcribes it `days / rederive age` times; a job the quota holds may wait until the
+    copy's expire age, so the files fit when the quota transcribes them all within it. Any
+    other source transcribes each file once, as it is new or changed."""
+    window = rolling.rolling_of(src)
+    if window is None or not window.rederive:
+        return _answer(read, route, backend, backfill_s=read.seconds, fits=True)
+    margin = timedelta(hours=int(settings.knowledge_source_rolling_margin_hours))
+    return _answer(
+        read,
+        route,
+        backend,
+        window_s=read.seconds * (timedelta(days=window.days) / window.rederive_age(margin)),
+        window_days=window.days,
+        backfill_s=read.seconds,
+        fits=_fits(read.seconds, window.expire_age / timedelta(days=1)),
+    )
+
+
+def _recording_answer(
+    rs: recording_scope.RecordingScope,
+    probe: source_probes.Probe,
+    read: _Read,
+    route: Route,
+    backend: str,
+) -> Transcription:
+    """A recording source's projection from the meetings `read`: a month's meetings, the
+    backfill's months, and `meeting_transcripts` when it keeps the store's own meeting
+    transcripts (`transcripts: all`, with the credential's scope for them)."""
+    # Scale the listed days to a 30-day window: a backfill under 30 days lists fewer days.
     listed_days = (
         source_sync_recording.ZOOM_LISTING_DAYS
         if rs.scope == "ids"
@@ -141,15 +172,24 @@ async def project(
     seconds = read.seconds * recording_scope.WINDOW_DAYS / listed_days
     if rs.scope != "ids":
         seconds = _scaled(seconds, probe.users or 0, read)
-    backfill = seconds * rs.backfill_days / recording_scope.WINDOW_DAYS
     return _answer(
-        seconds, backfill, recording_scope.WINDOW_DAYS, rs.backfill_days, read, route, backend
+        read,
+        route,
+        backend,
+        window_s=seconds,
+        window_days=recording_scope.WINDOW_DAYS,
+        backfill_s=seconds * rs.backfill_days / recording_scope.WINDOW_DAYS,
+        backfill_days=rs.backfill_days,
+        fits=_fits(seconds, recording_scope.WINDOW_DAYS),
+        meeting_transcripts=rs.transcripts == "all"
+        and all(m.get("feature") != "meeting_transcripts" for m in probe.missing_scopes),
     )
 
 
 def _scaled(seconds: float, users_in_scope: int, read: _Read) -> float:
     """A scope's `seconds` from the people read, for every person it reads: more people
-    than were read (past `PROJECTION_USERS`, or a cut) scale it, and cut the answer."""
+    than were read (past `source_probes.PROJECTION_USERS`, or a cut) scale it, and cut
+    the answer."""
     if users_in_scope <= read.users_read:
         return seconds
     read.cut = True
@@ -202,7 +242,9 @@ async def _drive(src: KnowledgeSource, credential: str, read: _Read) -> None:
         found, whole = await gdrive.list_query(
             token, query, drive_id=drive_id, fields=_FILE_FIELDS, limit=left
         )
-        read.cut = read.cut or not whole
+        # More than `left` files: the listing may have stopped with pages left, which a
+        # count of files not yet seen can stay under.
+        read.cut = read.cut or not whole or len(found) > left
         _count_files(found, seen, read)
     prefixes = tuple(include_media_prefixes(include))
     for item in src.items:
@@ -262,10 +304,11 @@ async def _recording(
 ) -> None:
     """Count a recording source's meetings with no transcript: for an id list, each
     meeting its probe listed, read one at a time; for a scope, the dated listing of each
-    person after the first, in the probe's order, up to `PROJECTION_USERS` read in all. A
-    person the store does not know counts as read, with no meeting, as a turn counts them."""
+    person after the first, in the probe's order, up to `source_probes.PROJECTION_USERS`
+    read in all. A person the store does not know counts as read, with no meeting, as a
+    turn counts them."""
     ids = [str(f["id"]) for f in probe.listed] if rs.scope == "ids" else []
-    others = probe.scope_users[1:PROJECTION_USERS] if rs.scope != "ids" else []
+    others = probe.scope_users[1 : source_probes.PROJECTION_USERS] if rs.scope != "ids" else []
     if not (ids or others):
         return
     token = (await source_sync_recording.open_session(rs.provider, credential)).token
@@ -327,22 +370,36 @@ def _whole(raw: object) -> int | None:
     return value if value is not None and value >= 0 else None
 
 
+def _fits(seconds: float, days: float) -> bool:
+    """Whether the daily quota transcribes `seconds` within `days`, the seconds rounded to
+    0.1 h as the lines print them."""
+    return _hours(seconds) * 3600 <= int(settings.knowledge_stt_daily_audio_seconds) * days
+
+
+def _hours(seconds: float) -> float:
+    """`seconds` in hours rounded to 0.1 h, as the projection answers them."""
+    return round(seconds / 3600, 1)
+
+
 def _answer(
-    seconds: float | None,
-    backfill_s: float,
-    window_days: int | None,
-    backfill_days: int | None,
     read: _Read,
     route: Route,
     backend: str,
+    *,
+    backfill_s: float,
+    fits: bool,
+    window_s: float | None = None,
+    window_days: int | None = None,
+    backfill_days: int | None = None,
+    meeting_transcripts: bool = False,
 ) -> Transcription:
-    """The projection of `seconds` a window of `window_days` (None for a source that
+    """The projection of `window_s` a window of `window_days` (None for a source that
     transcribes each file once, which no window outruns) and `backfill_s` for the first
     sync or backfill: hours rounded to 0.1 h, costs to 0.01 USD, both from the rounded
     hours, so the figures agree as printed."""
     quota_s = int(settings.knowledge_stt_daily_audio_seconds)
-    backfill = round(backfill_s / 3600, 1)
-    hours = round(seconds / 3600, 1) if seconds is not None else None
+    backfill = _hours(backfill_s)
+    hours = _hours(window_s) if window_s is not None else None
     price = settings.knowledge_stt_price_per_minute_usd
 
     def cost(h: float | None) -> float | None:
@@ -353,8 +410,8 @@ def _answer(
     return Transcription(
         audio_hours_per_window=hours,
         window_days=window_days,
-        daily_quota_hours=round(quota_s / 3600, 1),
-        fits=hours is None or window_days is None or hours * 3600 <= quota_s * window_days,
+        daily_quota_hours=_hours(quota_s),
+        fits=fits,
         files_counted=read.files,
         estimated=read.estimated,
         cut=read.cut or read.full(),
@@ -364,13 +421,13 @@ def _answer(
         cost_usd_per_window=cost(hours),
         backfill_cost_usd=cost(backfill),
         route=route,
+        meeting_transcripts=meeting_transcripts,
     )
 
 
 __all__ = [
     "ASSUMED_BYTES_PER_S",
     "PROJECTION_FILES",
-    "PROJECTION_USERS",
     "Route",
     "Transcription",
     "project",

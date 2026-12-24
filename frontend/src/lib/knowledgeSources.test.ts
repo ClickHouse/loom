@@ -1210,6 +1210,13 @@ describe("a rolling Drive source", () => {
     expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3 } })).toBe(
       "Copies re-derived before they are 14 days old; 3 re-derived",
     );
+    // Media copies handed to transcription again, which no turn writes itself.
+    expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3, rederive_queued: 2 } })).toBe(
+      "Copies re-derived before they are 14 days old; 3 re-derived; 2 handed to transcription again",
+    );
+    expect(rollingLine({ ...shared, kind_options: options, sync: { rederive_queued: 1_200 } })).toBe(
+      "Copies re-derived before they are 14 days old; 1,200 handed to transcription again",
+    );
     expect(rollingLine({ ...shared, kind_options: { ...options, rolling_rederive: false } })).toBe(
       "14-day window; copies are not re-derived",
     );
@@ -1460,6 +1467,24 @@ describe("a transcription projection", () => {
         warning: false,
       },
       { text: "First sync: about 30.0 h of audio, about 30 days at the daily quota, about $10.80.", warning: false },
+    ]);
+  });
+
+  it("says a recording source keeping the store's meeting transcripts counts at most its hours", () => {
+    const kept = { ...drive, window_days: 30, backfill_days: 30, meeting_transcripts: true };
+    const why =
+      "These hours count meetings without a transcript file; one the store has a meeting transcript for is " +
+      "written from it and not transcribed (transcripts: all).";
+    expect(transcriptionLines(kept).map((l) => l.text)).toEqual([
+      "At most 2.0 h of audio to transcribe every 30 days; this namespace transcribes up to 1.0 h a day.",
+      "First backfill: at most 2.0 h of audio over the last 30 days, about 2 days at the daily quota.",
+      why,
+    ]);
+    // A floor stays a floor: the line says why the meetings counted may be fewer.
+    expect(transcriptionLines({ ...kept, cut: true }).map((l) => l.text)).toEqual([
+      "At least 2.0 h of audio to transcribe every 30 days; this namespace transcribes up to 1.0 h a day.",
+      "First backfill: at least 2.0 h of audio over the last 30 days, about 2 days at the daily quota.",
+      why,
     ]);
   });
 

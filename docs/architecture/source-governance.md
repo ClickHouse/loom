@@ -163,11 +163,11 @@ rolling leg at its expire age, below. A job that the namespace's daily audio quo
 (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) or its cost share holds past the copy's expire
 age leaves the copy to be removed with cause `rolling_expired`, as any copy not derived
 again; the job writes it again when it runs. While that job is open, the sweep of a turn
-that lists only changed files looks the file up no more (`media_sources.job_open`), so held
+that lists only changed files does not look the file up (`media_sources.job_open`), so held
 transcripts do not spend the lookups the due documents need. A strict source's transcript
 is handed to no job: it goes at its expire age, as any strict copy. A dry run of the add,
-and a check, project whether the quota covers a window
-([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
+and a check, project whether the quota transcribes every file within its copy's expire
+age ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 
 **Removal at the window's end.** The governance pass's rolling leg
 (`server/knowledge/app/rolling_sweep.py`) removes what was not derived again in time: in

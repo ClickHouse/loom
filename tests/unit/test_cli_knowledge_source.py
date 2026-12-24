@@ -1740,6 +1740,11 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
     assert _list_lines(monkeypatch, capsys, strict) == [
         "decks: 14-day window: copies not re-derived"
     ]
+    # Media copies handed to transcription again, which no turn writes itself.
+    queued = {**decks, "sync": {**sync, "rederive_queued": 3}}
+    assert _list_lines(monkeypatch, capsys, queued) == [
+        "decks: 28-day window: 12 copies re-derived; 3 handed to transcription again"
+    ]
     # Once the governance pass read its copies: the oldest's age and those removed.
     swept = {**sync, "max_derived_age_s": 25 * 86400 + 3600, "purged_unrederived": 3}
     assert _list_lines(monkeypatch, capsys, {**decks, "sync": swept}) == [
@@ -3815,6 +3820,10 @@ RECORDING_LINES = [
     "That is more than the daily quota transcribes in 30 days "
     "(knowledge_stt_daily_audio_seconds): meetings wait longer and longer for a transcript.",
 ]
+MEETING_TRANSCRIPTS = (
+    "These hours count meetings without a transcript file; one the store has a meeting "
+    "transcript for is written from it and not transcribed (transcripts: all)."
+)
 NO_ROUTE = (
     "No transcriber serves audio or video on this deployment, so nothing is transcribed: "
     "each {item} is counted no_extractor. An operator enables one (the chart's "
@@ -3885,6 +3894,26 @@ NO_ROUTE = (
                 "$10.80.",
             ],
         ),
+        (
+            _projection(window_days=30, backfill_days=30, meeting_transcripts=True),
+            [
+                "At most 2.0 h of audio to transcribe every 30 days; this namespace "
+                "transcribes up to 1.0 h a day.",
+                "First backfill: at most 2.0 h of audio over the last 30 days, about 2 days "
+                "at the daily quota.",
+                MEETING_TRANSCRIPTS,
+            ],
+        ),
+        (
+            _projection(window_days=30, backfill_days=30, meeting_transcripts=True, cut=True),
+            [
+                "At least 2.0 h of audio to transcribe every 30 days; this namespace "
+                "transcribes up to 1.0 h a day.",
+                "First backfill: at least 2.0 h of audio over the last 30 days, about 2 days "
+                "at the daily quota.",
+                MEETING_TRANSCRIPTS,
+            ],
+        ),
         (None, []),
     ],
     ids=[
@@ -3897,6 +3926,8 @@ NO_ROUTE = (
         "unpriced",
         "unread",
         "once",
+        "meeting-transcripts",
+        "meeting-transcripts-cut",
         "absent",
     ],
 )

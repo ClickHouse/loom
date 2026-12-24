@@ -75,6 +75,19 @@ def _project(
     return asyncio.run(run())
 
 
+def _answered(src: KnowledgeSource, *, credential: str = "key", **probe: Any) -> tuple[Any, bool]:
+    """What an add dry run or a check answers of `src` after a probe that found `probe`:
+    its `transcription` and `transcription_unread`."""
+    from server.knowledge.app import sources
+
+    async def run() -> tuple[Any, bool]:
+        deadline = asyncio.get_running_loop().time() + 30
+        found = source_probes.Probe(documents=0, deadline=deadline, **probe)
+        return await sources._transcription(src, credential, found)
+
+    return asyncio.run(run())
+
+
 # ---- a Drive source --------------------------------------------------------------------
 
 
@@ -138,6 +151,7 @@ def drive(monkeypatch: pytest.MonkeyPatch) -> Drive:
         return list(d.files), d.whole
 
     async def file_meta(token: Any, file_id: str, *, fields: str) -> dict[str, Any]:
+        assert "trashed" not in fields.split(","), "file_meta asks for trashed itself"
         d.looked_up.append(file_id)
         if file_id not in d.items:
             raise gdrive.NotFound(f"file {file_id}: http_404")
@@ -151,13 +165,14 @@ def drive(monkeypatch: pytest.MonkeyPatch) -> Drive:
 
 
 def test_three_drive_files_project_two_hours_a_window_estimated_by_size(drive: Drive) -> None:
-    """A video of its own length and two audio files of their size: 2.0 h a 28-day
-    window, estimated, which a quota of an hour a day covers and the first sync takes
-    two days of."""
+    """A video of its own length and two audio files of their size: 2.0 h of files,
+    estimated, each transcribed again every 26 days (the default 48 h margin), so 2.2 h a
+    28-day window, which a quota of an hour a day covers and the first sync takes two
+    days of."""
     drive.files = [_video("v1", HOUR_MS), _audio("a1"), _audio("a2")]
     got = _project(_drive())
     assert got is not None
-    assert (got.audio_hours_per_window, got.window_days) == (2.0, rolling.DEFAULT_DAYS)
+    assert (got.audio_hours_per_window, got.window_days) == (2.2, rolling.DEFAULT_DAYS)
     assert (got.files_counted, got.estimated, got.cut) == (3, True, False)
     assert (got.daily_quota_hours, got.fits) == (1.0, True)
     assert (got.backfill_hours, got.backfill_days, got.backfill_days_at_quota) == (2.0, None, 2)
@@ -167,6 +182,18 @@ def test_three_drive_files_project_two_hours_a_window_estimated_by_size(drive: D
     assert (drive_id, limit) == ("", media_projection.PROJECTION_FILES)
 
 
+@pytest.mark.parametrize(("files", "fits"), [(27, True), (28, False)])
+def test_the_files_fit_when_the_quota_transcribes_them_before_a_copy_expires(
+    drive: Drive, files: int, fits: bool
+) -> None:
+    """Fails when the quota is held against the window rather than a copy's life: at an
+    hour a day, a 28-day window's copies expire at 27 days, so 27 hours of video fit and
+    28 do not."""
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(files)]
+    got = _project(_drive())
+    assert got is not None and (got.backfill_days_at_quota, got.fits) == (files, fits)
+
+
 def test_a_window_the_quota_cannot_transcribe_does_not_fit(
     drive: Drive, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -174,12 +201,38 @@ def test_a_window_the_quota_cannot_transcribe_does_not_fit(
     quota of 0 nothing fits and the first sync never ends."""
     drive.files = [_video(f"v{n}", HOUR_MS) for n in range(30)]
     got = _project(_drive())
-    assert got is not None and (got.audio_hours_per_window, got.fits) == (30.0, False)
+    assert got is not None and (got.audio_hours_per_window, got.fits) == (32.3, False)
     assert (got.estimated, got.backfill_days_at_quota) == (False, 30)
     monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 0)
     got = _project(_drive())
     assert got is not None and (got.daily_quota_hours, got.fits) == (0.0, False)
     assert got.backfill_days_at_quota is None
+
+
+def test_a_two_day_window_transcribes_each_file_every_twelve_hours(drive: Drive) -> None:
+    """Fails when a 2-day window is projected as transcribing each file once in it: its
+    copies are derived again at half their 24-hour life, so 1.5 h of audio is 6.0 h a
+    window, and at an hour a day the copies expire before they are transcribed again."""
+    drive.files = [_video("v1", HOUR_MS), _audio("a1")]
+    got = _project(_drive(kind_options={rolling.DAYS_KEY: 2}))
+    assert got is not None
+    assert (got.audio_hours_per_window, got.window_days, got.backfill_hours) == (6.0, 2, 1.5)
+    assert (got.backfill_days_at_quota, got.fits) == (2, False)
+
+
+def test_the_widest_margin_transcribes_each_file_every_three_weeks(
+    drive: Drive, routed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rolling margin is left out: at 168 hours a 28-day window's copies
+    are derived again at 21 days, so 3.0 h of video is 4.0 h a window, which costs 1.44
+    USD at 0.006 USD a minute, and the first sync 1.08."""
+    routed["backend"] = "openai_compatible"
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", 0.006)
+    monkeypatch.setattr(settings, "knowledge_source_rolling_margin_hours", 168)
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(3)]
+    got = _project(_drive())
+    assert got is not None and (got.audio_hours_per_window, got.fits) == (4.0, True)
+    assert (got.cost_usd_per_window, got.backfill_cost_usd) == (1.44, 1.08)
 
 
 def test_the_window_is_the_sources_rolling_days(drive: Drive) -> None:
@@ -226,7 +279,22 @@ def test_a_count_it_could_not_finish_is_a_floor(
     got = _project(_drive(items=items))
     assert got is not None and got.cut
     counted = 2 if cut_by == "bound" else 3
-    assert (got.files_counted, got.audio_hours_per_window) == (counted, float(counted))
+    assert (got.files_counted, got.backfill_hours) == (counted, float(counted))
+
+
+def test_a_listing_stopped_short_is_a_floor_when_its_files_were_already_counted(
+    drive: Drive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listing that stopped past what was left of the bound, all of whose
+    files an earlier listing counted (a folder inside a listed shared drive), is answered
+    whole: its pages left are unread."""
+    monkeypatch.setattr(media_projection, "PROJECTION_FILES", 4)
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(3)]
+    items = [{"type": "folder", "id": "f1"}, {"type": "shared_drive", "id": "d1"}]
+    got = _project(_drive(items=items))
+    assert got is not None
+    assert [(drive_id, limit) for _, drive_id, limit in drive.queries] == [("", 4), ("d1", 1)]
+    assert (got.files_counted, got.cut) == (3, True)
 
 
 def test_file_items_are_read_one_by_one_and_only_media_counts(drive: Drive) -> None:
@@ -247,15 +315,14 @@ def test_file_items_are_read_one_by_one_and_only_media_counts(drive: Drive) -> N
     got = _project(_drive(items=items))
     assert got is not None
     assert drive.looked_up == ["a1", "a2", "t1", "d1", "gone"]
-    assert (got.files_counted, got.audio_hours_per_window, got.estimated) == (3, 1.5, True)
+    assert (got.files_counted, got.backfill_hours, got.estimated) == (3, 1.5, True)
 
 
 def test_a_source_that_transcribes_nothing_projects_nothing(
     drive: Drive, routed: dict[str, Any]
 ) -> None:
-    assert _project(_drive(include=["docs", "pdf"])) is None
-    crawl = _drive(credential_mode="crawl")
-    assert _project(crawl) is None
+    assert _answered(_drive(include=["docs", "pdf"])) == (None, False)
+    assert _answered(_drive(credential_mode="crawl")) == (None, False)
     assert drive.queries == [] and routed["asked"] == []
 
 
@@ -280,15 +347,19 @@ def test_the_route_decides_the_cost(
     down: bool,
     route: str,
 ) -> None:
-    """Ten hours at 0.006 USD a minute cost 3.60 on a priced remote route and nothing is
-    said of cost on any other; the hours are counted whatever the route."""
+    """Ten hours at 0.006 USD a minute cost 3.60 on a priced remote route, and the 10.8
+    hours a window transcribes 3.89; nothing is said of cost on any other route, and the
+    hours are counted whatever the route."""
     routed.update(backend=backend, gate=gate, down=down)
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
     drive.files = [_video(f"v{n}", HOUR_MS) for n in range(10)]
     got = _project(_drive())
-    assert got is not None and (got.route, got.audio_hours_per_window) == (route, 10.0)
-    cost = 3.6 if route == "remote" else None
-    assert (got.cost_usd_per_window, got.backfill_cost_usd) == (cost, cost)
+    assert got is not None and (got.route, got.backfill_hours) == (route, 10.0)
+    assert got.audio_hours_per_window == 10.8
+    remote = route == "remote"
+    assert (got.cost_usd_per_window, got.backfill_cost_usd) == (
+        (3.89, 3.6) if remote else (None, None)
+    )
     if gate and not down:
         assert routed["asked"] == [("audio", ""), ("video", "")]
 
@@ -310,19 +381,13 @@ def test_a_failed_listing_answers_none_and_a_rate_limit_or_the_bound_a_floor(
 def test_an_answer_tells_a_projection_it_could_not_read_from_none(drive: Drive) -> None:
     """Fails when a source that transcribes, whose listing failed, answers as one that
     transcribes nothing: `transcription_unread` tells them apart."""
-    from server.knowledge.app import sources
-
-    async def run(src: KnowledgeSource) -> tuple[Any, bool]:
-        found = source_probes.Probe(documents=0, deadline=asyncio.get_running_loop().time() + 30)
-        return await sources._transcription(src, "key", found)
-
     drive.files = [_video("v1", HOUR_MS)]
     drive.error = Unreachable("listing: no answer")
-    assert asyncio.run(run(_drive())) == (None, True)
-    assert asyncio.run(run(_drive(include=["docs"]))) == (None, False)
+    assert _answered(_drive()) == (None, True)
+    assert _answered(_drive(include=["docs"])) == (None, False)
     drive.error = None
-    got, unread = asyncio.run(run(_drive()))
-    assert got is not None and got.audio_hours_per_window == 1.0 and not unread
+    got, unread = _answered(_drive())
+    assert got is not None and got.backfill_hours == 1.0 and not unread
 
 
 # ---- a recording source ------------------------------------------------------------------
@@ -450,9 +515,10 @@ def test_a_meeting_with_a_transcript_or_no_media_is_not_counted(store: Recording
 def test_the_bound_stops_the_listings_and_scales_from_the_people_read(
     store: Recordings,
 ) -> None:
-    """Each request takes 0.5 s and 1.75 s of the probe's bound is left: the token
-    exchange and two more people's listings fit, the third is cut, and the hours of the
-    three people read stand for the five the scope reads."""
+    """Each request takes 0.5 s and 1.75 s of the probe's bound is left, less than the
+    token exchange and the four more people's listings take: the listings stop, cut, and
+    the hours of the people read, whoever finished in time, stand for the five the scope
+    reads."""
     s = store.store
     s.latency_s = 0.5
     for n, email in enumerate(USERS[:5]):
@@ -467,8 +533,9 @@ def test_the_bound_stops_the_listings_and_scales_from_the_people_read(
         scope_users=USERS[:5],
     )
     assert got is not None and got.cut
-    assert [user for user, *_ in s.listings()] == USERS[1:3]
-    assert (got.files_counted, got.audio_hours_per_window) == (3, 5.0)
+    listed = [user for user, *_ in s.listings()]
+    assert len(listed) < 4 and listed == USERS[1 : 1 + len(listed)]
+    assert (got.files_counted, got.audio_hours_per_window) == (1 + len(listed), 5.0)
 
 
 def test_a_bound_already_passed_answers_from_what_the_probe_listed(store: Recordings) -> None:
@@ -562,8 +629,37 @@ def test_a_person_the_store_does_not_know_counts_as_read(store: Recordings) -> N
 def test_a_recording_source_without_transcribe_projects_nothing(store: Recordings) -> None:
     source = _recording()
     source.config.pop("transcribe")
-    assert _project(source, credential=ZOOM_KEY, users=50, scope_users=USERS[:20]) is None
-    assert store.store.requests == []
+    got = _answered(source, credential=ZOOM_KEY, users=50, scope_users=USERS[:20])
+    assert got == (None, False) and store.store.requests == []
+
+
+@pytest.mark.parametrize(
+    ("transcripts", "missing", "kept"),
+    [
+        ("all", [], True),
+        ("all", [{"feature": "meeting_transcripts", "scope": "cloud_recording:read"}], False),
+        ("cloud", [], False),
+    ],
+    ids=["all-held", "all-scope-missing", "cloud"],
+)
+def test_a_source_keeping_the_stores_meeting_transcripts_says_so(
+    store: Recordings, transcripts: str, missing: list[dict[str, str]], kept: bool
+) -> None:
+    """Fails when a source that keeps the store's own meeting transcripts, whose counted
+    meetings may be written from one and not transcribed, is answered as transcribing
+    each: only `transcripts: all` with the credential's scope for them does."""
+    s = store.store
+    listed = [_meeting(s, "m-0", 60, transcript=False)]
+    source = _recording(users=USERS[:1], transcripts=transcripts)
+    got = _project(
+        source,
+        credential=ZOOM_KEY,
+        listed=listed,
+        users=1,
+        scope_users=USERS[:1],
+        missing_scopes=missing,
+    )
+    assert got is not None and (got.files_counted, got.meeting_transcripts) == (1, kept)
 
 
 # ---- the probe hands over what it read ------------------------------------------------------
@@ -583,5 +679,5 @@ def test_a_scoped_probe_hands_over_its_listing_and_the_people_it_reads(
 
     found, after = asyncio.run(run())
     assert [m["uuid"] for m in found.listed] == ["m-0"]
-    assert found.scope_users == USERS[: media_projection.PROJECTION_USERS]
+    assert found.scope_users == USERS[: source_probes.PROJECTION_USERS]
     assert 0 < found.deadline - after <= 5.0
