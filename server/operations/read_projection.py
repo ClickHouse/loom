@@ -48,10 +48,10 @@ GET_ALWAYS: frozenset[str] = frozenset(
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).
 GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
-# `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `instruction_refs`, the
-# `fact_scope*` fields and the code state come with every list entry rather than by name: a
-# reader that asked for one by name would get a 422 from a replica still on a build without
-# the field.
+# `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`,
+# `instruction_refs`, the `fact_scope*` fields and the code state come with every list entry
+# rather than by name: a reader that asked for one by name would get a 422 from a replica
+# still on a build without the field.
 # `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row;
 # `kind_state`, beside `stage`, stays left out of an entry of no kind.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
@@ -62,6 +62,7 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
         "stage",
         "kind_state",
         "protected",
+        "expired",
         "instruction_refs",
         "fact_scope",
         "fact_branch",

@@ -210,6 +210,16 @@ def test_the_memory_skill_asks_once_for_the_key_of_a_memory_that_helped_or_misle
         assert text.count("run.complete") == 1
 
 
+def test_the_memory_skill_says_once_to_name_a_replaced_decision_before_acting_on_it() -> None:
+    says = (
+        "If the request rests on something a Loom record says was replaced, say so before you "
+        "act on it."
+    )
+    plugin = ROOT / "integrations/claude-code-plugin/skills/loom-memory/SKILL.md"
+    for text in (plugin.read_text(), served_skills.shipped()[1][MEMORY]):
+        assert " ".join(text.split()).count(says) == 1
+
+
 # ---- which connection is served what ----
 
 

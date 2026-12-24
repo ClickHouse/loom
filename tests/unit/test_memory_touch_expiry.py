@@ -84,7 +84,7 @@ def stubs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.memory.store.get_by_key", _get_one)
     monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", _reemit_many)
     monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_key", _reemit_one)
-    return {"ch": ch, "calls": calls}
+    return {"ch": ch, "calls": calls, "rows": rows}
 
 
 @pytest.mark.asyncio
@@ -99,6 +99,29 @@ async def test_clear_expiry_on_one_key(stubs: dict[str, Any]) -> None:
     ([(key, ov)],) = stubs["calls"]["reemit_many"]
     assert key[-1] == "a" and ov == {"expires_at": None, "version": out.version}
     assert stubs["calls"]["content_hashes"][key] == "a" * 64
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sent", "written"),
+    [
+        ({"clear_expiry": True}, ("", "")),
+        (
+            {"clear_expiry": True, "on_expire": "demote", "expire_reason": "aging"},
+            ("demote", "aging"),
+        ),
+        ({"ttl_seconds": 60}, ("tombstone", "Misled twice")),
+    ],
+)
+async def test_a_cleared_expiry_takes_its_action_and_reason_with_it(
+    stubs: dict[str, Any], sent: dict[str, Any], written: tuple[str, str]
+) -> None:
+    stubs["rows"]["a"] = _row("a", on_expire="tombstone", expire_reason="Misled twice")
+    await mem_handlers.handle_memory_touch(
+        MemoryTouchInput(org="o", namespace="n", agent="a", memory_key="a", **sent)
+    )
+    ((_, (row,)),) = stubs["ch"].inserts
+    assert (row["on_expire"], row["expire_reason"]) == written
 
 
 @pytest.mark.asyncio

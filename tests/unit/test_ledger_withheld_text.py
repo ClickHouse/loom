@@ -750,8 +750,11 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "memory.outcome": {"memory_id": _A_KEY, "memory_key": _A_KEY, "source": _A_WHO},
     "memory.pin": {
         "audience": _A_SCOPE,
+        "derived_from": _A_ADDRESS,
+        "derived_from_run": _A_KEY,
         "entities": _A_LABEL,
         "files": _A_ADDRESS,
+        "labels": _A_SCOPE,
         "memory_key": _A_KEY,
         "memory_type": _A_LABEL,
         "source_class": _A_WORD,
@@ -778,8 +781,11 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "memory.restore": {"if_superseded_by": _A_KEY, "memory_key": _A_KEY},
     "memory.set": {
         "audience": _A_SCOPE,
+        "derived_from": _A_ADDRESS,
+        "derived_from_run": _A_KEY,
         "entities": _A_LABEL,
         "files": _A_ADDRESS,
+        "labels": _A_SCOPE,
         "memory_key": _A_KEY,
         "memory_type": _A_LABEL,
         "source_class": _A_WORD,

@@ -154,6 +154,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
@@ -371,14 +372,15 @@ class KnowledgeAddOutput(_TextWriteAnswer, AudienceEcho):
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
-class KnowledgeUpsertInput(KnowledgeAddInput):
-    """Same fields as knowledge.add. Behavior: replaces existing chunks for
-    the same (org, namespace, source_uri); old chunks are superseded by listing
-    their ingestion in loom.chunk_supersessions, so searches return the latest
-    content while the rows stay for audit and time-travel."""
+class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
+    """The fields of knowledge.add, and what the write declares it came from beside what its
+    run recorded. Behavior: replaces existing chunks for the same (org, namespace,
+    source_uri); old chunks are superseded by listing their ingestion in
+    loom.chunk_supersessions, so searches return the latest content while the rows stay
+    for audit and time-travel."""
 
 
-class KnowledgeUpsertOutput(_TextWriteAnswer, AudienceEcho):
+class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
@@ -1879,8 +1881,9 @@ class DocumentAnswer(FetchEvidence):
     synced_from: SyncedFrom | None = None
     # The scalar values of the document's YAML frontmatter, as text, by key: up to
     # knowledge_frontmatter_properties_max keys (32 by default) of 64 characters, values
-    # of up to 256. None for a copy of a source and on an `identified` answer, which
-    # returns no text.
+    # of up to 256. None for a copy of a source, on an `identified` answer, which returns
+    # no text, and when the answer leaves out text of the frontmatter: a hidden passage, or
+    # under `machine_authored: exclude` a document a machine wrote or a turn one wrote.
     properties: Annotated[dict[str, str] | None, CONTENT] = None
     # Where the document's text is changed. Null, as `write_note` and `stale_sections`
     # are, when not found and on a read with `known_as_of` or `revision`: the three
@@ -1901,11 +1904,14 @@ class DocumentAnswer(FetchEvidence):
     # when none does.
     replaced_by: ReplacedByOut | None = None
     # The documents this one replaces, each with who declared it and whether it is still
-    # live, as you may know of them; [] when it replaces none, null when not read.
+    # live, as you may know of them; [] when it replaces none, null when not read. When
+    # the answer leaves out text of the frontmatter, as for `properties`, only the
+    # documents a write's `replaces` field named.
     replaces: list[ReplacesOut] | None = None
     # The decisions this document rests on, in frontmatter order, as you may know of
     # them; [] when it names none, null when its marks or its links were not read
     # (degraded names marks_unread or links_unread) or no parse record holds its text yet.
+    # Null too, as `properties` is, when the answer leaves out text of the frontmatter.
     rests_on: list[RestsOnOut] | None = None
     # Whether an agent's change of the document is refused: a person protected it, or a
     # protected prefix of its namespace covers it.

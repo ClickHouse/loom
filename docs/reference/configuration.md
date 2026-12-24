@@ -226,6 +226,7 @@ Authentication, tokens and identity providers.
 | `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses. |
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
+| `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody. |
 
 ### Timeouts, budgets and caches
 
@@ -543,7 +544,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_INGEST_CPU_THREADS` | `int` | `2` |  | CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in threads at once on one running event loop (one gate per loop; workers multiply that number across processes). More threads do not make a file faster, they only queue the event loop's own steps behind more of them for the interpreter lock. |
 | `LOOM_CODE_INGEST_ROUND_FILES` | `int` | `25` |  | Files per round in the walk, the bootstrap slice and a commit's file list; a round prefetches its per-file resolution reads in two statements. 0 = per-file reads. |
 | `LOOM_CODE_INGEST_LANES` | `int` | `1` |  | Entries whose commits ingest side by side in the commit phase. Each entry's own commits stay one at a time, oldest first (the watermark contract); a lane waits on ClickHouse round trips, not on its capacity, so lanes add throughput. 1 = one commit at a time across all entries. |
-| `LOOM_CODE_BACKFILL_WORKERS` | `int` | `0` |  | Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. |
+| `LOOM_CODE_BACKFILL_WORKERS` | `int` | `0` |  | Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A LOOM_STORAGE=chdb run always uses one process. |
 
 ### Vector table compaction
 
@@ -1668,6 +1669,8 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | `bool` | `True` |  | Apply each expired row's `on_expire` (tombstone \| demote \| anonymize) as a version row. Reads already hide expired rows; the sweep records it. |
 | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between expiry sweep passes. |
 | `LOOM_MEMORY_EXPIRY_SWEEP_BATCH_SIZE` | `int` | `500` |  | Expired rows one sweep pass applies. |
+| `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` | `int` | `86400` |  | Seconds between passes of the automatic clean-up, which expires at most 50 memories a UTC day in each namespace that turned it on (`clean_up_auto`). |
+| `LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` | `int` | `300` |  | Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600). |
 | `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` | `float` | `0.5` |  | `demote` multiplies confidence by this factor, never below `memory_expiry_demote_floor`. |
 | `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` | `float` | `0.05` |  | Lowest confidence a `demote` (expiry or run.complete) leaves on a row. |
 

@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from server.code.app import coding_session_reach
 from server.code.app.call_identity import OwnPrincipals
 from server.core import label_scope, request_work
 from server.core.errors import BackendTimeoutError, ValidationError
@@ -141,9 +142,9 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     async def own_principals(org: str) -> OwnPrincipals:
         return s.own
 
-    monkeypatch.setattr(app, "readable_among", readable_among)
-    monkeypatch.setattr(app, "row_reach", row_reach)
-    monkeypatch.setattr(app, "others_places", others_places)
+    monkeypatch.setattr(coding_session_reach, "readable_among", readable_among)
+    monkeypatch.setattr(coding_session_reach, "row_reach", row_reach)
+    monkeypatch.setattr(coding_session_reach, "others_places", others_places)
     monkeypatch.setattr(app, "own_principals", own_principals)
     monkeypatch.setattr(app, "utc_now", lambda: NOW)
     app._RECEIPTS.clear()
@@ -361,6 +362,27 @@ def test_a_branch_that_names_none_lists_no_session(session: Session) -> None:
     assert list_sessions(namespace="team", branch="main").sessions == []
     (statement,) = session.ch.statements(STATES)
     assert statement.params["branch"] == "main"
+
+
+@pytest.mark.parametrize(
+    ("holds", "served"),
+    [
+        ({"readable": {"team", "library"}, "admin": {"team", "library"}}, 3),
+        ({"readable": {"team", "library"}, "admin": {"team"}}, 1),  # the caller's own
+        ({"admin": {"team"}}, 0),
+        ({"readable": {"team", "library"}, "admin": {"team", "library"}, "places": {"library"}}, 0),
+    ],
+)
+def test_a_count_follows_the_namespace_the_memories_came_from(
+    session: Session, holds: dict[str, set[str]], served: int
+) -> None:
+    """The session ran in the team and was served from the library alone."""
+    vars(session).update(holds)
+    row = {"sid": "s", "client_v": "codex", "actor_v": "human:bob", "repo_v": "", "branch_v": ""}
+    session.answers(STATES, [{**row, "first_at": NOW, "last_at": NOW}])
+    session.ch.on("AS own_served", [{"sid": "s", "ns": "library", "served": 3, "own_served": 1}])
+    listed = list_sessions(namespace="team").sessions
+    assert [(s.session_id, s.memories_served) for s in listed] == [("s", served)]
 
 
 def test_a_moved_label_scope_reads_again(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:

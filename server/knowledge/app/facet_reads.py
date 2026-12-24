@@ -81,14 +81,14 @@ def item_facets(
     and for an explaining read one entry per value; (None, None) for no read and for an
     item with none served. An answer that leaves `cuts` of the stored text out (in order:
     hidden passages, and machine-written text under `machine_authored: exclude`) serves
-    no value read from them (`_kept`). An entry gives its span, and quotes the text
+    no value read from them (`_shown`). An entry gives its span, and quotes the text
     there, only when the value was read from the revision served: written at it, or
     written before it and confirmed by a derive of it (`_derived_whole`). A text span is
     an offset into the text the answer serves."""
     if read is None:
         return None, None
     whole = _derived_whole(read.record, row.revision)
-    found = _kept(read.found, row, cuts, whole=whole) if cuts else read.found
+    found = [f for f in read.found if _shown(f, row, cuts, whole=whole)] if cuts else read.found
     if not found:
         return None, None
     by_field: Facets = {}
@@ -99,32 +99,25 @@ def item_facets(
     return by_field, [_explained(f, row, cuts, whole=whole) for f in found]
 
 
-def _kept(
-    found: Sequence[ItemFacet], row: DocumentRow, cuts: Sequence[tuple[int, int]], *, whole: bool
-) -> list[ItemFacet]:
-    """The values of `found` an answer that leaves `cuts` of the stored text out serves.
-    One read from the title or the metadata, which the answer serves whole, is kept. One
-    read from the text is kept only when it was read from the revision served at a span
-    no cut overlaps: a value of another revision, which a derive of the served one did
-    not confirm, may come from text that revision leaves out. One from an input this
-    build does not know is never kept. A derived value is kept only when each value it
+def _shown(f: ItemFacet, row: DocumentRow, cuts: Sequence[tuple[int, int]], *, whole: bool) -> bool:
+    """Whether an answer that leaves `cuts` of the stored text out serves `f`. One read
+    from the title or the metadata, which the answer serves whole, is served. One read
+    from the text is served only when it was read from the revision served at a span no
+    cut overlaps: a value of another revision, which a derive of the served one did not
+    confirm, may come from text that revision leaves out. One from an input this build
+    does not know is never served. A derived value is served only when each value it
     was computed from would be, as its `sources` name them (`EXPLAIN_SOURCES`), judged at
     its own revision: a derive reads both from one text, and rewrites the derived value
     when a source's explain changes. One that names none, written by an earlier build,
-    cannot be judged and is not kept."""
-    return [f for f in found if _shown(f, row, cuts, whole=whole)]
-
-
-def _shown(f: ItemFacet, row: DocumentRow, cuts: Sequence[tuple[int, int]], *, whole: bool) -> bool:
-    """Whether `f` was read from what the answer serves (`_kept`)."""
+    cannot be judged and is not served."""
     if f.explain.get("input") != INPUT_DERIVED:
-        return _read_from_served(f.explain, f, row, cuts, whole=whole)
+        return _read_from_served(f.explain, f.revision, row, cuts, whole=whole)
     sources = f.explain.get(EXPLAIN_SOURCES)
     return (
         isinstance(sources, list)
         and bool(sources)
         and all(
-            isinstance(s, Mapping) and _read_from_served(s, f, row, cuts, whole=whole)
+            isinstance(s, Mapping) and _read_from_served(s, f.revision, row, cuts, whole=whole)
             for s in sources
         )
     )
@@ -132,29 +125,29 @@ def _shown(f: ItemFacet, row: DocumentRow, cuts: Sequence[tuple[int, int]], *, w
 
 def _read_from_served(
     ex: Mapping[str, Any],
-    f: ItemFacet,
+    revision: int,
     row: DocumentRow,
     cuts: Sequence[tuple[int, int]],
     *,
     whole: bool,
 ) -> bool:
-    """Whether the explain `ex` of `f`, or of one of its sources, names something the
-    answer serves: the title, a metadata path, or a text span of the revision served that
-    no cut overlaps."""
+    """Whether the explain `ex` of a value written at `revision`, or of one of its
+    sources, names something the answer serves: the title, a metadata path, or a text
+    span of the revision served that no cut overlaps."""
     source = str(ex.get("input") or "")
     if source == INPUT_TITLE or source.startswith(METADATA_INPUT):
         return True
-    if source != INPUT_TEXT or not _read_here(f, row, whole=whole):
+    if source != INPUT_TEXT or not _read_here(revision, row, whole=whole):
         return False
     span = _span(ex.get("span"))
     return span is not None and _served(span, cuts) is not None
 
 
-def _read_here(f: ItemFacet, row: DocumentRow, *, whole: bool) -> bool:
-    """Whether `f` was read from the revision `row` serves: never a later revision's,
-    which a derive may write after the item's read, nor an earlier one's that no derive
-    of the served one gave."""
-    return f.revision == row.revision or (whole and f.revision < row.revision)
+def _read_here(revision: int, row: DocumentRow, *, whole: bool) -> bool:
+    """Whether a value written at `revision` was read from the revision `row` serves:
+    never a later revision's, which a derive may write after the item's read, nor an
+    earlier one's that no derive of the served one gave."""
+    return revision == row.revision or (whole and revision < row.revision)
 
 
 def _derived_whole(record: FacetsRecord | None, revision: int) -> bool:
@@ -177,7 +170,7 @@ def _explained(
     ex = f.explain
     source = str(ex.get("input") or "")
     # Only a span of the text served.
-    here = _read_here(f, row, whole=whole)
+    here = _read_here(f.revision, row, whole=whole)
     span = _span(ex.get("span")) if here and source in (INPUT_TITLE, INPUT_TEXT) else None
     excerpt = None
     if span is not None:

@@ -4,17 +4,15 @@ listed; session.receipt answers it by its id."""
 
 from __future__ import annotations
 
-from collections import Counter
 from datetime import timedelta
 
+from server.code.app.coding_session_reach import memories_served, session_reach
 from server.code.domain.agent_use_cursor import Keyset, decode_keyset, encode_keyset
 from server.core.datetimes import utc_now
 from server.insights.api.models_session import SessionListInput, SessionListOutput, SessionListRow
-from server.insights.app.session_receipt import SessionReach, session_principals, session_reach
-from server.memory.app import session_memory
+from server.insights.app.session_receipt import session_principals
 from server.observability.otel import set_session_attributes
 from server.tasks.app import coding_sessions
-from server.tasks.app.coding_sessions import RecentSession
 
 # As long as a closed run's live state is kept (`loom.run_state`'s TTL).
 _LISTED_FOR = timedelta(days=30)  # not a setting: follows the table's TTL
@@ -53,7 +51,14 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
         limit=input.limit + 1,
     )
     page = found[: input.limit]
-    served = await _served(org, page, reach, own.subjects)
+    served = await memories_served(
+        org,
+        [s.session_id for s in page],
+        reach,
+        own.subjects,
+        # A session's first recall comes before its client begins a run.
+        since=min((s.first_ts for s in page), default=until) - timedelta(hours=1),
+    )
     set_session_attributes(results=len(page))
     next_cursor = ""
     if len(found) > input.limit:
@@ -75,27 +80,3 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
         ],
         next_cursor=next_cursor,
     )
-
-
-async def _served(
-    org: str, page: list[RecentSession], reach: SessionReach, own_subjects: list[str]
-) -> Counter[str]:
-    """How many memories each session of the page was served, where the caller sees it."""
-    counts: Counter[str] = Counter()
-    if not page:
-        return counts
-    rows = await session_memory.served_counts(
-        org,
-        [s.session_id for s in page],
-        admin=reach.admin,
-        own_subjects=own_subjects,
-        # A session's first recall comes before its client begins a run.
-        since=min(s.first_ts for s in page) - timedelta(hours=1),
-    )
-    # A session also reads in namespaces it ran nothing in, which are not checked yet.
-    others = {ns for _, ns, _ in rows}.difference(reach.readable)
-    readable = {*reach.readable, *(await session_reach(org, others)).readable}
-    for session_id, namespace, served in rows:
-        if namespace in readable:
-            counts[session_id] += served
-    return counts

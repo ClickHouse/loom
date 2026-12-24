@@ -486,8 +486,9 @@ async def stored_ids(
 
 
 # S6: heads, live or deleted, whose map at the head's revision names one of a person's
-# hashed keys (`person_hash`), an upstream id's included: what a speaker saga finds beyond
-# the preview's selection.
+# hashed keys (`person_hash`), an upstream id's included: the heads past the preview's
+# selection a speaker saga counts as naming the person by a name alone (what it erases
+# there is S6a's), and the heads an attribution opt-out reads.
 # The kind is inside the hashed string, so a name key never matches an email hash. Under
 # the Postgres authority a head ClickHouse is still owed matches no `d` row: the caller adds
 # it from `owed_heads`. (revision, version): a map rewritten at the same revision leaves two
@@ -567,9 +568,10 @@ async def matching_by_hash(
 
 # S6a: the addresses any stored map of which names one of a person's hashed keys by email,
 # Slack id or upstream id: every revision's map, the head's and those below it, whatever
-# the head is (live, deleted or gone). What a speaker saga reads an included mirror by, of
-# which a preview lists nothing: a head edited or deleted since the preview still leaves
-# the version that named the person. Each revision is read at its latest version, as FINAL
+# the head is (live, deleted or gone). What a speaker saga reads a namespace by past the
+# documents the preview listed, a scope namespace or an included mirror (of which a preview
+# lists nothing): a head edited or deleted before or since the preview still leaves the
+# version that named the person. Each revision is read at its latest version, as FINAL
 # would read it: an older unmerged map of a revision is the merge's to remove, and no purge
 # below a head reaches one at the head's own revision. Only the strong keys are hashed,
 # and the kind is inside the hashed string, so one list of the person's hashes serves all
@@ -608,8 +610,9 @@ async def named_in_any_version(
 ) -> list[str]:
     """S6a: the addresses of `ns` any stored map of which names one of `hashes` (the
     person's email, Slack id and upstream id hashes) by address after `after`. `prefix` is
-    `person_hash.key_prefix`. A decision statement: its answer decides which documents a
-    speaker saga purges in a mirror, and what its census counts there."""
+    `person_hash.key_prefix`. A decision statement: its answer decides which documents past
+    the preview's list a speaker saga loads and judges, in a scope namespace or a mirror,
+    and what its census counts there."""
     if not hashes:
         return []
     params = {

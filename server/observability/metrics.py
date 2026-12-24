@@ -139,6 +139,8 @@ _question_events: Any = None
 _run_label_refusals: Any = None
 _run_reads_incomplete: Any = None
 _run_reads_recorded: Any = None
+_write_derivation_missing: Any = None
+_write_label_declared_empty: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -979,6 +981,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
     global _code_why_verdicts, _question_events
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
+    global _write_derivation_missing, _write_label_declared_empty
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1058,6 +1061,20 @@ def _init_run_instruments(meter: Any) -> None:
     _run_reads_recorded = meter.create_counter(
         name="loom.run.reads_recorded",
         description="Rows written to runs' records of the namespaces they read",
+        unit="1",
+    )
+    # Bots' writes stored without a label because they declared no derivation and their
+    # runs read nothing (`label_unchecked_reason`), by op.
+    _write_derivation_missing = meter.create_counter(
+        name="loom.write.derivation_missing",
+        description="Bot writes stored without a label for want of a declared derivation, by op",
+        unit="1",
+    )
+    # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
+    # no namespace to a run that read nothing), by op and declaration.
+    _write_label_declared_empty = meter.create_counter(
+        name="loom.write.label_declared_empty",
+        description="Writes stored as content from outside Loom, by op and declaration",
         unit="1",
     )
 
@@ -3498,6 +3515,28 @@ def count_run_reads_recorded(rows: int) -> None:
         return
     try:
         _run_reads_recorded.add(rows)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_derivation_missing(op: str) -> None:
+    """Count one bot write stored without a label for want of a declared derivation."""
+    if _write_derivation_missing is None:
+        return
+    try:
+        _write_derivation_missing.add(1, attributes={"op": op})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_label_declared_empty(op: str, declaration: str) -> None:
+    """Count one write stored as content from outside Loom, by its declaration."""
+    if _write_label_declared_empty is None:
+        return
+    try:
+        _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
