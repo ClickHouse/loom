@@ -18900,14 +18900,14 @@ in ClickHouse as before.
      rollback after a crawl source declared `group_evidence` leaves the key in its options,
      where N-1 reads its selectors as unread and refuses to crawl it. So before rolling
      back, clear the designation (`org.set_identity_source` with `clear`) and set every
-     `group_evidence` back to `source`. N-1's user erasure has no `org_identity_members.rewrite` step and its
-     census does not count the org's membership rows, so an erasure it completes after a
-     rollback leaves the user in them and in no `erased` row: request it again once N
-     serves alone. N's `knowledge_source_retire` pass retires a removed designated
-     source's evidence; N-1's does not, and leaves the inactive row holding the option for
-     N's next pass. `tests/unit/test_org_identity_reads.py` and
-     `tests/unit/test_org_identity_flatten.py` check N's side; the mixed-version gate does
-     not check this rule.
+     `group_evidence` back to `source`. N-1's user erasure has no
+     `org_identity_members.rewrite` step and its census does not count the org's
+     membership rows, so an erasure it completes after a rollback leaves the user in them
+     and in no `erased` row: request it again once N serves alone. N's
+     `knowledge_source_retire` pass retires a removed designated source's evidence; N-1's
+     does not, and leaves the inactive row holding the option for N's next pass.
+     `tests/unit/test_org_identity_reads.py` and `tests/unit/test_org_identity_flatten.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 791. **A recording source reads a whole account, and a participants audience keeps its
      copies in the mirror** (`402_recording_audience_gate.sql`, no statement). N's
@@ -18940,21 +18940,22 @@ in ClickHouse as before.
 
 792. **A delegated token holds `writer` at most on a restricted namespace** (no migration):
      N counts the own role of a token with a creator (a consent's or a group consent's
-     token, a service account's or personal token, a session's child, a strict trusted
-     caller acting for a person) as `writer` at most
-     on a restricted namespace (`authz.restricted_own_role`), so it refuses such a token
-     every op that needs admin there, such as deciding a join request or granting a role,
-     though the token's role map or its bot's roles say `admin` and its subject holds a
-     direct admin grant. N-1 admits those acts. N also lists no request there to such a
-     token (`grants.pending_for_me`), reports its role there as `writer` at most
+     token, a service account or personal token a person creates, a session's child, a
+     strict trusted caller acting for a person) as `writer` at most on a restricted
+     namespace (`authz.restricted_own_role`), so it refuses such a token every op that
+     needs admin there, such as deciding a join request or granting a role, though the
+     token's role map or its bot's roles say `admin` and its subject holds a direct admin
+     grant. N-1 admits those acts. N also lists no request there to such a token
+     (`grants.pending_for_me`), reports its role there as `writer` at most
      (`namespace.list_mine`, `namespace.browse`, `code.repos`, `tracker.source.list`) and
      refuses it a restricted tracker source's admin changes. While both builds serve, such
      a token's admin call on a restricted namespace succeeds on an N-1 replica and is
      refused on an N replica, and a listing can show it at `admin` on one poll and
      `writer` on the next; what an N-1 replica admitted stands, as any admin's act does. A
-     primary token (a sign-in, or a token `loom mint-token` mints) is admitted the same on
-     both builds. Nothing is stored, so a rollback needs no step: N-1 admits those acts
-     again. The mixed-version gate does not check this rule;
+     token with no creator (a sign-in, a token `loom mint-token` mints, a trusted caller
+     that is not strict) is admitted the same on both builds. Nothing is stored, so a
+     rollback needs no step: N-1 admits those acts again. The mixed-version gate does not
+     check this rule;
      `tests/unit/test_delegation.py`, `tests/unit/test_grants_pending_for_me.py`,
      `tests/unit/test_delegated_role.py` and `tests/unit/test_tracker_source_add.py` check
      N's side.

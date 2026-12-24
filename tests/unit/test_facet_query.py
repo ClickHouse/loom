@@ -642,6 +642,7 @@ def test_a_facets_query_reads_a_hidden_field_masked_and_refuses_a_filter_on_it(
     # Whether an item holds a value is served, as the column's count is.
     _query(where=[{**_col("component"), "op": "not_null"}])
     assert "['masked']" in reads.ran[-1][0] and len(reads.queries) == 2
+    assert [f.negate for f in reads.queries[-1].docset.facets] == [False]
     _query(where=[{**_col("component"), "op": "is_null"}])
     assert "['masked']" in reads.ran[-1][0] and len(reads.queries) == 3
     assert [f.negate for f in reads.queries[-1].docset.facets] == [True]
