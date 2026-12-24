@@ -497,8 +497,9 @@ parser, and the bounds below keep the text within a small multiple of the page's
   elements when it has no `<main>`, and of its body otherwise. A region may open inside
   a table, as on a page laid out in table cells (see the layout tables below). As in a
   browser, the end tag of a region that opened outside a table closes nothing inside
-  that table, a layout table included, and the end of the table a region opened in
-  closes the region.
+  that table, a layout table included, and the end of the layout table cell a region
+  opened in closes the region: its `</td>` or `</th>`, the next cell or row of that
+  table, or the table's end.
 - **Left out.** Scripts, styles, navigation, page headers and footers, asides, forms,
   images, `<svg>` and `<canvas>` drawings, and `<iframe>`, `<video>`, `<audio>`,
   `<object>` and `<embed>` elements leave no text, nor does an address a link points to.
@@ -521,14 +522,17 @@ parser, and the bounds below keep the text within a small multiple of the page's
   Each row read before that element is a line of its cells' texts, and from there on
   the table is read as outside a table: each `<pre>` is a fenced block with its
   language, and each cell's text is apart from the one before it. A `<pre>` that opens
-  in a row and holds one number a line, each one more than the line before, is the line
-  numbers a highlighter writes beside its code: it leaves no text and is not counted.
+  in a row and holds two or more lines of one number each, each one more than the line
+  before, is the line numbers a highlighter writes beside its code when the next `<pre>`
+  follows it in that row with nothing read between: it then leaves no text and is not
+  counted. One number alone, or such a column with no code block after it in its row,
+  stays a code block.
 
 `Converted.dropped` counts what the text left out, by kind: each element the second item
 above names, by its tag (`img`, `script`, `svg` and the rest), and each table inside a
-table cell as `table_in_cell`. An element inside one already left out is not counted,
-nor is one in the page's head or outside the region the text is taken from, so a site's
-navigation around a page's `<main>` counts nothing. The reader gives the counts to the
+table cell that reads as the cell's text as `table_in_cell`. An element inside one
+already left out is not counted, nor is one in the page's head or outside the region the
+text is taken from, so a site's navigation around a page's `<main>` counts nothing. The reader gives the counts to the
 engine as `SyncDocument.dropped`, and each commit carries the turn's total
 ([the engine's turn](#the-engines-turn)).
 

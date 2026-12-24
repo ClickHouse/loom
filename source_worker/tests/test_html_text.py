@@ -191,7 +191,9 @@ def test_a_code_block_in_a_row_makes_the_table_the_pages_layout() -> None:
     """Fails when a code block inside a table cell, as a highlighter's line-numbered
     table sets one, loses its line breaks, its indentation or its language, or becomes
     part of a GFM row; when the line numbers beside it are kept as a block; or when a row
-    read before it, or a code block of numbers that are no line numbers, loses its text."""
+    read before it, or a code block of numbers that are no line numbers, such as one
+    number in a table's cell or a column of numbers with no code beside it in its row,
+    loses its text."""
     numbered = (
         '<div class="highlight"><table class="lntable"><tr>'
         '<td class="lntd"><pre><code><span class="lnt">1\n</span>'
@@ -221,6 +223,29 @@ def test_a_code_block_in_a_row_makes_the_table_the_pages_layout() -> None:
     # Numbers that do not count up by one a line, and line numbers in no row, are code.
     counts = "<table><tr><td><pre>1\n3</pre></td></tr></table><pre>1\n2</pre>"
     assert to_markdown(counts).text == "```\n1\n3\n```\n\n```\n1\n2\n```"
+    # One number is a value, and a column with text, a row's end or a table's end before
+    # the next code block stands beside no code.
+    status = (
+        "<table><tr><th>Status</th><th>Body</th></tr>"
+        '<tr><td><pre>404</pre></td><td><pre>{"error":"not found"}</pre></td></tr></table>'
+    )
+    assert to_markdown(status).text.split("\n") == [
+        "Status Body",
+        "",
+        "```",
+        "404",
+        "```",
+        "",
+        "```",
+        '{"error":"not found"}',
+        "```",
+    ]
+    for apart in (
+        "<table><tr><td><pre>1\n2</pre></td><td>Then<pre>x</pre></td></tr></table>",
+        "<table><tr><td><pre>1\n2</pre></td></tr><tr><td><pre>x</pre></td></tr></table>",
+        "<table><tr><td><pre>1\n2</pre></td></tr></table><pre>x</pre>",
+    ):
+        assert to_markdown(apart).text.startswith("```\n1\n2\n```\n\n"), apart
 
     examples = (
         "<table><tr><th>Call</th><th>Example</th></tr>"
@@ -254,7 +279,7 @@ def test_a_region_inside_a_table_is_the_pages_text() -> None:
     """Fails when a `<main>` inside a table cell, on a page laid out in a table, is not
     the region its text is taken from, when what it left out is not counted in it, when
     the end of a `<main>` read inside a table it began outside of closes it, or when the
-    end of the layout table a `<main>` began in does not."""
+    end of the layout table cell a `<main>` began in does not."""
     laid_out = (
         "<body><table><tr><td>Sidebar <img src='/logo.png'></td><td><main><h1>Guide</h1>"
         "<p>Step <img src='/step.png'></p><ul><li>one</li></ul>"
@@ -275,19 +300,24 @@ def test_a_region_inside_a_table_is_the_pages_text() -> None:
     assert converted.dropped == (("img", 1),)
 
     # A browser reads no end of a `<main>` inside a table it began outside of, a table
-    # read as the page's layout included, and ends one with the table it began in.
+    # read as the page's layout included, and ends one with the table cell it began in.
     unclosed = "<body><p>Before.</p><main><table><tr><td>x</td></tr></main><p>More.</p>"
     assert to_markdown(unclosed).text == "More.\n\n| x |\n| --- |"
     in_layout = "<main><table><tr><td><pre>x</pre></main><p>Kept by a browser</p></td></tr></table>"
     assert to_markdown(in_layout).text == "```\nx\n```\n\nKept by a browser"
     ended = "<table><tr><td><main>Guide</td></tr></table><p>Footer note</p></main>"
     assert to_markdown(ended).text == "Guide"
+    for sibling in ("<td>Related links</td>", "<tr><td>Related links</td></tr>"):
+        assert to_markdown(f"<table><tr><td><main>Guide{sibling}</table>").text == "Guide"
+    # A table inside the cell ends none of it.
+    inner = "<table><tr><td><main>Guide<table><tr><td>k</td></tr></table>More<td>Side</table>"
+    assert to_markdown(inner).text == "Guide\n\n| k |\n| --- |\n\nMore"
 
 
 def test_a_table_in_a_cell_reads_as_its_text_and_is_counted() -> None:
     """Fails when a table inside a table cell ends the row around it or loses its text,
-    when it is not counted as `table_in_cell`, or when a list around a table loses its
-    count past it."""
+    when it is not counted as `table_in_cell`, when one that a code block makes the
+    page's layout is, or when a list around a table loses its count past it."""
     in_a_cell = (
         "<table><tr><td><ol><li>one<table><tr><td>q</td><td>r</td></tr></table></li>"
         "<li>two</li></ol></td><td>s</td></tr></table>"
@@ -303,6 +333,50 @@ def test_a_table_in_a_cell_reads_as_its_text_and_is_counted() -> None:
     converted = to_markdown(around_the_table)
     assert converted.text.split("\n") == ["1. A", "", "| x q |", "| --- |", "", "2. B"]
     assert converted.dropped == (("table_in_cell", 1),)
+
+    highlighted = (
+        "<table><tr><td>nav</td><td><table><tr><td><pre>1\n2</pre></td>"
+        "<td><pre>code</pre></td></tr></table></td></tr></table>"
+    )
+    converted = to_markdown(highlighted)
+    assert converted.text == "nav\n\n```\ncode\n```" and converted.dropped == ()
+    assert to_markdown("<table><tr><td><table><tr><td>q").dropped == (("table_in_cell", 1),)
+
+
+def test_a_list_in_a_cell_keeps_its_count_past_a_code_block() -> None:
+    """Fails when a list inside a table cell, once a code block in it makes the table the
+    page's layout, loses the count or the depth of its later items, or ends the list
+    around the table."""
+    around = (
+        "<ol><li>A<table><tr><td><ul><li>x<pre>c</pre></li><li>y</li></ul></td></tr></table>"
+        "</li><li>B</li></ol>"
+    )
+    assert to_markdown(around).text.split("\n") == [
+        "1. A",
+        "",
+        "x",
+        "",
+        "```",
+        "c",
+        "```",
+        "",
+        "  - y",
+        "",
+        "2. B",
+    ]
+    steps = (
+        "<table><tr><td><ol><li>Install:<pre>pip install x</pre></li><li>Run it.</li></ol>"
+        "</td></tr></table>"
+    )
+    assert to_markdown(steps).text.split("\n") == [
+        "Install:",
+        "",
+        "```",
+        "pip install x",
+        "```",
+        "",
+        "2. Run it.",
+    ]
 
 
 def test_a_code_block_keeps_the_language_its_class_names() -> None:
