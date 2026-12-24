@@ -5153,15 +5153,19 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   `stt_unpriced`), `none` (no route takes it, or not every Loom process transcribes a
   source's media yet) or `unread` (the route's capabilities could not be read). The count
   runs within what is left of the probe's time bound and starts from what the probe read.
-  A Drive file counts its video length, else its size at 128 kbit/s (`estimated`); a
-  recording source counts each meeting without a finished transcript in the newest month
-  of up to 20 people of its scope, the first of them as the probe listed it, and scales
-  their hours to every person it reads. A rolling Drive source transcribes each file
+  A Drive file counts its video length, else its size at 128 kbit/s (`estimated`), and a
+  file the source's retention or an exclusion rule keeps out of its turns counts nothing
+  (a dry run of the add judges by the retention and rules it sets). A recording source
+  counts each meeting without a finished transcript in the newest month of up to 20
+  people of its scope, the first of them as the probe listed it, and scales their hours
+  to every person it reads. A rolling Drive source transcribes each file
   each time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before
   the window ends, and never before half of the window less 24 hours. A 28-day window at
   the default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
   hours, 4 times. A job the quota holds waits until the copy is its window less 24 hours
-  old, so `fits` is true when the quota transcribes every file within that span. A
+  old, so `fits` is true when the quota transcribes every file within that span; the
+  window then transcribes no more than the quota does in it, which bounds its
+  `audio_hours_per_window` and cost. A
   recording source keeping the store's own meeting
   transcripts (`transcripts: all`, with the credential's scope for them) answers
   `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is

@@ -234,7 +234,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
-from server.knowledge.domain.source_rules import Rule, parse_rule
+from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
@@ -2890,8 +2890,12 @@ async def _add_shared(
         **shown,
     )
     if input.dry_run:
+        governance = (
+            controls[0] if controls else controls_domain.defaults(kind, source_id),
+            RuleSet(tuple(rules), kind=kind),
+        )
         out.transcription, out.transcription_unread = await _transcription(
-            src, input.credential, found
+            src, input.credential, found, governance
         )
         return out
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
@@ -3476,20 +3480,22 @@ async def _check_by_mode(
 
 
 async def _transcription(
-    src: KnowledgeSource, credential: str, found: source_probes.Probe
+    src: KnowledgeSource,
+    credential: str,
+    found: source_probes.Probe,
+    governance: tuple[controls_domain.Controls, RuleSet] | None = None,
 ) -> tuple[KnowledgeSourceTranscription | None, bool]:
     """What transcribing the shared source's media would take, projected within what is
-    left of the bound of the probe that `found` it (`media_projection.project`), and
-    whether a source that transcribes could not be projected (a failed read); (None,
-    False) for a source that transcribes nothing."""
+    left of the bound of the probe that `found` it (`media_projection.project`, under the
+    `governance` an add sets, else the stored source's), and whether a source that
+    transcribes could not be projected (a failed read); (None, False) for a source that
+    transcribes nothing."""
     from server.knowledge.app import media_projection, media_sources  # they reach this module
 
     if not media_sources.transcribes(src):
         return None, False
-    projected = await media_projection.project(src, credential, found)
-    if projected is None:
-        return None, True
-    return KnowledgeSourceTranscription.model_validate(dataclasses.asdict(projected)), False
+    projected = await media_projection.project(src, credential, found, governance)
+    return projected, projected is None
 
 
 async def release_disabled(src: KnowledgeSource, checked_at: str) -> None:

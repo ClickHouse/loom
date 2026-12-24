@@ -5,7 +5,9 @@ recording source) takes at that quota, and what a priced remote transcriber char
 rolling Drive source transcribes each file again at its copy's re-derive age, and its
 files fit the quota when it transcribes them all before a copy's expire age
 (server/knowledge/domain/rolling.py); one whose copies are not derived again (a strict
-window, or none) transcribes each file once, so only its first sync is projected.
+window, or none) transcribes each file once, so only its first sync is projected. A Drive
+source counts only the files its turns' gate lets through: its retention and exclusion
+rules keep the others from being fetched (server/knowledge/app/source_gate.py).
 
 The projection runs right after the probe, within what is left of its bound
 (`Probe.deadline`), and starts from what the probe read: a recording source's count of
@@ -31,8 +33,22 @@ from server.auth import machines
 from server.clients import gdrive, recording, upstream_draw
 from server.clients._vendor import RateLimited, VendorError
 from server.core import upstream_budget
-from server.knowledge.app import extractors, source_probes, source_sync_recording
+from server.core.datetimes import utc_now
+from server.core.document_formats import routed_format_of
+from server.knowledge.api.models_sources import KnowledgeSourceTranscription
+from server.knowledge.app import (
+    extractors,
+    source_controls,
+    source_gate,
+    source_probes,
+    source_rules,
+    source_sync,
+    source_sync_recording,
+)
 from server.knowledge.domain import media, recording_scope, rolling
+from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
+from server.knowledge.domain.source_rules import RuleSet, RulesUnreadable
 from server.knowledge.domain.sources import (
     GDRIVE_MEDIA_KINDS,
     KnowledgeSource,
@@ -45,34 +61,13 @@ log = logging.getLogger(__name__)
 
 PROJECTION_FILES = 2000  # not a setting: the files or meetings one projection counts
 ASSUMED_BYTES_PER_S = 16_000  # not a setting: 128 kbit/s, for media the store gives no length
-# What a Drive file's length is read from: a video's own, else its size.
-_FILE_FIELDS = "id,mimeType,size,videoMediaMetadata(durationMillis)"
+# What a Drive file's length is read from (a video's own, else its size), and what the
+# gate judges it by (`source_gate.meta_of`).
+_FILE_FIELDS = "id,name,mimeType,modifiedTime,webViewLink,size,videoMediaMetadata(durationMillis)"
 # The pages of one person's dated listing it reads.
 _PAGES = -(-PROJECTION_FILES // recording.RECORDINGS_PAGE) + 1
 
 Route = Literal["local", "remote", "none", "unpriced", "unread"]
-
-
-@dataclass(frozen=True, slots=True)
-class Transcription:
-    """A projection, as `KnowledgeSourceTranscription` answers it."""
-
-    audio_hours_per_window: float | None  # None for a Drive source transcribing each file once
-    window_days: int | None
-    daily_quota_hours: float
-    fits: bool
-    files_counted: int
-    estimated: bool
-    cut: bool
-    backfill_hours: float  # the first sync (Drive) or backfill (recording)
-    backfill_days: int | None  # recording: the scope's backfill_days; Drive: None
-    backfill_days_at_quota: int | None  # None at quota 0
-    cost_usd_per_window: float | None  # None but for a priced remote route
-    backfill_cost_usd: float | None
-    route: Route
-    # A recording source that keeps the store's own meeting transcripts: a meeting counted
-    # here that has one is written from it and not transcribed.
-    meeting_transcripts: bool = False
 
 
 @dataclass(slots=True)
@@ -97,11 +92,16 @@ class _Read:
 
 
 async def project(
-    src: KnowledgeSource, credential: str, probe: source_probes.Probe
-) -> Transcription | None:
+    src: KnowledgeSource,
+    credential: str,
+    probe: source_probes.Probe,
+    governance: tuple[Controls, RuleSet] | None = None,
+) -> KnowledgeSourceTranscription | None:
     """The projection of `src`, a source that transcribes (`media_sources.transcribes`),
     read with its shared `credential` from what `probe` read and within its deadline; None
-    when a read failed but for the deadline or a rate limit."""
+    when a read failed but for the deadline or a rate limit. A Drive source's gate is
+    `governance`, the retention controls and exclusion rules an add sets, else the stored
+    source's."""
     rs = recording_scope.stored_or_none(src.config) if src.kind == "recording" else None
     read = _Read()
     route: Route = "unread"
@@ -117,12 +117,12 @@ async def project(
             async with asyncio.timeout_at(probe.deadline):
                 route, backend = await _route(src)
                 if rs is None:
-                    await _drive(src, credential, read)
+                    await _drive(src, credential, read, await _gate(src, governance))
                 else:
                     await _recording(rs, credential, probe, read)
     except (TimeoutError, RateLimited):
         read.cut = True
-    except (VendorError, upstream_budget.Unavailable) as e:
+    except (VendorError, upstream_budget.Unavailable, ControlsUnreadable, RulesUnreadable) as e:
         log.info("transcription projection of a %s source not read: %s", src.kind, type(e).__name__)
         return None
     if rs is None:
@@ -130,24 +130,31 @@ async def project(
     return _recording_answer(rs, probe, read, route, backend)
 
 
-def _drive_answer(src: KnowledgeSource, read: _Read, route: Route, backend: str) -> Transcription:
+def _drive_answer(
+    src: KnowledgeSource, read: _Read, route: Route, backend: str
+) -> KnowledgeSourceTranscription:
     """A Drive source's projection from the files `read`. A window that derives again
-    transcribes each file again at its copy's re-derive age, so a window of `days` days
-    transcribes it `days / rederive age` times; a job the quota holds may wait until the
-    copy's expire age, so the files fit when the quota transcribes them all within it. Any
-    other source transcribes each file once, as it is new or changed."""
+    asks for each file again at its copy's re-derive age: `days / rederive age` times a
+    window of `days` days. The files fit when the quota transcribes them all within a
+    copy's expire age: a job it holds then waits past the re-derive age but never past the
+    copy's life, so a window transcribes no more than the quota does in it. Any other
+    source transcribes each file once, as it is new or changed."""
     window = rolling.rolling_of(src)
     if window is None or not window.rederive:
         return _answer(read, route, backend, backfill_s=read.seconds, fits=True)
     margin = timedelta(hours=int(settings.knowledge_source_rolling_margin_hours))
+    window_s = read.seconds * (timedelta(days=window.days) / window.rederive_age(margin))
+    fits = _fits(read.seconds, window.expire_age / timedelta(days=1))
+    if fits:
+        window_s = min(window_s, int(settings.knowledge_stt_daily_audio_seconds) * window.days)
     return _answer(
         read,
         route,
         backend,
-        window_s=read.seconds * (timedelta(days=window.days) / window.rederive_age(margin)),
+        window_s=window_s,
         window_days=window.days,
         backfill_s=read.seconds,
-        fits=_fits(read.seconds, window.expire_age / timedelta(days=1)),
+        fits=fits,
     )
 
 
@@ -157,7 +164,7 @@ def _recording_answer(
     read: _Read,
     route: Route,
     backend: str,
-) -> Transcription:
+) -> KnowledgeSourceTranscription:
     """A recording source's projection from the meetings `read`: a month's meetings, the
     backfill's months, and `meeting_transcripts` when it keeps the store's own meeting
     transcripts (`transcripts: all`, with the credential's scope for them)."""
@@ -219,33 +226,59 @@ async def _route(src: KnowledgeSource) -> tuple[Route, str]:
 
 
 def _formats(src: KnowledgeSource) -> list[tuple[str, str]]:
-    """The formats the source transcribes, each with the media type it is routed by: a
-    recording's audio and video files, a Drive source's media kinds in its include."""
+    """The formats the source transcribes, each with a media type it is routed by: a
+    recording's audio and video files; each media kind a Drive source includes, alone and
+    with each media type a route is keyed by that names the kind, since a Drive file goes
+    by its own media type when its kind has no route (`extractors.endpoint_for`)."""
     if src.kind == "recording":
         return list(source_sync_recording.MEDIA_FILE_TYPES.values())
-    return [(kind, "") for kind in include_in(src.config) if kind in GDRIVE_MEDIA_KINDS]
+    keys = settings.document_extractor_routes()
+    return [
+        (kind, media_type)
+        for kind in include_in(src.config)
+        if kind in GDRIVE_MEDIA_KINDS
+        for media_type in ("", *(key for key in keys if routed_format_of(key) == kind))
+    ]
 
 
-async def _drive(src: KnowledgeSource, credential: str, read: _Read) -> None:
-    """Count the audio and video files of the source's items: one query of every folder
-    item (`gdrive.MAX_PARENTS` a query), one of each shared drive and filter, then each
-    file item's metadata, until `PROJECTION_FILES`. A recursive folder's subfolders are
-    not walked: the count is cut."""
+async def _gate(
+    src: KnowledgeSource, governance: tuple[Controls, RuleSet] | None
+) -> source_gate.Gate:
+    """The gate a turn of `src` opens, over `governance`, else the source's stored
+    retention controls and exclusion rules (ControlsUnreadable, RulesUnreadable when they
+    cannot be read), with nothing kept before and no legal hold: deciding a listed item
+    reads neither."""
+    controls, rules = governance or (
+        await source_controls.controls_of(src),
+        await source_rules.rules_of(src),
+    )
+    return source_gate.Gate(src, controls, HeldSet({}, {}), utc_now(), {}, {}, rules=rules)
+
+
+async def _drive(
+    src: KnowledgeSource, credential: str, read: _Read, gate: source_gate.Gate
+) -> None:
+    """Count the audio and video files of the source's items that `gate` lets through:
+    one query of every folder item (`gdrive.MAX_PARENTS` a query), one of each shared
+    drive and filter, each of files changed since the source's retention cutoff when it
+    keeps older files out, then each file item's metadata, until `PROJECTION_FILES`. A
+    recursive folder's subfolders are not walked: the count is cut."""
     token = await gdrive.access_token(gdrive.parse_service_account(credential))
     include = include_in(src.config)
     read.cut = any(i["type"] == "folder" and i.get("recursive") for i in src.items)
+    after = _retained_after(gate)
     seen: set[str] = set()
     for query, drive_id in _drive_queries(src.items, include):
         if read.full():
             return
         left = PROJECTION_FILES - read.files
         found, whole = await gdrive.list_query(
-            token, query, drive_id=drive_id, fields=_FILE_FIELDS, limit=left
+            token, query, drive_id=drive_id, modified_after=after, fields=_FILE_FIELDS, limit=left
         )
         # More than `left` files: the listing may have stopped with pages left, which a
         # count of files not yet seen can stay under.
         read.cut = read.cut or not whole or len(found) > left
-        _count_files(found, seen, read)
+        _count_files(found, seen, read, gate)
     prefixes = tuple(include_media_prefixes(include))
     for item in src.items:
         if item["type"] != "file" or item["id"] in seen or read.full():
@@ -255,7 +288,18 @@ async def _drive(src: KnowledgeSource, credential: str, read: _Read) -> None:
         except gdrive.NotFound:
             continue  # the add refused it; a turn notes it
         if not meta.get("trashed") and str(meta.get("mimeType") or "").startswith(prefixes):
-            _count_files([meta], seen, read)
+            _count_files([meta], seen, read, gate)
+
+
+def _retained_after(gate: source_gate.Gate) -> str:
+    """The modification stamp a listing asks for files changed after: the source's
+    retention cutoff when its scope covers a file that is no Google Doc, as every media
+    file is (`source_gate.meta_of` types it `other_document`), so the gate keeps an older
+    one out; '' with none. To the second below the cutoff, so the gate decides the rest."""
+    cutoff = gate.controls.cutoff(gate.now)
+    if cutoff is None or not gate.controls.in_scope(gate.src.kind, "other_document"):
+        return ""
+    return cutoff.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _drive_queries(items: list[dict[str, Any]], include: list[str]) -> list[tuple[str, str]]:
@@ -277,10 +321,13 @@ def _drive_queries(items: list[dict[str, Any]], include: list[str]) -> list[tupl
     return queries
 
 
-def _count_files(found: Iterable[Mapping[str, Any]], seen: set[str], read: _Read) -> None:
-    """Count each file of `found` not yet `seen`, until `PROJECTION_FILES`: a video of its
-    own length, any other of its size at `ASSUMED_BYTES_PER_S`, estimated, and one the
-    store gives neither for as none, estimated."""
+def _count_files(
+    found: Iterable[dict[str, Any]], seen: set[str], read: _Read, gate: source_gate.Gate
+) -> None:
+    """Count each file of `found` not yet `seen` that `gate` lets through, as a turn's
+    does before it fetches the file, until `PROJECTION_FILES`: a video of its own length,
+    any other of its size at `ASSUMED_BYTES_PER_S`, estimated, and one the store gives
+    neither for as none, estimated."""
     for f in found:
         file_id = str(f.get("id") or "")
         if file_id in seen:
@@ -288,6 +335,8 @@ def _count_files(found: Iterable[Mapping[str, Any]], seen: set[str], read: _Read
         if read.full():
             return
         seen.add(file_id)
+        if gate.check(source_gate.meta_of(gate.src, f, source_sync.source_uri_of(f)), final=False):
+            continue  # past the retention, or excluded by a rule: never fetched
         meta = f.get("videoMediaMetadata")
         millis = _whole(meta.get("durationMillis")) if isinstance(meta, Mapping) else None
         if millis is not None:
@@ -392,7 +441,7 @@ def _answer(
     window_days: int | None = None,
     backfill_days: int | None = None,
     meeting_transcripts: bool = False,
-) -> Transcription:
+) -> KnowledgeSourceTranscription:
     """The projection of `window_s` a window of `window_days` (None for a source that
     transcribes each file once, which no window outruns) and `backfill_s` for the first
     sync or backfill: hours rounded to 0.1 h, costs to 0.01 USD, both from the rounded
@@ -407,7 +456,7 @@ def _answer(
             return None
         return round(media.stt_cost_usd(h * 3600, backend, price), 2)
 
-    return Transcription(
+    return KnowledgeSourceTranscription(
         audio_hours_per_window=hours,
         window_days=window_days,
         daily_quota_hours=_hours(quota_s),
@@ -429,6 +478,5 @@ __all__ = [
     "ASSUMED_BYTES_PER_S",
     "PROJECTION_FILES",
     "Route",
-    "Transcription",
     "project",
 ]

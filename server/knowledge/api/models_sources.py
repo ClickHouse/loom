@@ -1210,9 +1210,10 @@ class KnowledgeSourceTranscription(BaseModel):
         default=None,
         description="Hours of audio the source transcribes in one window: every media file "
         "each time its copy is derived again (knowledge_source_rolling_margin_hours before "
-        "the rolling window ends), or a recording window's meetings without a transcript; "
-        "null for a Drive source that transcribes each file once, as it is new or changed "
-        "(a strict rolling window, or none).",
+        "the rolling window ends), and no more than the daily quota over the window when it "
+        "fits; or a recording window's meetings without a transcript. Null for a Drive source "
+        "that transcribes each file once, as it is new or changed (a strict rolling window, "
+        "or none).",
     )
     window_days: int | None = Field(
         default=None,
@@ -1230,7 +1231,9 @@ class KnowledgeSourceTranscription(BaseModel):
         "that transcribes each file once."
     )
     files_counted: int = Field(
-        default=0, description="The media files or meetings the projection counted."
+        default=0,
+        description="The media files or meetings the projection counted; a Drive source "
+        "counts no file its retention or exclusion rules keep out.",
     )
     estimated: bool = Field(
         default=False,

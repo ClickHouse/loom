@@ -21,13 +21,19 @@ import pytest
 from server.auth import machines
 from server.clients import gdrive, recording
 from server.clients._vendor import RateLimited, Unreachable
+from server.knowledge.api.models_sources import KnowledgeSourceTranscription
 from server.knowledge.app import (
     extractors,
     media_projection,
+    source_controls,
     source_probes,
+    source_rules,
     source_sync_recording,
 )
 from server.knowledge.domain import media, rolling
+from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain.source_controls import ControlsUnreadable
+from server.knowledge.domain.source_rules import Rule, RuleSet, RulesUnreadable, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
 from tests.fixtures.recording_store import RecordingStore
@@ -37,6 +43,8 @@ HOUR_MS = 3_600_000
 # A file the store gives no length for, of half an hour at the assumed bitrate.
 HALF_HOUR_BYTES = media_projection.ASSUMED_BYTES_PER_S * 1800
 ZOOM_KEY = '{"account_id": "acc", "client_id": "zc", "client_secret": "zs"}'
+# The route reading the fixture `routed` stands in for.
+MEDIA_ROUTE = extractors.media_route
 
 
 @pytest.fixture(autouse=True)
@@ -62,15 +70,48 @@ def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
+@pytest.fixture(autouse=True)
+def governed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The stored source's retention controls and exclusion rules, as a check's
+    projection reads them: a Drive source's defaults and no rule, or the error a read
+    raises (`error`); `reads` counts the reads."""
+    state: dict[str, Any] = {
+        "controls": controls_domain.defaults("gdrive", "src-calls"),
+        "rules": [],
+        "error": None,
+        "reads": 0,
+    }
+
+    async def controls_of(src: KnowledgeSource) -> controls_domain.Controls:
+        state["reads"] += 1
+        if isinstance(state["error"], ControlsUnreadable):
+            raise state["error"]
+        return state["controls"]
+
+    async def rules_of(src: KnowledgeSource) -> RuleSet:
+        if isinstance(state["error"], RulesUnreadable):
+            raise state["error"]
+        return RuleSet(tuple(state["rules"]), kind=src.kind)
+
+    monkeypatch.setattr(source_controls, "controls_of", controls_of)
+    monkeypatch.setattr(source_rules, "rules_of", rules_of)
+    return state
+
+
 def _project(
-    src: KnowledgeSource, *, left_s: float = 30.0, credential: str = "key", **probe: Any
-) -> media_projection.Transcription | None:
+    src: KnowledgeSource,
+    *,
+    left_s: float = 30.0,
+    credential: str = "key",
+    governance: tuple[controls_domain.Controls, RuleSet] | None = None,
+    **probe: Any,
+) -> KnowledgeSourceTranscription | None:
     """The projection after a probe that found `probe` and left `left_s` of its bound."""
 
-    async def run() -> media_projection.Transcription | None:
+    async def run() -> KnowledgeSourceTranscription | None:
         deadline = asyncio.get_running_loop().time() + left_s
         found = source_probes.Probe(documents=0, deadline=deadline, **probe)
-        return await media_projection.project(src, credential, found)
+        return await media_projection.project(src, credential, found, governance)
 
     return asyncio.run(run())
 
@@ -105,19 +146,29 @@ def _drive(include: list[str] | None = None, **kw: Any) -> KnowledgeSource:
     )
 
 
-def _video(file_id: str, millis: int) -> dict[str, Any]:
+def _video(file_id: str, millis: int, **f: str) -> dict[str, Any]:
     return {
         "id": file_id,
         "mimeType": "video/mp4",
         "videoMediaMetadata": {"durationMillis": str(millis)},
+        **f,
     }
 
 
-def _audio(file_id: str, size: int | None = HALF_HOUR_BYTES) -> dict[str, Any]:
-    f: dict[str, Any] = {"id": file_id, "mimeType": "audio/mpeg"}
+def _audio(file_id: str, size: int | None = HALF_HOUR_BYTES, **more: str) -> dict[str, Any]:
+    f: dict[str, Any] = {"id": file_id, "mimeType": "audio/mpeg", **more}
     if size is not None:
         f["size"] = str(size)
     return f
+
+
+def _days_ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _rule(kind: str, value: dict[str, str]) -> Rule:
+    rule_kind, stored, keys = parse_rule("gdrive", kind, value, "")
+    return Rule("r_1", rule_kind, stored, keys, "", "", datetime.now(UTC))
 
 
 class Drive:
@@ -130,6 +181,7 @@ class Drive:
         self.items: dict[str, dict[str, Any]] = {}
         self.error: Exception | None = None
         self.queries: list[tuple[str, str, int | None]] = []
+        self.after: list[str] = []  # each listing's `modified_after`
         self.looked_up: list[str] = []
 
 
@@ -141,12 +193,19 @@ def drive(monkeypatch: pytest.MonkeyPatch) -> Drive:
         return "tok"
 
     async def list_query(
-        token: Any, query: str, *, drive_id: str = "", limit: int | None = None, **kw: Any
+        token: Any,
+        query: str,
+        *,
+        drive_id: str = "",
+        modified_after: str = "",
+        limit: int | None = None,
+        **kw: Any,
     ) -> tuple[list[dict[str, Any]], bool]:
         await asyncio.sleep(0)  # a request: the bound may end here
         if d.error is not None:
             raise d.error
         d.queries.append((query, drive_id, limit))
+        d.after.append(modified_after)
         assert "videoMediaMetadata(durationMillis)" in kw["fields"]
         return list(d.files), d.whole
 
@@ -182,16 +241,28 @@ def test_three_drive_files_project_two_hours_a_window_estimated_by_size(drive: D
     assert (drive_id, limit) == ("", media_projection.PROJECTION_FILES)
 
 
-@pytest.mark.parametrize(("files", "fits"), [(27, True), (28, False)])
+@pytest.mark.parametrize(("files", "fits", "window"), [(27, True, 28.0), (28, False, 30.2)])
 def test_the_files_fit_when_the_quota_transcribes_them_before_a_copy_expires(
-    drive: Drive, files: int, fits: bool
+    drive: Drive,
+    routed: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    files: int,
+    fits: bool,
+    window: float,
 ) -> None:
     """Fails when the quota is held against the window rather than a copy's life: at an
     hour a day, a 28-day window's copies expire at 27 days, so 27 hours of video fit and
-    28 do not."""
+    28 do not. Fails too when files that fit are projected and priced at their 26-day
+    re-derive age, 29.1 hours a window, past the 28 the quota transcribes in it: a job the
+    quota holds waits, so the window transcribes those 28. Files that do not fit are
+    projected at the hours they ask for."""
+    routed["backend"] = "openai_compatible"
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", 0.006)
     drive.files = [_video(f"v{n}", HOUR_MS) for n in range(files)]
     got = _project(_drive())
     assert got is not None and (got.backfill_days_at_quota, got.fits) == (files, fits)
+    assert got.audio_hours_per_window == window
+    assert got.cost_usd_per_window == round(window * 60 * 0.006, 2)
 
 
 def test_a_window_the_quota_cannot_transcribe_does_not_fit(
@@ -364,6 +435,91 @@ def test_the_route_decides_the_cost(
         assert routed["asked"] == [("audio", ""), ("video", "")]
 
 
+def test_a_media_type_route_takes_a_drive_sources_kind(
+    drive: Drive, routed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a Drive source's kinds are routed by their format alone: a transcriber
+    keyed by `audio/mpeg` takes every MP3 a turn lists, so the projection reads its route
+    and does not answer `none`."""
+
+    async def capabilities(url: str) -> extractors.Capabilities:
+        assert url == "https://stt.example.com"
+        media_caps: Any = SimpleNamespace(backend="local")
+        return extractors.Capabilities("stt", frozenset({"audio"}), 1, media={"audio": media_caps})
+
+    monkeypatch.setattr(extractors, "media_route", MEDIA_ROUTE)
+    monkeypatch.setattr(extractors, "capabilities", capabilities)
+    monkeypatch.setattr(
+        settings, "document_extractors_json", '{"audio/mpeg": "https://stt.example.com"}'
+    )
+    drive.files = [_audio("a1")]
+    got = _project(_drive())
+    assert got is not None and (got.route, got.files_counted) == ("local", 1)
+
+
+def test_files_past_the_retention_are_neither_listed_nor_counted(
+    drive: Drive, governed: dict[str, Any]
+) -> None:
+    """Fails when the count takes files the source's retention keeps out of every turn:
+    under 30 days over every item, the listing asks for files changed since the cutoff
+    and a file item older than it counts nothing. Under a Drive source's default scope,
+    discussions, a media file is not kept out, so every file counts."""
+    governed["controls"] = dataclasses.replace(
+        governed["controls"], retention_days=30, retention_scope="all"
+    )
+    drive.files = [_video("v1", HOUR_MS, modifiedTime=_days_ago(2))]
+    drive.items = {
+        "a1": _audio("a1", modifiedTime=_days_ago(40)),
+        "a2": _audio("a2", modifiedTime=_days_ago(3)),
+    }
+    items = [{"type": "folder", "id": "f1"}] + [{"type": "file", "id": i} for i in ("a1", "a2")]
+    got = _project(_drive(items=items))
+    assert got is not None and (got.files_counted, got.backfill_hours) == (2, 1.5)
+    [after] = drive.after
+    assert _days_ago(30.001) < after < _days_ago(29.999)
+    governed["controls"] = dataclasses.replace(governed["controls"], retention_scope="discussions")
+    drive.after.clear()
+    got = _project(_drive(items=items))
+    assert got is not None and (got.files_counted, drive.after) == (3, [""])
+
+
+def test_files_an_exclusion_rule_keeps_out_are_not_counted(
+    drive: Drive, governed: dict[str, Any]
+) -> None:
+    """Fails when the count takes the files a title rule keeps out of every turn, listed
+    or a file item: a check counts by the stored rules, a dry run of an add by the rules
+    it sets, with no stored one read."""
+    drive.files = [
+        _video("v1", HOUR_MS, name="Salary review.mp4"),
+        _video("v2", HOUR_MS, name="Standup.mp4"),
+    ]
+    drive.items = {"a1": _audio("a1", name="salary-2026.mp3")}
+    items = [{"type": "folder", "id": "f1"}, {"type": "file", "id": "a1"}]
+    rule = _rule("title_contains", {"text": "salary"})
+    governed["rules"] = [rule]
+    got = _project(_drive(items=items))
+    assert got is not None and (got.files_counted, got.backfill_hours) == (1, 1.0)
+    governed.update(rules=[], reads=0)
+    added = (controls_domain.defaults("gdrive", ""), RuleSet((rule,), kind="gdrive"))
+    got = _project(_drive(items=items), governance=added)
+    assert got is not None and (got.files_counted, governed["reads"]) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ControlsUnreadable("the controls could not be read"), RulesUnreadable("r_2 does not decode")],
+    ids=["controls", "rules"],
+)
+def test_a_gate_it_cannot_read_answers_no_projection(
+    drive: Drive, governed: dict[str, Any], error: Exception
+) -> None:
+    """Fails when stored retention or rules that cannot be read are taken for none: no turn
+    runs past them, so the count is unread."""
+    governed["error"] = error
+    drive.files = [_video("v1", HOUR_MS)]
+    assert _answered(_drive()) == (None, True)
+
+
 def test_a_failed_listing_answers_none_and_a_rate_limit_or_the_bound_a_floor(
     drive: Drive,
 ) -> None:
@@ -406,10 +562,6 @@ def _recording(**config: Any) -> KnowledgeSource:
         config=base | config,
         credential_enc="",
     )
-
-
-def _days_ago(days: float) -> str:
-    return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _meeting(store: RecordingStore, uuid: str, minutes: int, **kw: Any) -> dict[str, Any]:

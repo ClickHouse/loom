@@ -656,9 +656,8 @@ async def queue_item(
     is given up again (`_given_up_for_good`): its wait entry outlives the job, which
     expires. Anything else (no job, one that ended ready, one of another revision, open
     or not) is submitted, or `skipped` when the fleet gate refuses it, counted in
-    `turn.skipped`. `rederive`: the item's copy is due before its rolling window ends (its
-    last job ended `ready`, so a new one is submitted), and a job submitted for it counts
-    in `turn.rederive_queued`."""
+    `turn.skipped`. `rederive`: the item's copy is due before its rolling window ends; a
+    job submitted for it counts in `turn.rederive_queued`."""
     from server.knowledge.app import source_sync  # it imports this module
 
     uri = media.job_uri(src.source_id, ref.address)
