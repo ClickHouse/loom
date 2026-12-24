@@ -582,6 +582,11 @@ Latency, throughput and storage at scale.
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
   shared process.
+- **`search_speed.py`** — a read op's Loom time per stage, paired across builds
+  on the same loaded namespaces, with the ClickHouse statements each request
+  sent and how many ran one after another; its `proxy` adds a network round trip
+  in front of the harness ClickHouse. Free with the fake embedder; run it on a
+  ClickHouse and servers of your own.
 - **`search_reply_chars.py`** — reply characters of a search at the server's
   default bodies: `loom_search` over MCP and `memory.search` over HTTP at `top_k`
   10 and 50, each question of a kept `longmemeval.py` run sent to its namespace.

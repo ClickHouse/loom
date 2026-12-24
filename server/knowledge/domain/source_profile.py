@@ -118,6 +118,12 @@ BLOCKS_CLASS: Final = "blocks"
 # that class keeps a rule of these kinds as stored and runs none (`unread_facets`), so
 # its `facets` digest, over the rules it runs, is this build's.
 BLOCKS_FACET_KINDS: Final = frozenset({"block", "stack_signature", "dictionary"})
+# The part of a derivation record that names the text its derive read: SERVED_TEXT, the
+# text a read serves (`item_links_write.served_text`). No profile field drives it, so it
+# is no class of `class_digests`; a record an earlier build wrote holds none
+# (`with_text`).
+TEXT_CLASS: Final = "text"
+SERVED_TEXT: Final = "served"
 _CLASS_DIGEST_CHARS: Final = 16
 # The characters of a strip rule's digest in a stored item's `stripped_by` entries.
 _STRIP_DIGEST_CHARS: Final = 8
@@ -618,6 +624,15 @@ def key_kinds(p: SourceProfile) -> list[str]:
     sorted, each once: what the profile row holds for a search that names one in `kinds`."""
     specs = extractor_specs(p.extractors, reference_rules.default_rules())
     return sorted({o.kind for s in specs for o in s.rule.output if o.type == "key"})
+
+
+def with_text(digests: Mapping[str, str], served: bool) -> dict[str, str]:
+    """`digests` with the `text` part at SERVED_TEXT when `served`: what every derive of
+    this build stamps, and what a record must hold to be current once every live replica
+    derives from the text a read serves. Before that the part is not compared, so a
+    record a build that derives from the stored text wrote, which holds none, reads as
+    current as one this build wrote."""
+    return {**digests, TEXT_CLASS: SERVED_TEXT} if served else dict(digests)
 
 
 def digest_text(classes: Mapping[str, str]) -> str:

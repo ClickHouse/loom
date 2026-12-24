@@ -619,12 +619,14 @@ cx-99887766  ~/wt/api-2  Working: last activity just now                    code
 `loom runs show <run>` prints one run: its goal, its state with whose run it is, its
 client, branch and worktree and, on your own run, who sees it; then its summary, checks,
 requirements, commits and pull requests, intents, decisions and questions, its grade and
-its figures. `<run>` is a run id; the start of one, four characters or more, matched
-against the runs active or closed in the last day, which exits 2 listing the runs when
-it matches several and names the run it opened on standard error when its id is longer;
-or `.` or a directory, for your active run whose worktree holds it, the deepest of
-several. An id no run of the fleet starts with is read in `--namespace`, else in your
-token's namespace first, then in the rest of the fleet.
+its figures. The figures name the memories the run `used` and, when there are any, those
+that `misled` it and those it `likely used`; your own private notes among them, which
+only you see, are marked `(private)`. `<run>` is a run id; the start of one, four
+characters or more, matched against the runs active or closed in the last day, which
+exits 2 listing the runs when it matches several and names the run it opened on standard
+error when its id is longer; or `.` or a directory, for your active run whose worktree
+holds it, the deepest of several. An id no run of the fleet starts with is read in
+`--namespace`, else in your token's namespace first, then in the rest of the fleet.
 
 ### Runs of a pull request
 
@@ -1147,7 +1149,8 @@ can say what was used. These lists travel on `run.complete`:
 - **`memories_misled`** — the keys that sent the agent the wrong way. Each gets a `misled`
   event and one `harm` event, whatever the outcome: a run can succeed in spite of a
   memory. A failed run's `memories_used` get `harm` and no `misled`: a run that fails does
-  not say which memory was wrong.
+  not say which memory was wrong. In the SDKs' run handles, `run.misled(...)` (Python) and
+  `RunFinishOptions::memories_misled(...)` (Rust) name them.
 - **`memories_likely_used`** — at most 100 keys the session's client judges were used, from
   what it saw of the session. Each gets a `likely_used` event, which ranks no memory. The
   field is not listed over MCP: an agent knows what it used. The Claude Code and Codex
@@ -2940,6 +2943,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         hits = await agent.memory.search("refund exceptions for annual plans")
         run.used(hits["results"][0])  # a hit: its key, with the version it prints
         run.delivered("policy/refunds/annual", "policy/refunds/monthly")  # what the prompt showed
+        run.misled("policy/refunds/2023")  # sent the run the wrong way
         run.final_response = answer["answer"]
 
     replay = await agent.run.get(run.run_id)
