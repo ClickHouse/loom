@@ -67,14 +67,18 @@ if TYPE_CHECKING:
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
 # Every string a `loom docs` command prints of its own, by key; `loom call` prints
 # `cli.no_terminal` and `cli.declined` too, and a command that prints a refusal through
-# `refused_lines` prints `cli.refused_field`, `cli.refused_row` and `cli.refused_more`
-# under it.
+# `refused_lines` prints `cli.refused_field`, `cli.refused_row` with its
+# `cli.refused_row_user` and `cli.refused_row_session`, and `cli.refused_more` under it.
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
     # One line a field of a refused request, under the refusal.
     "cli.refused_field": "  {where}: {message}",
-    # One line a memory row a refused restore or rollback names, under the refusal.
-    "cli.refused_row": "  {key} (agent {agent})",
+    # One line a memory row a refused restore or rollback names, under the refusal: its
+    # key and agent, then the user and the session it has (`who`). Each name stands
+    # between quotes (`_quoted`), so a key that ends as the line does reads as a key.
+    "cli.refused_row": "  {key} (agent {agent}{who})",
+    "cli.refused_row_user": ", user {user}",
+    "cli.refused_row_session": ", session {session}",
     # After the field lines: how many errors the server counted and did not list, and
     # after the row lines how many rows. The server package's commands and the dashboard
     # count in the same words.
@@ -912,8 +916,9 @@ def refused_lines(detail: Mapping[str, Any]) -> list[str]:
     many errors the server counted and did not list (`errors_more`, a whole number of 1 or
     more). An entry of `errors` that is not an object (a policy refusal lists texts) has
     no line. A refused namespace restore or rollback lists memory rows in place of errors
-    (`refused_rows`): each prints its key and agent, then how many of the rows the server
-    counted (`refused_rows_total`) it did not list."""
+    (`refused_rows`): each prints its key and agent, and its user and session when it
+    has one (`_refused_row`), then how many of the rows the server counted
+    (`refused_rows_total`) it did not list."""
     listed = detail.get("errors")
     lines = []
     for named in listed if isinstance(listed, list) else []:
@@ -926,10 +931,7 @@ def refused_lines(detail: Mapping[str, Any]) -> list[str]:
     more = _whole(detail.get("errors_more"))
     rows = detail.get("refused_rows")
     if isinstance(rows, list):
-        for row in rows:
-            if isinstance(row, Mapping):
-                key, agent = row.get("memory_key") or "", row.get("agent") or ""
-                lines.append(CLI_TEXT["cli.refused_row"].format(key=key, agent=agent))
+        lines += [_refused_row(row) for row in rows if isinstance(row, Mapping)]
         more = _whole(detail.get("refused_rows_total")) - len(rows)
     if more >= 1:
         lines.append(CLI_TEXT["cli.refused_more"].format(n=more))
@@ -939,6 +941,29 @@ def refused_lines(detail: Mapping[str, Any]) -> list[str]:
 def _whole(n: object) -> int:
     """`n` when a refusal's detail holds a whole number there, else 0."""
     return n if isinstance(n, int) and not isinstance(n, bool) else 0
+
+
+# The user and the session of a memory row that has none.
+_NO_ONE = ("", "-")
+
+
+def _refused_row(row: Mapping[str, Any]) -> str:
+    """The line of one entry of `refused_rows`: the row's key and agent, then its user
+    and its session when the row has one, each between quotes."""
+    who = ""
+    for word, column in (("user", "user_id"), ("session", "session_id")):
+        name = str(row.get(column) or "")
+        if name not in _NO_ONE:
+            who += CLI_TEXT[f"cli.refused_row_{word}"].format_map({word: _quoted(name)})
+    return CLI_TEXT["cli.refused_row"].format(
+        key=_quoted(row.get("memory_key") or ""), agent=_quoted(row.get("agent") or ""), who=who
+    )
+
+
+def _quoted(name: object) -> str:
+    """`name` between single quotes, with each backslash and each single quote of it
+    after a backslash: the text between the quotes is the name and nothing else."""
+    return "'" + str(name).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def refuse_not_applied(fields: Sequence[str], *, what: Done) -> int:

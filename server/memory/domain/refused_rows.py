@@ -9,6 +9,7 @@ from typing import Any
 
 from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name
+from server.core.naming import SENTINEL
 
 # The entries `detail.refused_rows` serves; `refused_rows_total` counts every one.
 # not a setting: the errors reference states it to clients, as it states the 50 of `held`.
@@ -18,27 +19,42 @@ WIRE_MAX = 50
 @dataclass
 class RefusedRows:
     """The rows one check of a copy refuses, in the copy's order: the first `WIRE_MAX`
-    by key and the count of all. Only the key and the agent are kept: the caller sent
-    the payload or reads the namespace's history, and a value or what matched it is
-    never served."""
+    and the count of all. An entry is the identity of a row inside the namespace, as
+    the copy would write it: `memory_key`, `agent`, `user_id` and `session_id`. A
+    deletion refuses a text for one user, so a key and an agent alone would also name
+    the rows of the users it does not refuse. A payload can hold a row more than once:
+    each of them is counted, and the identity is listed once. The caller sent these
+    names in the payload or, as an administrator of the namespace, reads them in its
+    history (`memory.changes`); a value or what matched it is never served."""
 
     listed: list[dict[str, str]] = field(default_factory=list)
     total: int = 0
 
     def add(self, row: Mapping[str, Any]) -> None:
-        if len(self.listed) < WIRE_MAX:
-            self.listed.append({"memory_key": str(row["memory_key"]), "agent": str(row["agent"])})
+        entry = {
+            "memory_key": str(row["memory_key"]),
+            "agent": str(row["agent"]),
+            "user_id": str(row.get("user_id") or SENTINEL),
+            "session_id": str(row.get("session_id") or SENTINEL),
+        }
+        # At most `WIRE_MAX` comparisons a row: a full list is not searched.
+        if len(self.listed) < WIRE_MAX and entry not in self.listed:
+            self.listed.append(entry)
         self.total += 1
 
     def detail(self) -> dict[str, Any]:
         return {"refused_rows": list(self.listed), "refused_rows_total": self.total}
 
     def message(self, why: str) -> str:
-        """`why` as a single write words it, said of the first row, then how many others."""
+        """`why` as a single write words it, said of the first row, then how many others.
+        The row is named by its key and agent, and by the user and the session it has."""
         first, more = self.listed[0], self.total - 1
         others = f"; {more} more {'row is' if more == 1 else 'rows are'} refused" if more else ""
-        key, agent = quoted_name(first["memory_key"]), quoted_name(first["agent"])
-        return f"{key} (agent {agent}): {why}{others}"
+        who = f"agent {quoted_name(first['agent'])}"
+        for label, column in (("user", "user_id"), ("session", "session_id")):
+            if first[column] != SENTINEL:
+                who += f", {label} {quoted_name(first[column])}"
+        return f"{quoted_name(first['memory_key'])} ({who}): {why}{others}"
 
     def forgotten(self) -> ValidationError:
         """The refusal of rows whose values a previous deletion refuses."""

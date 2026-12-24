@@ -194,8 +194,11 @@ async def handle_namespace_snapshot(
 async def _restore_payload(
     input: NamespaceRestoreInput, version_base: int
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Validate all restored values before the namespace or its grants change. Returns the
-    rows, and how many the restore leaves out as erased and as protected."""
+    """Check the restored rows before the namespace or its grants change: what the columns
+    can hold, the blacklist, the org's memories limit and the required suites. The texts
+    the target's writers deleted are read after both are written
+    (`memory_snapshot.refuse_forgotten`). Returns the rows, and how many the restore
+    leaves out as erased and as protected."""
     memories, erased = await memory_snapshot.without_erased(
         input.org, input.target_namespace, input.payload.memories
     )

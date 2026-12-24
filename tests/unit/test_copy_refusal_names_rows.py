@@ -1,7 +1,9 @@
 """A namespace restore or rollback refused for the text of its rows names them: the 422
 of a blacklist pattern and the 422 of a previous deletion each list the refused rows by
-key and agent, the first 50, and count them all. No value and no second pattern is
-served, a single write's refusal keeps its fields, and no memory row is written."""
+key, agent, user and session, the first 50 in the order of the payload or the plan, each
+once, and count them all. No value and no second pattern is served, a single write's
+refusal keeps its fields, no memory row is written, and each refused row counts one hit
+of its pattern."""
 
 from __future__ import annotations
 
@@ -37,16 +39,24 @@ DELETED, HOLDS_DELETED = "copper lark", "A copper lark sings at dawn"
 NOW = datetime.now(UTC).replace(tzinfo=None)
 
 
-def keyed(key: str, value: str, agent: str = "a") -> store.MemoryRow:
-    return row(value).model_copy(update={"memory_key": key, "agent": agent})
+SNAPSHOT_ID = "22222222-2222-2222-2222-222222222222"
+
+
+def keyed(key: str, value: str, agent: str = "a", **identity: str) -> store.MemoryRow:
+    """A row under `key` and `agent`; `identity` names its `user_id` and `session_id`."""
+    return row(value).model_copy(update={"memory_key": key, "agent": agent, **identity})
 
 
 def version_rows(*pairs: tuple[str, str]) -> list[dict[str, Any]]:
     return [store.build_memory_version_row(keyed(key, value)) for key, value in pairs]
 
 
-def named(*keys: str, agent: str = "a") -> list[dict[str, str]]:
-    return [{"memory_key": key, "agent": agent} for key in keys]
+def named(
+    *keys: str, agent: str = "a", user: str = "-", session: str = "-"
+) -> list[dict[str, str]]:
+    """The entries of `keys` under one agent, user and session."""
+    identity = {"agent": agent, "user_id": user, "session_id": session}
+    return [{"memory_key": key, **identity} for key in keys]
 
 
 @asynccontextmanager
@@ -54,47 +64,33 @@ async def _held(*_a: Any) -> AsyncIterator[None]:
     yield
 
 
-def _snapshot(*pairs: tuple[str, str]) -> NamespaceRestoreInput:
+def _restore_of(rows: list[dict[str, Any]], **fields: Any) -> NamespaceRestoreInput:
+    """A restore into `o/n` of a snapshot that holds `rows`."""
     payload = NamespaceSnapshotOutput(
-        snapshot_id="22222222-2222-2222-2222-222222222222",
+        snapshot_id=SNAPSHOT_ID,
         org="o",
         source_namespace="source",
         created_at=datetime.now(UTC),
-        memory_count=len(pairs),
+        memory_count=len(rows),
         type_count=0,
         grant_count=0,
         audit_tail_count=0,
         include_embeddings=False,
-        memories=[namespaces.snapshot_memory_row(r) for r in version_rows(*pairs)],
+        memories=[namespaces.snapshot_memory_row(r) for r in rows],
         types=[],
         grants=[],
         audit_tail=[],
     )
-    return NamespaceRestoreInput(org="o", target_namespace="n", payload=payload)
+    return NamespaceRestoreInput(org="o", target_namespace="n", payload=payload, **fields)
 
 
-@pytest.fixture
-def deleted(monkeypatch: pytest.MonkeyPatch, guarded: Any) -> _Policy:
-    """The refusal ledger of a target whose writers deleted DELETED, as the authority in
-    force reads it: the ClickHouse client, or the connection of a Postgres transaction
-    whose locks are not taken."""
-    ledger = _Policy(DELETED)
-
-    @asynccontextmanager
-    async def transaction() -> AsyncIterator[_Policy]:
-        yield ledger
-
-    monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(refusals, "lock_postgres", AsyncMock())
-    return ledger
+def _snapshot(*pairs: tuple[str, str]) -> NamespaceRestoreInput:
+    return _restore_of(version_rows(*pairs))
 
 
-async def test_a_restore_names_every_row_a_pattern_refuses(
-    monkeypatch: pytest.MonkeyPatch, guarded: Any
-) -> None:
-    """Fails when the 422 of a restore names no row: it carries the pattern of the first
-    refused value alone, and the caller cannot tell which rows of the payload to take
-    out. Nothing of the namespace is written."""
+def _fresh_target(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, AsyncMock]:
+    """A restore into a namespace that does not exist: the client its handler reads and
+    writes through, and the write of the caller's admin grant."""
     ch = SimpleNamespace(query_one=AsyncMock(return_value=None), insert=AsyncMock())
     grant = AsyncMock()
     monkeypatch.setattr(namespaces, "account_change", _held)
@@ -106,6 +102,36 @@ async def test_a_restore_names_every_row_a_pattern_refuses(
     )
     monkeypatch.setattr(pg_registry, "row", AsyncMock(return_value=None))  # no such namespace
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
+    return ch, grant
+
+
+def _read_through(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> _Policy:
+    """`ledger` as the authority in force reads it: the ClickHouse client, or the
+    connection of a Postgres transaction whose locks are not taken."""
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[_Policy]:
+        yield ledger
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(refusals, "lock_postgres", AsyncMock())
+    return ledger
+
+
+@pytest.fixture
+def deleted(monkeypatch: pytest.MonkeyPatch, guarded: Any) -> _Policy:
+    """The refusal ledger of a target whose writers deleted DELETED, in the namespace's
+    own scope, which reaches every user."""
+    return _read_through(monkeypatch, _Policy(DELETED))
+
+
+async def test_a_restore_names_every_row_a_pattern_refuses(
+    monkeypatch: pytest.MonkeyPatch, guarded: Any
+) -> None:
+    """Fails when the 422 of a restore names no row: it carries the pattern of the first
+    refused value alone, and the caller cannot tell which rows of the payload to take
+    out. Nothing of the namespace is written."""
+    ch, grant = _fresh_target(monkeypatch)
     restore = _snapshot(("k1", "fine"), ("k2", BLOCKED), ("k3", "fine"), ("k4", BLOCKED))
     with pytest.raises(HTTPException) as error:
         await namespaces.handle_namespace_restore(restore)
@@ -122,6 +148,90 @@ async def test_a_restore_names_every_row_a_pattern_refuses(
     assert "secret" not in json.dumps(detail)
     ch.insert.assert_not_awaited()
     grant.assert_not_awaited()
+
+
+@pytest.mark.deleted_value_check
+async def test_an_entry_names_a_row_by_its_whole_identity(
+    monkeypatch: pytest.MonkeyPatch, guarded: Any
+) -> None:
+    """Fails when an entry holds the key and the agent alone: a deletion refuses a text
+    for the user who deleted it, so under one key and agent the entry would also name
+    the rows of the users the target does not refuse, and the caller would take those
+    out of the payload too. The message names a user and a session that are not `-`."""
+    ledger = _read_through(monkeypatch, _Policy().holding("identity", "u1", DELETED))
+    of = (("-", "-"), ("u1", "s1"), ("u2", "-"), ("u1", "s2"))
+    rows = [
+        store.build_memory_version_row(keyed("k", HOLDS_DELETED, user_id=u, session_id=s))
+        for u, s in of
+    ]
+    with pytest.raises(ValidationError) as error:
+        await snapshot_rows.refuse_forgotten(rows, ch=ledger)
+    detail = error.value.to_detail()
+    assert detail["refused_rows"] == [
+        *named("k", user="u1", session="s1"),
+        *named("k", user="u1", session="s2"),
+    ]
+    assert detail["refused_rows_total"] == 2
+    assert detail["message"] == (
+        "'k' (agent 'a', user 'u1', session 's1'): "
+        "the value is refused by a previous deletion; 1 more row is refused"
+    )
+
+
+async def test_a_row_is_listed_once_under_the_agent_the_restore_writes_it_under(
+    monkeypatch: pytest.MonkeyPatch, guarded: Any
+) -> None:
+    """Fails when a payload that holds a refused row twice lists it twice, which spends
+    the 50 entries on one row, or when `rebind_agent` leaves the entry under the
+    payload's agent, which is not the row the target refused. Each refused row of the
+    payload is counted."""
+    _fresh_target(monkeypatch)
+    rows = [
+        store.build_memory_version_row(keyed(key, value, agent))
+        for key, value, agent in (
+            ("k1", BLOCKED, "a"),
+            ("k2", "fine", "a"),
+            ("k1", f"{BLOCKED} again", "b"),
+            ("k3", BLOCKED, "b"),
+        )
+    ]
+    with pytest.raises(HTTPException) as error:
+        await namespaces.handle_namespace_restore(_restore_of(rows, rebind_agent="c"))
+    detail = error.value.detail
+    assert detail["refused_rows"] == named("k1", "k3", agent="c")
+    assert detail["refused_rows_total"] == 3
+    assert detail["message"].startswith("'k1' (agent 'c'): ")
+    assert detail["message"].endswith("; 2 more rows are refused")
+
+
+async def test_each_refused_row_of_a_copy_counts_one_hit_of_its_pattern(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a refused copy counts one hit of the pattern however many of its rows
+    the pattern refuses, or none: `memory.bulk_set` counts one for each entry it
+    refuses, and `blacklist.list` serves the same counter. The counter itself runs: the
+    first hit is written at once and the others at the flush."""
+    pattern = blacklist_guard.BlacklistPattern(
+        "p", "o", "n", "blocked", "substring", "namespace", ""
+    )
+    written: list[tuple[str, int]] = []
+
+    async def write(pattern_id: str, n: int) -> None:
+        written.append((pattern_id, n))
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
+    monkeypatch.setattr(blacklist_guard, "_cache", blacklist_guard._by_org([pattern]))
+    monkeypatch.setattr(blacklist_guard, "_pending_hits", {})
+    monkeypatch.setattr(blacklist_guard, "_write_hits", write)
+    blacklist_guard._hits_written.clear()
+    rows = version_rows(("k1", BLOCKED), ("k2", "fine"), ("k3", BLOCKED), ("k4", BLOCKED))
+    with pytest.raises(HTTPException) as error:
+        await snapshot_rows.insert_version_rows(rows, ch=object())
+    assert error.value.detail["refused_rows_total"] == 3
+    await blacklist_guard.flush_hits()
+    assert {pattern_id for pattern_id, _ in written} == {"p"}
+    assert sum(n for _, n in written) == 3
 
 
 async def test_a_refusal_lists_fifty_rows_and_counts_them_all(
@@ -193,14 +303,17 @@ def _plan(*keys: str) -> RollbackPlan:
     )
 
 
-def _rollback_of(monkeypatch: pytest.MonkeyPatch, values: dict[str, str]) -> AsyncMock:
+def _rollback_of(
+    monkeypatch: pytest.MonkeyPatch, values: dict[str, str], *, backwards: bool = False
+) -> AsyncMock:
     """A rollback whose plan reinstates `values` by key, a slice of two keys at a time;
-    returns its apply pass, which a refused rollback must not reach."""
+    returns its apply pass, which a refused rollback must not reach. With `backwards`
+    the version read answers each slice last key first: it promises no order."""
 
     async def reinstated(org: str, namespace: str, actions: Any, **_: Any) -> list[Any]:
         return [
             (keyed(a.memory_key, values[a.memory_key]), keyed(a.memory_key, "head"))
-            for a in actions
+            for a in (reversed(actions) if backwards else actions)
         ]
 
     batches = AsyncMock()
@@ -237,6 +350,32 @@ async def test_a_rollback_names_the_rows_a_pattern_refuses_in_every_slice(
 
 
 @pytest.mark.deleted_value_check
+@pytest.mark.parametrize("refused", [BLOCKED, DELETED], ids=["pattern", "deletion"])
+async def test_a_rollback_lists_its_refused_rows_in_plan_order(
+    monkeypatch: pytest.MonkeyPatch, deleted: _Policy, refused: str
+) -> None:
+    """Fails when a refused rollback lists its rows in the order the read of their
+    versions answered, which promises none: the list is in the order of the plan, as the
+    dry run's `held` is, and the message names the plan's first refused row."""
+    values = {"k0": refused, "k1": "fine", "k2": refused, "k3": refused, "k4": refused}
+    batches = _rollback_of(monkeypatch, values, backwards=True)
+    with pytest.raises((HTTPException, ValidationError)) as error:
+        await namespace_rollback.apply_rollback(
+            "o",
+            "n",
+            _plan(*values),
+            applied_at=NOW,
+            ch=deleted,
+            applied=namespace_rollback.Applied(),
+        )
+    e = error.value
+    detail = e.to_detail() if isinstance(e, ValidationError) else e.detail
+    assert detail["refused_rows"] == named("k0", "k2", "k3", "k4")
+    assert detail["message"].startswith("'k0' (agent 'a'): ")
+    batches.assert_not_awaited()
+
+
+@pytest.mark.deleted_value_check
 async def test_a_rollback_names_the_rows_a_previous_deletion_refuses(
     monkeypatch: pytest.MonkeyPatch, deleted: _Policy
 ) -> None:
@@ -267,6 +406,42 @@ async def test_a_rollback_names_the_rows_a_previous_deletion_refuses(
     batches.assert_not_awaited()
 
 
+def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamespace:
+    """A restore into a target with no namespace row, read through `ledger`, two rows a
+    batch. Returns its writes: `payload`, whose answer is the rows it restores, the
+    namespace row, the admin grant, the memory rows, the types and the audit row."""
+
+    async def recorded(*_a: Any, **_k: Any) -> dict[str, str] | None:
+        """The replay check's read: the audit row of the snapshot, once one is written."""
+        if not writes.audit.await_count:
+            return None
+        return {"subject": json.dumps(writes.audit.await_args.kwargs["subject"])}
+
+    ledger.query_one = recorded
+    writes = SimpleNamespace(
+        payload=AsyncMock(),
+        namespace_row=AsyncMock(),
+        grant=AsyncMock(),
+        memory=AsyncMock(return_value=(False, 0)),
+        types=AsyncMock(),
+        audit=AsyncMock(),
+    )
+    monkeypatch.setattr(settings, "ch_restore_batch_rows", 2)
+    monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
+    monkeypatch.setattr(namespaces, "account_change", _held)
+    monkeypatch.setattr(namespaces, "get_client", lambda: ledger)
+    monkeypatch.setattr(namespaces.namespaces_repo, "fetch_row", AsyncMock(return_value=None))
+    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
+    monkeypatch.setattr(namespaces._registry, "refuse_taken_name", AsyncMock())
+    monkeypatch.setattr(namespaces._registry, "insert_admin_grant", writes.grant)
+    monkeypatch.setattr(namespaces, "_restore_payload", writes.payload)
+    monkeypatch.setattr(namespaces, "_write_target_row", writes.namespace_row)
+    monkeypatch.setattr(namespaces.memory_snapshot, "insert_version_rows", writes.memory)
+    monkeypatch.setattr(namespaces, "_restore_types", writes.types)
+    monkeypatch.setattr(audit, "emit_strict", writes.audit)
+    return writes
+
+
 @pytest.mark.deleted_value_check
 async def test_a_restore_names_the_rows_a_previous_deletion_refuses(
     monkeypatch: pytest.MonkeyPatch, deleted: _Policy
@@ -277,21 +452,8 @@ async def test_a_restore_names_the_rows_a_previous_deletion_refuses(
     rows = version_rows(
         ("k1", "fine"), ("k2", HOLDS_DELETED), ("k3", "fine"), ("k4", "fine"), ("k5", DELETED)
     )
-    deleted.query_one = AsyncMock(return_value=None)  # no earlier restore of this snapshot
-    written = AsyncMock(return_value=(False, 0))
-    monkeypatch.setattr(settings, "ch_restore_batch_rows", 2)
-    monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
-    monkeypatch.setattr(namespaces, "account_change", _held)
-    monkeypatch.setattr(namespaces, "get_client", lambda: deleted)
-    monkeypatch.setattr(namespaces.namespaces_repo, "fetch_row", AsyncMock(return_value=None))
-    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
-    monkeypatch.setattr(namespaces._registry, "refuse_taken_name", AsyncMock())
-    monkeypatch.setattr(namespaces._registry, "insert_admin_grant", AsyncMock())
-    monkeypatch.setattr(namespaces, "_restore_payload", AsyncMock(return_value=(rows, 0, 0)))
-    monkeypatch.setattr(namespaces, "_write_target_row", AsyncMock())
-    monkeypatch.setattr(namespaces.memory_snapshot, "insert_version_rows", written)
-    monkeypatch.setattr(namespaces, "_restore_types", AsyncMock())
-    monkeypatch.setattr(audit, "emit_strict", AsyncMock())
+    writes = _restoring(monkeypatch, deleted)
+    writes.payload.return_value = (rows, 0, 0)
     with pytest.raises(ValidationError) as error:
         await namespaces.handle_namespace_restore(_snapshot(("k1", "fine")))
     detail = error.value.to_detail()
@@ -299,4 +461,39 @@ async def test_a_restore_names_the_rows_a_previous_deletion_refuses(
     assert detail["refused_rows"] == named("k2", "k5")
     assert detail["refused_rows_total"] == 2
     assert "lark" not in json.dumps(detail)
-    written.assert_not_awaited()
+    writes.memory.assert_not_awaited()
+
+
+@pytest.mark.deleted_value_check
+async def test_a_restore_refused_for_a_deleted_text_keeps_its_target_and_records_nothing(
+    monkeypatch: pytest.MonkeyPatch, deleted: _Policy
+) -> None:
+    """Fails when a restore refused for a deleted text leaves no namespace row or no
+    admin grant for its caller, writes a memory row, a type or the audit row that
+    records the snapshot as restored, or when the same snapshot is not restored once
+    the refused rows are out of its payload."""
+    rows = version_rows(("k1", "fine"), ("k2", HOLDS_DELETED), ("k3", "fine"))
+    writes = _restoring(monkeypatch, deleted)
+    writes.payload.return_value = (rows, 0, 0)
+    with pytest.raises(ValidationError):
+        await namespaces.handle_namespace_restore(_snapshot(("k1", "fine")))
+    # The deleted texts are read after the namespace row and the grant are written.
+    writes.namespace_row.assert_awaited_once()
+    writes.grant.assert_awaited_once()
+    assert writes.grant.await_args.args[1:] == ("o", "n", "owner")
+    writes.memory.assert_not_awaited()
+    writes.types.assert_not_awaited()
+    writes.audit.assert_not_awaited()
+
+    kept = [r for r in rows if r["memory_key"] != "k2"]
+    writes.payload.return_value = (kept, 0, 0)
+    out = await namespaces.handle_namespace_restore(_snapshot(("k1", "fine")))
+    assert (out.restored, out.snapshot_id) == (True, SNAPSHOT_ID)
+    writes.memory.assert_awaited_once()
+    assert writes.memory.await_args.args[0] == kept
+    writes.audit.assert_awaited_once()
+    assert writes.audit.await_args.kwargs["subject"]["snapshot_id"] == SNAPSHOT_ID
+    # The audit row is what a later restore of the snapshot is answered from.
+    again = await namespaces.handle_namespace_restore(_snapshot(("k1", "fine")))
+    assert again.restored is False
+    writes.memory.assert_awaited_once()

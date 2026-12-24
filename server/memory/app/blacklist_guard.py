@@ -757,7 +757,9 @@ async def enforce_rows(
     """Check every live value before a copy writes anything; return its commit policy.
     A bounded preflight reuses one supplied policy across all its slices. With
     `refused`, a row a pattern matches is added to it and the check goes on, so the
-    caller refuses once, naming every row (`Blacklisted.refuse`)."""
+    caller refuses once, naming every row (`Blacklisted.refuse`). Each such row counts
+    one hit of its pattern (`note_hit`), as each refused entry of a `memory.bulk_set`
+    does."""
     from server.core import pg
 
     generations = dict(policy or {})

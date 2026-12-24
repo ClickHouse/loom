@@ -1,13 +1,16 @@
 """A namespace restore or rollback refused for the text of its rows names them, against a
 running server of either storage authority: the 422 of a previous deletion and the 422
-of a blacklist pattern list the refused rows by key and agent, serve no value, and write
-no memory. The same restore or rollback goes through without the listed rows.
+of a blacklist pattern list the refused rows by key, agent, user and session, serve no
+value, and write no memory. The same restore or rollback goes through without the listed
+rows, and a restore refused for a deleted text keeps its target and its caller's admin
+grant, and records nothing.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,7 +26,9 @@ pytestmark = pytest.mark.asyncio
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 KEPT = "the deploy window is tuesday"
 DELETED = "cedar falcon lands at noon"
-ROW = {"memory_key": "refused", "agent": "a"}
+ROW = {"memory_key": "refused", "agent": "a", "user_id": "-", "session_id": "-"}
+# The subject `mint_test_token` mints for.
+CALLER = "test-suite"
 
 
 @pytest.fixture
@@ -83,6 +88,21 @@ async def _snapshot_of_two(call: Any) -> dict[str, Any]:
     return await eventually(_taken, description="a snapshot of both rows")
 
 
+async def _restores_recorded(call: Any, ns: str) -> list[dict[str, Any]]:
+    """The subjects of the audit rows the restores into `ns` wrote for what they stored.
+    The row the transport writes for an answered call carries the request and no counts."""
+    r = await call("audit.list", {"namespace": ns, "event_type": "namespace.restore"})
+    assert r.status_code == 200, r.text
+    subjects = [json.loads(row["subject"]) for row in r.json()["rows"]]
+    return [s for s in subjects if "counts" in s]
+
+
+async def _admins(call: Any, ns: str) -> list[str]:
+    r = await call("grants.list", {"namespace": ns})
+    assert r.status_code == 200, r.text
+    return [g["subject"] for g in r.json()["rows"] if g["role"] == "admin"]
+
+
 def _named_alone(detail: dict[str, Any]) -> None:
     assert detail["refused_rows"] == [ROW] and detail["refused_rows_total"] == 1, detail
     assert detail["message"].startswith("'refused' (agent 'a'): "), detail
@@ -96,26 +116,42 @@ def _without_refused(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 async def test_a_restore_names_the_row_a_previous_deletion_refuses(call: Any) -> None:
     """Fails when the restore of a payload that holds a text the target's writers deleted
-    answers the write fence's 422, which names no row, or writes a row of the payload."""
+    answers the write fence's 422, which names no row, or writes a row of the payload, or
+    when the refused restore leaves no admin grant for its caller, records a restore, or
+    keeps the same snapshot from being restored without the listed row."""
     snapshot = await _snapshot_of_two(call)
     target = _name("target")
     await _set(call, target, "gone", DELETED)
     await _delete(call, target, "gone")
+    # A write under a token registers its namespace and grants nothing.
+    assert await _admins(call, target) == []
 
     refused = await call("namespace.restore", {"target_namespace": target, "payload": snapshot})
     assert refused.status_code == 422, refused.text
     detail = refused.json()["detail"]
     assert detail["code"] == "VALIDATION_FAILED" and detail["reason"] == "forgotten", detail
     _named_alone(detail)
+    # What the refused restore leaves: its target and its caller's admin grant, written
+    # before the deleted texts are read, and no memory and no record of a restore.
+    registered = await call("namespace.get", {"namespace": target})
+    assert registered.status_code == 200, registered.text
+    assert (registered.json()["found"], registered.json()["active"]) == (True, True)
+    assert await _admins(call, target) == [CALLER]
     await _serves(call, target, "kept", None)
+    await _serves(call, target, "refused", None)
+    assert await _restores_recorded(call, target) == []
 
-    # The same snapshot, less the listed row, is restored: the refusal recorded nothing.
+    # The same snapshot, less the listed row, is restored under its own id.
     restored = await call(
         "namespace.restore", {"target_namespace": target, "payload": _without_refused(snapshot)}
     )
     assert restored.status_code == 200 and restored.json()["restored"] is True, restored.text
+    assert restored.json()["snapshot_id"] == snapshot["snapshot_id"], restored.text
     await _serves(call, target, "kept", KEPT)
     await _serves(call, target, "refused", None)
+    (recorded,) = await _restores_recorded(call, target)
+    assert recorded["snapshot_id"] == snapshot["snapshot_id"], recorded
+    assert recorded["counts"]["memories"] == 1, recorded
 
 
 async def test_a_restore_names_the_row_a_pattern_refuses(call: Any) -> None:

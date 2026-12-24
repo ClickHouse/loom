@@ -19,6 +19,8 @@ KEYS = {
     "cli.refused",
     "cli.refused_field",
     "cli.refused_row",
+    "cli.refused_row_user",
+    "cli.refused_row_session",
     "cli.refused_more",
     "cli.usage",
     "cli.not_supported",

@@ -768,28 +768,39 @@ def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
 def test_a_refused_restore_lists_the_rows_it_names(wire, capsys) -> None:
     """Fails when `loom call` prints the sentence of a refused namespace restore or
     rollback, which names one row, and not the rows the server listed nor how many it
-    counted beyond them: the person takes one row out and is refused again."""
+    counted beyond them: the person takes one row out and is refused again. A row
+    prints the user and the session it has, so two rows of one key and agent are told
+    apart, and each name stands between quotes, so a key that ends as the line does is
+    not read as another row's."""
     call = ["call", "namespace.restore", "target_namespace=n", "--org", "acme"]
-    said = "'k2' (agent 'a'): the value is refused by a previous deletion; 4 more rows are refused"
+    said = "'k2' (agent 'a'): the value is refused by a previous deletion; 5 more rows are refused"
     refused = {"code": "VALIDATION_FAILED", "message": said, "reason": "forgotten"}
-    rows = [{"memory_key": "k2", "agent": "a"}, {"memory_key": "k\x1b[2J4", "agent": "b"}]
+    rows = [
+        {"memory_key": "k2", "agent": "a", "user_id": "-", "session_id": "-"},
+        {"memory_key": "k\x1b[2J4", "agent": "b", "user_id": "u1", "session_id": "-"},
+        {"memory_key": "it's (agent x)", "agent": "a", "user_id": "-", "session_id": "s9"},
+        {"memory_key": "k2", "agent": "a", "user_id": "u1", "session_id": "s1"},
+    ]
     wire.status = 422
-    wire.body = {"detail": {**refused, "refused_rows": rows, "refused_rows_total": 5}}
+    wire.body = {"detail": {**refused, "refused_rows": rows, "refused_rows_total": 6}}
     assert cli.main(call) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert err.splitlines() == [
         f"loom call: [VALIDATION_FAILED] {said}",
         "  reason: forgotten",
-        "  k2 (agent a)",
-        "  k\\x1b[2J4 (agent b)",
-        "  and 3 more not listed",
+        "  'k2' (agent 'a')",
+        "  'k\\x1b[2J4' (agent 'b', user 'u1')",
+        "  'it\\'s (agent x)' (agent 'a', session 's9')",
+        "  'k2' (agent 'a', user 'u1', session 's1')",
+        "  and 2 more not listed",
     ]
     # Every refused row listed, or a count that is not a whole number: no count line.
-    for total in (2, None, True, "5"):
+    for total in (4, None, True, "6"):
         wire.body["detail"]["refused_rows_total"] = total
         assert cli.main(call) == 1
-        assert capsys.readouterr().err.splitlines()[-1] == "  k\\x1b[2J4 (agent b)"
+        last = capsys.readouterr().err.splitlines()[-1]
+        assert last == "  'k2' (agent 'a', user 'u1', session 's1')"
 
 
 def test_token_create_sends_the_namespaces_in_flag_order(wire) -> None:

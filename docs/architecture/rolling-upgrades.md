@@ -17765,6 +17765,26 @@ in ClickHouse as before.
      servers reach no GitHub. `tests/unit/test_github_pulls_turn.py` checks N's side of
      an N-1 turn's listing and ignore lists.
 
+756. **A refused `namespace.restore` or `namespace.rollback` names its rows, and each
+     refuses a deleted text before it writes a memory row** (no migration, no stored
+     form; wire change: the `detail` fields `refused_rows` and `refused_rows_total`): N
+     answers the two ops' 422 `BLACKLISTED` and 422 `VALIDATION_FAILED` with `reason`
+     `forgotten` with the refused rows in `refused_rows`, their count in
+     `refused_rows_total` and a message that names the first of them. N reads the texts
+     the target's writers deleted before a restore's first batch of memory rows and
+     before a rollback's first write, and a call that read refuses writes no memory row.
+     N-1 answers the same status, codes and `reason` with neither field and names no
+     row. It reads no deleted text ahead of its writes: its write fence refuses the batch
+     that holds the row, and the batches before it stay written. While both builds serve,
+     a refused call names its rows, and leaves no earlier batch, when the replica that
+     takes it runs N. N counts one hit of a pattern (`hit_count`) for each row the
+     pattern refuses, and N-1 one for the call. Both builds refuse the same calls and
+     write the same rows for a call they admit, nothing is stored in another form and no
+     fleet gate holds the answer, so a rollback needs no step.
+     `tests/unit/test_copy_refusal_names_rows.py` and
+     `tests/integration/test_copy_refusal_names_rows.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
