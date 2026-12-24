@@ -17832,11 +17832,12 @@ in ClickHouse as before.
      `knowledge.get` of `catalog://<namespace>/composite/<name>` with the card when the
      reader is shown it; N-1 reads that address as a document's and answers
      `found: false`, and its `knowledge.catalog` lists no composite card. The rows name no
-     person and hold no memory content, so no erasure step reads them; an org deletion
-     N-1 runs reaches the table through its `org` column (`org_scope.org_tables`). A
-     rollback below 383 leaves the rows unread and N-1's next index refresh turns the
-     composite lines into tombstones; once N serves again, the next approve or remove in a
-     namespace writes them back, as does the namespace's next refresh.
+     person and hold no memory content; a namespace erasure deletes them from rule 795's
+     build on, and an org deletion N-1 runs reaches the table through its `org` column
+     (`org_scope.org_tables`). A rollback below 383 leaves the rows unread and N-1's next
+     index refresh turns the composite lines into tombstones; once N serves again, the
+     next approve or remove in a namespace writes them back, as does the namespace's next
+     refresh.
      `tests/unit/test_composite_ops.py` and `tests/unit/test_composite_cards.py` check the
      gates; the mixed-version gate does not check this rule.
 
@@ -18963,9 +18964,10 @@ in ClickHouse as before.
      a token's admin call on a restricted namespace succeeds on an N-1 replica and is
      refused on an N replica, and a listing can show it at `admin` on one poll and
      `writer` on the next; what an N-1 replica admitted stands, as any admin's act does. A
-     token with no creator (a sign-in, a token `loom mint-token` mints, a trusted caller
-     that is not strict) is admitted the same on both builds. Nothing is stored, so a
-     rollback needs no step: N-1 admits those acts again. The mixed-version gate does not
+     token with no creator (a sign-in, a token `loom mint-token` mints) is admitted the
+     same on both builds, and so is a trusted caller that is not strict on such a token,
+     since it gets no creator from the header. Nothing is stored, so a rollback needs no
+     step: N-1 admits those acts again. The mixed-version gate does not
      check this rule;
      `tests/unit/test_delegation.py`, `tests/unit/test_grants_pending_for_me.py`,
      `tests/unit/test_delegated_role.py` and `tests/unit/test_tracker_source_add.py` check
@@ -18987,7 +18989,60 @@ in ClickHouse as before.
      `tests/unit/test_llm_missing_key.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-794. **A `knowledge.get` page over MCP is planned as the reply sends it** (no migration; no
+794. **The byte step of a user's erasure keeps each original that an open ingestion job
+     of another writer names as its file, its transcript or its artifact**
+     (`steps_memory.erase_blobs_by_user`; no migration, no stored form, no step name).
+     N's byte step, in a user's erasure and in a user's release runner under its filter,
+     reads for each open ingestion job of another writer in the org the file it was
+     uploaded with, the transcript it reads and the artifact it stored: under the
+     ClickHouse authority in the statement that reads the user's own originals, under
+     the Postgres authority in the one Postgres statement of each batch. An original
+     such a job names in its namespace is in no batch: its objects, its catalog rows and
+     its bytes rows stay. The user's upload record of it goes in an erasure with no hold,
+     as every upload record of the user's does, and under a filter where the filter takes
+     it. A server of N-1 reads the file alone. Both builds read columns and JSON keys both
+     write, and a job row with no transcript or artifact key names none of that kind. A
+     rollback needs no step of its own.
+     `tests/unit/test_legal_holds_local_ch.py`,
+     `tests/unit/test_document_object_store.py`,
+     `tests/integration/test_knowledge_pg_jobs.py`,
+     `tests/integration/test_document_catalog_pg.py` and
+     `tests/integration/test_erasure_user_originals_shared.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+795. **A namespace erasure deletes its composite reads** (no migration, no stored form):
+     N's namespace erasure deletes every row of `loom.knowledge_composites` in the erased
+     namespaces, whatever its state (`knowledge_composites.delete`, after
+     `authority_copy.forget` and before `knowledge_catalog_index.delete`), so an approved
+     composite stops serving its card and no version can be approved again by the digest
+     the audit log keeps. N-1 has no such step: a namespace saga it runs while both
+     builds serve completes with the namespace's composites stored, an approved one still
+     serving its card to readers of the name and every version not removed approvable by
+     its digest. A saga N-1 started and N resumes runs the step, which N-1's checkpoint
+     does not list; a saga N started and N-1 resumes skips it if N had not reached it.
+     The census does not count the table (`STEP_ONLY_TABLES`), so neither build reopens
+     the step for its rows. Every namespace erasure a build without the step completed
+     left the rows, one N-1 completes after a rollback included: request each again once
+     N serves alone, before the name is reused. Where the name was reused already, a new
+     request would erase the new owner's namespace too, and no op removes a superseded
+     version (`knowledge.composite.remove` takes a pending version by its digest, or a
+     name's pending and approved ones), so the operator deletes the earlier owner's rows,
+     those set by the time the erasure being repaired completed (the `completed_at` that
+     `erasure.status` answers for it, in UTC):
+     `DELETE FROM loom.knowledge_composites WHERE org = '<org>' AND namespace = '<ns>' AND set_at <= toDateTime64('<completed_at>', 3, 'UTC')`.
+     A version the new owner set in the same words, or approved by an earlier digest, is
+     the earlier row: its admin sets it again, and approves it where it served. The
+     namespace's catalogue index keeps the deleted approved versions' lines until its next
+     refresh turns them into tombstones, though no card serves them, since a card reads
+     the approved versions live. No op refreshes the index alone; a change to one of the
+     namespace's catalogue cards refreshes it at once (a composite approve, a remove that
+     retires an approved version, a source's add, removal or card edit), and a governance
+     pass refreshes it once its last refresh is an hour old. Both builds read and write
+     rows of one form.
+     `tests/unit/test_erasure_late_steps.py` and `tests/unit/test_erasure_step_order.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+797. **A `knowledge.get` page over MCP is planned as the reply sends it** (no migration; no
      stored form, wire field or setting differs). N measures what a read of one document
      takes beside its page's text, and the graph room of a read with `links`, without the
      empty values the MCP reply leaves out, unless the call asks to explain, comes through

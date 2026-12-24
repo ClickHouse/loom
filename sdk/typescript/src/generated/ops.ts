@@ -13370,7 +13370,7 @@ export interface ArchiveChannelCountOut {
   name?: string;
   /** Why the channel imports nothing (a skip reason); '' when it imports. */
   reason?: string;
-  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, stopped, capped, overlap); '' othe */
+  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, reading, stopped, follow_capped, o */
   live_status?: string;
   /** Messages read in the channel's day files. */
   messages?: number;
@@ -27853,6 +27853,7 @@ export interface TrackerLinksOutput {
   record?: Record<string, unknown>;
   computed_at?: string;
   tracker_unavailable?: boolean;
+  edges?: GraphEdge[] | null;
 }
 
 export interface TrackerReleaseInput {
@@ -28030,6 +28031,14 @@ export interface DanglingEdges {
   note?: string;
 }
 
+export interface StoreHealth {
+  items?: Record<string, number> | null;
+  ids_follow_addresses?: number | null;
+  columns?: Record<string, number> | null;
+  links?: Record<string, number> | null;
+  unreadable_namespaces?: number;
+}
+
 export interface TrackerSourceCheckOutput {
   name: string;
   database?: string;
@@ -28042,6 +28051,7 @@ export interface TrackerSourceCheckOutput {
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
   store?: "external" | "loom";
+  health?: StoreHealth | null;
 }
 
 export interface TrackerSourceInspectInput {

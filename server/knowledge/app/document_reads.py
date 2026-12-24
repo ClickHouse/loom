@@ -125,7 +125,7 @@ from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
 from server.settings import settings
@@ -143,7 +143,9 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # would get a 422 from a replica still on a build without it. A projected row carries no
 # key for one that holds null or the value of a document without it, given here (`[]`
 # for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property.
+# parsed with no property. A held document's `on_hold` and `hold_ids` come with its row
+# the same way, from the row's serializer (`_KnowledgeListEntry._project`): they are set
+# once the projection is fixed.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_class": "",
     "topic": "",
@@ -1289,9 +1291,10 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     `links.derived`, the links the namespace's derived rules compute from the item join
     the graph (`links_derived.add`). The request is priced as the budget shape of the
     depth it walked (`item_links_read.budget_shape`), or as that of the derived rules'
-    walk when they walk."""
+    walk when they walk, unless the read noted a shape priced higher before it (`fresh`,
+    or `persons` for a discussion whose participants it looked up), which it keeps."""
     walk = await item_links_read.read_links(input, row, call=_repeated(input))
-    note_budget_shape(item_links_read.budget_shape(walk))
+    note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     walk = await links_derived.add(input, walk)
     item_links_read.note_walk(output, walk, input)
     output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
@@ -1316,7 +1319,7 @@ async def _graph_alone(
     if input.draft is not None or input.draft_id is not None or input.fresh:
         return None
     walk = await item_links_read.read_links(input, call=_repeated(input))
-    note_budget_shape(item_links_read.budget_shape(walk))
+    note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     if not walk.seeds:
         return None
     walk = await links_derived.add(input, walk)
@@ -1538,10 +1541,10 @@ async def _discussion(
     with `include_turns`, and the turn map they come from, read with its turns for
     `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
     without a row or for a document that is no meeting or chat. Its participants' person
-    addresses are looked up only with `persons`, when `fields` keep the discussion. A
-    failed map read fails a read that asked for turns, which an answer without them would
-    misstate; any other read answers with neither, and `degraded` names
-    `discussion_unread`."""
+    addresses are looked up only with `persons`, when `fields` keep the discussion, through
+    the holders memo of the call of several documents the read is an item of. A failed map
+    read fails a read that asked for turns, which an answer without them would misstate;
+    any other read answers with neither, and `degraded` names `discussion_unread`."""
     if row is None or not discussion_hits.kind_of(row):
         return None, None
     with_turns = input.include_turns or input.machine_authored == "exclude"
@@ -1554,6 +1557,7 @@ async def _discussion(
             include_turns=input.include_turns,
             start=start,
             persons=persons,
+            holders=input._person_holders,
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:

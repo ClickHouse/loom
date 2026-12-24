@@ -704,8 +704,8 @@ class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # search reads its parent fact when no row is stored under that key, and the
     # parent answers under the id it was asked by.
     memory_keys: list[str] = Field(..., min_length=1, max_length=1000)
-    # Whitelist of output field names applied to every entry in `results` (each keeps
-    # `found` and `source_class`, and `resolved_from` when set). Empty = every field. See
+    # Whitelist of output field names applied to every entry in `results`, each of which
+    # also keeps what a memory.get answer keeps under `fields`. Empty = every field. See
     # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Record time and world time, as on memory.get: every key is answered from its

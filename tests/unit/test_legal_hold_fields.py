@@ -4,14 +4,15 @@ of anyone else's answer, and never a reason for a read to fail."""
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+from server.knowledge.api.models_knowledge import KnowledgeGetOutput, _KnowledgeListEntry
 from server.knowledge.api.models_sources import KnowledgeSourceDocument
-from server.knowledge.app import legal_holds
+from server.knowledge.app import document_reads, legal_holds
 from server.knowledge.store import legal_holds as store
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
@@ -147,3 +148,49 @@ def test_the_wire_leaves_out_fields_nobody_set() -> None:
     assert "on_hold" not in get.model_dump() and "hold_ids" not in get.model_dump()
     get.on_hold, get.hold_ids = False, []
     assert get.model_dump()["on_hold"] is False
+
+
+def _listed(*fields: str) -> list[dict[str, Any]]:
+    """The dumped rows of a list page that names `fields`: a document a hold covers and
+    one no hold covers, their hold fields set once each row's projection is fixed, as
+    both list paths set them."""
+    rows = [
+        _KnowledgeListEntry(
+            namespace=NS,
+            source_uri=uri,
+            title="A",
+            tags=tags,
+            ingested_at=datetime(2026, 12, 3),
+            chunk_count=1,
+            superseded=False,
+        )
+        for uri, tags in (("docs://a/1", ["source:a"]), ("docs://c/1", []))
+    ]
+    document_reads.projected(rows, list(fields))
+    asyncio.run(legal_holds.fill_document_rows(ORG, rows))
+    return [r.model_dump() for r in rows]
+
+
+def test_a_held_row_carries_its_hold_fields_whatever_fields_names(held: HoldsWorld) -> None:
+    covered, free = _listed("title")
+    assert covered == {
+        "namespace": NS,
+        "source_uri": "docs://a/1",
+        "title": "A",
+        "on_hold": True,
+        "hold_ids": ["H-7"],
+    }
+    assert free == {"namespace": NS, "source_uri": "docs://c/1", "title": "A"}
+
+
+def test_a_projected_row_of_anyone_else_carries_no_hold_field(held: HoldsWorld) -> None:
+    held.admin = False
+    assert _listed("title") == [
+        {"namespace": NS, "source_uri": uri, "title": "A"} for uri in ("docs://a/1", "docs://c/1")
+    ]
+
+
+def test_a_named_hold_field_answers_for_a_document_no_hold_covers(held: HoldsWorld) -> None:
+    covered, free = _listed("on_hold")
+    assert (covered["on_hold"], covered["hold_ids"]) == (True, ["H-7"])
+    assert free == {"namespace": NS, "source_uri": "docs://c/1", "on_hold": False}

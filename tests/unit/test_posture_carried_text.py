@@ -203,6 +203,8 @@ class _Tracker:
     """Pull request 7 of a tracker, its title naming the tracker, and the one issue its
     lexical leg finds; its vector table holds no row."""
 
+    on_loom = False  # an external database's source
+
     async def reads_loom(self) -> bool:
         return False
 
