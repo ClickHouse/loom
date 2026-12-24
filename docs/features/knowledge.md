@@ -6902,7 +6902,9 @@ read, so a derived link never names or goes through one you cannot. `links.relat
 names the rules to walk; unset walks the first 16 by name. A paged read carries the
 derived links on its first page, whole: a graph the reply budget cuts leaves out stored
 links instead. With `as_of`, the rules walk the links as they stood then, and a
-projected facet's values are the item's now. Nothing is stored: each read computes the
+projected facet's values are the item's now. Over MCP the projected values are fenced
+as data whatever the item's class, as an edge's attributes are, since the edge keeps no
+class of the item that holds them. Nothing is stored: each read computes the
 links again, so a changed or deleted link or item changes the next answer. A search's
 [link filters](#link-filters) read stored links alone, so one that names a rule matches
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when

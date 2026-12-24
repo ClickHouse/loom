@@ -42859,6 +42859,7 @@ class QuestionAnswer(TypedDict, total=False):
     decision_key: NotRequired[str]
     decision_namespace: NotRequired[str]
     decision_record_id: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class QuestionAskInput(TypedDict, total=False):

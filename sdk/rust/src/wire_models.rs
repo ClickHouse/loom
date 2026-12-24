@@ -130184,6 +130184,8 @@ pub struct QuestionAnswer {
     pub decision_namespace: String,
     #[serde(default = "default_question_answer_decision_record_id")]
     pub decision_record_id: String,
+    #[serde(default = "default_question_answer_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169366,6 +169368,9 @@ fn default_question_answer_decision_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_question_answer_decision_record_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_question_answer_output_next() -> String {

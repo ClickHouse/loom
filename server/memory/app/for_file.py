@@ -437,9 +437,9 @@ def _body(
     decision's source follows it whole, so the citation still resolves through
     knowledge.get. The label, and after it what the row names of a replaced decision
     (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
-    text of a row copied from outside Loom is fenced on the line after the lead
-    (`_fenced_on_line`), with what it names of a replaced decision opening the fenced text:
-    the mark quotes names that writers chose."""
+    text of a row copied from outside Loom, and a decision's source after it, are fenced on
+    the line after the lead (`_fenced_on_line`), with what it names of a replaced decision
+    opening the fenced text: the mark quotes names that writers chose."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     lead = ""
@@ -450,13 +450,14 @@ def _body(
         lead = _fix_lead(hit, value, chars=cut)
         text = _one_line(lead + value, cut)
     names = replaced_names.lead(hit)
-    if fence and _copied(hit):
-        text, names = _fenced_on_line(text, " ".join(lead.split()), names), ""
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
-    if decision and source:
-        text += f" — source: {source}"
-    return served_label.lead(st.printed) + names + text
+    cited = f" — source: {source}" if decision and source else ""
+    if fence and _copied(hit):
+        # A copied decision's source is its writer's text too: it is fenced with the value.
+        text = _fenced_on_line(text + cited, " ".join(lead.split()), names)
+        names = cited = ""
+    return served_label.lead(st.printed) + names + text + cited
 
 
 def _copied(hit: Mapping[str, Any]) -> bool:

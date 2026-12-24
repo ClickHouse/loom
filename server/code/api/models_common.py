@@ -110,7 +110,8 @@ class _LessonsOut(BaseModel):
     # `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt,
     # code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`,
     # `dependencies_changed`, `dependencies_changed_more`, `dependencies_note` and
-    # `supersedes_key` when set.
+    # `supersedes_key` when set, and `source_class` (`imported` or `external`) for a memory
+    # copied from outside Loom.
     # `code_state` is the worst state of the row's links to code in the file: `fresh`,
     # `moved`, or `changed`, `unresolved` or `missing` when that code differs from what the
     # memory was written against; `unlinked` for a row with no link whose text names a

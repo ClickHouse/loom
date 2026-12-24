@@ -24618,6 +24618,7 @@ export interface QuestionAnswer {
   decision_key?: string;
   decision_namespace?: string;
   decision_record_id?: string;
+  source_class?: string;
 }
 
 export interface QuestionAnswerOutput {

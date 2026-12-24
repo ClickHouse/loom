@@ -183,21 +183,29 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
 # the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
-# of it; and a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
-# hit's linked item, which the items that assert the link wrote, any of which may be
-# copied, and the edge keeps no class of them; and the text of the decision a document's
-# mark names (`DecisionPartOut`, under a mark part's `decision`) or a document rests on
+# of it; a graph edge's attributes and a derived link's projected facet values
+# (`GraphEdge.attributes`, `.projected`), in a `graph` or a search hit's linked item,
+# which the items that assert the link or hold the values wrote, any of which may be
+# copied, and the edge keeps no class of them; the text of the decision a document's mark
+# names (`DecisionPartOut`, under a mark part's `decision`) or a document rests on
 # (`RestsOnOut`, under `rests_on`), and of its successor, which is read from the
 # decisions' records, whose rows' class the read keeps no trace of, and any of which may
-# be copied.
+# be copied; and what a mined decision's quotes show of the meeting, chat or document it
+# was mined from (its words, speaker and title, the turns around it, the item's title and
+# topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`), which that
+# document's upstream wrote, while the decision row names its own class (a mined row is
+# `derived`), not the document's.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
     "check_flags": frozenset({"suggestion"}),
-    "edges": frozenset({"attributes"}),
-    "edge": frozenset({"attributes"}),
+    "edges": frozenset({"attributes", "projected"}),
+    "edge": frozenset({"attributes", "projected"}),
     "decision": frozenset({"scenario", "outcome", "successor_scenario"}),
     "rests_on": frozenset({"scenario", "successor_scenario"}),
+    "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
+    "more_quotes": frozenset({"text", "speaker"}),
+    "item": frozenset({"title", "topic"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
@@ -234,8 +242,8 @@ _DECISION_TEXT: Final = frozenset(
 # rule removes and the author of a machine block; and the text of a copied decision a
 # run's decisions, a precedent search (as `decision.precedents` and `question.ask` serve
 # it), a chain's seed, the review queue's rows or an erasure preview's decisions serve
-# (`_DECISION_TEXT`), and the turns around the quote a review queue's row shows of the
-# document it was mined from (`QueueQuote.turn_before`, `.turn_after`).
+# (`_DECISION_TEXT`), and of a question's answer a copied decision settled or wrote
+# (`QuestionAnswer`: its label, text, note and decision maker).
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -253,9 +261,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
     "rows": frozenset({"scenario", "outcome"}),
-    "quote": frozenset({"turn_before", "turn_after"}),
     "decisions_quoting": frozenset({"outcome"}),
     "decisions_naming": frozenset({"outcome"}),
+    "answer": frozenset({"label", "text", "note", "answered_by"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

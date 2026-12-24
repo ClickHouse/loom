@@ -247,15 +247,19 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(queue: 
     assert (served.category, served.sensitivity) == ("release", "high")
 
 
-async def test_a_copied_decision_names_its_class_so_its_text_and_turns_are_fenced(
+async def test_a_mined_decision_s_quote_and_meeting_are_fenced_whatever_its_class(
     queue: _Queue,
 ) -> None:
-    """A decision whose row was copied from outside Loom serves that class on its queue row,
-    so the MCP fence wraps its outcome, its scenario and the turns around its quote; a row
-    of any other class names none."""
+    """A meeting decision is mined as `derived`, so its row names no class, yet its quote,
+    the turns around it and the meeting's title and topic are the transcript's words: the
+    MCP fence wraps them whatever the row's class, and leaves the decision's own text,
+    which the extractor wrote, as it is. A decision whose row was copied from outside Loom
+    names that class, so its outcome and scenario are fenced too."""
     from server.memory.domain.prompt_fence import fence_untrusted
 
-    row = queue.add(1)
+    nonce = "0123abcd"
+    row = queue.add(1).model_copy(update={"source_class": "derived"})
+    queue.heads[str(row.memory_id)] = row
     queue.maps[(NS, "zoom://m1", 2)] = _map()
     queue.texts[(NS, "zoom://m1", 2)] = TEXT
     queue.decisions.append(
@@ -270,14 +274,18 @@ async def test_a_copied_decision_names_its_class_so_its_text_and_turns_are_fence
     )
     (served,) = (await _list()).rows
     assert served.source_class == ""
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    (got,) = fenced["rows"]
+    assert (got["outcome"], got["scenario"]) == ("ship Friday", "export")
+    for held, field in (("quote", "text"), ("quote", "turn_after"), ("item", "title")):
+        assert got[held][field].startswith(f"<<data {field} {nonce}>>"), (held, field)
+    assert got["item"]["topic"].startswith(f"<<data topic {nonce}>>")
     queue.heads[str(row.memory_id)] = row.model_copy(update={"source_class": "external"})
     (served,) = (await _list()).rows
     assert served.source_class == "external"
-    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, "0123abcd")
-    (got,) = fenced["rows"]
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
     for field in ("outcome", "scenario"):
-        assert got[field].startswith(f"<<data {field} 0123abcd>>")
-    assert got["quote"]["turn_after"].startswith("<<data turn_after 0123abcd>>")
+        assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>")
 
 
 async def test_a_sensitive_decision_offers_no_review_that_needs_its_hash(queue: _Queue) -> None:

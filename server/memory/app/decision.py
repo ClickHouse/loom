@@ -97,6 +97,7 @@ from server.memory.domain.sensitivity import (
 )
 from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
+    DecisionRecord,
     Identity,
     MemoryRow,
     WriterRecord,
@@ -259,8 +260,10 @@ async def decision_versions(
     """The decision record versions `refs` name as `(memory_key, record_id)` pairs, by
     record id as `refs` spell it: active or superseded, never tombstoned. Each is the
     version one answer wrote, which a later answer to the same question text supersedes
-    but leaves readable. A plain read first; the ids it missed are read once more with
-    sequential consistency, for a version written a moment ago on another replica."""
+    but leaves readable, and names the class of its writer's live row at the key when that
+    row was copied (`_writer_classes`). A plain read first; the ids it missed are read once
+    more with sequential consistency, for a version written a moment ago on another
+    replica."""
     wanted = {(k, r) for k, r in refs if k and r}
     if not wanted:
         return {}
@@ -270,14 +273,33 @@ async def decision_versions(
     if missed:
         with sequential_reads():
             found += await decision_record_versions(org, namespace, missed, heads=False)
+    classes = await _writer_classes(org, namespace, found)
     out: dict[str, DecisionRow] = {}
     for v in found:
         rec = svc.parse_record_json(v.record_json)
         rec["made_at"] = v.made_at.isoformat()
         rec["stage"] = "decided"
         rec["record_id"] = v.record_id
-        out[v.record_id] = _row(v.memory_key, rec, namespace=namespace)
+        out[v.record_id] = row = _row(v.memory_key, rec, namespace=namespace)
+        row.source_class = classes.get(v.record_id, "")
     return out
+
+
+async def _writer_classes(
+    org: str, namespace: str, found: Sequence[DecisionRecord]
+) -> dict[str, str]:
+    """record id -> the class of its writer's live row at its key, for a row copied from
+    outside Loom (`copied_class`), in one read, whatever the caller's scopes: the class
+    alone, of a version whose text the read serves, as `_decision_rows` takes it."""
+    if not found:
+        return {}
+    idents = {v.record_id: (org, namespace, *v.identity, v.memory_key) for v in found}
+    rows = await memory_rows_by_identity_keys(sorted(set(idents.values())))
+    return {
+        rid: cls
+        for rid, ident in idents.items()
+        if (row := rows.get(ident)) is not None and (cls := copied_class(row.source_class))
+    }
 
 
 # ------------------------------------------------------------------ tags
