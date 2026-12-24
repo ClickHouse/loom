@@ -23,14 +23,15 @@ reference binds by exact name and `code.symbol var.region` finds it:
 The qualified name is `<scope>::<name>`, and the scope is the file's directory
 (`hcl_scope`): Terraform's unit is the directory (a module), so two modules'
 `var.region` stay apart and one module's files share a scope. The directory is
-dotted (`infra/modules/vpc` → `infra.modules.vpc`), and the top level is `.`,
-which no directory spells, so `main.tf`'s `var.region` is `.::var.region` and a
-`root/` directory's is `root::var.region`. Reference sites (`var.x`, `local.x`,
-`module.x.attr`, `data.t.n`, `aws_type.name`, `dependency.x.outputs.y`) bind
-through `lane_units.bind_sites`: the same file's definition first, else the
-repository-unique one, as `reads` edges. The name gate reads a scope without a
-`.` as native, so a reference in another file binds to no definition of a
-one-segment directory (`infra::var.region`); the top level's scope has one.
+dotted (`infra/modules/vpc` → `infra.modules.vpc`), and the top level is `/`,
+which no dotted directory holds, so `main.tf`'s `var.region` is `/::var.region`
+and a `root/` directory's is `root::var.region`. Reference sites (`var.x`,
+`local.x`, `module.x.attr`, `data.t.n`, `aws_type.name`,
+`dependency.x.outputs.y`) bind through `lane_units.bind_sites`: the same file's
+definition first, else the repository-unique one, as `reads` edges. The name
+gate reads a scope without a `.` as native, so a reference in another file binds
+to no definition at the top level or in a one-segment directory
+(`infra::var.region`).
 Module `source` paths and terragrunt `config_path` / `source` that name a
 repository directory become `includes` edges to that directory's conventional
 files, settled against the namespace's live paths; a registry or git source
@@ -156,11 +157,11 @@ class HclUnits:
 
 
 def hcl_scope(path: str) -> str:
-    """The module's scope: its directory dotted, `.` for the top level — every
-    file of one directory shares it (Terraform's unit is the module). A git path
-    has no `.` segment, so no directory has the top level's scope."""
+    """The module's scope: its directory dotted, `/` for the top level — every
+    file of one directory shares it (Terraform's unit is the module). A dotted
+    directory holds no `/`, so no directory has the top level's scope."""
     d = posixpath.dirname(path).strip("/")
-    return d.replace("/", ".") if d else "."
+    return d.replace("/", ".") if d else "/"
 
 
 def _tokens(text: str) -> list[_Tok]:

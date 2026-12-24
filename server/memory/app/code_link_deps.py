@@ -592,11 +592,11 @@ class _Dependencies:
         `init`. Of two Go files, one whose directory has another package scope
         (`go_dir_scope`) is in another package, and its names hold that scope (`go_scope`),
         so no id of the two is the same and neither file is read, though the local names of
-        `a/` and `a/b/` may match. Two directories may have one scope: the root and `root/`,
-        or `a/b/` and `a.b/`. HCL names the top level `.`, which no directory spells, so
-        `main.tf` and `root/variables.tf` share no id. The condition is necessary except
-        for the scope `lane_units.dotted_scope` gives a file at the top level, `root.` and
-        its stem, which a file of that stem in `root/` has under another local name:
+        `a/` and `a/b/` may match. Two directories may have one scope: the root and `root/`
+        in Go, or `a/b/` and `a.b/`. HCL names the top level `/`, which no dotted directory
+        holds, so `main.tf` and `root/variables.tf` share no id. The condition is necessary
+        except for the scope `lane_units.dotted_scope` gives a file at the top level, `root.`
+        and its stem, which a file of that stem in `root/` has under another local name:
         `root.app::run` is `root.app.run` in `app.rb` and `run` in `root/app.rb`, so the
         two can share its id and neither is read for the other. It is not sufficient: some
         files it reads can hold no definition with the id.

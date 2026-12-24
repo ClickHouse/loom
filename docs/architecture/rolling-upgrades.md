@@ -17692,22 +17692,22 @@ in ClickHouse as before.
      search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
      rule.
 
-754. **The top-level Terraform module is named `.`** (no migration; the HCL lane is
+754. **The top-level Terraform module is named `/`** (no migration; the HCL lane is
      outside the extractor stamp). N names the definitions of a `.tf` or `.hcl` file at
-     the top of a repository `.::<name>`, and N-1 names them `root::<name>`, the scope a
-     `root/` directory's files have on both builds, so a definition there has another
-     symbol id on each build. Neither build re-reads a file because the other indexed it:
-     while both serve, a top-level file holds the names and edges of the build that
-     indexed it last, and every code read answers with them. N's names are dotted, so
-     N's name gate keeps them as candidates for a reference in another file, which N-1's
-     drops. A memory link stores the qualified name it was made under, so a link one
-     build made to a top-level definition reads as missing on the other once the file
-     changes, and the memory's next version links it again. Once N serves alone, re-read
-     each namespace's `.tf` and `.hcl` files with `loom code backfill --paths-file` and
-     `--edges-second-pass` ([after upgrading](../features/code-index/overview.md#language-support)).
-     Rollback: the same re-read on N-1 restores its names. `tests/unit/test_code_hcl_lane.py`
-     and `tests/unit/test_code_link_deps.py` check N's names and the callee a top-level
-     read names; the mixed-version gate does not check this rule.
+     the top of a repository `/::<name>`, and N-1 names them `root::<name>`, the scope a
+     `root/` directory's files have on both builds, so such a definition has another
+     symbol id, and its chunks other ids, on each build. Neither build re-reads a file
+     because the other indexed it: while both serve, a top-level file holds the rows of
+     the build that indexed it last, and every code read answers with them. Neither
+     scope holds a `.`, so the name gate of both builds keeps these definitions from a
+     reference in another file, as before. No memory link names an HCL definition: the
+     linker looks a mention up by its last segment (`region` of `var.region`), which no
+     HCL name is. Once N serves alone, re-read the top-level `.tf` and `.hcl` files of
+     each namespace with `loom code backfill --paths-file` and `--embed`
+     ([after upgrading](../features/code-index/overview.md#language-support)). Rollback:
+     the same re-read on N-1 restores its names. `tests/unit/test_code_hcl_lane.py` and
+     `tests/unit/test_code_link_deps.py` check N's names and the callee a top-level read
+     names; the mixed-version gate does not check this rule.
 
 ## What checks them
 

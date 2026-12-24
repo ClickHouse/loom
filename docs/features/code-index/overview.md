@@ -490,10 +490,11 @@ Terraform and HCL definitions are named as Terraform's expressions spell them
 (`var.region`, `local.tags`, `module.vpc`, `aws_s3_bucket.logs`) after their module, the
 file's directory with `.` between its parts: `var.region` of
 `infra/modules/vpc/variables.tf` is `infra.modules.vpc::var.region`. The files at the top
-of the repository are the module `.`, so `var.region` of `main.tf` is `.::var.region` and
+of the repository are the module `/`, so `var.region` of `main.tf` is `/::var.region` and
 that of `root/variables.tf` is `root::var.region`. A reference binds to the definition in
-its own file, else to the one definition of its name in the repository; a reference in
-another file never binds to a definition in a directory at the top, such as `infra/`.
+its own file, else to the one definition of its name in the repository among those whose
+module name holds a `.`: a reference in another file never binds to a definition at the
+top of the repository or in a directory just under it, such as `infra/`.
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
@@ -516,11 +517,12 @@ ran that build. In a repository that also holds `.java`, `.kt` or `.kts` files, 
 those files with the `--paths-file` step above after `--languages scala`, which re-reads the
 Scala files only: their calls and bases that name Scala definitions bind only then. After a
 build that resolves Scala imports, run `--languages scala` again. After upgrading to a
-build that names the top-level Terraform module `.`, re-read the namespace's `.tf` and
-`.hcl` files once with `loom code backfill --paths-file` and `--edges-second-pass` at the
-indexed commit; until then a file at the top keeps its `root::` names. A memory an
-earlier build linked to a definition of such a file reads it as missing once the file
-changes, and the memory's next version links it again.
+build that names the top-level Terraform module `/`, re-read the `.tf` and `.hcl` files at
+the top of the repository once per namespace with `loom code backfill --paths-file` and
+`--embed` at the indexed commit, listed as in
+[repairs](../../operations/code-index-operations.md#repairs) with
+`grep -E '^[^/]+\.(tf|hcl)$'`; a file not re-read keeps its `root::` names until it
+changes.
 
 ## How an agent uses it
 
