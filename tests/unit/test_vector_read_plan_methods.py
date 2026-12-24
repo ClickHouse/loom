@@ -9,10 +9,10 @@ each; a scan named `codes_first` while it sends no codes; a brute-force request 
 keeps a namespace off the exact scan; a past-time or hidden read, or one whose filters
 or label removals keep too few of a graph's rows, sent to the graph; a share at the cut
 sent to the scan, or an unread one sent to the graph; an unread removal summary that
-sends every graph to its scan; a status that depends on its reader's removals; a filter
-count kept under a value that changes at every search; a graph read past the candidate
-ceiling; a page too large for any graph read through one; and a `would_skip` that is
-wrong, or shown in coverage.
+sends every graph to its scan, or that over-fetches every graph read; a status that
+depends on its reader's removals; a filter count kept under a value that changes at
+every search; a graph read past the candidate ceiling; a page too large for any graph
+read through one; and coverage that does not name each namespace's path and skip.
 """
 
 from __future__ import annotations
@@ -164,7 +164,7 @@ async def test_each_namespace_takes_the_path_of_its_method(world: _World) -> Non
     assert _paths(plan) == {"e": ("exact", None), "c": ("codes_first", None), "h": ("hnsw", None)}
     assert plan.by_method() == {"exact": ("e",), "codes_first": ("c",)}
     (graph,) = plan.graph()
-    assert (graph.count, graph.postfilter, graph.rows) == (80, False, ROWS)
+    assert (graph.count, graph.postfilter, graph.rows) == (80, None, ROWS)
     assert world.state_reads == 1
 
 
@@ -227,7 +227,6 @@ async def test_brute_force_takes_the_exact_scan_everywhere(world: _World) -> Non
     plan = await _plan(_q("e", "c", "h", brute_force=True))
 
     assert set(_paths(plan).values()) == {("exact", "requested")}
-    assert {leg.would_skip for leg in plan.legs} == {"requested"}
 
 
 @pytest.mark.parametrize(
@@ -240,15 +239,14 @@ async def test_brute_force_takes_the_exact_scan_everywhere(world: _World) -> Non
 async def test_a_request_no_graph_holds_takes_the_scan(
     world: _World, over: dict[str, Any], reason: str
 ) -> None:
-    """A past-time read and a read of hidden chunks are named on the graph namespace;
-    every leg carries the reason in `would_skip`, and nothing is counted."""
+    """A past-time read and a read of hidden chunks are named on the graph namespace,
+    and nothing is counted."""
     world.on("c", _method("codes_first"))
     world.on("h", _method("hnsw"))
 
     plan = await _plan(_q("c", "h", **over))
 
     assert _paths(plan) == {"c": ("codes_first", None), "h": (SCAN, reason)}
-    assert {leg.would_skip for leg in plan.legs} == {reason}
     assert world.counted == []
 
 
@@ -289,10 +287,10 @@ async def test_a_filter_share_under_the_cut_takes_the_scan(
 
     leg = plan.leg("h")
     if graph:
-        assert (leg.method, leg.skipped, leg.would_skip) == ("hnsw", None, None)
-        assert (leg.count, leg.postfilter, leg.share) == (800, True, kept / ROWS)
+        assert (leg.method, leg.skipped) == ("hnsw", None)
+        assert (leg.count, leg.postfilter, leg.share) == (800, "filtered", kept / ROWS)
     else:
-        assert (leg.method, leg.skipped, leg.would_skip) == (SCAN, "filtered", "filtered")
+        assert (leg.method, leg.skipped) == (SCAN, "filtered")
     assert world.counted == ["h"]
 
 
@@ -313,7 +311,7 @@ async def test_a_count_past_the_builds_rows_plans_a_share_of_one(world: _World) 
 
     leg = (await _plan(_q("h", tags=["policy"]))).leg("h")
 
-    assert (leg.method, leg.postfilter, leg.share, leg.count) == ("hnsw", True, 1.0, 800)
+    assert (leg.method, leg.postfilter, leg.share, leg.count) == ("hnsw", "filtered", 1.0, 800)
 
 
 async def test_a_since_filter_count_is_kept_for_the_next_search(world: _World) -> None:
@@ -351,30 +349,52 @@ async def test_label_removals_that_leave_too_few_rows_take_the_scan(
     assert _paths(plan) == {"h": path}
     if path[0] == "hnsw":
         leg = plan.leg("h")
-        assert (leg.postfilter, leg.share, leg.count) == (True, 0.5, 800)
+        assert (leg.postfilter, leg.share, leg.count) == ("filtered", 0.5, 800)
         assert world.counted == ["h"]
     else:
         assert world.counted == []
 
 
-async def test_unread_removals_read_the_graph_under_the_predicate(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("scope", "share", "count"),
+    [
+        (label_scope.LabelScope(targets=("h",), summary_unread=True), 1.0, 80),
+        (label_scope.LabelScope(targets=("h",), unheld={"h": ("acme/private",)}), 1.0, 80),
+        (
+            label_scope.LabelScope(
+                targets=("h",), unheld={"h": ("acme/private",)}, est_hidden={"h": 10}
+            ),
+            0.99,
+            800,
+        ),
+    ],
+    ids=["summary_unread", "none_hidden", "some_hidden"],
+)
+async def test_removals_alone_over_fetch_only_for_the_rows_they_hide(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: label_scope.LabelScope,
+    share: float,
+    count: int,
 ) -> None:
     """Removals that were not read (a failed read, or more than `label_removals_max`)
-    give no estimate: the graph is read post-filtered, every row planned as kept, and the
-    label predicate on the keyed read decides each row; no namespace is sent to its
-    scan for them."""
+    give no estimate: the graph is read post-filtered at the candidates it asks for with
+    no removal, every row planned as kept, and the label predicate on the keyed read
+    decides each row; no namespace is sent to its scan for them, nor counted as
+    rescoring more. So is a removal the estimates say hides no row. One that hides some
+    asks for `vector_filter_fetch_multiplier` times the candidates."""
     world.on("h", _method("hnsw"))
 
-    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=tuple(sorted(targets)), summary_unread=True)
+    async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+        return scope
 
-    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(label_scope, "scope", scoped)
 
     leg = (await _plan(_q("h"))).leg("h")
 
-    assert (leg.method, leg.skipped, leg.postfilter, leg.share) == ("hnsw", None, True, 1.0)
-    assert leg.count == 800
+    assert (leg.method, leg.skipped, leg.postfilter) == ("hnsw", None, "permission")
+    assert (leg.share, leg.count) == (share, count)
+    assert world.counted == []
 
 
 async def test_the_status_plans_without_its_readers_removals(world: _World) -> None:
@@ -386,7 +406,7 @@ async def test_the_status_plans_without_its_readers_removals(world: _World) -> N
 
     assert _paths(await _plan(_q("h"))) == {"h": (SCAN, "permission")}
     unheld = await vector_index_read.plan(_q("h"), object(), removals=False)  # type: ignore[arg-type]
-    assert (unheld.leg("h").method, unheld.leg("h").postfilter) == ("hnsw", False)
+    assert (unheld.leg("h").method, unheld.leg("h").postfilter) == ("hnsw", None)
     skip = await vector_index_read.default_search_skip(
         ORG,
         "h",
@@ -405,7 +425,7 @@ async def test_with_nothing_unheld_the_plan_is_unchanged(world: _World) -> None:
 
     leg = (await _plan(_q("h"))).leg("h")
 
-    assert (leg.method, leg.postfilter, leg.count, leg.share) == ("hnsw", False, 80, 1.0)
+    assert (leg.method, leg.postfilter, leg.count, leg.share) == ("hnsw", None, 80, 1.0)
 
 
 async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
@@ -420,7 +440,7 @@ async def test_a_filtered_read_past_the_ceiling_is_cut(world: _World) -> None:
     plan = await _plan(_q("h", "w", tags=["policy"], top_k=30))
 
     assert {leg.count for leg in plan.graph()} == {1000}
-    assert {leg.postfilter for leg in plan.graph()} == {True}
+    assert {leg.postfilter for leg in plan.graph()} == {"filtered"}
 
 
 async def test_a_page_past_the_ceiling_takes_the_scan(world: _World) -> None:
@@ -428,10 +448,10 @@ async def test_a_page_past_the_ceiling_takes_the_scan(world: _World) -> None:
     assert _paths(await _plan(_q("h", top_k=200))) == {"h": (SCAN, "page_size")}
 
 
-async def test_would_skip_says_what_a_graph_would_make_of_the_request(world: _World) -> None:
-    """A `codes_first` namespace read under a tag filter carries `filtered` and no skip;
-    a graph post-filtered at 0.31 carries none, and one sent to its scan at 0.29
-    carries `filtered`. Coverage shows the path and the skip, never `would_skip`."""
+async def test_coverage_names_each_namespace_s_path_and_skip(world: _World) -> None:
+    """Under a tag filter a `codes_first` namespace is scanned with no skip, a graph that
+    keeps 0.31 of its rows is read through it, and one that keeps 0.29 is scanned,
+    named `filtered`. Coverage names each one's path and skip."""
     world.on("c", _method("codes_first"))
     world.on("h", _method("hnsw"))
     world.on("w", _method("hnsw"))
@@ -439,11 +459,6 @@ async def test_would_skip_says_what_a_graph_would_make_of_the_request(world: _Wo
 
     plan = await _plan(_q("c", "h", "w", tags=["policy"]))
 
-    assert {leg.namespace: (leg.skipped, leg.would_skip) for leg in plan.legs} == {
-        "c": (None, "filtered"),
-        "h": (None, None),
-        "w": ("filtered", "filtered"),
-    }
     with vector_index_read.reporting() as report:
         vector_index_read.record(plan)
     assert report.legs() == [
@@ -451,5 +466,4 @@ async def test_would_skip_says_what_a_graph_would_make_of_the_request(world: _Wo
         VectorLeg(namespace="h", method="hnsw"),
         VectorLeg(namespace="w", method=SCAN, skipped="filtered"),
     ]
-    assert "would_skip" not in VectorLeg.model_fields
     assert report.vector_methods() == sorted({vi.BRUTE_FORCE, "hnsw"})

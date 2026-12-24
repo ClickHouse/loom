@@ -315,16 +315,12 @@ async def hybrid_search(
     from server.knowledge.app import vector_index_read
 
     plan = await vector_index_read.plan(q, ch)
-    scans = plan.by_method()
-    whole = len(scans) == 1 and not plan.graph()
     graph, scanned = await asyncio.gather(
         vector_index_read.page(q, plan, ch),
         asyncio.gather(
             *(
-                _scan(
-                    q if whole else dataclasses.replace(q, namespaces=names), ch, exact=m == "exact"
-                )
-                for m, names in scans.items()
+                _scan(dataclasses.replace(q, namespaces=names), ch, exact=m == "exact")
+                for m, names in plan.by_method().items()
             )
         ),
     )

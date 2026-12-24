@@ -3170,8 +3170,8 @@ class KnowledgeSettings(BaseModel):
     # and the label removals it does not hold must leave for the graph to serve it; a
     # smaller share is ranked by the namespace's scan.
     vector_filter_postfilter_min_share: Annotated[float, LIVE] = Field(default=0.3, gt=0.0, le=1.0)
-    # How many times its candidates, 1 to 100, a graph read under a filter or a label
-    # removal asks for.
+    # How many times its candidates, 1 to 100, a graph read under a filter, or under label
+    # removals estimated to hide rows, asks for.
     vector_filter_fetch_multiplier: Annotated[float, LIVE] = Field(default=10.0, ge=1.0, le=100.0)
     # Most candidates a search asks of an HNSW graph, 100 to 10,000. A search that needs
     # more for its page is ranked by the scan; a filtered read asks for at most this many.

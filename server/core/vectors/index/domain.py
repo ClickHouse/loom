@@ -242,11 +242,6 @@ SKIP_REASONS: Final = (
 )
 # The reasons an answer names in `degraded`: the others are how the method works.
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
-# The reasons that come from what the request reads rather than from the namespace's
-# index: the reasons a graph would not serve the request, whatever its method.
-FILTER_SKIPS: Final = frozenset(
-    {SKIP_REQUESTED, SKIP_VERSION_RESOLVED, SKIP_FILTERED, SKIP_PERMISSION}
-)
 
 # A pending window that closes this little after a request's `due_by` counts as no
 # later: two hosts' clocks never write a row a call.

@@ -87,9 +87,14 @@ async def test_fact_codes_first_follows_the_class_method_and_the_probe() -> None
 
 
 def test_vector_search_settings_quantized_override() -> None:
-    assert "vector_search_use_quantized_codes = 1" in vector_search_settings(limit=60)
-    assert vector_search_settings(limit=60, quantized=False, fetch_multiplier=10.0) == ""
-    on = vector_search_settings(limit=100, quantized=True, fetch_multiplier=1.0)
+    assert "vector_search_use_quantized_codes = 1" in vector_search_settings(
+        limit=60, table=P.TABLE
+    )
+    assert (
+        vector_search_settings(limit=60, table=P.TABLE, quantized=False, fetch_multiplier=10.0)
+        == ""
+    )
+    on = vector_search_settings(limit=100, table=P.TABLE, quantized=True, fetch_multiplier=1.0)
     assert on == (
         "SETTINGS vector_search_index_fetch_multiplier = 1.0, vector_search_use_quantized_codes = 1"
     )
@@ -98,7 +103,7 @@ def test_vector_search_settings_quantized_override() -> None:
 def test_quantized_true_still_needs_the_deployment_switch(settings_override) -> None:
     # A cell that holds codes-first off reads full precision whatever a caller passes.
     settings_override(vector_search_quantized_codes=False)
-    assert vector_search_settings(limit=60, quantized=True) == ""
+    assert vector_search_settings(limit=60, table=P.TABLE, quantized=True) == ""
 
 
 def _fact_sql(ch: StubCH) -> str:

@@ -14,8 +14,8 @@ served as whole; a failed or slow index read that fails the search or is tried a
 once; two lists merged out of distance order; an answer that does not name the method
 or the reason; a fallback counted against a provider; a distance that differs between
 the two tables; an index that lost rows since its build counted them served as a whole
-page; a rescoring bound checked for fewer candidates than the read asks for; and a
-fleet read for every org.
+page; a rescoring bound checked for fewer candidates than the read asks for, or raised
+by removals that were not read; and a fleet read for every org.
 """
 
 from __future__ import annotations
@@ -586,22 +586,26 @@ async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: Manual
 
 
 @pytest.mark.parametrize(
-    "scope",
+    ("scope", "asked"),
     [
-        label_scope.LabelScope(
-            targets=("docs",), unheld={"docs": ("acme/private",)}, est_hidden={"docs": 500}
+        (
+            label_scope.LabelScope(
+                targets=("docs",), unheld={"docs": ("acme/private",)}, est_hidden={"docs": 500}
+            ),
+            800,
         ),
-        label_scope.LabelScope(targets=("docs",), summary_unread=True),
+        (label_scope.LabelScope(targets=("docs",), summary_unread=True), 80),
     ],
     ids=["half_hidden", "summary_unread"],
 )
 async def test_a_page_label_removals_leave_short_is_scanned_as_permission(
-    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, asked: int
 ) -> None:
     """A request with no filter whose label removals leave half the rows by the summary's
-    estimate, or were not read (a share of 1), reads the graph post-filtered under the
-    label predicate. A page that stays short at the ceiling falls to the scan, named
-    `permission`, with no count, no note and no skip of its index."""
+    estimate reads the graph post-filtered under the label predicate, at ten times its
+    candidates; removals that were not read (a share of 1) read it at its own. A page
+    that stays short at the ceiling falls to the scan, named `permission`, with no
+    count, no note and no skip of its index."""
 
     async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
         return scope
@@ -614,7 +618,7 @@ async def test_a_page_label_removals_leave_short_is_scanned_as_permission(
 
     assert "count" not in ch.kinds()
     assert [params["c"] for kind, _sql, params, _s in ch.calls if kind == "candidates"] == [
-        800,
+        asked,
         1000,
     ]
     assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
@@ -719,6 +723,25 @@ async def test_the_rescoring_bound_is_checked_for_the_reads_own_candidates(
     assert ch.kinds() == (["candidates", "keyed"] if read else ["scan"])
     assert report.vector_index_skipped() == ([] if read else [("docs", "merging")])
     assert degradations.current() == []
+
+
+async def test_unread_removals_leave_the_rescoring_bound_as_it_was(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removals that were not read add no candidates: a leg of 45 rows still asks for
+    360, so an index whose estimate is under the bound at 360 is read through it."""
+
+    async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), summary_unread=True)
+
+    monkeypatch.setattr(label_scope, "scope", scoped)
+    _hold(_state(detail={"estimate": 17_777}))
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
+
+    _hits, report = await _search(_q(top_k=45), ch)
+
+    assert ch.of("candidates")[1]["c"] == 360
+    assert report.ranked == {"docs": "hnsw"} and report.vector_index_skipped() == []
 
 
 async def test_a_flagged_candidate_is_not_sent_to_the_keyed_read(clock: ManualClock) -> None:

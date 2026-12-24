@@ -12,34 +12,37 @@ from server.settings import settings
 from tests.unit import clickhouse_local
 
 _NAME = "vector_search_use_quantized_codes"
+_DOCS = "loom.chunks"
 
 
 def test_the_switch_off_sends_no_codes_setting(monkeypatch) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
-    assert search_sql.vector_search_settings(limit=60) == ""
-    assert search_sql.vector_search_settings(limit=60, quantized=True) == ""
+    assert search_sql.vector_search_settings(limit=60, table=_DOCS) == ""
+    assert search_sql.vector_search_settings(limit=60, table=_DOCS, quantized=True) == ""
 
 
 def test_the_switch_on_adds_the_setting_once_after_the_multiplier(monkeypatch) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    frag = search_sql.vector_search_settings(limit=60, fetch_multiplier=3.0)
+    frag = search_sql.vector_search_settings(limit=60, table=_DOCS, fetch_multiplier=3.0)
     assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 3.0, {_NAME} = 1"
 
 
-def test_a_bare_read_takes_the_documents_multiplier_and_a_caller_value_wins(monkeypatch) -> None:
-    """The codes-first scan keeps LIMIT x the codes multiplier: the bare form reads the
-    documents class's; with codes off the read carries no settings; an explicit caller
-    value still wins."""
+def test_a_document_read_takes_the_documents_multiplier_and_a_caller_value_wins(
+    monkeypatch,
+) -> None:
+    """The codes-first scan keeps LIMIT x the codes multiplier: a read of `loom.chunks`
+    takes the documents class's; with codes off the read carries no settings; an
+    explicit caller value still wins."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     monkeypatch.setattr(settings, "vector_codes_first_multiplier_documents", 3.0)
     assert "vector_search_index_fetch_multiplier = 3.0" in search_sql.vector_search_settings(
-        limit=60
+        limit=60, table=_DOCS
     )
     monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
-    assert search_sql.vector_search_settings(limit=60) == ""
+    assert search_sql.vector_search_settings(limit=60, table=_DOCS) == ""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     assert "vector_search_index_fetch_multiplier = 7.0" in search_sql.vector_search_settings(
-        limit=60, fetch_multiplier=7.0
+        limit=60, table=_DOCS, fetch_multiplier=7.0
     )
 
 
@@ -121,9 +124,10 @@ def test_a_short_limit_shortlists_at_least_the_floor(settings_override) -> None:
     """A codes-first read rescores max(LIMIT x multiplier, the floor) rows: LIMIT 10 at
     x4 would rescore 40, too few to keep the exact top hits."""
     settings_override(vector_search_quantized_codes=True, vector_search_quantized_min_shortlist=90)
-    frag = search_sql.vector_search_settings(limit=10, fetch_multiplier=4.0)
+    frag = search_sql.vector_search_settings(limit=10, table=_DOCS, fetch_multiplier=4.0)
     assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 9.05, {_NAME} = 1"
-    assert "multiplier = 4.0," in search_sql.vector_search_settings(limit=50, fetch_multiplier=4.0)
+    wide = search_sql.vector_search_settings(limit=50, table=_DOCS, fetch_multiplier=4.0)
+    assert "multiplier = 4.0," in wide
     assert search_sql.shortlist_multiplier(0, 3.0) == 90.5
     # 39 x (90 / 39) and 50 x 1.8 shortlist 89 rows in ClickHouse; LIMIT 1 at a floor of
     # 1000 sends 1000, ClickHouse's largest multiplier
@@ -148,7 +152,9 @@ def test_clickhouse_plans_the_floor_at_every_short_limit(settings_override) -> N
     explains = [
         "EXPLAIN actions = 1 SELECT memory_key FROM loom.memory_embeddings"
         f" ORDER BY cosineDistance(embedding, {{q:Array(Float32)}}) ASC LIMIT {limit} "
-        + search_sql.vector_search_settings(limit=limit, fetch_multiplier=multiplier)
+        + search_sql.vector_search_settings(
+            limit=limit, table="loom.memory_embeddings", fetch_multiplier=multiplier
+        )
         for limit, multiplier in reads
     ]
     row = (
@@ -172,5 +178,5 @@ def test_default_is_on_and_a_caller_can_keep_it_out() -> None:
     """On by default (every vector table is coded); `quantized=False` keeps the flag out
     of one statement whatever the deployment says."""
     assert settings.vector_search_quantized_codes is True
-    assert _NAME in search_sql.vector_search_settings(limit=60)
-    assert search_sql.vector_search_settings(limit=60, quantized=False) == ""
+    assert _NAME in search_sql.vector_search_settings(limit=60, table=_DOCS)
+    assert search_sql.vector_search_settings(limit=60, table=_DOCS, quantized=False) == ""

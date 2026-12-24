@@ -1652,11 +1652,14 @@ not hold filter the same way, by the share of a namespace's rows the summary est
 they leave (`label_scope.removal_share`): under the cut the namespace is ranked by its
 scan, named `permission`. When the summary could not be read, or the org holds more
 removals than `LOOM_LABEL_REMOVALS_MAX`, there is no estimate: the graph read takes
-every row as kept, the label predicate hides each row that carries an entry the request
-does not hold, and a page it leaves short falls back. The status of an index plans
-without the reader's removals, so it says what the namespace serves whoever asks. The
-copies of an assigned source that are withheld are left out by a term the plan cannot
-count, so a namespace that holds a withheld source is scanned while it does.
+every row as kept and asks for the candidates it would with no removal, so its
+rescoring estimate is unchanged; the label predicate hides each row that carries an
+entry the request does not hold, and a page it leaves short is read once more at the
+ceiling, then falls back. Removals estimated to hide no row are read the same way. The
+status of an index plans without the reader's removals, so it says what the namespace
+serves whoever asks. The copies of an assigned source that are withheld are left out by
+a term the plan cannot count, so a namespace that holds a withheld source is scanned
+while it does.
 
 The plan also refuses a set of graph reads whose rescoring estimates reach the
 rescoring bound. The build records each estimate for a read of 160 candidates, and

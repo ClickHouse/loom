@@ -957,9 +957,7 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                 kw = {k.arg: k.value for k in call.keywords}
                 assert "limit" in kw, f"{rel}:{fn.name} passes no limit"
                 column = kw["column"].value if "column" in kw else "embedding"  # type: ignore[attr-defined]
-                table = kw.get("table")
-                # The class whose multiplier the read takes is the table's.
-                assert table is not None, f"{rel}:{fn.name} names no table"
+                table = kw["table"]
                 if isinstance(table, ast.Constant):
                     found.append((rel, fn.name, "literal", str(table.value), column))
                 elif isinstance(table, ast.Name) and table.id in constants:

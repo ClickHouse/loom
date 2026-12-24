@@ -9,9 +9,9 @@ import struct
 def vector_search_settings(
     *,
     limit: int,
+    table: str,
     fetch_multiplier: float | None = None,
     quantized: bool | None = None,
-    table: str | None = None,
     column: str = "embedding",
 ) -> str:
     """The `SETTINGS ...` fragment for a vector-ranked read, or "" when the read
@@ -29,33 +29,28 @@ def vector_search_settings(
     deployment switch: a cell that holds codes-first off reads full precision.
 
     `table` / `column`: the vector the statement ranks on.
-    With them, the deployment default also requires that column to carry a
+    The deployment default also requires that column to carry a
     `Quantized(...)` codec and the table to be free of patch parts
     (`vector_codes_state.codes_apply`) — the two conditions under which the
-    flag reads less, not the same or more. Every call site names them; the
-    bare form is the deployment-wide answer.
+    flag reads less, not the same or more.
 
     `limit`: the statement's LIMIT. `fetch_multiplier`: the shortlist is LIMIT x this, and
     at least `vector_search_quantized_min_shortlist` rows (`shortlist_multiplier`); None
-    reads the multiplier of the column's vector class (`classes.codes_first_multiplier`),
-    or of documents for the bare form.
+    reads the multiplier of the column's vector class (`classes.codes_first_multiplier`).
     """
     from server.settings import settings
 
-    deployment = bool(settings.vector_search_quantized_codes)
     if quantized is None:
-        quantized = deployment if table is None else codes_read(table, column)
+        quantized = codes_read(table, column)
     elif quantized:
-        quantized = deployment
+        quantized = bool(settings.vector_search_quantized_codes)
     if not quantized:
         return ""
     if fetch_multiplier is None:
         # A leg whose top hits need another shortlist passes its own multiplier.
         from server.core.vectors.index.classes import class_of, codes_first_multiplier
 
-        fetch_multiplier = codes_first_multiplier(
-            "documents" if table is None else class_of(table, column)
-        )
+        fetch_multiplier = codes_first_multiplier(class_of(table, column))
     # With a `Quantized(...)` codec on the column this turns the scan into codes-first +
     # full-precision rescore of LIMIT x multiplier candidates; without a codec it is a no-op
     # (measured 95 vs 96 ms, identical rows).

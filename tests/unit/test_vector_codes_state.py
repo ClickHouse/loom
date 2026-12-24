@@ -70,7 +70,6 @@ def test_unprobed_state_keeps_the_deployment_answer() -> None:
     coded, patch-free table costs several times the bytes read, sending it to a
     patched one a few percent."""
     assert _FLAG in search_sql.vector_search_settings(limit=60, table="loom.memory_chunks")
-    assert _FLAG in search_sql.vector_search_settings(limit=60)
 
 
 def test_plain_column_gets_no_flag_and_coded_one_does() -> None:

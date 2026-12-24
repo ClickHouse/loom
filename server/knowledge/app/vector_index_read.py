@@ -24,10 +24,10 @@ A namespace whose `hnsw` is the class default, with no `method` row, is ranked b
 scan with no reason: a build begins only for a namespace whose `method` row says `hnsw`
 (`state.indexed_namespaces`), so no graph is planned for it.
 
-A graph read under filters or removals asks for `vector_filter_fetch_multiplier` times
-its candidates, at most the ceiling. Every leg also carries why a graph would not serve
-the request whatever the namespace's method (`LegPlan.would_skip`), which coverage
-never shows.
+A graph read under filters, or under removals the estimates say hide rows, asks for
+`vector_filter_fetch_multiplier` times its candidates, at most the ceiling. Removals that
+were not read give no estimate: the read asks for its usual candidates under the label
+predicate, and a page they leave short takes the refill and the fallback below.
 
 The index proposes keys with exact distances, and `loom.chunks` decides what is
 returned: the keyed read applies the leg's own scope, its filters and label predicate
@@ -153,14 +153,13 @@ class LegPlan:
     method: Method
     # Why the namespace is not ranked by its method; None when it is.
     skipped: str | None = None
-    # Why a graph would not serve this request, whatever the namespace's method
-    # (`vi.FILTER_SKIPS`); None where the graph served. Coverage never shows it.
-    would_skip: str | None = None
-    # A graph leg's candidates, whether it reads under the request's filters or label
-    # removals, the share of the graph's rows the plan expects those to keep, and the
-    # index rows the build counted when it vouched for the graph.
+    # A graph leg's candidates; the reason a page its post-filter leaves short at the
+    # ceiling falls back with (`filtered` under the request's filters, `permission` under
+    # label removals alone), None when nothing filters the read; the share of the graph's
+    # rows the plan expects the filters to keep; and the index rows the build counted
+    # when it vouched for the graph.
     count: int = 0
-    postfilter: bool = False
+    postfilter: str | None = None
     share: float = 1.0
     rows: int = 0
 
@@ -209,8 +208,7 @@ def _scan_method() -> Method:
 
 def _scanned(leg: LegPlan, reason: str) -> LegPlan:
     """`leg` sent to its scan for `reason`."""
-    would = reason if reason in vi.FILTER_SKIPS else leg.would_skip
-    return LegPlan(leg.namespace, _scan_method(), reason, would)
+    return LegPlan(leg.namespace, _scan_method(), reason)
 
 
 # The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`.
@@ -260,7 +258,7 @@ def _graph_count(q: search.HybridSearchQuery) -> int | None:
 
 
 def _postfilter_count(base: int) -> int:
-    """The candidates of a graph read under filters or removals:
+    """The candidates of a graph read under filters, or under removals that hide rows:
     `vector_filter_fetch_multiplier` times `base`, at most the ceiling."""
     want = math.ceil(base * settings.vector_filter_fetch_multiplier)
     return min(want, settings.vector_index_candidate_ceiling)
@@ -294,36 +292,23 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
             legs[ns] = LegPlan(ns, scan, reason)
         else:
             graph.append(ns)
-    filters, bound = search._filters(q)
     if graph:
-        served = await _graph_legs(q, graph, filters, bound, ch, scan=scan, removals=removals)
+        served = await _graph_legs(q, graph, ch, scan=scan, removals=removals)
         legs.update((leg.namespace, leg) for leg in served)
-    # A scan leg counts no share: any filter marks it, so the figure errs high.
-    would = reason or (vi.SKIP_FILTERED if filters else None)
-    return Plan(tuple(_would(legs[ns], would) for ns in names))
-
-
-def _would(leg: LegPlan, would: str | None) -> LegPlan:
-    """`leg` with its `would_skip`: its own reason when that is a request's, none on a
-    graph read, else what the request makes of any graph."""
-    if leg.skipped in vi.FILTER_SKIPS:
-        return dataclasses.replace(leg, would_skip=leg.skipped)
-    return dataclasses.replace(leg, would_skip=None if leg.method == "hnsw" else would)
+    return Plan(tuple(legs[ns] for ns in names))
 
 
 async def _graph_legs(
     q: search.HybridSearchQuery,
     graph: list[str],
-    filters: list[str],
-    bound: dict[str, Any],
     ch: search._CHClient,
     *,
     scan: Method,
     removals: bool,
 ) -> list[LegPlan]:
     """The legs of the namespaces whose graph serves: those the plan reads through it,
-    under the request's `filters` (bound in `bound`) and its label `removals` or not,
-    and those it sends to `scan`."""
+    under the request's filters and its label `removals` or not, and those it sends to
+    `scan`."""
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return [LegPlan(ns, scan, vi.SKIP_UNVERIFIED) for ns in graph]
@@ -359,6 +344,7 @@ async def _graph_legs(
     for ns in [ns for ns, share in left.items() if share is not None and share < cut]:
         out.append(LegPlan(ns, scan, vi.SKIP_PERMISSION))
         kept.remove(ns)
+    filters, bound = search._filters(q)
     shares: dict[str, float | None] = dict.fromkeys(kept, 1.0)
     if filters:
         found = await asyncio.gather(
@@ -366,6 +352,7 @@ async def _graph_legs(
         )
         shares = dict(zip(kept, found, strict=True))
     post_count = _postfilter_count(base)
+    short = vi.SKIP_FILTERED if filters else vi.SKIP_PERMISSION
     read: list[LegPlan] = []
     for ns in kept:
         share, removed = shares[ns], left[ns]
@@ -375,8 +362,11 @@ async def _graph_legs(
             read.append(LegPlan(ns, "hnsw", count=base, rows=rows[ns]))
         else:
             planned = share if removed is None else min(share, removed)
+            # Removals that hide no row by the estimates, or were not read, ask for no
+            # more candidates: the refill covers a page they leave short.
+            count = post_count if filters or planned < 1.0 else base
             read.append(
-                LegPlan(ns, "hnsw", count=post_count, postfilter=True, share=planned, rows=rows[ns])
+                LegPlan(ns, "hnsw", count=count, postfilter=short, share=planned, rows=rows[ns])
             )
     # The builds recorded the estimate for their own candidate count; these reads' are larger.
     rescored = sum(
@@ -384,12 +374,12 @@ async def _graph_legs(
     )
     if rescored >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
-    post_reads = sum(leg.postfilter for leg in read)
-    if post_reads and post_count == settings.vector_index_candidate_ceiling:
+    cut_reads = sum(leg.count == post_count for leg in read if leg.postfilter)
+    if cut_reads and post_count == settings.vector_index_candidate_ceiling:
         log.debug(
             "vector index read: org %s, %d filtered graph reads at the candidate ceiling",
             log_value(q.org),
-            post_reads,
+            cut_reads,
         )
     return [*out, *read]
 
@@ -560,7 +550,7 @@ async def page(q: search.HybridSearchQuery, plan: Plan, ch: search._CHClient) ->
     process then skips those namespaces' indexes for `INDEX_SKIP_SECONDS`. A filtered
     group whose page stays short at the ceiling falls with `filtered` (or `permission`
     when only label removals filter it), and its indexes are read again."""
-    groups: dict[tuple[int, bool], list[LegPlan]] = {}
+    groups: dict[tuple[int, str | None], list[LegPlan]] = {}
     for leg in plan.graph():
         groups.setdefault((leg.count, leg.postfilter), []).append(leg)
     reads = await asyncio.gather(*(_group_page(q, legs, ch) for legs in groups.values()))
@@ -594,7 +584,7 @@ async def _group_page(
     if got.hits is not None:
         return got.hits[: int(q.top_k)]
     if post and got.full:
-        return vi.SKIP_FILTERED if search._filters(q)[0] else vi.SKIP_PERMISSION
+        return post
     for leg in legs:
         _skips.put((q.org, leg.namespace), True)
     return vi.SKIP_FAILED

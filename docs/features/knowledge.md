@@ -3847,9 +3847,10 @@ stops at a quarter second and is kept a minute; label removals the caller does n
 are weighed the same way, by the label summary's estimates. The index read then asks for
 `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most
 `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` (1,000), and the filters apply to the chunks read
-for them. A page they leave short is read once more at the ceiling, then ranked by the
-scan, named `filtered`, or `permission` when only label removals filtered it. Under the
-share the scan ranks the namespace: it filters before it ranks and is exact. The filters
+for them; label removals the summary has no estimate for add no candidates. A page
+they leave short is read once more at the ceiling, then ranked by the scan, named
+`filtered`, or `permission` when only label removals filtered it. Under the share the
+scan ranks the namespace: it filters before it ranks and is exact. The filters
 are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
 `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"` and
 `contains`. The vector leg reads more rows than `top_k`: three times as many with

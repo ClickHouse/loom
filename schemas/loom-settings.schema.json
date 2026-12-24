@@ -9519,7 +9519,7 @@
           "maximum": 100.0,
           "minimum": 1.0,
           "type": "number",
-          "description": "How many times its candidates, 1 to 100, a graph read under a filter or a label removal asks for."
+          "description": "How many times its candidates, 1 to 100, a graph read under a filter, or under label removals estimated to hide rows, asks for."
         },
         "vector_filter_postfilter_min_share": {
           "default": 0.3,
