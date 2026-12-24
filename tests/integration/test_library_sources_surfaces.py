@@ -179,8 +179,9 @@ SHOWN = ("from", "to", "relation", "authority", "hop", "via", "projected")
 
 
 def _shown(graph: dict[str, Any]) -> tuple[list[tuple[Any, ...]], Any]:
-    """The derived links of `graph` and its rule warnings."""
-    links = [tuple(e.get(field) for field in SHOWN) for e in _derived(graph)]
+    """The derived links of the lean `graph` and its rule warnings. The lean shape leaves
+    out a graph's empty `edges`."""
+    links = [tuple(e.get(field) for field in SHOWN) for e in _derived({"edges": [], **graph})]
     return links, graph.get("derived_warnings")
 
 
