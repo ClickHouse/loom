@@ -6,9 +6,9 @@ worked example of docs/guides/migrate-agent-framework.md does.
 
 `publish_report` stores a report the framework wrote outside Loom with an empty label and
 an idempotency key drawn from its address, so a retried run stores it once. `main`
-publishes one report twice in a throwaway namespace (`py-example-*`, or `LOOM_NAMESPACE`),
-checks that the second call stored nothing new and that the report reads back whole, then
-deletes it. It exits 1 when a check fails.
+registers a throwaway namespace (`py-example-*`) unless `LOOM_NAMESPACE` names one,
+publishes one report twice there, checks that the second call stored nothing new and that
+the report reads back whole, then deletes it. It exits 1 when a check fails.
 """
 
 from __future__ import annotations
@@ -53,9 +53,16 @@ async def run(agent: Agent, source_uri: str) -> list[str]:
 
 async def main() -> int:
     org = os.environ.get("LOOM_ORG", "dev")
-    namespace = os.environ.get("LOOM_NAMESPACE") or f"py-example-{secrets.token_hex(3)}"
+    named = os.environ.get("LOOM_NAMESPACE")
+    namespace = named or f"py-example-{secrets.token_hex(3)}"
     source_uri = f"reports/nightly-export-{secrets.token_hex(3)}.md"
     async with Agent(org, namespace, "framework") as agent:
+        # Register the example's new namespace. One LOOM_NAMESPACE names is not
+        # registered again, which would write over its owner. The example does not know
+        # its token's subject, and a server that requires a token refuses an owner who
+        # is nobody in the org; "" registers no owner.
+        if not named:
+            await agent.call("namespace.register", {"owner_email": "", "kind": "bench"})
         try:
             failures = await run(agent, source_uri)
         finally:

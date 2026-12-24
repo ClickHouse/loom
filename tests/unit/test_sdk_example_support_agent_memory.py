@@ -1,6 +1,7 @@
 """sdk/python/examples/support_agent_memory.py runs end to end against a scripted
 server that keeps per-user memories and erases a user, deletes what it wrote when a
-step in the middle fails, and exits non-zero when a check fails."""
+step in the middle fails, and exits non-zero when a check fails. Without LOOM_NAMESPACE
+it registers a new namespace with no owner, and a refused registration ends the run."""
 
 from __future__ import annotations
 
@@ -31,6 +32,8 @@ def _install(
     *,
     update_fails: bool = False,
     erasure_leaves_a_fact: bool = False,
+    refuse_register: bool = False,
+    registers: list[dict[str, Any]] | None = None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
     rows: dict[tuple[str, str], dict[str, Any]] = {}  # (user_id, key) → row
     deleted: list[tuple[str, str]] = []
@@ -41,6 +44,13 @@ def _install(
         body = json.loads(req.content or b"{}")
         ops.append(op)
         user = body.get("user_id", "-")
+        if op == "namespace.register":
+            if registers is not None:
+                registers.append(body)
+            if refuse_register:
+                detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
+                return httpx.Response(422, json={"detail": detail})
+            return httpx.Response(200, json={"registered": True})
         if op == "memory.set":
             row = {"memory_id": f"id-{len(rows)}", "value": body["value"]}
             rows[(user, body["memory_key"])] = row
@@ -81,6 +91,7 @@ def _install(
             return httpx.Response(200, json={"tombstoned": True})
         return httpx.Response(200, json={})
 
+    monkeypatch.delenv("LOOM_NAMESPACE", raising=False)
     monkeypatch.setenv("LOOM_API_KEY", "k")
     monkeypatch.setattr(
         httpx,
@@ -97,9 +108,13 @@ def _users(deleted: list[tuple[str, str]]) -> set[str]:
 async def test_every_check_passes_and_the_memories_are_deleted(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    deleted, ops = _install(monkeypatch)
+    registers: list[dict[str, Any]] = []
+    deleted, ops = _install(monkeypatch, registers=registers)
     example = load_example()
     assert await example.main() == 0
+    (register,) = registers
+    assert register["namespace"].startswith("py-example-")
+    assert register["owner_email"] == "" and register["kind"] == "bench"
     # cleanup asks to delete every key of both customers
     assert sorted(k for _, k in deleted) == sorted(
         k for facts in example.FACTS.values() for k in facts
@@ -129,3 +144,19 @@ async def test_a_fact_left_after_erasure_fails_the_run(
     assert len(deleted) == 4
     out = capsys.readouterr().out
     assert "fact(s) still found after erasure" in out and "1 check(s) failed" in out
+
+
+async def test_a_refused_registration_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    deleted, ops = _install(monkeypatch, refuse_register=True)
+    with pytest.raises(ValidationError):
+        await load_example().main()
+    assert ops == ["namespace.register"] and not deleted
+
+
+async def test_a_namespace_loom_namespace_names_is_not_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted, ops = _install(monkeypatch)
+    monkeypatch.setenv("LOOM_NAMESPACE", "team")
+    assert await load_example().main() == 0
+    assert "namespace.register" not in ops and len(deleted) == 4

@@ -4,10 +4,10 @@ and one customer erased on request and checked gone.
     LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python support_agent_memory.py
 
 Erasing a `user_id` takes an org admin, so LOOM_API_KEY must be a token that may
-erase (see the examples README). Registers a throwaway namespace (`py-example-*`),
-as agent_memory.py does. Both customer ids are new on every run: an erasure by
-`user_id` reaches every namespace in the org, so the erased id must exist only here.
-Exits 1 when a check fails.
+erase (see the examples README). Registers a throwaway namespace (`py-example-*`)
+unless `LOOM_NAMESPACE` names one, as agent_memory.py does. Both customer ids are new
+on every run: an erasure by `user_id` reaches every namespace in the org, so the erased
+id must exist only here. Exits 1 when a check fails.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import sys
 import time
 from typing import Any
 
-from loom import Agent, LoomError
+from loom import Agent
 
 # What each customer told support. The keys repeat across customers: `user_id` is the scope.
 FACTS = {
@@ -39,18 +39,17 @@ ERASURE_WAIT_S = 120
 
 async def main() -> int:
     org = os.environ.get("LOOM_ORG", "dev")
-    namespace = os.environ.get("LOOM_NAMESPACE") or f"py-example-{secrets.token_hex(3)}"
+    named = os.environ.get("LOOM_NAMESPACE")
+    namespace = named or f"py-example-{secrets.token_hex(3)}"
     run = secrets.token_hex(4)
     users = {"keep": f"customer-keep-{run}", "erase": f"customer-erase-{run}"}
     async with Agent(org, namespace, "support-agent") as bot:
-        # A throwaway namespace for the example. Registering one that already exists
-        # takes its admin, so a refusal here means "it is there already".
-        # The example does not know its token's subject, and a server that requires a
-        # token refuses an owner who is nobody in the org; "" registers no owner.
-        try:
+        # Register the example's new namespace. One LOOM_NAMESPACE names is not
+        # registered again, which would write over its owner. The example does not know
+        # its token's subject, and a server that requires a token refuses an owner who
+        # is nobody in the org; "" registers no owner.
+        if not named:
             await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
-        except LoomError:
-            pass
 
         try:
             failures = await remember_revise_erase(bot, users)

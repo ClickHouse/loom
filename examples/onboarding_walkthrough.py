@@ -8,9 +8,13 @@ hour — this script is that walk, so the claim can be re-timed.
 
     LOOM_BASE_URL=http://127.0.0.1:7893 LOOM_API_KEY=... \\
         python examples/onboarding_walkthrough.py --org dev --namespace onboard-walkthrough \\
-        --owner you@example.com --traffic-class bench
+        --owner "" --traffic-class bench
 
-Exit code 0 when the answer contains the fact and the outcome was recorded.
+`--owner` is your own subject, "" for no owner, or a person of the org: a server that
+requires a token refuses an owner who is nobody in the org. Exit code 0 when the answer
+contains the fact and the outcome was recorded; 1 when the registration is refused, the
+answer misses the fact or no outcome was recorded; 2 when the server does not serve an op
+the walk needs.
 """
 
 from __future__ import annotations
@@ -31,7 +35,12 @@ async def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--org", required=True)
     ap.add_argument("--namespace", required=True)
-    ap.add_argument("--owner", required=True, help="owner_email for the namespace row")
+    ap.add_argument(
+        "--owner",
+        required=True,
+        help='owner_email for the namespace row: your own subject, "" for none, or a person '
+        "of the org",
+    )
     ap.add_argument(
         "--traffic-class", default="production", choices=("production", "interactive", "bench")
     )
@@ -57,6 +66,8 @@ async def main(argv: list[str] | None = None) -> int:
             "ok" if reg.ok else f"failed [{reg.code}] {reg.error}",
             f"(registered={reg.get('registered')})",
         )
+        if not reg.ok:
+            return 1
 
         # 3. two facts, one of which the question is about
         w1 = await c.set(

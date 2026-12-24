@@ -10,7 +10,7 @@
 //
 // With OPENAI_API_KEY set, `ask` runs a real tool-use turn against gpt-4o-mini;
 // without it, the script calls the tools itself so the flow still shows.
-import { Datapack } from "@clickhouse/loom";
+import { Datapack, LoomError } from "@clickhouse/loom";
 
 const [verb, ...rest] = process.argv.slice(2);
 const text = rest.join(" ");
@@ -19,11 +19,21 @@ if (!["tell", "ask"].includes(verb) || !text) {
   process.exit(2);
 }
 const org = process.env.LOOM_ORG ?? "dev";
-const namespace = process.env.LOOM_NAMESPACE ?? "ts-session-resume";
+const named = process.env.LOOM_NAMESPACE;
+const namespace = named ?? "ts-session-resume";
 const pack = new Datapack(org, namespace, { consumer: "ts-example" }); // LOOM_BASE_URL / LOOM_API_KEY from env
+// Register the example's own namespace. One LOOM_NAMESPACE names is not registered again,
+// which would write over its owner. The default name is fixed, so a run after the first is
+// refused that registration: a LoomError is passed over, and any other error ends the run.
 // The example does not know its token's subject, and a server that requires a token
 // refuses an owner who is nobody in the org; "" registers no owner.
-await pack.client.callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" }).catch(() => {});
+if (named === undefined) {
+  await pack.client
+    .callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" })
+    .catch((e) => {
+      if (!(e instanceof LoomError)) throw e;
+    });
+}
 
 const bot = pack.agent("assistant");
 const SESSION_ID = process.env.SESSION_ID ?? "session-resume-demo";

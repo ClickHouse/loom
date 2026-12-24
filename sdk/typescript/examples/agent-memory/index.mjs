@@ -1,9 +1,10 @@
 // An agent that remembers, recalls, answers with citations and closes the loop.
 // Run against any Loom:  LOOM_BASE_URL=… LOOM_API_KEY=… node examples/agent-memory/index.mjs
-import { Datapack, LoomError, NotFound, probe } from "@clickhouse/loom";
+import { Datapack, NotFound, probe } from "@clickhouse/loom";
 
 const org = process.env.LOOM_ORG ?? "dev";
-const namespace = process.env.LOOM_NAMESPACE ?? `ts-example-${Math.random().toString(16).slice(2, 8)}`;
+const named = process.env.LOOM_NAMESPACE;
+const namespace = named ?? `ts-example-${Math.random().toString(16).slice(2, 8)}`;
 const pack = new Datapack(org, namespace, { consumer: "ts-example" }); // LOOM_BASE_URL / LOOM_API_KEY from env
 const bot = pack.agent("travel-assistant");
 const scope = { userId: "u-42" };
@@ -12,15 +13,13 @@ const scope = { userId: "u-42" };
 const p = await probe(pack.client, { ops: ["memory.set", "memory.search", "memory.ask", "memory.outcome"] });
 console.log(`server ${p.buildCommit}: ok=${p.ok}, ops the SDK does not know: ${p.unknownToSdk.length}`);
 
-// 2. A throwaway namespace for the example (an operator registers real ones). Registering
-// one that already exists takes its admin, so a refusal here means "it is there already".
-// The example does not know its token's subject, and a server that requires a token
-// refuses an owner who is nobody in the org; "" registers no owner.
-await pack.client
-  .callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" })
-  .catch((e) => {
-    if (!(e instanceof LoomError)) throw e;
-  });
+// 2. Register the example's new namespace (an operator registers real ones). One
+// LOOM_NAMESPACE names is not registered again, which would write over its owner. The
+// example does not know its token's subject, and a server that requires a token refuses
+// an owner who is nobody in the org; "" registers no owner.
+if (named === undefined) {
+  await pack.client.callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" });
+}
 
 // What the user said across two conversations; step 8 deletes exactly these.
 const facts = {

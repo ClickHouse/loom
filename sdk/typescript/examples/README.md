@@ -16,9 +16,12 @@ live result. Each directory contains its own README and script.
 |     | [built-from-page](./built-from-page/)                     | a summary page that names its sources, is marked when one changes, and is rebuilt               |
 |     | [question-ask-and-wait](./question-ask-and-wait/)         | an agent asks a person on its run, then waits for the answer with the same op                   |
 
-The memory and session examples read `LOOM_BASE_URL`, `LOOM_API_KEY` and `LOOM_ORG` and
-register a throwaway namespace with no owner. Code lookup reads the server and token from the SDK's
-environment, takes the organization and namespaces as arguments, and uses an existing index.
+The memory and session examples read `LOOM_BASE_URL`, `LOOM_API_KEY` and `LOOM_ORG`, and
+use the namespace `LOOM_NAMESPACE` names as it is. Without it, the memory example
+registers a throwaway `ts-example-*` namespace with no owner, and the session example
+registers `ts-session-resume` with no owner on its first run and uses it on every run.
+Code lookup reads the server and token from the SDK's environment, takes the organization
+and namespaces as arguments, and uses an existing index.
 The copy rule example reads the same three variables, takes a namespace and a rule id, and
 uses a rule a person saved: it registers nothing.
 The question example reads the same three variables, takes a namespace and the id of an

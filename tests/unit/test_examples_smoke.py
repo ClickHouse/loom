@@ -231,13 +231,43 @@ async def test_onboarding_walkthrough_reaches_a_correct_answer(
     assert ops(calls).count("memory.outcome") == 2
 
 
-def test_onboarding_walkthrough_help() -> None:
+async def test_onboarding_walkthrough_stops_when_the_registration_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    example = load("onboarding_walkthrough")
+    from loom.reference_client import ARCHETYPES
+
+    calls: list[str] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        op = req.url.path.removeprefix("/v1/")
+        calls.append(op)
+        if op == "ops.capabilities":
+            names = [*ARCHETYPES["memory_app"], "namespace.register"]
+            return httpx.Response(200, json={"ops": [{"name": n} for n in names]})
+        detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
+        return httpx.Response(422, json={"detail": detail})
+
+    serve(monkeypatch, lambda op, body: None)
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    argv = ["--org", "dev", "--namespace", "examples", "--owner", "nobody@example.com"]
+    assert await example.main(argv) == 1
+    assert calls == ["ops.capabilities", "namespace.register"]
+    assert "failed [" in capsys.readouterr().out
+
+
+def test_onboarding_walkthrough_help(capsys: pytest.CaptureFixture[str]) -> None:
     import asyncio
 
     example = load("onboarding_walkthrough")
     with pytest.raises(SystemExit) as ei:
         asyncio.run(example.main(["--help"]))
     assert ei.value.code == 0
+    assert '"" for none' in " ".join(capsys.readouterr().out.split())
 
 
 # ---- claude_agent_loop ------------------------------------------------------

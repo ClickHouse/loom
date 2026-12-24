@@ -4,8 +4,9 @@ loop — the Python twin of sdk/typescript/examples/agent-memory.
     LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python agent_memory.py
 
 Registers a throwaway namespace (`py-example-*`) so it runs against any
-deployment you hold a writer token for; an operator registers real ones. It
-deletes the three memories it wrote before it exits.
+deployment you hold a writer token for, unless `LOOM_NAMESPACE` names one; an
+operator registers real ones. It deletes the three memories it wrote before it
+exits.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import asyncio
 import os
 import secrets
 
-from loom import Agent, LoomError, NotFound
+from loom import Agent, NotFound
 from loom.ops import OPS
 
 # What the user said across two conversations; step 8 deletes exactly these.
@@ -27,7 +28,8 @@ KEYS = {
 
 async def main() -> None:
     org = os.environ.get("LOOM_ORG", "dev")
-    namespace = os.environ.get("LOOM_NAMESPACE") or f"py-example-{secrets.token_hex(3)}"
+    named = os.environ.get("LOOM_NAMESPACE")
+    namespace = named or f"py-example-{secrets.token_hex(3)}"
     async with Agent(org, namespace, "travel-assistant") as bot:
         # 1. Does this deployment serve what the loop needs?
         p = await bot.probe(ops=["memory.set", "memory.search", "memory.ask", "memory.outcome"])
@@ -36,14 +38,12 @@ async def main() -> None:
             f"ops the SDK does not know: {len(p['unknown_to_sdk'])}"
         )
 
-        # 2. A throwaway namespace for the example. Registering one that already
-        # exists takes its admin, so a refusal here means "it is there already".
-        # The example does not know its token's subject, and a server that requires a
-        # token refuses an owner who is nobody in the org; "" registers no owner.
-        try:
+        # 2. Register the example's new namespace. One LOOM_NAMESPACE names is not
+        # registered again, which would write over its owner. The example does not know
+        # its token's subject, and a server that requires a token refuses an owner who
+        # is nobody in the org; "" registers no owner.
+        if not named:
             await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
-        except LoomError:
-            pass
 
         user = "u-42"
         try:

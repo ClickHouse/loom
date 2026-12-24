@@ -11,6 +11,8 @@ LOOM_BASE_URL=… LOOM_API_KEY=… LOOM_ORG=dev LOOM_NAMESPACE=demo node index.m
 
 With `OPENAI_API_KEY` set, `ask` runs a real tool-use turn against `gpt-4o-mini` (`tools.definitions("openai")`); without it the script calls the tools itself.
 
+Without `LOOM_NAMESPACE`, the script uses `ts-session-resume` and registers it, with no owner and kind `bench`, on its first run. A later run's registration is refused because the name is there already, and the script goes on; any other error ends it. A namespace `LOOM_NAMESPACE` names is used as it is.
+
 ## What it shows
 
 1. `bot.session(id, { userId })` — one (user, session) scope for every op.

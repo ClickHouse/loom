@@ -3,10 +3,11 @@ they do not answer.
 
     LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python document_search.py
 
-Registers a throwaway namespace (`py-example-*`), as agent_memory.py does, adds two
-short documents with `knowledge.add`, searches them and prints each hit as a
-citation, then asks an off-topic question through `search.query`. It deletes both
-documents before it exits, and exits 1 when a check fails.
+Registers a throwaway namespace (`py-example-*`) unless `LOOM_NAMESPACE` names one,
+as agent_memory.py does, adds two short documents with `knowledge.add`, searches them
+and prints each hit as a citation, then asks an off-topic question through
+`search.query`. It deletes both documents before it exits, and exits 1 when a check
+fails.
 
 Run it with a real embedder (the released stack's `local` one, or a provider's): a
 `fake-ngram-*` embedder ranks by character n-grams, so the checks pass or fail by
@@ -22,7 +23,7 @@ import os
 import secrets
 import sys
 
-from loom import Agent, LoomError
+from loom import Agent
 
 # Two documents on separate subjects, each with its own source_uri and title.
 DOCS = {
@@ -55,16 +56,15 @@ OFF_TOPIC = "What is the boiling point of water at the top of Mount Everest?"
 
 async def main() -> int:
     org = os.environ.get("LOOM_ORG", "dev")
-    namespace = os.environ.get("LOOM_NAMESPACE") or f"py-example-{secrets.token_hex(3)}"
+    named = os.environ.get("LOOM_NAMESPACE")
+    namespace = named or f"py-example-{secrets.token_hex(3)}"
     async with Agent(org, namespace, "docs-assistant") as bot:
-        # A throwaway namespace for the example. Registering one that already exists
-        # takes its admin, so a refusal here means "it is there already".
-        # The example does not know its token's subject, and a server that requires a
-        # token refuses an owner who is nobody in the org; "" registers no owner.
-        try:
+        # Register the example's new namespace. One LOOM_NAMESPACE names is not
+        # registered again, which would write over its owner. The example does not know
+        # its token's subject, and a server that requires a token refuses an owner who
+        # is nobody in the org; "" registers no owner.
+        if not named:
             await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
-        except LoomError:
-            pass
 
         try:
             failures = await add_search_abstain(bot)
