@@ -589,7 +589,7 @@ async def test_a_pin_refuses_a_plain_connection_to_an_address_off_loopback(store
     assert (refused.address, refused.addresses) == ("", ())
     assert refused.refusal == registrations.PLAIN_REFUSED and not refused.admits(PUBLIC)
     for engine in engines.ENGINES:
-        failed = refused.failed(engine)
+        failed = refused.failed_item(engine)
         assert (failed.code, failed.ok, failed.item, failed.detail) == ("tls", False, 2, "")
     # The same registration over TLS is pinned to the address.
     secure = SourceRow.of(store.seed(replica_hosts=["db2.example.com"]))
@@ -635,7 +635,7 @@ async def test_a_plain_source_connects_only_while_its_host_resolves_to_loopback(
     store.addresses["db.example.com"] = "127.0.0.1"
     await handlers.handle_add(_first(secure=False))
     row = registrations.engine_row(SourceRow.of(store.rows[-1]))
-    leg = Leg(
+    read = Leg(
         id="c0",
         registration=row.registration(),
         kind="op",
@@ -658,7 +658,7 @@ async def test_a_plain_source_connects_only_while_its_host_resolves_to_loopback(
             nonce="0a1b2c3d",
         )
         with broker.result_lease():
-            return await engines.clickhouse.run_operation(leg, ctx)
+            return await engines.clickhouse.run_operation(read, ctx)
 
     assert (await call()).state == "searched"
     # The add's login, then the call's client.
@@ -681,6 +681,47 @@ async def test_a_plain_source_connects_only_while_its_host_resolves_to_loopback(
     assert rechecked is not None and rechecked["check_state"] == "refused"
     assert [c["code"] for c in json.loads(rechecked["check_items"]) if not c["ok"]] == ["tls"]
     assert [c["address"] for c in store.connects] == ["127.0.0.1", "127.0.0.1"]
+
+
+def _spec() -> Spec:
+    op = ch_operation()
+    return Spec(digest="d1", namespace="team", source_name="events", operations={op.id: op})
+
+
+async def test_a_replica_host_off_loopback_fails_item_2_of_a_plain_source(store: Store) -> None:
+    """A plain source's replica hosts stay on loopback as its own host does: while one
+    resolves to another vetted address, the golden check and a re-check each fail item 2,
+    and neither connects."""
+    store.addresses |= {"db.example.com": "127.0.0.1", "db2.example.com": PUBLIC}
+    row = SourceRow.of(store.seed(secure=False, replica_hosts=["db2.example.com"]))
+    golden = await checklist.check_spec(
+        row, _spec(), deadline=time.monotonic() + 5, principal="p-alice"
+    )
+    assert (golden.code, golden.ok, golden.item, golden.detail) == ("tls", False, 2, "")
+    rechecked = await handlers.recheck("acme", "team", "events", notify=False)
+    assert rechecked is not None and rechecked["check_state"] == "refused"
+    assert [c["code"] for c in json.loads(rechecked["check_items"]) if not c["ok"]] == ["tls"]
+    assert store.connects == []
+
+
+async def test_the_golden_check_fails_a_refused_replica_host_before_the_tls_item(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The golden check keeps the checklist's order, item 1 on every host before item 2: a
+    plain source whose own host resolves off loopback and whose replica host is refused
+    fails the host item, in the replica host's words, and connects nowhere."""
+
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return ("", (PUBLIC,)) if host == "db.example.com" else (f"{host} is refused", ())
+
+    monkeypatch.setattr(registrations, "vet", vet)
+    row = SourceRow.of(store.seed(secure=False, replica_hosts=["db2.example.com"]))
+    golden = await checklist.check_spec(
+        row, _spec(), deadline=time.monotonic() + 5, principal="p-alice"
+    )
+    assert (golden.code, golden.ok, golden.item) == ("host", False, 1)
+    assert golden.detail == "db2.example.com is refused"
+    assert store.connects == []
 
 
 async def test_a_refused_host_names_no_address(

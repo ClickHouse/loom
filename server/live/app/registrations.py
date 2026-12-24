@@ -16,9 +16,9 @@ sources whose spec is approved (`server/live/app/egress_hosts.py`).
 `pin` is the one vetting of a stored registration's connection for a call: every engine
 takes the address of each connection from it, a replica host's too, and refuses on its
 refusal. It refuses a host `vet` refuses, and a plain connection of a host one of whose
-addresses is not loopback (`checks.plain_off_loopback`, the rule of item 2). The
-checklist's own login takes its address from `checklist.reach`, which applies the same
-rule to every address of every host.
+addresses is not loopback (`checks.plain_off_loopback`, the rule of item 2). A
+checklist run's login, and the ClickHouse golden check's, take their address from
+`checklist.reach`, which applies the same rule to every address of every host.
 
 `serving_state` is the one rule of whether a registration answers: the broker's classify
 step and every listed row read it, so the two never disagree.
@@ -83,7 +83,7 @@ class Pinned:
         rotated answer moves `address` alone."""
         return address == self.address or address in self.addresses
 
-    def failed(self, engine: str) -> CheckResult:
+    def failed_item(self, engine: str) -> CheckResult:
         """The item of `engine`'s checklist a refused pin fails: the host in the refusal's
         words, or TLS, whose sentence is fixed."""
         detail = self.refusal if self.fails == "host" else ""
@@ -256,6 +256,8 @@ async def pin(source: SourceRow, host: str | None = None) -> Pinned:
     loopback is refused with no address, as item 2 of the checklist refuses it: the host
     may resolve elsewhere than it did when the checklist ran."""
     h = source.host if host is None else host
+    # `secure` is a second guard: only an add writes it, under a raised generation or a
+    # new source id.
     key = (source.source_id, source.generation, h, source.secure)
     if (hit := _PINS.get(key)) is not None:
         return hit

@@ -686,13 +686,13 @@ async def check_spec(
     failed and its fixed code; a deadline met once the connection is open reads `timeout`,
     naming the operation it cut, or the first when none had started. A connection that
     cannot be made fails the item of its cause instead: the item a refused pin fails
-    (`Pinned.failed`), the host (1) or TLS (2) for a plain connection to an address that
-    is not loopback, or the login (3). A login refused at the role's connection limit,
-    with no idle connection of this process's pool to borrow (`_session`), raises
+    (`Pinned.failed_item`: the host, 1, or TLS, 2, for a plain connection to an address
+    that is not loopback) or the login (3). A login refused at the role's connection
+    limit, with no idle connection of this process's pool to borrow (`_session`), raises
     `ConnectionsInUse`. `principal` is unused."""
     pinned = await registrations.pin(row)
     if pinned.refusal:
-        return pinned.failed("postgres")
+        return pinned.failed_item("postgres")
     password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
     if not password:
         return checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)

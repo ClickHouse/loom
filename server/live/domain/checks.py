@@ -452,6 +452,20 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
     ]
 
 
+# ---- the TLS item (2)
+
+
+def plain_off_loopback(secure: bool, address: str) -> bool:
+    """Whether a connection to `address` would go in plain text to an address that is not
+    loopback: the rule of item 2, at the checklist and at every later connection. An IPv4
+    address carried in an IPv6 one (`::ffff:a.b.c.d`) is judged as the IPv4 address the
+    connection goes to: Python releases differ on the carrier's own `is_loopback`."""
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not secure and not ip.is_loopback
+
+
 # ---- the golden item
 
 # A column name or type as a failing golden item names it, cut to this length.
@@ -730,9 +744,3 @@ def _bounded_objects(objects: list[dict[str, JsonValue]]) -> str:
         total += size - sizes[i]
         sizes[i] = size
     return json.dumps(objects, ensure_ascii=False)
-
-
-def plain_off_loopback(secure: bool, address: str) -> bool:
-    """Whether a connection to `address` would go in plain text to an address that is not
-    loopback: the rule of item 2, at the checklist and at every later connection."""
-    return not secure and not ipaddress.ip_address(address).is_loopback

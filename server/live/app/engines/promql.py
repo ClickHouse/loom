@@ -897,15 +897,15 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     result type must be the declared shape, all until `deadline` (monotonic). It runs no
     leg: it draws no budget and holds no result bytes. A failure names the first
     operation by id that failed and its fixed code, an operation not answered by the
-    deadline reading `timeout`; a refused pin fails its item (`Pinned.failed`), the host
-    or TLS for a plain request to an address that is not loopback, and a credential no
-    root opens the credential item."""
+    deadline reading `timeout`; a refused pin fails its item (`Pinned.failed_item`: the
+    host, or TLS for a plain request to an address that is not loopback) and a credential
+    no root opens the credential item."""
     del principal
     with query_tag(_TAG):
         opts = options_of(row.engine_json)
         pin = await registrations.pin(row)
         if pin.refusal:
-            return pin.failed("promql")
+            return pin.failed_item("promql")
         try:
             secret = _secret(row, opts)
         except LegFailure:
