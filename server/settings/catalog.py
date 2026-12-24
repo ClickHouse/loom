@@ -684,7 +684,8 @@ class AuthSettings(BaseModel):
     jwt_revocation_full_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Oldest revocation snapshot a process still trusts, seconds. Past it
     # (refreshes keep failing) every bearer is refused with a retryable 503.
-    # A subject's cached grants are trusted as long when a re-read fails.
+    # A subject's cached grants, and an org's namespace classifications, are trusted
+    # as long when a re-read fails.
     jwt_revocation_max_stale_seconds: float = 600.0
     # Seconds a subject's grant rows are cached for the namespace gate, which
     # caps a token's claim at the grant it holds there. The backstop: a grant

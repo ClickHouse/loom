@@ -259,8 +259,11 @@ deletion or apply a write twice:
   process holds a cached entry younger than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
   (600 s) that no grant change has superseded, which it serves
   ([tokens](security.md#tokens)). The single grant lookup
-  (`authz.grant_role_for`) counts a failed read as no grant. A restricted namespace whose
-  classification cannot be read is denied.
+  (`authz.grant_role_for`) counts a failed read as no grant. A failed read of an org's
+  namespace classifications serves the last snapshot while it is younger than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; past that, or with none, every call on a
+  namespace of the org that the restricted check decides (any but a collection) is
+  refused, a direct grant's holder included.
 - **Boot migrations.** A failed migration stops the process before any worker starts.
 - **Erasure.** A federated backend that cannot confirm deletion fails its step; residue
   anywhere in scope fails the saga.
