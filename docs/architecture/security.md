@@ -1197,7 +1197,9 @@ the second path above: it reads the consent, admits its person, an org admin who
 reaches a namespace the consent names, or an admin of one of those namespaces
 (`authz.row_reach`), and answers anyone else as for an unknown id. None of the three notes
 a row's namespace, so a call of one is filed under no namespace and judged by no
-namespace's history rules.
+namespace's history rules. None of the three keeps a stored answer, so a repeat of a
+keyed call is decided again: `delegation.list` is read-only, and `credentials.list` and
+`delegation.revoke` declare `replays=False`.
 
 The first-write registration of a namespace follows the transport's namespace check: the
 transport registers the namespace it authorized, so an op that skips the check registers

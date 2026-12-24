@@ -3634,8 +3634,8 @@ published before the pass;
 `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
 [links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, four more: the read that drops a knowledge head ClickHouse no longer
-holds, the erasure's read of the document ids it refuses afterwards
+Postgres authority, four more: the read that confirms a knowledge head ClickHouse does
+not hold, the erasure's read of the document ids it refuses afterwards
 ([storage authority](storage-authority.md#knowledge-documents)), the originals sweep's
 ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a

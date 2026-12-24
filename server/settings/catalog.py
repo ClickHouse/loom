@@ -4137,6 +4137,9 @@ class KnowledgeSettings(BaseModel):
     # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
     # rest are dropped and counted under their rule (`cap`).
     knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
+    # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
+    # 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`.
+    knowledge_change_alias_commits_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=5_000)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
@@ -8640,9 +8643,7 @@ class StorageSettings(BaseModel):
     # erasure holding one answers it 503 at once. It is also how long a read that judges a
     # head once it settles (a write whose commit answer was lost, a sensitivity relabel's
     # close of its owed facts, by the sweep or the projection repair) waits on each head's
-    # lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits
-    # for each lock it takes (its namespace's, its org's rows) before it leaves the head to
-    # a later read.
+    # lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -10025,6 +10026,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # checks, and one insert. The first sample of a source each hour also reads its item
     # addresses in hash order (20 to 35 ms over 1,000,000 items on clickhouse-local).
     "knowledge.links.audit": 500,
+    # A person's confirmation of a finding: one schema read, one relations read (cached),
+    # the owner lease, one head read and one live links read under it, one insert and the
+    # live links read again. Not measured.
+    "knowledge.links.confirm": 300,
     "knowledge.list": 150,
     "knowledge.outline": 80,
     # Each source's live document and each dataset's catalog row read twice (before and
@@ -11047,6 +11052,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.link": {"evidence": 1240},
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
+    # "finding": a record of a schema that declares a link also reads the relations, then
+    # under the finding's lease the head, the owner's live links, and writes the link row.
+    # Not measured.
+    "memory.record.write": {"finding": 400},
     "memory.evidence": {"audited": 200},
     # "decision": the row is a decision and its trust fields were read side by side: its
     # review records, the caller's spellings and write grant on its namespace (for the

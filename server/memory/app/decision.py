@@ -27,6 +27,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.ifc import copied_class
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
@@ -67,10 +68,13 @@ from server.memory.app.kind_edges import (
     write_status,
 )
 from server.memory.app.kind_records import (
+    admitted_heads,
     checked_text,
     ensure_kind_schema,
+    in_read_scope,
     set_kind_row,
     writer_heads,
+    writer_rows,
 )
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
@@ -93,6 +97,7 @@ from server.memory.domain.sensitivity import (
 )
 from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
+    DecisionRecord,
     Identity,
     MemoryRow,
     WriterRecord,
@@ -142,15 +147,24 @@ async def _decision_rows(
     sims: Mapping[str, float],
     heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
-    """The decisions read from `recs` with their writers' live rows' ids and trust fields:
-    one `trust_fields` call for the page, over `heads` (`writer_heads` of `recs`, read
-    here when None). A record with no head serves `memory_id` '', and its origin from its
-    edges when the extractor wrote it."""
+    """The decisions read from `recs` with their writers' live rows' ids, the class of a
+    row copied from outside Loom (`copied_class`), and trust fields: one `trust_fields`
+    call for the page, over `heads` (`writer_heads` of `recs`, read here when None). A
+    record with no head serves `memory_id` '', and its origin from its edges when the
+    extractor wrote it. A record whose writer's row the read or label scope leaves out
+    still takes its class from that row, so a copied record's text is fenced, and the
+    row's id is not served. One whose writer's row is gone names no class: the delete
+    retires the record (`tombstone_kind_records`), so only a retire that failed leaves
+    one."""
     from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
     from server.memory.app.write import served_sha256
 
+    writers: Mapping[str, MemoryRow]
     if heads is None:
-        heads = await writer_heads(org, namespace, recs)
+        writers = await writer_rows(org, namespace, recs)
+        heads = await admitted_heads(org, namespace, in_read_scope(writers))
+    else:
+        writers = heads
     headless = {k: (namespace, *rec["_identity"], k) for k, rec in recs.items() if k not in heads}
     trust, unread = await asyncio.gather(
         trust_fields(org, [heads[key] for key in recs if key in heads], with_links=True),
@@ -159,6 +173,8 @@ async def _decision_rows(
     rows: dict[str, DecisionRow] = {}
     for key, rec in recs.items():
         rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace)
+        if (writer := writers.get(key)) is not None:
+            row.source_class = copied_class(writer.source_class)
         head = heads.get(key)
         if head is None:
             apply_trust(row, unread.get(headless[key]))
@@ -244,8 +260,10 @@ async def decision_versions(
     """The decision record versions `refs` name as `(memory_key, record_id)` pairs, by
     record id as `refs` spell it: active or superseded, never tombstoned. Each is the
     version one answer wrote, which a later answer to the same question text supersedes
-    but leaves readable. A plain read first; the ids it missed are read once more with
-    sequential consistency, for a version written a moment ago on another replica."""
+    but leaves readable, and names the class of its writer's live row at the key when that
+    row was copied (`_writer_classes`). A plain read first; the ids it missed are read once
+    more with sequential consistency, for a version written a moment ago on another
+    replica."""
     wanted = {(k, r) for k, r in refs if k and r}
     if not wanted:
         return {}
@@ -255,14 +273,33 @@ async def decision_versions(
     if missed:
         with sequential_reads():
             found += await decision_record_versions(org, namespace, missed, heads=False)
+    classes = await _writer_classes(org, namespace, found)
     out: dict[str, DecisionRow] = {}
     for v in found:
         rec = svc.parse_record_json(v.record_json)
         rec["made_at"] = v.made_at.isoformat()
         rec["stage"] = "decided"
         rec["record_id"] = v.record_id
-        out[v.record_id] = _row(v.memory_key, rec, namespace=namespace)
+        out[v.record_id] = row = _row(v.memory_key, rec, namespace=namespace)
+        row.source_class = classes.get(v.record_id, "")
     return out
+
+
+async def _writer_classes(
+    org: str, namespace: str, found: Sequence[DecisionRecord]
+) -> dict[str, str]:
+    """record id -> the class of its writer's live row at its key, for a row copied from
+    outside Loom (`copied_class`), in one read, whatever the caller's scopes: the class
+    alone, of a version whose text the read serves, as `_decision_rows` takes it."""
+    if not found:
+        return {}
+    idents = {v.record_id: (org, namespace, *v.identity, v.memory_key) for v in found}
+    rows = await memory_rows_by_identity_keys(sorted(set(idents.values())))
+    return {
+        rid: cls
+        for rid, ident in idents.items()
+        if (row := rows.get(ident)) is not None and (cls := copied_class(row.source_class))
+    }
 
 
 # ------------------------------------------------------------------ tags

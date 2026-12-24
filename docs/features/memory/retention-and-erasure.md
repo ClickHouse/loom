@@ -619,9 +619,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 387 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 389 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `388_erasure_receipts.sql`
+holds erasures from the last time any build before migration `390_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -807,13 +807,15 @@ flowchart TD
   document names, with the user's upload records of them, and waits at each held
   document that names an original the user has an upload record of, whoever wrote it.
   The release deletes the user's upload record of each original a released document
-  names, unless a document still held or another document the user wrote names it, and
+  names, unless a document still held, another document the user wrote, or an unexpired
+  upload, an open ingestion job or an unpublished commit of the user's names it, and
   the bytes where no live document, unexpired upload or open job of another writer names
   them. A record the release keeps, since a document that came under a hold after the
-  erasure names its original or no stored version of the released documents names it,
-  stays until the originals sweep deletes the original with its upload records or the
-  user's erasure is requested again, which waits at a document still held and deletes
-  the record with none. Under the Postgres authority the upload records are
+  erasure names its original, a write of the user's not yet stored names it, or no
+  stored version of the released documents names it, stays until the originals sweep
+  deletes the original with its upload records or the user's erasure is requested
+  again, which waits at a document still held and deletes the record with none.
+  Under the Postgres authority the upload records are
   rows of
   `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`,
   beside a hold with the bytes and catalog row of each original that step finds erasable.
@@ -1140,7 +1142,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`388_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`390_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
