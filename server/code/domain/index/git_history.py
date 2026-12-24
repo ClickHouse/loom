@@ -28,6 +28,8 @@ NUMSTAT_FORMAT = "%x1e%H"
 TITLE_CHARS = 500
 # not a setting: what GitHub's client keeps of a PR's files (`github.pr_files`)
 FILES_CAP = 600
+# not a setting: the digits of a Unix time, twelve of which reach past the year 30000
+_UNIX_TIME_DIGITS = 12
 
 # GitHub and GitHub Enterprise: the title is the body's first line.
 _N = r"([1-9]\d{0,8})"  # a PR number; 0 names none
@@ -39,6 +41,23 @@ _BITBUCKET_SERVER = re.compile(rf"^Pull request #{_N}: (.+)$")
 _BITBUCKET_SERVER_OLD = re.compile(rf"^Merge pull request #{_N} in \S+ from ")
 # A squash merge: `<title> (#N)`.
 _SQUASH = re.compile(rf"^(.*\S) \(#{_N}\)$")
+
+
+def git_lines(text: str) -> list[str]:
+    """The lines git wrote, each without its newline, and without the CR of a source line
+    or a commit message that ends its lines with CRLF. `str.splitlines` also breaks on
+    separators that text copied from a repository can hold (U+2028, a form feed, a lone
+    CR), which would make lines git never wrote."""
+    return [line.removesuffix("\r") for line in (text or "").removesuffix("\n").split("\n")]
+
+
+def unix_time(text: str) -> int | None:
+    """`text` as a Unix time, None when it is not one: `str.isdigit` passes digits `int`
+    refuses and sets no length."""
+    digits = text.strip()
+    if digits.isascii() and digits.isdigit() and len(digits) <= _UNIX_TIME_DIGITS:
+        return int(digits)
+    return None
 
 
 @dataclass(frozen=True, slots=True)

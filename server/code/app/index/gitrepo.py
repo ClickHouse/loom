@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.code.domain.index.git_history import git_lines, unix_time
 from server.code.domain.index.remote import is_path_repo
 from server.core.errors import EgressRefused
 from server.settings import settings
@@ -1699,12 +1700,11 @@ def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
     parents, _, rest = rest.partition("\x1f")
     author, _, when = rest.partition("\x1f")
-    when = when.strip()
-    # A Unix time has at most twelve digits. `str.isdigit` passes digits `int` refuses and
-    # sets no length, and a line that is the rest of a file name holds any text.
-    if not sha or not (when.isascii() and when.isdigit() and len(when) <= 12):
+    # A line that is the rest of a file name holds any text where the time stands.
+    seconds = unix_time(when)
+    if not sha or seconds is None:
         return None
-    return CommitRef(sha, author, int(when), parent=parents.partition(" ")[0])
+    return CommitRef(sha, author, seconds, parent=parents.partition(" ")[0])
 
 
 async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
@@ -1831,6 +1831,18 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
     return [(h, int(t)) for h, t in (line.split() for line in out.splitlines() if line.strip())]
 
 
+def _commit_meta(log: str) -> dict[str, tuple[str, int]]:
+    """sha → (subject, committer unix seconds) for each `%H%x1f%s%x1f%ct` line of `log`.
+    A subject that holds the field separator is left out, as a line that is no commit."""
+    meta: dict[str, tuple[str, int]] = {}
+    for line in git_lines(log):
+        parts = line.split("\x1f")
+        when = unix_time(parts[2]) if len(parts) == 3 else None
+        if when is not None:
+            meta[parts[0]] = (parts[1], when)
+    return meta
+
+
 async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str, int]]:
     """sha → (subject, committer unix seconds) for every sha the clone holds, in one
     `git log --no-walk` rather than two subprocesses per row (870 ms for a page of
@@ -1850,16 +1862,9 @@ async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str
                 one = await _git(git_dir, "log", "-1", "--format=%H%x1f%s%x1f%ct", s)
             except GitError:
                 continue
-            for line in one.splitlines():
-                parts = line.split("\x1f")
-                if len(parts) == 3 and parts[2].strip().isdigit():
-                    out_map[parts[0]] = (parts[1], int(parts[2]))
+            out_map.update(_commit_meta(one))
         return out_map
-    meta: dict[str, tuple[str, int]] = {}
-    for line in out.splitlines():
-        parts = line.split("\x1f")
-        if len(parts) == 3 and parts[2].strip().isdigit():
-            meta[parts[0]] = (parts[1], int(parts[2]))
+    meta = _commit_meta(out)
     # callers hold short or full shas; answer under the spelling they asked with
     for s in wanted:
         if s not in meta:

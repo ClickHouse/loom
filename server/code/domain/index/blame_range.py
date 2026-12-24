@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.domain.index.git_history import merged_change
+from server.code.domain.index.git_history import git_lines, merged_change, unix_time
 from server.code.domain.index.remote import pr_web_url
 from server.settings import settings
 
@@ -93,25 +93,6 @@ _FORMAT_ONLY = frozenset(
         "#pragma once",
     }
 )
-# not a setting: the digits of a Unix time, twelve of which reach past the year 30000
-_UNIX_TIME_DIGITS = 12
-
-
-def _git_lines(text: str) -> list[str]:
-    """The lines git wrote, each without its newline, and without the CR of a source line
-    or a commit message that ends its lines with CRLF. `str.splitlines` also breaks on
-    separators that text copied from a repository can hold (U+2028, a form feed, a lone
-    CR), which would make lines git never wrote."""
-    return [line.removesuffix("\r") for line in (text or "").removesuffix("\n").split("\n")]
-
-
-def _unix_time(text: str) -> int | None:
-    """`text` as a Unix time, None when it is not one: `str.isdigit` passes digits `int`
-    refuses and sets no length."""
-    digits = text.strip()
-    if digits.isascii() and digits.isdigit() and len(digits) <= _UNIX_TIME_DIGITS:
-        return int(digits)
-    return None
 
 
 # ---- window resolution -------------------------------------------------------
@@ -151,12 +132,12 @@ def parse_branch_points(for_each_ref: str) -> list[tuple[str, int, str]]:
     is placed where master moves on to 26.3 — the commit the 26.2 release
     branch is cut at (`merge-base 26.2 26.3` is that commit on the mirror)."""
     out: list[tuple[str, int, str]] = []
-    for line in _git_lines(for_each_ref):
+    for line in git_lines(for_each_ref):
         parts = line.split()
         if len(parts) != 3:
             continue
         m = _NEW_TAG_RE.match(parts[0])
-        when = _unix_time(parts[2])
+        when = unix_time(parts[2])
         if not m or when is None:
             continue
         out.append((m.group(1), when, parts[1]))
@@ -204,13 +185,13 @@ def parse_porcelain(text: str) -> list[BlameLine]:
     out: list[BlameLine] = []
     meta: dict[str, dict[str, Any]] = {}
     current: BlameLine | None = None
-    for raw in _git_lines(text):
+    for raw in git_lines(text):
         if raw.startswith("\t"):
             if current is not None:
                 current.content = raw[1:]
                 m = meta.setdefault(current.sha, {})
                 current.summary = str(m.get("summary") or "")
-                current.author_time = _unix_time(str(m.get("author-time") or "")) or 0
+                current.author_time = unix_time(str(m.get("author-time") or "")) or 0
                 out.append(current)
                 current = None
             continue
@@ -270,7 +251,7 @@ def parse_graph(rev_list: str, to_sha: str) -> WindowGraph:
     committer time and subject (tab-separated; a bare subject still parses)."""
     g = WindowGraph()
     pending: str | None = None
-    for raw in _git_lines(rev_list):
+    for raw in git_lines(rev_list):
         if raw.startswith("commit "):
             parts = raw.split()
             if len(parts) >= 2:
@@ -279,7 +260,7 @@ def parse_graph(rev_list: str, to_sha: str) -> WindowGraph:
             continue
         if pending is not None:
             ts, _tab, subject = raw.partition("\t")
-            when = _unix_time(ts) if _tab else None
+            when = unix_time(ts) if _tab else None
             if when is not None:
                 g.times[pending] = when
             else:

@@ -155,3 +155,17 @@ def test_a_block_whose_time_is_no_unix_time_is_no_commit(when: str) -> None:
     assert list(gitrepo._named_commits(log)) == [
         (gitrepo.CommitRef(sha, "ada", 1700000000, parent=parent), ["src/odd"])
     ]
+
+
+def test_commit_meta_reads_each_line_as_git_wrote_it() -> None:
+    """Fails when the log is split with `str.splitlines`, which also breaks on separators a
+    subject can hold: a commit whose subject holds one would be left out, and a piece of a
+    subject read as a line of its own could put digits `int` refuses where the time
+    stands, which raised out of the read."""
+    one, two, three = "a" * 40, "b" * 40, "c" * 40
+    log = (
+        f"{one}\x1fFix x\u2028again\x1f1700000001\n"
+        f"{two}\x1fa\u2028x\x1fy\x1f\u00b2\u2028z\x1f1700000002\n"
+        f"{three}\x1fplain\x1f{'9' * 13}\n"
+    )
+    assert gitrepo._commit_meta(log) == {one: ("Fix x\u2028again", 1700000001)}
