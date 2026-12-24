@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import shutil
+import threading
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -1634,20 +1635,34 @@ async def test_a_mirror_an_entry_claimed_during_the_removal_is_kept(tmp_path, mo
     assert await admin._remove_mirror(mine) is False and mirror.exists()
 
 
-def test_a_mirror_added_while_the_old_one_is_deleted_is_kept(tmp_path, monkeypatch) -> None:
-    """The delete runs on in its thread after the claim's bound: an add that puts a mirror at
-    the same path meanwhile keeps it."""
+@pytest.mark.asyncio
+async def test_a_mirror_added_while_the_old_one_is_deleted_is_kept(tmp_path, monkeypatch) -> None:
+    """A removal cut off at its claim's bound leaves its thread running: no thread renames the
+    mirror, so none still holds the path an add takes next, and the delete touches the new
+    name alone."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
     mirror = tmp_path / "shared.git"
     mirror.mkdir()
-    (mirror / "old").touch()
-    rmtree = shutil.rmtree
+    mine = SimpleNamespace(
+        org=ORG, namespace="code-a", git_dir=str(mirror), label="a", source="registry"
+    )
+    renamed_on: list[threading.Thread] = []
+    rename, rmtree = os.rename, shutil.rmtree
+
+    def _rename(src: str, dst: str) -> None:
+        renamed_on.append(threading.current_thread())
+        rename(src, dst)
 
     def _the_add_lands(path: str, **kw: Any) -> None:
-        mirror.mkdir(exist_ok=True)
+        mirror.mkdir()
         (mirror / "new").touch()
         rmtree(path, **kw)
 
+    monkeypatch.setattr(retire.os, "rename", _rename)
     monkeypatch.setattr(retire.shutil, "rmtree", _the_add_lands)
-    assert retire._remove_aside(str(mirror)) is True
+    assert await retire.remove_mirror_if_orphaned(mine, [mine]) is True
+    assert renamed_on == [threading.current_thread()]
     assert [p.name for p in tmp_path.iterdir()] == ["shared.git"]
     assert [p.name for p in mirror.iterdir()] == ["new"]

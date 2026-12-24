@@ -140,17 +140,16 @@ def _under_self_service_root(git_dir: str) -> bool:
     return bool(git_dir) and os.path.abspath(git_dir).startswith(root + os.sep)
 
 
-def _remove_aside(git_dir: str) -> bool:
-    """Rename the mirror, then delete it under that name: the thread outlives a caller cut
-    off at its claim's bound, and must not delete what an add puts at `git_dir` since. The
-    sweep takes what is left (`mirrors.sweep`: a `.git` no entry names)."""
+def _set_aside(git_dir: str) -> str:
+    """Rename the mirror; its new name, '' when it could not be renamed. Called on the event
+    loop and never in a thread, which outlives a caller cut off at its claim's bound and
+    would rename what an add has put at `git_dir` since."""
     aside = f"{git_dir.rstrip('/')}.{uuid.uuid4().hex}.git"
     try:
         os.rename(git_dir, aside)
     except OSError:
-        return False
-    shutil.rmtree(aside, ignore_errors=True)
-    return True
+        return ""
+    return aside
 
 
 async def remove_mirror_if_orphaned(cfg: Any, repos: list[Any]) -> bool:
@@ -168,7 +167,11 @@ async def remove_mirror_if_orphaned(cfg: Any, repos: list[Any]) -> bool:
         return False
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         return False
-    if not await asyncio.to_thread(_remove_aside, git_dir):
+    aside = _set_aside(git_dir)
+    if not aside:
         return False
+    # The delete may outlast the caller's claim: it touches the new name alone, and the
+    # sweep takes what is left (`mirrors.sweep`: a `.git` no entry names).
+    await asyncio.to_thread(shutil.rmtree, aside, ignore_errors=True)
     logger.info("retire %s: removed mirror %s", cfg.label, git_dir)
     return True
