@@ -301,13 +301,11 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
             ORG, "n", "documents", "", generation=2, ch=ch
         )
         if user and before is None:
-            # In a namespace whose clusters a purge recorded and that it re-centres for no
-            # other reason (it holds no erased row and is not one of `_clustered_of`'s
-            # namespaces), a user's erasure moves each recorded cluster to the mean of its
-            # live rows and deletes only the generation that re-centre replaced
-            # (`vector_ivf_maintenance._recentre_recorded`). A namespace's erasure passes
-            # every namespace whose record it reads as `whole` (`whole=names`,
-            # `namespaces=names`), so none takes `_recentre_recorded`; a re-verify reads none.
+            # The re-centre of the recorded clusters the docstring describes
+            # (`vector_ivf_maintenance._recentre_recorded`), which deletes only the
+            # generation it replaced. A namespace's erasure passes every namespace whose
+            # record it reads as `whole` (`whole=names`, `namespaces=names`), so none takes
+            # `_recentre_recorded`; a re-verify reads none.
             await vector_copy.survivor_means(
                 ORG,
                 "n",

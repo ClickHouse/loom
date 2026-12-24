@@ -352,7 +352,7 @@ PART_ONE = (
 def _not_beside_the_server(run: Run, health: dict[str, Any]) -> str:
     """Why part two cannot run here, '' when it can. Nothing is written. Under Loom Lite
     (this shell's `LOOM_STORAGE=chdb`, or a server that `loom lite` labelled `lite:<port>`)
-    it never can: it opens in this process the stores the server holds."""
+    it never can: it opens the server's stores in this process."""
     if settings.storage == "chdb" or str(health.get("instance_label") or "").startswith(
         LITE_LABEL_PREFIX
     ):
