@@ -784,7 +784,8 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 
 
 async def _set_check_if_match(w: _SetWrite) -> None:
-    """Phase 5 of memory.set: the if_match_sha256 precondition (409 PRECONDITION_FAILED).
+    """Phase 5 of memory.set: the if_match_sha256 precondition (409 PRECONDITION_FAILED),
+    and on ClickHouse the lock of a head the strong reread finds in another version (423).
 
     A hash is compared with the live head the write continues, or, for a write that
     continues none, with the head a reader of the key is served in place of the new row
@@ -841,7 +842,8 @@ async def _set_check_if_match(w: _SetWrite) -> None:
         or (existing.memory_id, existing.version) != (guarded.memory_id, guarded.version)
     ):
         # The version is built over this head: a lock that landed since the guards read
-        # theirs refuses what it covers, as it would have there.
+        # theirs refuses what it covers, as it would have there. Only the refusal counts
+        # here: whether the write restates its head stays as the guards found it.
         _assert_unlocked_over(existing, input)
     w.existing = existing
 

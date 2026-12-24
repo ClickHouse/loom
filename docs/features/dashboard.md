@@ -3573,7 +3573,8 @@ namespace switch opens the first queue of the new namespace where something wait
 counts come from `namespace.worklist` calls with `count_only`, each naming at most 20
 kinds (what one call takes), the counts the rail's badge sums, read again after each
 decision taken in the Review queue, a draft review, a skill's page or the memory drawer (a
-write over a fact due for a recheck) with `fresh`, so the count holds that decision. Those calls leave out the kinds and links Loom suggested: the
+write over a fact due for a recheck) with `fresh`, so the count holds that decision. Those
+calls leave out the kinds and links Loom suggested: the
 page counts them in a `namespace.worklist` read of the `link_suggestion` kind alone, with
 `count_only`, again each time a worklist answer arrives, the rail's included, so it moves
 with the other counts, with `fresh` after a decision; the rail's badge leaves them out.
