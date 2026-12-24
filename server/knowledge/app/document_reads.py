@@ -103,6 +103,7 @@ from server.knowledge.domain import (
     mark_notes,
     provenance,
     rolling,
+    section_split,
     source_fields,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -1393,7 +1394,8 @@ def _without_machine_text(
     turns, `_discussion`), a turn that states no kind taking the document's
     (`row.author_kind`), or the whole text of a document one of them wrote that has no
     map to cut by (another document, a map that is missing or unread); `machine_omitted`
-    counts the turns, or 1 for a whole document."""
+    counts the turns, or 1 for a whole document. A cut that reaches the frontmatter
+    leaves `properties` out (`_frontmatter_cut`)."""
     served = output._served
     if input.machine_authored != "exclude" or row is None or served is None:
         return
@@ -1410,6 +1412,19 @@ def _without_machine_text(
     output.content, output.body_total = served.text, len(served.text)
     output.line_count = doc_lines.line_count(served.text)
     output.machine_omitted = len(ranges) if turn_map is not None else 1
+    if _frontmatter_cut(row.content, served.cuts):
+        output.properties = None
+
+
+def _frontmatter_cut(content: str, cuts: Sequence[tuple[int, int]]) -> bool:
+    """Whether a range of `cuts` (stored-text offsets) reaches into the frontmatter at the
+    start of `content`, its `---` lines included: an answer that leaves it out serves no
+    property, the text they are read from being cut, whole or in part."""
+    body = section_split.frontmatter_end(content)
+    # The newline that ends the closing line is no part of it: a passage just past the
+    # frontmatter is cut with the line break before it.
+    end = body - 1 if body and content[body - 1] == "\n" else body
+    return any(start < end for start, _ in cuts)
 
 
 async def _verify_own(
@@ -1868,9 +1883,10 @@ def _get_output(
 ) -> KnowledgeGetOutput:
     """The answer of a read of `row`, held in `namespace` (a mirrored copy's, which is
     the reader's; '' for the row's own): the one place a row's text is served, without the
-    passages the original hid unless `include_hidden` (a person's read). The text is
-    whole; with `paged`, `_fit_page` serves the span and page asked and lists the passages
-    and counts the controls of that page alone."""
+    passages the original hid unless `include_hidden` (a person's read), and without
+    `properties` when one of them lies in the frontmatter (`_frontmatter_cut`). The text
+    is whole; with `paged`, `_fit_page` serves the span and page asked and lists the
+    passages and counts the controls of that page alone."""
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
     s = hidden_reads.served(
@@ -1890,7 +1906,9 @@ def _get_output(
         title=row.title,
         description=row.description,
         content=s.text,
-        properties=None if mirrored else dict(read_frontmatter(row.content).properties),
+        properties=None
+        if mirrored or _frontmatter_cut(row.content, s.cuts)
+        else dict(read_frontmatter(row.content).properties),
         tags=public_tags(row.tags) if mirrored else row.tags,
         metadata=metadata,
         ingested_at=row.ingested_at,

@@ -1879,8 +1879,9 @@ class DocumentAnswer(FetchEvidence):
     synced_from: SyncedFrom | None = None
     # The scalar values of the document's YAML frontmatter, as text, by key: up to
     # knowledge_frontmatter_properties_max keys (32 by default) of 64 characters, values
-    # of up to 256. None for a copy of a source and on an `identified` answer, which
-    # returns no text.
+    # of up to 256. None for a copy of a source, on an `identified` answer, which returns
+    # no text, and when the answer leaves out text of the frontmatter: a hidden passage, or
+    # under `machine_authored: exclude` a document a machine wrote or a turn one wrote.
     properties: Annotated[dict[str, str] | None, CONTENT] = None
     # Where the document's text is changed. Null, as `write_note` and `stale_sections`
     # are, when not found and on a read with `known_as_of` or `revision`: the three

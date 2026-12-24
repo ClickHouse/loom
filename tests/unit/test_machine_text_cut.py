@@ -203,6 +203,56 @@ def test_a_person_s_document_is_left_whole() -> None:
     assert (output.content, output.machine_omitted) == ("release notes", 0)
 
 
+FRONT = "---\nteam: billing\n---\n"  # a frontmatter: the properties {"team": "billing"}
+BILLING = {"team": "billing"}
+
+
+def test_a_document_a_machine_wrote_serves_no_property_of_its_frontmatter() -> None:
+    """The whole text is cut, the frontmatter with it: no property read from it is served.
+    A read that cuts nothing, and a person's document, keep them."""
+    row = _row(FRONT + "release notes", "agent", {})
+    assert _cut(row, None).properties is None
+    assert document_reads._get_output(row, row.source_uri).properties == BILLING
+    assert _cut(_row(FRONT + "release notes", "person", {}), None).properties == BILLING
+
+
+@pytest.mark.parametrize(("bot", "properties"), [(1, None), (2, BILLING)])
+def test_a_chat_serves_no_property_of_a_cut_turn(bot: int, properties: Any) -> None:
+    """The properties go only when a cut turn holds the frontmatter; a bot's later turn,
+    cut alone, leaves them."""
+    lines = (FRONT + "Ana: hi", "Ben: thanks")
+    chat = "\n\n".join(lines)
+    turns = tuple(
+        _turn(n, chat.index(line), chat.index(line) + len(line), "bot" if n == bot else "person")
+        for n, line in enumerate(lines, 1)
+    )
+    row = _row(chat, "person", {"source_kind": "slack"})
+    output = _cut(row, dataclasses.replace(_map(), turns=turns))
+    assert output.machine_omitted == 1 and lines[bot - 1] not in output.content
+    assert output.properties == properties
+
+
+def test_an_exclude_read_and_its_items_serve_no_property_a_machine_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the handler, a read of one document and of `items` alike; `demote` serves
+    the document whole, its properties with it."""
+    row = _row(FRONT + "release notes", "bot", {})
+    monkeypatch.setattr(
+        source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
+    )
+    monkeypatch.setattr(documents, "get_one", AsyncMock(return_value=row))
+
+    def read(**over: Any) -> Any:
+        return asyncio.run(document_reads.handle_knowledge_get(_get_input(row, **over)))
+
+    one = read()
+    assert (one.content, one.machine_omitted, one.properties) == ("", 1, None)
+    (item,) = read(source_uri="", items=[{"source_uri": row.source_uri}]).items
+    assert (item.content, item.properties) == ("", None)
+    assert read(machine_authored="demote").properties == BILLING
+
+
 def test_a_read_at_a_past_time_refuses_exclude() -> None:
     from server.core.errors import PastTimeUnsupportedError
 

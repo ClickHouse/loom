@@ -7379,7 +7379,10 @@ document's tags or other metadata keeps its properties and its place in the filt
 `knowledge.get` reads the properties from the text it returns, a deleted document's
 included. A deleted document's list row and a copy of a source answer `null`, and so does
 a read at a past time answered with passages (`as_recorded: identified`), which returns
-no text.
+no text. So does a `knowledge.get` that leaves any of the frontmatter out: a passage the
+original [hid](#hidden-text) in it, or, under `machine_authored: "exclude"`, a document a
+bot or an agent wrote, or a turn one wrote that holds it
+([text machines wrote](provenance.md#ranking-text-machines-wrote)).
 
 ## Checking a quote
 
