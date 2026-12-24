@@ -179,13 +179,19 @@ def test_a_subject_holding_a_line_separator_is_one_subject() -> None:
     assert (g.parents, g.times, g.subjects) == ({TO: [M1]}, {TO: 1771000000}, {TO: subject})
 
 
-@pytest.mark.parametrize("when", ["\u00b2", "9" * 12, "9" * 13])
-def test_a_commit_time_is_read_from_the_ascii_digits_of_a_unix_time(when: str) -> None:
+@pytest.mark.parametrize(
+    ("when", "subject"),
+    [("\u00b2", "\u00b2\tFix x"), ("9" * 12, "Fix x"), ("9" * 13, "Fix x")],
+)
+def test_a_commit_time_is_read_from_the_ascii_digits_of_a_unix_time(
+    when: str, subject: str
+) -> None:
     """Fails when a commit time is read with `str.isdigit` alone, which passes digits `int`
     refuses and sets no length: the graph would raise, or date a commit past any Unix
-    time, where a line with no time is a bare subject."""
+    time. ASCII digits that are no Unix time leave the commit with its subject and no
+    time; a line with any other text before the tab is a bare subject."""
     g = br.parse_graph(f"commit {TO} {M1}\n{when}\tFix x\n", TO)
-    assert g.times == {} and g.subjects == {TO: f"{when}\tFix x"}
+    assert g.times == {} and g.subjects == {TO: subject}
 
 
 def test_a_blamed_line_holding_a_line_separator_is_one_line() -> None:
@@ -226,6 +232,18 @@ def test_a_pr_number_in_a_subject_has_at_most_nine_digits() -> None:
     assert br.landed_pr_of(f"Merge pull request #{run} from a/b") == 0
     assert br.landed_pr_of(f"Fix x (#{run})") == 0
     assert br.landed_pr_of("Fix x (#300)") == 300
+
+
+def test_a_subject_with_digits_outside_ascii_names_no_pull_request() -> None:
+    """Fails when a PR number is matched with `\\d`, which in a text pattern takes any
+    Unicode digit: a subject written with fullwidth digits would name a pull request no
+    server numbered."""
+    wide = "\uff13\uff10\uff10"  # 300 in fullwidth digits
+    assert br.pr_number_of(f"Fix x (#{wide})") == 0
+    assert br.pr_number_of(f"Fix #{wide}: the crash") == 0
+    assert br.pr_number_of(f"Merge pull request #{wide} from a/b") == 0
+    assert br.landed_pr_of(f"Merge pull request #{wide} from a/b") == 0
+    assert br.landed_pr_of(f"Fix x (#{wide})") == 0
 
 
 def test_attribution_applies_the_deleted_line_rules() -> None:
@@ -944,6 +962,29 @@ async def test_a_failed_git_read_is_noted_and_an_answer_of_absence_is_not(
         )
         assert degradations.current() == notes
     assert out.verdict == "unknown" and out.causes == [cause]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["9" * 12, pytest.param("9" * 5000, id="5000 digits"), "\u00b2"])
+async def test_a_window_end_whose_time_is_no_unix_time_does_not_resolve(wired, when) -> None:
+    """Fails when the window's commit times are converted unchecked: a time past any a
+    `datetime` holds, or digits `int` refuses, would raise out of the op, where a window
+    whose end has no time does not resolve."""
+    _repo, git, _ = wired
+    git.times[TO] = when
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(
+            stage="last_touched",
+            org=ORG,
+            namespace=NS,
+            path=PATH,
+            start_line=10,
+            end_line=12,
+            to_version="26.3",
+        )
+    )
+    assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
+    assert out.window["error"] == "window commits unread"
 
 
 @pytest.mark.asyncio

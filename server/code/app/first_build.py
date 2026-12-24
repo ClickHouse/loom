@@ -44,6 +44,7 @@ from server.code.app.index.mirrors import history_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.domain.index import first_build as fb
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.git_history import unix_time
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.observability import degradations
@@ -113,7 +114,8 @@ async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
 async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     """The mirror's word on the sha: its full form, commit time and the
     branches containing it. A sha the mirror does not hold, or holds outside
-    `view`, leaves the subject to the ledger and the tracker record."""
+    `view`, leaves the subject to the ledger and the tracker record. A commit it
+    holds whose time is no Unix time has no commit time."""
     if not sub.sha or not git_dir:
         return
     try:
@@ -127,7 +129,11 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
         sub.outside = True
         return
     sub.sha, sub.mirror_known = parts[0], True
-    sub.commit_time = datetime.fromtimestamp(int(parts[1]), tz=UTC).replace(tzinfo=None)
+    # A commit whose time is no Unix time is held with no commit time: the builds are
+    # read after the ledger's merge time, when the ledger has one.
+    when = unix_time(parts[1])
+    if when is not None:
+        sub.commit_time = datetime.fromtimestamp(when, tz=UTC).replace(tzinfo=None)
     try:
         sub.branches = await gitrepo.branches_containing(git_dir, sub.sha)
     except gitrepo.GitError as e:

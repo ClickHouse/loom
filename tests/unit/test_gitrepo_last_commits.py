@@ -174,9 +174,10 @@ def test_commit_meta_reads_each_line_as_git_wrote_it() -> None:
 
 
 def test_a_committer_time_no_datetime_holds_is_a_git_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a committer time is any run of digits: a time of twelve digits is past
-    the last year a `datetime` holds, so a caller that turns it into a date raised an error
-    that is not git's, which is the one the callers handle."""
+    """Fails when a committer time is any run of digits: a time of twelve digits can be
+    past the last year a `datetime` holds, so a caller that turns it into a date raises an
+    error that is not git's, which is the one the callers handle. A line with no time is
+    git's error too, and the error names the commit whose time it is."""
     sha, parent = "a" * 40, "b" * 40
     replies = {"-1": "1700000000\n", "--first-parent": f"{sha} 1700000000\n{parent} 1699999999\n"}
 
@@ -193,5 +194,8 @@ def test_a_committer_time_no_datetime_holds_is_a_git_error(monkeypatch: pytest.M
     replies["--first-parent"] = f"{sha} 1700000000\n{parent} {'9' * 12}\n"
     with pytest.raises(gitrepo.GitError, match="Unix time"):
         asyncio.run(gitrepo.commit_time("/mirror", sha))
-    with pytest.raises(gitrepo.GitError, match="Unix time"):
+    with pytest.raises(gitrepo.GitError, match=f"commit {parent[:12]} .*Unix time"):
+        asyncio.run(gitrepo.first_parent_times("/mirror", sha, 5))
+    replies["--first-parent"] = f"{sha} \n"
+    with pytest.raises(gitrepo.GitError, match=f"commit {sha[:12]} .*Unix time"):
         asyncio.run(gitrepo.first_parent_times("/mirror", sha, 5))

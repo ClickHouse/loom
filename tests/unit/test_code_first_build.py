@@ -441,6 +441,23 @@ async def test_every_missing_input_is_a_named_cause(wired) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["9" * 12, pytest.param("9" * 5000, id="5000 digits"), "\u00b2"])
+async def test_a_commit_whose_time_is_no_unix_time_is_held_with_no_commit_time(wired, when) -> None:
+    """Fails when the mirror's commit time is converted unchecked: a time past any a
+    `datetime` holds, or digits `int` refuses, would raise out of the op, where the
+    mirror still holds the commit and the builds are read after the ledger's merge time."""
+    _, git, src, _ = wired
+    git.commits[MERGE] = (when, ["master"])
+    src.after = [_agg(STALE, 5, 11), _agg(NEXT, 30, 5)]
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+    assert out.sha == MERGE and out.mirror_known and out.commit_time == ""
+    assert out.containing_branches == ["master"]
+    assert ("after", (T0, 72)) in src.calls
+    assert (out.verdict, out.epistemic) == ("built", "lower_bound")
+    assert out.first_build["base_sha"] == NEXT
+
+
+@pytest.mark.asyncio
 async def test_a_host_without_the_mirror_names_the_gap_in_causes(wired, monkeypatch) -> None:
     async def _cloning(cfg, *, op="", head=""):
         return "", "no_git_mirror: cloning o/code-r"

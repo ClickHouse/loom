@@ -63,6 +63,9 @@ SINCE = datetime(2025, 1, 1)
         ("Bump the version", "", None),
         ("Bump the version (#0)", "", None),
         ("Merge branch 'feat' into 'main'", "See merge request acme/widgets!19", None),
+        # Digits outside ASCII (fullwidth zeros here) are no number a server writes.
+        ("Add x (#3\uff10\uff10)", "", None),
+        ("Merge pull request #3\uff10\uff10 from acme/feat-x", "Add x", None),
     ],
 )
 def test_merged_change_reads_each_servers_message(
@@ -102,6 +105,20 @@ def test_a_separator_in_a_message_stays_in_it() -> None:
         "aaa": (["src/x\ty.py", "logo.png"], 3, 1),
         "bbb": ([], 0, 0),
     }
+
+
+@pytest.mark.parametrize(
+    "when", ["9" * 12, pytest.param("9" * 5000, id="5000 digits"), "\u00b2", ""]
+)
+def test_a_record_whose_time_is_no_unix_time_is_skipped(when: str) -> None:
+    """Fails when a record's time is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the list would raise, or date a commit past any
+    time a `datetime` holds, where a record whose fields do not parse is skipped."""
+    (commit,) = parse_list(
+        f"aaa\x1fp1\x1f{when}\x1fAna\x1fAdd x (#3)\x1fbody\x00"
+        "bbb\x1faaa\x1f1700000000\x1fAna\x1fAdd y (#4)\x1fbody\x00"
+    )
+    assert (commit.sha, commit.at) == ("bbb", 1700000000)
 
 
 # ---- choosing the source and linking to it -------------------------------------------

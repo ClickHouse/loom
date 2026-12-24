@@ -53,6 +53,7 @@ from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
+from server.code.domain.index.git_history import git_lines, unix_time
 from server.code.store.index import CodeRepo
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.observability import degradations
@@ -323,8 +324,9 @@ async def _resolve_window(
         degradations.partial("git_mirror", "window_unread", e)
         w.error = "window commits unread"
         return w
-    pairs = [ln.split() for ln in times.splitlines()]
-    by_sha = {p[0]: int(p[1]) for p in pairs if len(p) == 2}
+    # A commit whose time is no Unix time is left out, as one git did not list.
+    pairs = [line.partition(" ") for line in git_lines(times)]
+    by_sha = {sha: when for sha, _, text in pairs if (when := unix_time(text)) is not None}
     w.from_time, w.to_time = by_sha.get(w.base_sha, 0), by_sha.get(w.to_sha, 0)
     w.ok = bool(w.base_sha and w.to_time)
     if not w.ok:

@@ -29,11 +29,12 @@ TITLE_CHARS = 500
 # not a setting: what GitHub's client keeps of a PR's files (`github.pr_files`)
 FILES_CAP = 600
 # not a setting: the digits of a Unix time a `datetime` holds: eleven reach the year 5138,
-# and a time of twelve is past the year 9999
+# and a time of twelve can be past the year 9999
 _UNIX_TIME_DIGITS = 11
 
+# A PR number, in ASCII digits (`\d` takes any Unicode digit); 0 names none.
+_N = r"([1-9][0-9]{0,8})"
 # GitHub and GitHub Enterprise: the title is the body's first line.
-_N = r"([1-9]\d{0,8})"  # a PR number; 0 names none
 _GITHUB_MERGE = re.compile(rf"^Merge pull request #{_N} from \S")
 # Gitea and Forgejo: the title is quoted in the subject.
 _GITEA_MERGE = re.compile(rf"^Merge pull request '(.+)' \(#{_N}\) from ")

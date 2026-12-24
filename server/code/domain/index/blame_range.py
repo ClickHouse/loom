@@ -50,11 +50,12 @@ _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _MINOR_RE = re.compile(r"^v?(\d{2})\.(\d{1,2})$")
 _FULL_RE = re.compile(r"^v?(\d{2}\.\d{1,2}\.\d+\.\d+)(?:-[a-z]+)?$")
 _PORCELAIN_HEAD_RE = re.compile(r"^([0-9a-f]{40}) (\d+) (\d+)(?: (\d+))?$")
-# A PR number has at most nine digits, as `git_history` reads one: a longer run of digits
-# in a subject names none, and `int` refuses a run past 4300.
-_MERGE_PR_RE = re.compile(r"Merge pull request #(\d{1,9})(?!\d)")
-_SQUASH_PR_RE = re.compile(r"\(#(\d{1,9})\)\s*$")
-_ANY_PR_RE = re.compile(r"#(\d{1,9})(?!\d)")
+# A PR number has at most nine ASCII digits, as `git_history` reads one: a longer run of
+# digits in a subject names none, `int` refuses a run past 4300, and `\d` takes any
+# Unicode digit.
+_MERGE_PR_RE = re.compile(r"Merge pull request #([0-9]{1,9})(?![0-9])")
+_SQUASH_PR_RE = re.compile(r"\(#([0-9]{1,9})\)\s*$")
+_ANY_PR_RE = re.compile(r"#([0-9]{1,9})(?![0-9])")
 _BACKPORT_RE = re.compile(r"(?i)^\s*backport\s+#\d+\s+to\s+(\d{2}\.\d{1,2})\b")
 _NEW_TAG_RE = re.compile(r"^v(\d{2}\.\d{1,2})\.1\.1-new$")
 
@@ -261,10 +262,14 @@ def parse_graph(rev_list: str, to_sha: str) -> WindowGraph:
                 pending = parts[1]
             continue
         if pending is not None:
-            ts, _tab, subject = raw.partition("\t")
-            when = unix_time(ts) if _tab else None
-            if when is not None:
-                g.times[pending] = when
+            ts, tab, subject = raw.partition("\t")
+            ts = ts.strip()
+            # ASCII digits before the tab are the time field, also when they are no Unix
+            # time, which leaves the commit with no time; any other line is a bare subject.
+            if tab and ts.isascii() and ts.isdigit():
+                when = unix_time(ts)
+                if when is not None:
+                    g.times[pending] = when
             else:
                 subject = raw
             g.subjects[pending] = subject.strip()

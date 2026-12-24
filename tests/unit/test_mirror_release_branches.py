@@ -70,6 +70,26 @@ def test_only_moved_tips_are_fetched_and_the_configured_branch_is_skipped() -> N
     assert gitrepo.branches_to_fetch(remote, remote, ("2[5-9].*",)) == []
 
 
+def test_a_branch_name_that_holds_a_line_separator_stays_one_name(monkeypatch) -> None:
+    """Fails when a branch list is split on more than the newline git ends a line with and
+    the tab or space it puts between a name and a tip: the remote's list and the clone's
+    would name other branches than git did, and disagree on the ones to fetch."""
+    tips = {"master": SHA_A, "26.3\u2028x": SHA_B, "26.3\u2028": "1" * 40}
+    remote = gitrepo.parse_ls_remote_heads(
+        "".join(f"{sha}\trefs/heads/{name}\n" for name, sha in tips.items())
+    )
+    assert remote == tips
+
+    async def _git(_dir: str, *args: str, **_kw: Any) -> str:
+        assert args[0] == "for-each-ref"
+        return "".join(f"{name} {sha}\n" for name, sha in tips.items())
+
+    monkeypatch.setattr(gitrepo, "_git", _git)
+    local = asyncio.run(gitrepo.local_branch_shas("/x.git"))
+    assert local == tips
+    assert gitrepo.branches_to_fetch(remote, local, ("*",)) == []
+
+
 def test_fetch_branches_sends_refspecs_on_stdin_without_prune(monkeypatch) -> None:
     seen: dict[str, Any] = {}
 
