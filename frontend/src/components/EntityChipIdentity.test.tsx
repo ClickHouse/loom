@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as E from "../lib/entityIdentity";
 import { useStore } from "../lib/state";
@@ -25,6 +25,7 @@ describe("the entity chip's identity", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    history.replaceState(null, "", "/");
   });
 
   it("names the alias an automatic join made, with Not the same and Open identity", async () => {
@@ -48,13 +49,14 @@ describe("the entity chip's identity", () => {
     );
   });
 
-  it("addresses Open identity at the name trimmed and lower-cased", () => {
+  it("builds Open identity's address from the name trimmed and lower-cased", () => {
     vi.mocked(entityHistory).mockResolvedValue({ decisions: [], entity: null });
     render(<EntityChipIdentity entity=" K8s " scope={scope} elsewhere={false} onLeave={(go) => go()} />);
-    expect(screen.getByRole("link", { name: E.OPEN_IDENTITY })).toHaveAttribute(
-      "href",
-      "/graph?namespace=team&seed=k8s&panel=identity",
-    );
+    const address = "/graph?namespace=team&seed=k8s&panel=identity";
+    expect(screen.getByRole("link", { name: E.OPEN_IDENTITY })).toHaveAttribute("href", address);
+    // A plain click goes to the address the link names.
+    fireEvent.click(screen.getByRole("link", { name: E.OPEN_IDENTITY }));
+    expect(window.location.pathname + window.location.search).toBe(address);
   });
 
   it("offers Revoke… for a name a person joined, saying who decided", async () => {
