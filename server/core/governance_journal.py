@@ -261,7 +261,7 @@ _AUTHORITY_COPY = frozenset(
 
 # What a purge below a floor deletes: every row and original of a document's versions
 # below it, their extractor audit samples, and the link, alias and facet keys the owner no
-# longer asserts.
+# longer asserts, with the target checks of those links.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
     "loom.blob_uploads",
@@ -271,6 +271,7 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.knowledge_held_items",
     "loom.item_links",
     "loom.item_link_ends",
+    "loom.link_target_checks",
     "loom.address_aliases",
     "loom.address_alias_owners",
     "loom.document_facets",

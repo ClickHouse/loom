@@ -384,6 +384,12 @@ operation.
   and `--no-rate-budget`; `loom call knowledge.source.update`. Its `rate` shows in the
   Library's Rate column, `loom knowledge source inspect` and `knowledge.catalog`
   ([a source's upstream rate](#a-sources-upstream-rate)).
+- A source's unresolvable schemes (`profile.unresolvable_schemes` on
+  `knowledge.source.add` and `update`): in the dashboard, a source's details → Content →
+  Link profile → **Unresolvable schemes**, for a namespace administrator;
+  `loom call knowledge.source.update` with `profile`; over MCP, an update through
+  `loom_op`. Links to those schemes are counted apart and never looked up
+  ([unresolvable schemes](../guides/source-profiles.md#unresolvable-schemes)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;
@@ -491,11 +497,20 @@ operation.
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
-  ([the reader's report](#the-readers-report)).
+  ([the reader's report](#the-readers-report)). To a namespace admin each extractor
+  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`.
 - `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
   in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
   MCP: an agent reads one namespace's sources with `knowledge.source.list`
   ([every source's health](#every-sources-health)).
+- `knowledge.links.audit` ([reference](../reference/operations/knowledge.md#knowledgelinksaudit)):
+  a namespace admin labels samples of a source extractor's links in the dashboard, Review
+  queue → Link audits, opened from an extractor's **Audit links** in a source's details →
+  **Content** or from an `extractor_audit_due` worklist entry;
+  `loom call knowledge.links.audit`. Not served over MCP: a person grades the links an
+  agent reads, so over HTTP `sample` and `label` refuse anyone but a person (403
+  `person_only`), and `status`, which answers counts alone, takes any namespace admin's
+  token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -2837,6 +2852,15 @@ chunks that hold each match the exact key `<kind>:<value>`
 answers each source's `extractors`, with what each matched, linked and dropped since its
 version first ran and the items it read in part, and `extractor_defaults`, the rules
 Loom ships.
+
+A namespace admin audits an extractor with `knowledge.links.audit`, on Review queue →
+Link audits: it draws samples of the version's links, each with the text that matched,
+and the admin labels each correct or incorrect. The labels' Wilson lower bound against
+`knowledge_extractor_precision_floor` decides how the version's links are read. A rule
+Loom ships serves strong links until its labels put it below the floor; a rule of your
+own serves leads until its labels pass. A new version starts with no labels
+([extractor audits](../architecture/links.md#extractor-audits),
+[auditing extractors](../guides/source-profiles.md#auditing-extractors)).
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with
@@ -6712,9 +6736,12 @@ they say. Agents never read a marked passage:
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
 - A line of the [frontmatter](#frontmatter-properties) inside it declares nothing: no
-  property, replaced document or decision, and no repository. `knowledge.get` answers
-  `properties` and `rests_on` null, and only the documents a write's `replaces` field
-  named in `replaces`, when the text it serves leaves part of the frontmatter out.
+  property, anchor, switch, replaced document or decision, and no repository.
+  `knowledge.get` reads `properties`, `rests_on` and the frontmatter's `replaces` from the
+  frontmatter of the text it serves, and the record a `knowledge.list` row and
+  `property_equals` read is parsed with every such passage blanked. A passage a person
+  shows to agents is served by `knowledge.get`, its properties with it, but stays blanked
+  in the record, which no reader's choice changes.
 - A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
   without it: no match, link, key, facet value or count comes from it. A write still
   derives links from it, so the dry run may list fewer links than the write adds, and a
@@ -7650,13 +7677,16 @@ document's tags or other metadata keeps its properties and its place in the filt
 `knowledge.get` reads the properties from the text it returns, a deleted document's
 included. A deleted document's list row and a copy of a source answer `null`, and so does
 a read at a past time answered with passages (`as_recorded: identified`), which returns
-no text. So does a `knowledge.get` that leaves any of the frontmatter out: a passage the
-original [hid](#hidden-text) in it, or, under `machine_authored: "exclude"`, a document a
-bot or an agent wrote, or a turn one wrote that holds it
-([text machines wrote](provenance.md#ranking-text-machines-wrote)). The record a list row
-and `property_equals` read is parsed with the hidden passages blanked, so a property a
-hidden line declares is in neither; a record parsed by an earlier build holds it until
-the document's record is parsed again.
+no text. A frontmatter line `knowledge.get` leaves out declares no property it serves:
+a passage the original [hid](#hidden-text) in it, or, under
+`machine_authored: "exclude"`, a document a bot or an agent wrote, or a turn one wrote
+that holds it ([text machines wrote](provenance.md#ranking-text-machines-wrote)). The
+record a list row and `property_equals` read is parsed with every passage a default read
+leaves out blanked, so the list and `knowledge.get` serve the same properties unless a
+person shows such a passage to agents, or the read leaves out machine-written text. A
+record an earlier build parsed holds a property a hidden line declares until the
+document's record is parsed again
+([hidden text](../architecture/living-documents.md#hidden-text)).
 
 ## Checking a quote
 

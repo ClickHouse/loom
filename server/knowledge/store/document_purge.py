@@ -70,6 +70,7 @@ from server.knowledge.domain.item_links import (
     link_ends,
 )
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
+from server.knowledge.domain.link_checks import TABLE as CHECKS_TABLE
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import blobs, chunks, documents, held_items, legal_holds, pg_documents
@@ -188,6 +189,7 @@ PURGED_TABLES: Final = (
     "loom.document_drafts",
     "loom.decision_proposals",
     "loom.item_link_ends",
+    "loom.link_target_checks",
     "loom.item_links",
     "loom.address_aliases",
     "loom.address_alias_owners",
@@ -249,6 +251,7 @@ WHOLE_ONLY: Final = (
     "loom.document_drafts",
     "loom.decision_proposals",
     ENDS_TABLE,
+    CHECKS_TABLE,
     LINK_TABLE,
     ALIAS_TABLE,
     ALIAS_OWNERS_TABLE,
@@ -256,10 +259,12 @@ WHOLE_ONLY: Final = (
     FACET_ITEMS_TABLE,
     DERIVATION_TABLE,
 )
-# The column naming a WHOLE_ONLY table's owner document where it is not source_uri: a link
-# or alias row belongs to the item that asserts it.
+# The column naming a WHOLE_ONLY table's owner document where it is not source_uri: a
+# link, its target check or an alias row belongs to the item that asserts it.
 _OWNER_COLUMN: Final[Mapping[str, str]] = MappingProxyType(
-    dict.fromkeys((ENDS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE), "owner_uri")
+    dict.fromkeys(
+        (ENDS_TABLE, CHECKS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE), "owner_uri"
+    )
 )
 # The tables of WHOLE_ONLY a new write at an address reaches before any `loom.documents`
 # row (a queued ingestion, a draft of a document not yet published): a whole purge takes
@@ -317,9 +322,10 @@ class _Owned:
 # and no read of an earlier time. A live key stays: the live text states it. Each pair is
 # read from its owner-keyed table, which is deleted last, after its partners, so a run
 # that stopped between two deletes reads the keys again. A link tombstone is therefore no
-# durable change event.
+# durable change event. A check row's version is that of the link it was written for, so
+# the link's bound is its check's too.
 RETRACTED_BELOW: Final = (
-    _Owned(LINK_TABLE, LINK_KEY, "owner_uri", ((ENDS_TABLE, END_AS_LINK),)),
+    _Owned(LINK_TABLE, LINK_KEY, "owner_uri", ((ENDS_TABLE, END_AS_LINK), (CHECKS_TABLE, ""))),
     _Owned(ALIAS_OWNERS_TABLE, ALIAS_KEY, "owner_uri", ((ALIAS_TABLE, ""),)),
     _Owned(FACET_ITEMS_TABLE, FACET_KEY, "source_uri", ((FACET_TABLE, ""),)),
 )
@@ -350,6 +356,7 @@ _MUTATED: Final = (
     "document_drafts",
     "decision_proposals",
     "item_link_ends",
+    "link_target_checks",
     "item_links",
     "address_alias_owners",
     "address_aliases",

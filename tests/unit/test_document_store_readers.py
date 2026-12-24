@@ -319,6 +319,8 @@ APPLIES = frozenset(
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
+        "knowledge.app.link_audits._read",
+        "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.link_filters._not_linked",

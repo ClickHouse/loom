@@ -11130,6 +11130,74 @@ export interface KnowledgeLegalHoldUpdateOutput {
   warnings?: string[];
 }
 
+export interface KnowledgeLinksAuditInput {
+  org: string;
+  namespace: string;
+  /** status reads the counts; sample also answers samples to label; label labels one sample. */
+  action?: "status" | "sample" | "label";
+  /** The source's name. */
+  source: string;
+  /** The extractor's id in the source's profile. */
+  extractor: string;
+  /** The extractor's version. Default: the one the profile runs now. */
+  version?: number | null;
+  /** Samples to answer (sample). */
+  count?: number;
+  /** The sample to label (label). */
+  sample_id?: string | null;
+  /** The sample's label (label). */
+  label?: "correct" | "incorrect" | null;
+  /** Characters of text shown either side of a span. */
+  context_chars?: number;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface LinkAuditSample {
+  sample_id: string;
+  owner: LinkAuditEnd;
+  owner_revision: number;
+  relation: string;
+  from: LinkAuditEnd;
+  to: LinkAuditEnd;
+  span?: LinkAuditSpan | null;
+  stale?: boolean;
+  label: "unlabelled" | "correct" | "incorrect";
+}
+
+export interface LinkAuditEnd {
+  address: string;
+  title?: string | null;
+  namespace?: string | null;
+  state: "live" | "revised" | "gone" | "unresolved";
+}
+
+export interface LinkAuditSpan {
+  start: number;
+  end: number;
+  text: string;
+  before: string;
+  after: string;
+}
+
+export interface KnowledgeLinksAuditOutput {
+  source: string;
+  extractor: string;
+  version: number;
+  origin?: "default" | "deployment" | null;
+  serving: "strong" | "lead";
+  verdict: "passing" | "undecided" | "below_floor";
+  labels: number;
+  correct: number;
+  incorrect: number;
+  unlabelled: number;
+  lower_bound?: number | null;
+  upper_bound?: number | null;
+  floor: number;
+  min_labels: number;
+  labels_to_pass?: number | null;
+  samples?: LinkAuditSample[];
+}
+
 export interface KnowledgeListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -12304,6 +12372,7 @@ export interface SourceProfile {
   facets?: FacetRule[];
   blocks?: BlockRule[];
   boilerplate?: BoilerplateRule[];
+  unresolvable_schemes?: string[];
 }
 
 export interface LinkFieldRule {
@@ -13635,6 +13704,10 @@ export interface SourceExtractor {
   linked?: number;
   dropped?: Record<string, number>;
   read_in_part?: number;
+  serving?: "strong" | "lead" | null;
+  labels?: number | null;
+  lower_bound?: number | null;
+  labels_to_pass?: number | null;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -16428,6 +16501,7 @@ export interface BulkSetResult {
   peers?: MemorySetPeer[];
   next?: string;
   pinned_blocker_id?: string;
+  advisories?: string[];
   ontology_notes?: OntologyNote[];
 }
 
@@ -19628,7 +19702,7 @@ export interface MemorySetInput {
   tags?: string[];
   /** `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. */
   stage?: "" | "decided" | "undecided";
-  /** Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without. Default everywhere. */
+  /** Keep a one-off ('for now') to this `session` or `branch` (tag it `branch:<name>`), under a new key, not a rule's. Default everywhere. */
   only_for?: "" | "session" | "branch";
   /** Save this for the person only: their own namespace, shown beside this one. For working guesses, local quirks and scratch notes, not for what the team should fol */
   private?: boolean;
@@ -27797,6 +27871,7 @@ export type OpName =
   | "knowledge.legal_hold.place"
   | "knowledge.legal_hold.release"
   | "knowledge.legal_hold.update"
+  | "knowledge.links.audit"
   | "knowledge.list"
   | "knowledge.move"
   | "knowledge.outline"
@@ -28394,6 +28469,7 @@ export interface OpMap {
   "knowledge.legal_hold.place": { input: KnowledgeLegalHoldPlaceInput; output: KnowledgeLegalHoldPlaceOutput };
   "knowledge.legal_hold.release": { input: KnowledgeLegalHoldReleaseInput; output: KnowledgeLegalHoldReleaseOutput };
   "knowledge.legal_hold.update": { input: KnowledgeLegalHoldUpdateInput; output: KnowledgeLegalHoldUpdateOutput };
+  "knowledge.links.audit": { input: KnowledgeLinksAuditInput; output: KnowledgeLinksAuditOutput };
   "knowledge.list": { input: KnowledgeListInput; output: KnowledgeListOutput };
   "knowledge.move": { input: KnowledgeMoveInput; output: KnowledgeMoveOutput };
   "knowledge.outline": { input: KnowledgeOutlineInput; output: KnowledgeOutlineOutput };
@@ -28991,6 +29067,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.legal_hold.place", group: "knowledge", method: "legalHoldPlace", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.legal_hold.release", group: "knowledge", method: "legalHoldRelease", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.legal_hold.update", group: "knowledge", method: "legalHoldUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "knowledge.links.audit", group: "knowledge", method: "linksAudit", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"cause": "", "deleted_only": "", "delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "rests_on": "", "stale": "", "audience": "audience"} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": "", "audience": "audience"} },

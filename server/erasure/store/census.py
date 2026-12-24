@@ -1069,6 +1069,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # whoever owns them.
     Substrate("loom.item_links", LINK_USER, "item_links.delete", "item_links.delete"),
     Substrate("loom.item_link_ends", END_USER, "item_links.delete", "item_links.delete"),
+    Substrate("loom.link_target_checks", LINK_USER, "item_links.delete", "item_links.delete"),
     Substrate("loom.address_aliases", ALIAS_USER, "item_links.delete", "item_links.delete"),
     Substrate("loom.address_alias_owners", ALIAS_USER, "item_links.delete", "item_links.delete"),
     # An item's typed facet values (a person value is the person's entity address), the

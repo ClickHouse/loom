@@ -263,6 +263,31 @@ async def test_an_address_resolves_by_its_key_a_declared_alias_or_a_lookup_alias
     }
 
 
+async def test_the_holders_of_an_address_are_the_namespaces_of_its_live_records(
+    world: World,
+) -> None:
+    """With no reach filter: the link target check asks with no caller."""
+    retired = dataclasses.replace(_record("ops", "search"), state="retired")
+    world.records += [_record("secret", "billing"), _record("eng", "billing"), retired]
+    world.alias(
+        "ops", "entity:service/payments", "entity:service/billing", AliasReason.EXTERNAL_KEY
+    )
+    world.records += [_record("ops", "billing")]
+    got = await entity_read.holders(
+        "acme",
+        [
+            "entity:service/billing",
+            "entity:service/payments",
+            "entity:service/search",
+            "https://example.com/not-an-entity",
+        ],
+    )
+    assert got == {
+        "entity:service/billing": ("eng", "ops", "secret"),
+        "entity:service/payments": ("ops",),
+    }
+
+
 async def test_two_records_one_address_reaches_tie_as_leads(world: World) -> None:
     world.records += [_record("eng", "billing"), _record("ops", "billing-api")]
     world.alias(

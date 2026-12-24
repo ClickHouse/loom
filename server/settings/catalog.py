@@ -4127,6 +4127,16 @@ class KnowledgeSettings(BaseModel):
     knowledge_facet_count_access_lists_max: Annotated[int, LIVE] = Field(
         default=1_000, ge=64, le=20_000
     )
+    # The Wilson lower bound an extractor version's audited precision must reach to serve
+    # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
+    # default one once its labels show it below.
+    knowledge_extractor_precision_floor: Annotated[float, LIVE] = Field(
+        default=0.95, ge=0.5, le=1.0
+    )
+    # The labels an extractor version's audit needs before it gives any verdict, 20 to
+    # 1,000; not the number that promotes it: at the default floor, 73 correct labels do.
+    # A lead-serving version stays on the admins' worklist until it passes.
+    knowledge_extractor_audit_min_labels: Annotated[int, LIVE] = Field(default=50, ge=20, le=1_000)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -5660,8 +5670,9 @@ class MemorySearchSettings(BaseModel):
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
     # found again or is gone, and a memory hit when a memory it rests on changed after it
-    # was written or last confirmed, or when it is a refuted hypothesis or a row set aside
-    # (0 moves nothing).
+    # was written or last confirmed, when it is a refuted hypothesis or a row set aside, or,
+    # in memory.search and search.query, when it is undecided or applies only elsewhere: to
+    # another session, branch or person, or in other repositories (0 moves nothing).
     memory_search_code_changed_places: Annotated[int, LIVE] = Field(default=3, ge=0)
     # Key-embedding axis on the fact leg: "on" scores least(value_dist,
     # key_dist) and reads both vector columns (measured 399 vs 203 MB/query on
@@ -9955,6 +9966,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # rows) and one of the decision rows; then namespace.audit in process (sample_limit 0)
     # for its memory findings.
     "knowledge.inspect": 4000,
+    # The source's profile, its version's labels, and for a sample up to three rounds of
+    # up to 100 key-range arms of item_links (about two granules of each part each, read
+    # without FINAL), the found owners' newest links, heads and text and the visibility
+    # checks, and one insert. The first sample of a source each hour also reads its item
+    # addresses in hash order (20 to 35 ms over 1,000,000 items on clickhouse-local).
+    "knowledge.links.audit": 500,
     "knowledge.list": 150,
     "knowledge.outline": 80,
     # Each source's live document and each dataset's catalog row read twice (before and

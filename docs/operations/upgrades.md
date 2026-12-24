@@ -2844,9 +2844,10 @@ An erasure the previous build completes once entity types exist leaves the type 
 its scope, which hold entity names from the erased memories; once the newer build serves
 again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
 (rule 206).
-The knowledge gaps, read receipts, knowledge reports and corrections steps below delete
-a table's rows twice: before the rollback, and again once every process of the newer
-build has exited and the send bound has passed since the last one exited. Removing a
+The knowledge gaps, read receipts, knowledge reports, corrections and link target
+checks steps below delete a table's rows twice: before the rollback, and again once
+every process of the newer build has exited and the send bound has passed since the last
+one exited. Removing a
 replica from the load balancer alone does not stop its background workers, and a
 process leaves the list of live replicas before its shutdown drains send their last
 rows, so record when the last newer process exits. The send bound is 15 s plus the
@@ -2900,6 +2901,18 @@ Before rolling back to a build without corrections, do the same for `loom.correc
 ([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). The deletes
 are permanent: once the newer build serves again, every org's reports and corrections
 are gone, open reports and plans awaiting review included.
+Before rolling back to a build without link target checks (one before
+`381_link_target_checks.sql`), run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.link_target_checks SETTINGS max_table_size_to_drop = 0`,
+then run it again once every process of the newer build has exited, the send bound (80 s
+by default) has passed since the last one exited and the check above finds no insert into
+the table, for the rows written in between: that build's erasure has no step for the
+table, so an erasure it completes leaves the erased user's or namespace's check rows,
+which hold the links' target addresses, and reports no residue. With the second
+truncate, delete the check worker's cursors
+(`DELETE FROM <LOOM_CH_DATABASE>.code_index_state WHERE org = '' AND namespace = 'link_target_check'`),
+so that the newer build checks every namespace's links again once it serves
+([links](../architecture/links.md#target-checks), rule 751).
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it

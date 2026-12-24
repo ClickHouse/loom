@@ -2137,6 +2137,16 @@ class SourceExtractor(BaseModel):
     # The items its scan stopped short in since then, at the item's scan budget or reads,
     # so the rest of each went unread.
     read_in_part: int = 0
+    # Its audit, to a namespace admin; null to any other caller and while it cannot be
+    # read. What its links are read as: strong, or lead wherever links are read.
+    serving: Literal["strong", "lead"] | None = None
+    # Its labelled samples.
+    labels: int | None = None
+    # The Wilson lower bound of its precision; null also with no label yet.
+    lower_bound: float | None = None
+    # More correct labels after which its links serve strong (as the audit op answers
+    # it); null when they serve strong already or no number does.
+    labels_to_pass: int | None = None
 
 
 class ExtractorDefault(BaseModel):
