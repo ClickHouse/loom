@@ -309,6 +309,21 @@ WHERE slot = 'method' AND value = 'hnsw' AND actor = 'process:memory-vector-inde
 Each row is newer than the one it replaces, and an `hnsw` row keeps the namespace's
 build and its ready graph.
 
+No operation writes a memory `method` row: `knowledge.vector_search_set` takes the
+documents class only, and a `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no
+graph. For a namespace's memory scopes to read a graph, an operator writes its `hnsw`
+row, here for `support` of the org `acme`; `memory_vector_index` then builds the graph,
+and searches read it once the build is ready:
+
+```sql
+INSERT INTO loom.memory_vector_state
+    (org, namespace, slot, value, detail, actor, written_at)
+SELECT 'acme', 'support', 'method', 'hnsw', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+WHERE org = 'acme' AND namespace = 'support' AND slot = 'method'
+```
+
 The migration adds the column `leg` to `loom.memory_vectors` and
 `loom.memory_vectors_staging`: metadata only. A memory version's key vector gets an index
 row of its own once every live process runs the migration, and the next audit of each

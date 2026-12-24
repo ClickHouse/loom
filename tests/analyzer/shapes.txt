@@ -409,6 +409,7 @@
 15717e69aebc	SELECT namespace, source_uri, chunk_idx, doc_version, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND embedding
 15765c310983	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
 1584cb04ea36	SELECT count() AS n FROM loom.code_caller_guards WHERE org = {org:String} AND namespace = {ns:String}
+1585154ccea8	SELECT count() AS kept FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} WHERE tombstoned_at IS NULL AND status
 15914c367bf7	DELETE FROM loom.document_link_targets WHERE ((org = {org:String} AND (namespace = {ns:String} OR target_namespace = {ns:String})) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag
 1594c395a260	SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, JSONExtractBool(JSONExtractString(config_json, {key:String}), ?) AS paused, JSONExtractUInt(JSONExtractString(config
 15d8f780e5dc	SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key, w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id, w.version AS version, w.redacted_at AS redacted_at,
@@ -1143,6 +1144,7 @@
 3c6db40c25f6	SELECT gap_id, head, samples, askers, asks, last_at, built_at FROM loom.knowledge_gaps WHERE org = {org:String} AND namespace = {ns:String} AND build = ( SELECT max(build) FROM loom.knowledge_gaps WHE
 3c7215d0fcc7	SELECT toString(memory_id) AS memory_id, version, multiIf((memory_type = ? AND substring(arrayFirst(t -> startsWith(t, ?), tags), ?) = ?), ?, (memory_type IN (?, ?, ?, ?) AND arrayExists(t -> startsWi
 3c7d85040cd9	ALTER TABLE loom.datasets DELETE WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND cityHash64(namespace, source_uri) NOT IN {f_d0:Array(UInt64)}) AND ({erasure_mutation_tag:String} =
+3c7fcb4a1769	SELECT count() AS readable, count() AS n FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} WHERE tombstoned_at I
 3c8afdaaf887	SELECT count() AS n FROM loom.agent_runs WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 3c932edc2c46	SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at, declared_at FROM loom.operator_edges FINAL WHERE org = {org:String} AND namespace = {ns:String} AND from_key > {after:Stri
 3c9945d34830	SELECT source_uri, title, revision, metadata FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) AND actor = {actor:String} AND superseded_at IS
@@ -2175,6 +2177,7 @@
 71315c743233	SELECT m.org AS org, m.namespace AS namespace, m.memory_key AS memory_key FROM (SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL WHERE tombstoned_at IS NULL AND sen
 7131f0cc7d16	SELECT count() AS n FROM loom.memory_webhook_outbox WHERE org = {org:String} AND namespace = {ns:String} AND NOT (event_type = ?)
 71325ffb2b41	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
+7138d23c464d	SELECT count() AS kept FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} WHERE tombstoned_at IS NULL AND status
 714320b54f09	SELECT count() AS n FROM loom.memory_vectors WHERE org = {org:String} AND namespace = {ns:String}
 71518d41f46b	SELECT org, namespace, rule_id, from_namespace, revision, trigger, started_at, finished_at, outcome, reason, applied, failed, pending, version FROM loom.memory_copy_rule_runs FINAL WHERE org = {org:St
 716d9f56bf68	ALTER TABLE loom.memory_versions DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
@@ -2651,6 +2654,7 @@
 8a99c87e58ab	SELECT thread_id, count() AS n FROM loom.conversations WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL AND (namespace IN {reac
 8ab804cb3281	SELECT queue_id, agent, user_id, session_id, status, version, enqueued_at < now64(?) - toIntervalDay(?) AS past_last_day FROM loom.memory_extraction_queue FINAL PREWHERE org = {org:String} AND namespa
 8ac2117d50d7	SELECT q_run_namespace AS run_ns, q_run_id AS rid, namespace, count() AS n, min(created_at) AS oldest, argMin((toString(task_id), inbox), (created_at, task_id)) AS oldest_q FROM loom.tasks FINAL PREWH
+8ad3ad8f6fd1	SELECT count() AS kept FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} WHERE tombstoned_at IS NULL AND status
 8adac92d5741	SELECT count() AS n FROM loom.shared_versions WHERE org = {org:String} AND namespace = {ns:String}
 8ae68d92a46b	ALTER TABLE loom.agent_runs DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 8aedbbc48d51	ALTER TABLE loom.knowledge_suite_drafts DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
@@ -2901,7 +2905,6 @@
 97fa70b48c52	SELECT DISTINCT org, code_namespace FROM loom.memory_event_refs WHERE tombstoned_at IS NULL AND NOT startsWith(code_namespace, ?) LIMIT {lim:UInt32}
 980a7188b2f9	SELECT ? FROM loom.conversations WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} AND tombstoned_at IS NULL LIMIT ?
 980a8b501d03	SELECT count() AS n FROM loom.delegation_consents WHERE org = {org:String} AND (person_id IN ({uid:String}, concat(?, {uid:String})) OR granted_by IN ({uid:String}, concat(?, {uid:String})))
-980c62fd6a17	SELECT count() AS readable, countIf(e.user_id = {user_id:String}) AS kept, count() AS n FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND
 9831da14efff	SELECT count() AS n FROM loom.conversations WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}
 9848ee046655	ALTER TABLE loom.memory_belief_sources DELETE WHERE (org = {org:String} AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:S
 984d4306c6b6	WITH reversals AS ( SELECT erasure_id, count() AS n FROM loom.erasure_reversals FINAL WHERE org = {org:String} GROUP BY erasure_id ) SELECT e.id AS id, e.scope_type AS scope_type, e.fence_value AS sco
@@ -3520,7 +3523,6 @@ b7e30191d6b5	SELECT toString(evidence_id) AS source_id FROM loom.memory_belief_s
 b7ed6431491d	SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND user_id = {uid:String}
 b7eda073f74d	SELECT thread_id, uniqExact(msg_id, cityHash64(content)) AS n FROM loom.conversations WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND thread_id IN {tids:Array(String)} AND tombstoned_at
 b7f3aa818815	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, e.content_sha256 AS sha, cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance FROM l
-b7fa4ba6949d	SELECT count() AS readable, countIf(e.agent = {agent:String}) AS kept, count() AS n FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.s
 b8091829de1f	SELECT org, namespace, agent, user_id, session_id, ? AS actor, concat(?, toString(chunk_index), ?, content_sha256) AS memory_key, toUInt64(toUnixTimestamp64Nano(toDateTime64(created_at, ?))) AS versio
 b8163093f68a	SELECT count() AS n FROM loom.learnings_queue WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 b818080dc618	SELECT count() AS n FROM loom.memory_chunks WHERE org = {org:String} AND ((user_id = {uid:String} OR (user_id = ? AND (namespace, parent_memory_key) IN (SELECT namespace, memory_key FROM loom.memory W
@@ -4879,7 +4881,6 @@ fdcfb549d2f3	SELECT count() AS n FROM loom.document_mark_events WHERE org = {org
 fdd95d99df8c	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 fddaecfa772b	ALTER TABLE loom.knowledge_held_items DELETE WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mu
 fdfc3fbf7f03	SELECT org, namespace, agent, user_id, session_id, run_id, actor, source_class, client, repo_id, repo_name, branch, head_sha, base_commit, task_id, task_inbox, status, closed_at, presence, turn_open,
-fe22065e13ec	SELECT count() AS readable, countIf(e.agent = {agent:String} AND e.user_id = {user_id:String}) AS kept, count() AS n FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String} AND e.namespac
 fe25b0117683	WITH splitByNonAlpha(lowerUTF8(content)) AS words, length(arrayFilter(t -> length(t) >= ?, words)) AS dl SELECT namespace, thread_id AS session_id, msg_id, cityHash64(content) AS h, toString(role) AS
 fe2a4a9023d3	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 fe2fce2c6697	SELECT org, namespace, rule_id, revision, owner, enabled, from_namespace, conditions, created_at, updated_at, tombstoned_at, version, schedule_hours, schedule_revision, schedule_consented_at FROM loom

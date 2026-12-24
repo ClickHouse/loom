@@ -7,8 +7,10 @@ by more than the distance, a widened status or type, a readable shadow, an unbui
 unvouched or failing graph, a statement whose rows pass the candidate ceiling or rows
 past the rescoring bound; filters or label removals that keep a small share of the
 scope read through the graph, removals named as filters, a count that found no row or
-passed its time limit read as a share, or a share counted again for a search that sends
-the same filters with another query; a read that asks for fewer than two candidates a
+passed its time limit read as a share, a share counted again for a search that sends
+the same filters with another query, the scope's rows counted again for other filters,
+or filters counted outside the statement's `WHERE`; a read that asks for fewer than two
+candidates a
 row, one off the key axis that asks for no more, or one past the ceiling, whether its
 page is a standard search's pool or a reranked one, that scans instead of being
 clamped; a graph's keys ranked from the codes, outside the identity `PREWHERE`, by the
@@ -74,9 +76,15 @@ class _Verified:
         return self.rescored
 
 
+# The text of the scope's head count, and of the count of the rows a request's terms keep.
+HEADS = " AS readable, count() AS n FROM "
+KEPT = "SELECT count() AS kept FROM "
+
+
 class _CH:
-    """Answers the filter count with `readable` and `kept` of `n` rows, or raises
-    `fail`, and every other read with `rows`, recording each statement."""
+    """Answers the head count with `readable` of `n` rows and the kept count with `kept`,
+    or raises `fail` at the counts whose text holds `failing`, and every other read with
+    `rows`, recording each statement."""
 
     def __init__(
         self,
@@ -85,22 +93,26 @@ class _CH:
         rows: list[list[dict]] | None = None,
         readable: int | None = None,
         fail: Exception | None = None,
+        failing: str = "",
     ) -> None:
-        self.kept, self.n, self.fail = kept, n, fail
+        self.kept, self.n, self.fail, self.failing = kept, n, fail, failing
         self.readable = n if readable is None else readable
         self.rows = list(rows or [])
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {}), dict(kw.get("settings") or {})))
-        if " AS kept, " in sql:
-            if self.fail is not None:
+        if HEADS in sql or KEPT in sql:
+            if self.fail is not None and self.failing in sql:
                 raise self.fail
-            return [{"readable": self.readable, "kept": self.kept, "n": self.n}]
+            return [
+                {"readable": self.readable, "n": self.n} if HEADS in sql else {"kept": self.kept}
+            ]
         return self.rows.pop(0) if self.rows else []
 
-    def counts(self) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
-        return [c for c in self.calls if " AS kept, " in c[0]]
+    def counts(self, of: str = "") -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+        """The count statements sent, or those whose text holds `of`."""
+        return [c for c in self.calls if (HEADS in c[0] or KEPT in c[0]) and of in c[0]]
 
 
 @pytest.fixture
@@ -109,7 +121,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
     graph that proposes `KEYS`, each from two rows, out of `count` asked. The fact
     statement reads the codes first: the last reading of the table found no patch
     part."""
-    leg.reset_skips()
+    leg.reset_caches()
     patch_parts.set_reading(0)
     held: dict[str, Any] = {
         "values": {("team", "method"): "hnsw", ("team", "build"): vi.READY},
@@ -140,7 +152,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     yield held
-    leg.reset_skips()
+    leg.reset_caches()
 
 
 async def _plan(
@@ -290,47 +302,60 @@ async def test_filters_that_keep_a_small_share_are_scanned(
     ch = _CH(kept=5, n=100)
     plan = await _plan(_q(user_id="u1"), ch)
     assert (plan.leg.method, plan.leg.skipped) == ("codes_first", vi.SKIP_FILTERED)
-    ((sql, params, _),) = ch.counts()
-    assert "SELECT count() AS readable, countIf(e.user_id = {user_id:String}) AS kept" in sql
-    assert "FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String}" in sql
+    (heads, held, _), (kept, params, _) = ch.counts()
+    # The scope's rows: no filter, so every set of filters shares the count.
+    assert heads.startswith("SELECT count() AS readable, count() AS n FROM ")
+    assert "user_id" not in heads and "user_id" not in held
+    # The filtered rows: the filter in the WHERE, where the primary key narrows the read
+    # to the user's granules.
+    assert kept.startswith("SELECT count() AS kept FROM ")
+    assert " AND e.user_id = {user_id:String} SETTINGS " in kept
     assert params["user_id"] == "u1"
-    # The count binds what its terms name, and nothing a search ranks by.
-    assert not {"q", "top_k", "internal_limit"} & params.keys()
-    # Past its time the count fails: a stopped count holds the users that sort first.
-    stop = f"max_execution_time = {vi.FILTER_COUNT_SECONDS}, timeout_overflow_mode = 'throw'"
-    assert stop in sql and "optimize_move_to_prewhere_if_final = 0" in sql
-    # The count is kept: the same filters send none again.
+    for sql, bound, _ in ch.counts():
+        assert "FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String}" in sql
+        # The count binds what its terms name, and nothing a search ranks by.
+        assert not {"q", "top_k", "internal_limit"} & bound.keys()
+        # Past its time a count fails: a stopped count holds the users that sort first.
+        stop = f"max_execution_time = {vi.FILTER_COUNT_SECONDS}, timeout_overflow_mode = 'throw'"
+        assert stop in sql and "optimize_move_to_prewhere_if_final = 0" in sql
+    # The counts are kept: the same filters send none again, and other filters count
+    # their own rows alone.
     await _plan(_q(user_id="u1"), ch)
-    assert len(ch.counts()) == 1
-    await _plan(_q(user_id="u2"), ch)
     assert len(ch.counts()) == 2
+    await _plan(_q(user_id="u2"), ch)
+    assert len(ch.counts(HEADS)) == 1 and len(ch.counts(KEPT)) == 2
+
+
+_TIMED_OUT = RuntimeError("Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)")
 
 
 @pytest.mark.parametrize(
-    ("over", "ch", "skipped", "kept"),
+    ("over", "ch", "skipped", "sent"),
     [
-        # The count found no row: no share, though no removal narrows the read.
-        ({"user_id": "u1"}, _CH(kept=0, n=0), vi.SKIP_FILTERED, True),
-        ({"label": REMOVALS}, _CH(kept=0, n=0), vi.SKIP_PERMISSION, True),
+        # The scope holds no row: no share, though no removal narrows the read.
+        ({"user_id": "u1"}, _CH(kept=0, n=0), vi.SKIP_FILTERED, 1),
+        ({"label": REMOVALS}, _CH(kept=0, n=0), vi.SKIP_PERMISSION, 1),
         # The scope is too large to count in time: unknown for the period.
+        ({"user_id": "u1"}, _CH(fail=_TIMED_OUT, failing=HEADS), vi.SKIP_FILTERED, 1),
+        ({"user_id": "u1"}, _CH(n=100, fail=_TIMED_OUT, failing=KEPT), vi.SKIP_FILTERED, 2),
+        # Any other failure is counted again by the next search.
+        ({"user_id": "u1"}, _CH(fail=ConnectionError("reset"), failing=HEADS), vi.SKIP_FILTERED, 2),
         (
             {"user_id": "u1"},
-            _CH(fail=RuntimeError("Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_EXCEEDED)")),
+            _CH(n=100, fail=ConnectionError("reset"), failing=KEPT),
             vi.SKIP_FILTERED,
-            True,
+            3,
         ),
-        # Any other failure is counted again by the next search.
-        ({"user_id": "u1"}, _CH(fail=ConnectionError("reset")), vi.SKIP_FILTERED, False),
     ],
-    ids=["no-row", "no-row-removals", "timed-out", "failed"],
+    ids=["no-row", "no-row-removals", "timed-out", "kept-timed-out", "failed", "kept-failed"],
 )
 async def test_a_count_that_gives_no_share_is_scanned_with_the_terms_reason(
-    world: dict[str, Any], over: dict[str, Any], ch: _CH, skipped: str, kept: bool
+    world: dict[str, Any], over: dict[str, Any], ch: _CH, skipped: str, sent: int
 ) -> None:
     for _ in range(2):
         plan = await _plan(_q(**over), ch)
         assert (plan.leg.method, plan.leg.skipped) == ("codes_first", skipped)
-    assert len(ch.counts()) == (1 if kept else 2) and world["reads"] == []
+    assert len(ch.counts()) == sent and world["reads"] == []
 
 
 async def test_filters_that_keep_enough_ask_for_more_candidates(
@@ -366,8 +391,9 @@ async def test_label_removals_are_counted_apart_and_named_permission(
     fallback: str | None,
 ) -> None:
     """The namespace term of a request that does not hold every removal leaves rows of
-    the namespace out: one count weighs it alone and with the filters, and a share the
-    removals alone leave too small, or a short page under them alone, is `permission`."""
+    the namespace out: the scope's count weighs it alone, the filters' count weighs it
+    with them, and a share the removals alone leave too small, or a short page under
+    them alone, is `permission`, with no count of the filters."""
     monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
     ch = _CH(readable=readable, kept=kept, n=100)
     q = _q(label=REMOVALS, **over)
@@ -375,10 +401,15 @@ async def test_label_removals_are_counted_apart_and_named_permission(
     assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == (method, skipped, fallback)
     narrowing = leg._narrowing(q, _build_where(q)[0])
     assert narrowing.removals is not None and narrowing.removals not in narrowing.filters
-    ((sql, params, _),) = ch.counts()
-    assert f"SELECT countIf({narrowing.removals}) AS readable, " in sql
-    assert f"countIf({' AND '.join(narrowing.terms())}) AS kept" in sql
+    (sql, params, _), *counted = ch.counts()
+    assert sql.startswith(f"SELECT countIf({narrowing.removals}) AS readable, count() AS n ")
     assert params["ls_u0"] == ["restricted"]
+    if not narrowing.filters or readable < 10:
+        assert counted == []
+    else:
+        ((sql, params, _),) = counted
+        assert f" AND {' AND '.join(narrowing.terms())} SETTINGS " in sql
+        assert params["ls_u0"] == ["restricted"] and params["user_id"] == "u1"
 
 
 async def test_the_terms_every_search_carries_are_no_filter(world: dict[str, Any]) -> None:
@@ -569,4 +600,4 @@ async def test_searches_with_the_same_filters_and_other_queries_count_once(
         with vector_index_read.reporting() as report:
             await vector_search(q, ch=ch)  # type: ignore[arg-type]
         assert report.ranked == {NS: "hnsw"}
-    assert len(ch.counts()) == 1
+    assert len(ch.counts(HEADS)) == 1 and len(ch.counts(KEPT)) == 1

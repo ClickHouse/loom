@@ -612,7 +612,7 @@ server/memory/app/restore.py::_mirror_landed::1                                 
 server/memory/app/restore.py::_restore_landed::1                                       write
 server/memory/app/restore.py::handle_memory_restore::1                                 write
 server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
-server/memory/app/retrieval/memory_vector_leg.py::_kept_shares::1                      full_answer_fallback  # a failed count of the rows a request's terms keep, or one past its time limit: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`
+server/memory/app/retrieval/memory_vector_leg.py::_counted::1                          full_answer_fallback  # a failed count of the rows a request's terms keep, or one past its time limit: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
 server/memory/app/run_retention.py::apply::1                                           write
 server/memory/app/scan_ceiling.py::refresh::1                                          logged_only_nonanswer  # the deferred count beside a write

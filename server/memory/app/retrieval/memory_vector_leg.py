@@ -22,10 +22,11 @@ The scan serves, and the leg is named with why, when:
   (`page_size`), or the rows its candidates rescore pass the bound (`merging`);
 - the label removals the request does not hold keep less than
   `vector_filter_postfilter_min_share` of the scope's rows (`permission`), or its
-  filters and those removals together do (`filtered`), by one count kept
-  `FILTER_SHARE_SECONDS`; a count that fails, cannot read the scope in
-  `FILTER_COUNT_SECONDS` or finds no row gives no share (`filtered`, or `permission`
-  under removals alone);
+  filters and those removals together do (`filtered`), by two counts each kept
+  `FILTER_SHARE_SECONDS`: the scope's rows and those the removals keep, shared by every
+  set of filters, and the rows every term keeps; a count that fails, cannot read the
+  scope in `FILTER_COUNT_SECONDS` or finds no row gives no share (`filtered`, or
+  `permission` under removals alone);
 - the ranked page is shorter than the statement's limit while the graph had more
   candidates to give (`permission` under removals alone, else `filtered`).
 
@@ -104,6 +105,9 @@ _CLOCK: Final = frozenset(
 )
 # A parameter a term names: `{name:Type}`.
 _PLACEHOLDER: Final = re.compile(r"\{(\w+):")
+# A count's key: (org, namespace, scope, model, digest of its terms and the values they
+# name).
+_CountKey = tuple[str, str, str, str, str]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -164,7 +168,8 @@ class Shares(NamedTuple):
 
     # Under the label removals alone; 1.0 with none.
     readable: float
-    # Under every term.
+    # Under every term; the removals' share where that alone is below the cut, which the
+    # filters only lower.
     kept: float
 
 
@@ -173,18 +178,24 @@ class Shares(NamedTuple):
 _skips: TtlCache[tuple[str, str, str], bool] = TtlCache(
     vi.INDEX_SKIP_SECONDS, name="memory.index_skips", maxsize=10_000
 )
-# The shares of a scope's rows a request's label removals and its filters keep, by
-# (org, namespace, scope, model, digest of the terms and the values they name); None
-# when no count gave them.
-_shares: TtlCache[tuple[str, str, str, str, str], Shares | None] = TtlCache(
-    vi.FILTER_SHARE_SECONDS, name="memory.index_filter_shares", maxsize=10_000
+# A scope's servable heads and those a request's label removals keep, by the removals'
+# key: the base of the shares of every set of filters searched under them. None when no
+# count gave them.
+_heads: TtlCache[_CountKey, repo.HeadCounts | None] = TtlCache(
+    vi.FILTER_SHARE_SECONDS, name="memory.index_head_counts", maxsize=10_000
+)
+# The heads a request's filters and removals keep, by their key; None when no count gave
+# them.
+_kept: TtlCache[_CountKey, int | None] = TtlCache(
+    vi.FILTER_SHARE_SECONDS, name="memory.index_kept_counts", maxsize=10_000
 )
 
 
-def reset_skips() -> None:
+def reset_caches() -> None:
     """Tests only."""
     _skips.clear()
-    _shares.clear()
+    _heads.clear()
+    _kept.clear()
 
 
 async def _scan(ch: _CHClient) -> Method:
@@ -342,31 +353,75 @@ def _bound(terms: Sequence[str], params: Mapping[str, Any]) -> dict[str, Any]:
 async def _kept_shares(
     q: SearchQuery, narrowing: Narrowing, params: Mapping[str, Any], ch: _CHClient
 ) -> Shares | None:
-    """The shares of the scope's servable rows that the label removals of `narrowing`,
-    then all of its terms, keep, with the values of `params` they name, from one count
-    of the scope (`vector_index.filter_counts`); None when they are unknown: the count
-    failed, could not read the scope in `FILTER_COUNT_SECONDS`, or found no row. A
-    count that passed its limit is kept unknown as a share is, so a scope too large to
-    count costs each set of filters one count a period."""
+    """The shares of the scope's servable heads that the label removals of `narrowing`,
+    then all of its terms, keep, with the values of `params` they name; None when they
+    are unknown: a count failed, could not read the scope in `FILTER_COUNT_SECONDS`, or
+    found no row. The scope's heads and those the removals keep are one count
+    (`vector_index.head_counts`), shared by every set of filters searched under those
+    removals; the heads every term keeps are another (`vector_index.kept_count`), which
+    the primary key narrows to the request's agent, user or session, and which is not
+    read without filters or under removals that already keep less than the cut."""
+    removals = narrowing.removals
+    heads = await _counted(
+        _heads,
+        q,
+        [removals] if removals else [],
+        params,
+        lambda names, bound: repo.head_counts(
+            q.org,
+            scope=q.scope,
+            model=q.embedding_model,
+            names=names,
+            removals=removals,
+            params=bound,
+            ch=ch,
+        ),
+    )
+    if heads is None or not heads.n:
+        return None
+    readable = heads.readable / heads.n
+    if not narrowing.filters or readable < settings.vector_filter_postfilter_min_share:
+        return Shares(readable, readable)
     terms = narrowing.terms()
+    kept = await _counted(
+        _kept,
+        q,
+        terms,
+        params,
+        lambda names, bound: repo.kept_count(
+            q.org,
+            scope=q.scope,
+            model=q.embedding_model,
+            names=names,
+            terms=terms,
+            params=bound,
+            ch=ch,
+        ),
+    )
+    return None if kept is None else Shares(readable, kept / heads.n)
+
+
+async def _counted[T](
+    cache: TtlCache[_CountKey, T | None],
+    q: SearchQuery,
+    terms: Sequence[str],
+    params: Mapping[str, Any],
+    count: Callable[[str, dict[str, Any]], Awaitable[T]],
+) -> T | None:
+    """`count`'s answer for the scope under `terms`, which it takes with the namespace
+    term and the values of `params` they name, kept in `cache` under the terms and those
+    values; None when it failed. A count that passed its limit is kept unknown as an
+    answer is, so a scope too large to count costs one count a period."""
     bound = _bound(terms, params)
     # `since` and `until` are the request's own instants, the same at each request that
     # sends them: the key takes their values as they are.
     key = (q.org, q.namespace, q.scope, q.embedding_model, vi.filter_digest(terms, bound))
-    held = _shares.get(key, MISS)
+    held = cache.get(key, MISS)
     if held is not MISS:
         return held
+    answer: T | None = None
     try:
-        counts = await repo.filter_counts(
-            q.org,
-            scope=q.scope,
-            model=q.embedding_model,
-            names=names_key_sql(q, bound),
-            removals=narrowing.removals,
-            terms=terms,
-            params=bound,
-            ch=ch,
-        )
+        answer = await count(names_key_sql(q, bound), bound)
     except Exception as e:  # noqa: BLE001 — an unread count is answered by the scan, which is always right
         if ch_error_code(e) != TIMEOUT_EXCEEDED_CODE:
             log.warning(
@@ -375,13 +430,8 @@ async def _kept_shares(
                 error_summary(e),
             )
             return None
-        counts = None
-    shares = None
-    if counts is not None and counts.n:
-        readable = counts.readable / counts.n if narrowing.removals else 1.0
-        shares = Shares(readable, counts.kept / counts.n)
-    _shares.put(key, shares)
-    return shares
+    cache.put(key, answer)
+    return answer
 
 
 async def fact_rows(
@@ -411,6 +461,6 @@ def record(plan: MemoryLegPlan) -> None:
     """Record how the fact statement of a search's own leg ranked its namespace, in the
     request's report (`vector_index_read.reporting`): a later leg over the namespace
     replaces an earlier one, and a skip that is no part of how the method works is named
-    in `degraded`. A supplemental leg's statement records nothing
-    (`SearchQuery.reports_vector_leg`)."""
+    in `degraded`. The statement of a supplemental leg, or of a pass merged into its
+    parent's answer, records nothing (`SearchQuery.reports_vector_leg`)."""
     vector_index_read.record(vector_index_read.Plan((plan.leg,)), op="memory.search")

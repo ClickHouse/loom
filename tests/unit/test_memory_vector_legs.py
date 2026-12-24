@@ -133,7 +133,7 @@ async def test_a_fill_takes_the_legs_its_count_took_when_the_gate_opens_between(
     assert await repo.missing("o", "n", **span, staged=staged, ch=ch) == 3  # type: ignore[arg-type]
     await repo.fill("o", "n", **span, rows=9, staged=staged, ch=ch)  # type: ignore[arg-type]
     await repo.fill("o", "n", **span, rows=9, staged=staged, ch=ch)  # type: ignore[arg-type]
-    value_fill = repo._VALUE_WALK[staged][1]
+    value_fill = repo._VALUE_READS[staged].fill
     assert ch.filled == [value_fill, repo._BUILD_READS[staged].fill]
 
 

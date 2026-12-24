@@ -208,16 +208,19 @@ them all under `class_defaults`, each as `vector_class`, `method` and `exact_tab
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `exact`       | A full-precision scan.                                                                                                                                         |
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
-| `hnsw`        | A graph index. Documents only.                                                                                                                                 |
+| `hnsw`        | A graph index. Documents and memory.                                                                                                                           |
 
 A document search reads the documents default: a namespace keeps the method its row
 stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
 column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
 each ranked by its own scan. An index is built only for a namespace whose row stores
 `hnsw`, so one whose `hnsw` comes from the default alone is ranked by the class's scan.
-The memory default sets the method of a write's conflict check candidate read in a
-namespace with no row, and `exact` keeps the main fact leg off the codes. No search
-reads the other defaults. A default is changed by a platform administrator
+A memory search ranks a scope with no memory `method` row by the memory default, and so
+does a write's conflict check candidate read: `exact` keeps the fact statement off the
+codes, and `hnsw` is ranked by the scan, since a graph is built only for a namespace whose
+memory `method` row says `hnsw`
+([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+No search reads the other defaults. A default is changed by a platform administrator
 (`/v1/admin/settings.set`), and a method this release does not serve for the class is
 refused.
 
@@ -240,7 +243,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_INDEX_PART_BUDGET`              | `2500`        | The active parts one index table may take (four times this for a managed ClickHouse service as a whole). No build of this release reads it. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks a namespace needs before `hnsw` may be set.                                                                                 |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first` or `hnsw`.                                                                |
-| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.       |
+| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                   |
+| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                 |
 | `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                              |
 | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates an index read asks for per row of its page, at least 60, each rescored at full precision.                                    |
 | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                    |

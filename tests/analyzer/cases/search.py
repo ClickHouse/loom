@@ -245,11 +245,12 @@ async def _set_chunk_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     await read(ch, _q(), [chunk])
 
 
-# A scope whose graph serves: the filter count keeps every row, and the graph
+# A scope whose graph serves: the filter counts keep every row, and the graph
 # proposes two keys, so the fact statement ranks them inside its identity PREWHERE.
 _GRAPH_ROWS = rows_by_substring(
     {
-        " AS kept, ": [{"readable": 1, "kept": 1, "n": 1}],
+        " AS readable, count() AS n FROM ": [{"readable": 1, "n": 1}],
+        "SELECT count() AS kept FROM ": [{"kept": 1}],
         "count() AS n FROM (SELECT agent": [
             {"agent": AGENT, "user_id": "u", "session_id": "s", "memory_key": k, "n": 1}
             for k in ("k1", "k2")
@@ -261,7 +262,7 @@ _GRAPH_ROWS = rows_by_substring(
 
 async def _graph_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The fact leg of a scope whose method is `hnsw` and whose graph is ready and
-    vouched for: the filter count, the graph's candidates and the keyed statement."""
+    vouched for: the filter counts, the graph's candidates and the keyed statement."""
     from server.core.vectors.index import state as index_state
     from server.memory.app.retrieval import memory_vector_leg
 
@@ -286,7 +287,7 @@ async def _graph_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     held = (index_state.slot_values, index_state.verified_states)
     index_state.slot_values, index_state.verified_states = slot_values, verified_states  # type: ignore[assignment]
-    memory_vector_leg.reset_skips()
+    memory_vector_leg.reset_caches()
     try:
         await _vector_search(
             ch,
@@ -300,7 +301,7 @@ async def _graph_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     finally:
         index_state.slot_values, index_state.verified_states = held  # type: ignore[assignment]
-        memory_vector_leg.reset_skips()
+        memory_vector_leg.reset_caches()
 
 
 def cases() -> list[Case]:

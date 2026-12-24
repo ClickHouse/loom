@@ -167,12 +167,6 @@ MISSING = _missing(_INDEX, LEGS)
 FILL = _fill(_INDEX, LEGS)
 MISSING_STAGING = _missing(_STAGING, LEGS)
 FILL_STAGING = _fill(_STAGING, LEGS)
-# The walk's statements while a process below the key leg's migration is live: the
-# value leg alone, by (staged).
-_VALUE_WALK: Final = {
-    False: (_missing(_INDEX, ("value",)), _fill(_INDEX, ("value",))),
-    True: (_missing(_STAGING, ("value",)), _fill(_STAGING, ("value",))),
-}
 # The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {
     **INDEX_INSERT_SETTINGS,
@@ -347,9 +341,9 @@ CANDIDATES = (
     "ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 )
 
-# The settings of a search's filter count (`filter_counts`): the source's, the text
-# index's direct read off as on the fact statement, for the same FINAL read, and a time
-# limit past which the count fails rather than stop where it is. They go in the
+# The settings of a search's filter counts (`head_counts`, `kept_count`): the source's,
+# the text index's direct read off as on the fact statement, for the same FINAL read,
+# and a time limit past which a count fails rather than stop where it is. They go in the
 # statement's text: a search's client sends no settings of its own.
 FILTER_COUNT_SETTINGS: dict[str, Any] = {
     **SOURCE_SETTINGS,
@@ -362,13 +356,12 @@ _FILTER_COUNT_CLAUSE = "SETTINGS " + ", ".join(
 )
 
 
-class FilterCounts(NamedTuple):
-    """A scope's servable heads a search counts its narrowing terms over."""
+class HeadCounts(NamedTuple):
+    """A scope's servable heads, which a search weighs the share its narrowing terms keep
+    against."""
 
     # Those its label removals keep; all of them with none.
     readable: int
-    # Those every one of its terms keeps.
-    kept: int
     # All of them.
     n: int
 
@@ -379,6 +372,16 @@ _BUILD_READS: Final = {
     False: staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
     True: staging.BuildReads(
         MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
+    ),
+}
+# The same while a process below the key leg's migration is live: the walk's on the
+# value leg alone.
+_VALUE_READS: Final = {
+    False: _BUILD_READS[False]._replace(
+        missing=_missing(_INDEX, ("value",)), fill=_fill(_INDEX, ("value",))
+    ),
+    True: _BUILD_READS[True]._replace(
+        missing=_missing(_STAGING, ("value",)), fill=_fill(_STAGING, ("value",))
     ),
 }
 # The namespaces whose `method` row says `hnsw` in the index worker's own name
@@ -516,7 +519,7 @@ async def missing(
     leg's migration. The fill of the range takes the legs this count took."""
     client = ch or _default_client()
     keys = await key_leg()
-    sql = _BUILD_READS[staged].missing if keys else _VALUE_WALK[staged][0]
+    sql = (_BUILD_READS if keys else _VALUE_READS)[staged].missing
     rows = await client.query_all(
         sql, _range_params(org, namespace, model, dim, after, upto), settings=SOURCE_SETTINGS
     )
@@ -548,7 +551,7 @@ async def fill(
     keys = _counted.pop((org, namespace, staged, after, upto))
     if keys is None:
         keys = await key_leg()
-    sql = _BUILD_READS[staged].fill if keys else _VALUE_WALK[staged][1]
+    sql = (_BUILD_READS if keys else _VALUE_READS)[staged].fill
     with statement_timeout(FILL_SECONDS):
         await client.execute(
             sql,
@@ -765,38 +768,70 @@ async def candidates(
         )
 
 
-async def filter_counts(
+def _count_sql(select: str, names: str, terms: Sequence[str]) -> str:
+    """A count of the scope's servable heads of the model under the namespace term
+    `names` that `terms` keep, as the fact statement reads them: identity in `PREWHERE`,
+    row state and `terms` after FINAL. The primary key still narrows the read to a sort-key
+    term among them (the agent, the user, the session), which every version of a key
+    shares. It fails past `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key
+    leads with those columns, so a count stopped part way would hold the rows of the
+    agents and users that sort first."""
+    where = " AND ".join([_SERVABLE, "embedding_dim > 0", *terms])
+    return (
+        f"SELECT {select} FROM loom.memory_embeddings AS e FINAL "
+        f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
+        f"WHERE {where} {_FILTER_COUNT_CLAUSE}"
+    )
+
+
+async def _count(sql: str, params: dict[str, Any], ch: _Reads | None) -> dict[str, Any]:
+    """The row of a count statement; {} when it returned none."""
+    with statement_timeout(1):
+        rows = await (ch or _default_client()).query_all(sql, params)
+    return rows[0] if rows else {}
+
+
+async def head_counts(
     org: str,
     *,
     scope: str,
     model: str,
     names: str,
     removals: str | None,
+    params: Mapping[str, Any],
+    ch: _Reads | None = None,
+) -> HeadCounts:
+    """How many servable heads of `model` the scope holds under the namespace term
+    `names`, and how many of them a search's label `removals` keep, with the `params`
+    they name: the base of the shares of every set of filters searched under those
+    removals."""
+    readable = f"countIf({removals})" if removals else "count()"
+    row = await _count(
+        _count_sql(f"{readable} AS readable, count() AS n", names, ()),
+        {**params, "org": org, "scope": scope, "model": model},
+        ch,
+    )
+    return HeadCounts(*(int(row.get(name) or 0) for name in HeadCounts._fields))
+
+
+async def kept_count(
+    org: str,
+    *,
+    scope: str,
+    model: str,
+    names: str,
     terms: Sequence[str],
     params: Mapping[str, Any],
     ch: _Reads | None = None,
-) -> FilterCounts:
-    """How many of the scope's servable heads of `model` under the namespace term `names`
-    a search's label `removals` keep, how many all its `terms` keep, the removals among
-    them, and how many there are, with the `params` they name: one count over the
-    scope, as the fact statement reads it (identity in `PREWHERE`, row state after
-    FINAL). The count fails past `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the
-    table's sort key leads with the agent, the user and the session, the filters most
-    searches carry, so a count stopped part way would hold the rows of those that sort
-    first."""
-    readable = f"countIf({removals})" if removals else "count()"
-    sql = (
-        f"SELECT {readable} AS readable, countIf({' AND '.join(terms)}) AS kept, "
-        "count() AS n FROM loom.memory_embeddings AS e FINAL "
-        f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
-        f"WHERE {_SERVABLE} AND embedding_dim > 0 {_FILTER_COUNT_CLAUSE}"
+) -> int:
+    """How many of those heads every one of a search's narrowing `terms` keeps, with
+    the `params` they name."""
+    row = await _count(
+        _count_sql("count() AS kept", names, terms),
+        {**params, "org": org, "scope": scope, "model": model},
+        ch,
     )
-    with statement_timeout(1):
-        rows = await (ch or _default_client()).query_all(
-            sql, {**params, "org": org, "scope": scope, "model": model}
-        )
-    row = rows[0] if rows else {}
-    return FilterCounts(*(int(row.get(name) or 0) for name in FilterCounts._fields))
+    return int(row.get("kept") or 0)
 
 
 async def staging_load_probe(

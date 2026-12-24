@@ -1840,20 +1840,28 @@ which no read can fill (`page_size`: a pool above 250 at the defaults), or the r
 candidates rescore pass the bound (`merging`); when the label removals the request does
 not hold keep less than `vector_filter_postfilter_min_share` of the scope's rows
 (`permission`); and when the request's filters, with those removals, keep less than
-that (`filtered`). One count of the scope's rows weighs both, and its answer is kept a
-minute for the searches that send the same filters, whatever their query. The count
-fails after a quarter second rather than stop where it is: the table's sort key leads
-with the agent, the user and the session, so a stopped count would hold the rows of
-those that sort first. A count that fails, or finds no row, gives no share, and the
-scan serves, named `filtered` (`permission` under removals alone); one past its time is
-kept a minute too. Under filters or removals that keep more, the read asks for
+that (`filtered`). Two counts weigh them, each kept a minute whatever the query: one
+of the scope's rows and of those the removals keep, shared by every set of filters
+searched under the same removals, and one of the rows the filters and removals keep,
+for the searches that send the same filters. The second takes the filters in its
+`WHERE`, so the primary key narrows it to the granules of the request's agent, user or
+session, and is not read under removals that already keep too little. A count fails
+after a quarter second rather than stop where it is: the table's sort key leads with
+the agent, the user and the session, so a stopped count would hold the rows of those
+that sort first. A count that fails, or finds no row, gives no share, and the scan
+serves, named `filtered` (`permission` under removals alone); one past its time is kept
+a minute too. Under filters or removals that keep more, the read asks for
 `vector_filter_fetch_multiplier` times the candidates. `unverified` and `failed` are
 also noted in `degraded`. Coverage and `degraded` name the plan of each namespace's own
 fact statement: the supplemental legs of a search (its sub-queries and set-expansion
-phrases) search the same namespaces and record nothing. A scope whose `hnsw` is the
+phrases) and a pass merged into its answer (the quality recipe's retry) search the same
+namespaces and record nothing. A scope whose `hnsw` is the
 class default, with no method row, has no graph and is ranked by the scan with no
-reason. A search at a past record time runs its own statement over the versions held
-then and reads no graph.
+reason. No operation writes a memory `method` row: `knowledge.vector_search_set` takes
+the documents class only, so a scope reads its graph only under an `hnsw` row an
+operator writes into `memory_vector_state`
+([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). A search at a
+past record time runs its own statement over the versions held then and reads no graph.
 
 ### Raw turns beside memories
 
