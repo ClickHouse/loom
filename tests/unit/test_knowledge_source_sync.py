@@ -6497,7 +6497,7 @@ def test_a_transcript_whose_job_the_quota_holds_takes_none_of_the_lookups(
     job = {"state": "pending", "error_code": "over_quota", "media": MediaJob(source=ref).to_json()}
 
     async def latest_media_jobs(
-        org: str, namespace: str, source_id: str, *, limit: int
+        org: str, namespace: str, source_id: str, *, after: str = "", limit: int
     ) -> tuple[dict[str, dict[str, Any]], bool]:
         return {media.job_uri(source_id, uri): dict(job)}, True
 

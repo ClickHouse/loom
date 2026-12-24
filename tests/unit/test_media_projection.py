@@ -28,7 +28,6 @@ from server.knowledge.app import (
     source_controls,
     source_probes,
     source_rules,
-    source_sync_recording,
 )
 from server.knowledge.domain import media, rolling
 from server.knowledge.domain import source_controls as controls_domain
@@ -747,7 +746,7 @@ def test_a_priced_remote_route_costs_each_hour(
         3.6,
         3.6,
     )
-    assert routed["asked"] == list(source_sync_recording.MEDIA_FILE_TYPES.values())
+    assert routed["asked"] == list(recording.MEDIA_FILE_TYPES.values())
 
 
 def test_an_id_list_reads_each_listed_meeting_once(store: Recordings) -> None:

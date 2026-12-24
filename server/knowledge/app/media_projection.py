@@ -231,7 +231,7 @@ def _formats(src: KnowledgeSource) -> list[tuple[str, str]]:
     with each media type a route is keyed by that names the kind, since a Drive file goes
     by its own media type when its kind has no route (`extractors.endpoint_for`)."""
     if src.kind == "recording":
-        return list(source_sync_recording.MEDIA_FILE_TYPES.values())
+        return list(recording.MEDIA_FILE_TYPES.values())
     keys = settings.document_extractor_routes()
     return [
         (kind, media_type)
