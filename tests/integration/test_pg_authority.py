@@ -9975,12 +9975,13 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """While the authority's sessions are ended every 100 ms, each of the six reports
-    answers 200 or a 503 that names the authority, or the grant map's refusal of grants
-    it could not read there (never a 500, never another code). A
-    200 either equals the answer from before the cut or names something it could not
-    read that the answer before the cut read, and an audit or a validation that names
-    one does not report complete coverage. Once the cut ends, every report answers as
-    before."""
+    answers 200 or a 503 that names the authority, the grant map's refusal of grants it
+    could not read there, or, for `namespace.validate`, which carries session content,
+    the refusal of a session-protection proof that could not read the latch there (never
+    a 500, never another code). A 200 either equals the answer from before the cut or
+    names something it could not read that the answer before the cut read, and an audit
+    or a validation that names one does not report complete coverage. Once the cut ends,
+    every report answers as before."""
     from server.core import pg
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -10029,7 +10030,7 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
         for r in responses:
             if r.status_code != 200:
                 assert r.status_code == 503, (op, r.status_code, r.text[:500])
-                refusal(r)
+                refusal(op, r)
                 continue
             answer = timeless(op, r.json())
             if _unread(op, answer) - _unread(op, kept[op]):
@@ -10569,15 +10570,17 @@ async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
         "SELECT count(*) FROM loom.memory_refusals WHERE org = $1 AND scope_kind = $2 "
         "AND scope_value = $3"
     )
+    run = dict(steps)
+    names = list(run)
     try:
-        assert steps[0][0] == "memory.refusals"
+        # A namespace erasure's first step, namespace_incarnations.bump, erases nothing.
+        assert names.index("memory.refusals") < names.index("pg_memory.delete")
         if landed == "before":
             _land_late(ch_client, table, org, ns, user, text)
-        assert await steps[0][1](org, scope) == 0
+        assert await run["memory.refusals"](org, scope) == 0
         assert await pg_conn.fetchval(count, org, kind, scope) == 0
         if landed == "after":
             _land_late(ch_client, table, org, ns, user, text)
-        run = dict(steps)
         await run["pg_memory.delete"](org, scope)
         await run["memory.refusals.delivered"](org, scope)
     finally:

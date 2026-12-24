@@ -3,9 +3,10 @@
 `REPORTS` names each report with the arguments it is called with, `CLOCK_FIELDS` the
 fields of its answer that hold a clock reading, `UNSTABLE` the counters that move with
 no write to the namespace, and `answered` reads a report until it answers 200, waiting
-out the two refusals an authority that is behind or away answers, and the grant map's
-refusal of grants it could not read from it. `sets_ledgered` waits for the event ledger
-to hold the writes the audit's summary counts.
+out the two refusals an authority that is behind or away answers, the grant map's
+refusal of grants it could not read from it, and a session-content report's refusal of a
+session-protection proof that could not read the latch there. `sets_ledgered` waits for
+the event ledger to hold the writes the audit's summary counts.
 """
 
 from __future__ import annotations
@@ -70,14 +71,22 @@ def differing(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     return {k: (a.get(k), b.get(k)) for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)}
 
 
-def refusal(r: httpx.Response) -> str:
-    """The code of a 503 that is sent again; fails on any other status or code."""
+def refusal(op: str, r: httpx.Response) -> str:
+    """The code of a 503 the report `op` answered that is sent again; fails on any other
+    status or code."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
     detail = r.json().get("detail") if r.status_code == 503 else None
     code = detail.get("code") if isinstance(detail, dict) else None
+    operation = detail.get("operation") if code == "BACKEND_UNAVAILABLE" else None
     # The caller's grants are read from the authority too, and the grant map refuses an
-    # unread one with its own retryable code (`grant_cache._load`).
-    grants = code == "BACKEND_UNAVAILABLE" and detail.get("operation") == "grant_map"
-    assert code in RETRYABLE or grants, (r.status_code, r.text[:500])
+    # unread one with its own retryable code (`grant_cache._load`). A session-content op
+    # first proves session protection, whose latch is a row of the authority: a proof
+    # that could not read it refuses before the op runs (`session_admission.require`).
+    sent_again = operation == "grant_map" or (
+        operation == "session_protection" and OPERATIONS_BY_NAME[op].session_content
+    )
+    assert code in RETRYABLE or sent_again, (op, r.status_code, r.text[:500])
     return str(code)
 
 
@@ -92,7 +101,7 @@ async def answered(call: Call, op: str, namespace: str) -> dict[str, Any]:
         if r.status_code == 200:
             return dict(r.json())
         assert r.status_code == 503, (op, r.status_code, r.text[:500])
-        code = refusal(r)
+        code = refusal(op, r)
         assert loop.time() < end, f"{op} still answers {code} after {ANSWER_WITHIN_S:.0f} s"
         await asyncio.sleep(0.2)
 

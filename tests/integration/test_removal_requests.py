@@ -12,7 +12,8 @@ or a cited meeting served to someone who is not an admin, a declined request tha
 not open again when asked again, a document action resolved before Loom removed the
 item, a request the removal record's change does not settle, the item's address served
 on a read, an erasure's finish that misses the request it took or resolves it twice, and
-a request resolved while the erasure's held document still holds the person's words.
+a request resolved while the erasure's held document still holds the person's words,
+and a request about a decision answered 404 because another namespace holds its id.
 The cross-namespace answers of the request are in test_cross_principal_leakage.py.
 
 The meetings, decisions and removal records are written in-process, as are the
@@ -284,6 +285,56 @@ async def test_a_decision_s_meeting_is_shown_to_its_admins_alone(
     )
     admin = await people.read(OLGA, report_id, role="admin")
     assert (admin["cited_document"], admin["requester_email"]) == (uri, ANA)
+
+
+async def test_a_request_about_a_decision_reads_the_row_of_the_namespace_it_names(
+    org: str, control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when a request finds its decision by the memory id alone: a namespace restored
+    from the request's holds the same id, so a person who reads both would be answered
+    404, and so would anyone once the request's namespace is soft-deleted."""
+    ns = f"rr-{uuid.uuid4().hex[:6]}"
+    copy = f"{ns}-copy"
+    uri = await lineage.add_meeting(org, ns)
+    (key,) = await lineage.mine(org, ns, uri)
+    memory_id = str((await lineage.rows(org, ns))[key]["memory_id"])
+    operator = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
+
+    async def post(token: str, op: str, **body: Any) -> dict[str, Any]:
+        async with httpx.AsyncClient(
+            base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=120
+        ) as client:
+            r = await client.post(f"/v1/{op}", json={"org": org, **body})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+        out: dict[str, Any] = r.json()
+        return out
+
+    async def ask(who: str) -> str:
+        """`who`, a viewer of the namespace and of its copy, asks to remove the decision."""
+        token = mint_test_token(
+            org=org, namespaces=[ns, copy], roles=["viewer"], subject=who, is_service_account=False
+        )
+        target = {"memory_id": memory_id}
+        asked = await post(
+            token,
+            "knowledge.reports.request_removal",
+            namespace=ns,
+            target=target,
+            remove_what="item",
+        )
+        return str(asked["report_id"])
+
+    snapshot = await post(operator, "namespace.snapshot", namespace=ns)
+    restored = await post(operator, "namespace.restore", target_namespace=copy, payload=snapshot)
+    assert restored["restored"] is True, restored
+    people = _People(control_plane_url, org, ns, mint_test_token)
+
+    beside = await people.read(ANA, await ask(ANA))
+    assert (beside["target_kind"], beside["target_key"]) == ("memory", key)
+    deleted = await post(operator, "namespace.delete", namespace=ns)
+    assert deleted["deleted"] is True, deleted
+    after = await people.read("ben@acme.com", await ask("ben@acme.com"))
+    assert (after["target_kind"], after["target_key"]) == ("memory", key)
 
 
 def _seed_source(ch_client: Any, org: str, ns: str) -> None:

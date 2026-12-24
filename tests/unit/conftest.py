@@ -398,6 +398,25 @@ def _no_field_classes() -> Iterator[Any]:
     field_masking.org_classes = real  # type: ignore[assignment]
 
 
+@pytest.fixture(autouse=True)
+def _no_namespace_soft_deleted() -> Iterator[None]:
+    """An op addressed by a memory id reads the org's soft-deleted namespaces, which hold
+    no id, and answers as for a missing id when the directory cannot be read. A unit
+    test has no connected client: here none is soft-deleted, with no read; a test of a
+    deleted holder replaces the read with
+    `monkeypatch.setattr(id_namespace, "soft_deleted", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.memory.app import id_namespace
+
+    async def none_deleted(org: str) -> frozenset[str]:
+        return frozenset()
+
+    real = id_namespace.soft_deleted
+    id_namespace.soft_deleted = none_deleted  # type: ignore[assignment]
+    yield
+    id_namespace.soft_deleted = real  # type: ignore[assignment]
+
+
 @pytest.fixture
 def seed_relations(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every namespace's relation registry is the seed vocabulary, with no read: for a

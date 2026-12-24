@@ -22,7 +22,8 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      fetches, memory store readers/finders/worker scans, deep evidence
   code.py            CodeRepo: search legs, edges, PR readers, point readers
   erasure.py         every saga step (namespace / list / user, lightweight /
-                     rewrite), census, exports, ledger reads
+                     rewrite), census, exports, ledger reads, a person's entity
+                     rows (the plan's reads, the step's deletes and counts)
   planes.py          handlers through their Input models (`filled` axis fills every
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py

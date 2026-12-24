@@ -1067,14 +1067,24 @@ class _Census:
         async def spellings(org: str, scope_type: str, scope: object) -> list[str]:
             return ["ada", "ada@example.com"] if scope_type == "user_id" else []
 
+        async def contact_keys(org: str, scope_type: str, scope: object) -> list[str]:
+            return ["k-ada"] if scope_type == "user_id" else []
+
         @asynccontextmanager
         async def erased_scope(org: str, scope_type: str, scope: Any) -> AsyncIterator[Any]:
             yield [scope, f"{scope}-mirror"] if scope == "team" else scope
 
         async def residue_census(
-            org: str, scope_type: str, scope: Any, *, spellings: Sequence[str] = ()
+            org: str,
+            scope_type: str,
+            scope: Any,
+            *,
+            spellings: Sequence[str] = (),
+            contact_keys: Sequence[str] = (),
         ) -> dict[str, int]:
-            self.counted.append((scope_type, scope, list(spellings), mutations.recorded()))
+            self.counted.append(
+                (scope_type, scope, list(spellings), list(contact_keys), mutations.recorded())
+            )
             return {"loom.memory": residue}
 
         async def start_run(org: str, erasure_id: str, scope: str, row: Any, **kw: Any) -> Any:
@@ -1091,6 +1101,7 @@ class _Census:
         monkeypatch.setattr(erasure_replay, "replay", replay)
         monkeypatch.setattr(erasure_replay, "requeue", requeue)
         monkeypatch.setattr(erasure_replay, "census_spellings", spellings)
+        monkeypatch.setattr(erasure_replay, "census_contact_keys", contact_keys)
         monkeypatch.setattr(erasure_replay, "erased_scope", erased_scope)
         monkeypatch.setattr(erasure_replay.erasure_census, "residue_census", residue_census)
         monkeypatch.setattr(erasure_replay.speaker_saga, "start_run", start_run)
@@ -1108,14 +1119,14 @@ SPEAKER = json.dumps(
 @pytest.mark.parametrize(
     ("scope_type", "scope_value", "counted"),
     [
-        ("user_id", "ada", ("user_id", "ada", ["ada", "ada@example.com"], RECORDED)),
-        ("namespace", "team", ("namespace", ["team", "team-mirror"], [], RECORDED)),
+        ("user_id", "ada", ("user_id", "ada", ["ada", "ada@example.com"], ["k-ada"], RECORDED)),
+        ("namespace", "team", ("namespace", ["team", "team-mirror"], [], [], RECORDED)),
         (
             "namespace_list",
             '{"namespaces": ["ops", "qa"]}',
-            ("namespace", ["ops", "qa"], [], RECORDED),
+            ("namespace", ["ops", "qa"], [], [], RECORDED),
         ),
-        ("session", SESSION, ("session", SESSION, [], RECORDED)),
+        ("session", SESSION, ("session", SESSION, [], [], RECORDED)),
         ("speaker", SPEAKER, ("speaker", "e-1", True, RECORDED)),
     ],
 )
@@ -1126,9 +1137,10 @@ def test_an_erasure_made_again_is_counted_as_its_saga_counts_it(
     scope_value: str,
     counted: tuple[Any, ...],
 ) -> None:
-    """Each scope is counted with what its saga's census needs: a user's spellings, a
-    namespace scope expanded to its mirrors, a speaker's own census; and up to the second
-    the erasure was recorded in, which its receipt names."""
+    """Each scope is counted with what its saga's census needs: a user's spellings and the
+    entity person keys its saga pinned, a namespace scope expanded to its mirrors, a
+    speaker's own census; and up to the second the erasure was recorded in, which its
+    receipt names."""
     census = _Census(monkeypatch)
     done = _receipt("e-1", AT + timedelta(minutes=1), scope_type=scope_type)
     run = _run(_journal(ring, [_erasure(scope_type, scope_value), done]))

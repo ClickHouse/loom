@@ -82,7 +82,7 @@ async def _erase(org: str, scope_type: str, *scope: str) -> None:
     if scope_type == "session":
         value = json.dumps({"namespace": scope[0], "session_id": scope[1]})
     spellings = await saga_steps.census_spellings(org, scope_type, value)
-    left = await census.table_residue(org, scope_type, value, spellings=spellings)
+    left = await census.table_residue(org, scope_type, value, contact_keys=[], spellings=spellings)
     assert {t: left[t] for t in TABLES} == dict.fromkeys(TABLES, 0)
 
 

@@ -19,7 +19,14 @@ from server.core import ch_params
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.entity_kinds import EntityRecord, RecordInput
+from server.memory.domain.entity_kinds import (
+    PERSON_KEYS_SQL,
+    REACH_SQL,
+    USER_RECORD_SQL,
+    EntityRecord,
+    RecordInput,
+    RecordRef,
+)
 
 TABLE: Final = "loom.entity_records"
 # Every column a write sets, in schema order.
@@ -114,6 +121,52 @@ _HOLDERS_BY_MATCH_KEY: Final = (
 )
 NAME_QUERIES_MAX: Final = 200  # not a setting: the names one blocking read scores
 HOLDER_KEYS_MAX: Final = 1_000  # not a setting: the match keys one holders read binds
+# The point reads of a person erasure's records by key, newest version each.
+_BY_REFS: Final = (
+    f"SELECT {_RECORD} FROM {TABLE} FINAL "
+    "WHERE org = {org:String} "
+    "AND (namespace, kind, key) IN {refs:Array(Tuple(String, String, String))}"
+)
+
+
+def person_refs_sql(*, user: bool, reach: bool) -> str:
+    """The records a person erasure finds the person by, in any version and so without
+    FINAL: those that held one of `{contact_keys}`, the person keys of their emails, and
+    (`user`) those written under `{uid}`, with the declared aliases of each such version;
+    in `{reach}` alone with `reach`; at most `{limit}`. Each column is read in a branch of
+    its own, through `idx_person_keys` and `idx_user`, which an `OR` of the two would
+    serve neither, under the outer `SELECT`'s `LIMIT`: one written after `UNION ALL`
+    binds its last branch alone."""
+    scope = f" AND {REACH_SQL}" if reach else ""
+    branches = " UNION ALL ".join(
+        f"SELECT namespace, kind, key, aliases FROM {TABLE} "
+        f"WHERE org = {{org:String}} AND {who}{scope}"
+        for who in (PERSON_KEYS_SQL, *((USER_RECORD_SQL,) if user else ()))
+    )
+    return (
+        "SELECT namespace, kind, key, groupUniqArrayArray(aliases) AS aliases "
+        f"FROM ({branches}) GROUP BY namespace, kind, key LIMIT {{limit:UInt32}}"
+    )
+
+
+# The records under some keys of one kind in some namespaces that a read serves, on the
+# sort key's `(org, namespace, kind, key)` prefix: whom a person erasure's address may name
+# by its key besides the person. At most `{per_key}` of each key.
+_HOLDING: Final = (
+    f"SELECT namespace, key FROM {TABLE} FINAL WHERE org = {{org:String}} AND {REACH_SQL} "
+    "AND kind = {kind:String} AND key IN {keys:Array(String)} "
+    f"AND {LIVE_WINDOW} ORDER BY key, namespace LIMIT {{per_key:UInt32}} BY key"
+)
+
+
+class PersonRow(NamedTuple):
+    """A record a person erasure finds the person by, and the aliases any version of it
+    declared."""
+
+    namespace: str
+    kind: str
+    key: str
+    aliases: tuple[str, ...]
 
 
 class Owner(NamedTuple):
@@ -387,4 +440,90 @@ async def holders_by_match_key(
             )
             for r in rows:
                 out.setdefault(str(r["mk"]), []).append(_record(r))
+    return out
+
+
+async def person_refs(
+    org: str,
+    contact_keys: Sequence[str],
+    user_id: str | None,
+    namespaces: Sequence[str] | None,
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[PersonRow]:
+    """The records that held one of `contact_keys` in any version, or were written under
+    `user_id`, in `namespaces` (None: every namespace of the org); past `limit` records,
+    `limit + 1` of them, so the caller can tell the bound was passed. One read; none when
+    there is nothing to find them by."""
+    if not contact_keys and not user_id:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "contact_keys": sorted(set(contact_keys)),
+        "limit": limit + 1,
+    }
+    if user_id:
+        params["uid"] = user_id
+    if namespaces is not None:
+        params["reach"] = sorted(set(namespaces))
+    rows = await (ch or _default_client()).query_all(
+        person_refs_sql(user=bool(user_id), reach=namespaces is not None), params=params
+    )
+    return [
+        PersonRow(str(r["namespace"]), str(r["kind"]), str(r["key"]), tuple(sorted(r["aliases"])))
+        for r in rows
+    ]
+
+
+async def rows_of_refs(
+    org: str,
+    refs: Sequence[RecordRef],
+    *,
+    history_days: int | None = None,
+    ch: _CHClient | None = None,
+) -> list[EntityRecord]:
+    """The newest version of each record `(namespace, kind, key)` of `refs`, with
+    `history_days` only those a read serves (`LIVE_WINDOW`): point reads on the sort key,
+    one per chunk of refs."""
+    client = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    sql = _BY_REFS
+    if history_days is not None:
+        sql += f" AND {LIVE_WINDOW}"
+        params["history_days"] = history_days
+    out: list[EntityRecord] = []
+    for part in ch_params.chunks(sorted(set(refs))):
+        rows = await client.query_all(sql, params={**params, "refs": part})
+        out += (_record(r) for r in rows)
+    return out
+
+
+async def refs_holding(
+    org: str,
+    namespaces: Sequence[str],
+    kind: str,
+    keys: Sequence[str],
+    *,
+    per_key: int,
+    history_days: int,
+    ch: _CHClient | None = None,
+) -> set[RecordRef]:
+    """The records `(namespace, kind, key)` under each of `keys` of `kind` in
+    `namespaces` that a read serves (`LIVE_WINDOW`), at most `per_key` of each key. One
+    read per chunk of keys; none when there is no key or namespace."""
+    if not keys or not namespaces:
+        return set()
+    client = ch or _default_client()
+    params = {
+        "org": org,
+        "reach": sorted(set(namespaces)),
+        "kind": kind,
+        "per_key": per_key,
+        "history_days": history_days,
+    }
+    out: set[RecordRef] = set()
+    for part in ch_params.chunks(sorted(set(keys))):
+        rows = await client.query_all(_HOLDING, params={**params, "keys": part})
+        out.update((str(r["namespace"]), kind, str(r["key"])) for r in rows)
     return out
