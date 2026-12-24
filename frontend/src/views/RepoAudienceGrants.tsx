@@ -34,7 +34,7 @@ import {
   PUBLIC_SUBJECT,
   PUBLIC_TYPED,
 } from "../lib/publicGrantWords";
-import { hasOrgAdminClaim, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
+import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
 import { useStore } from "../lib/state";
 
 const OP = "code.repo.set_access";
@@ -150,7 +150,7 @@ export function RepoAudienceGrants({
   const admin = canCallOn(OP, trunk, whoami);
   const maintainer = admin && !config;
   // On a restricted repository a group is added only by an org admin with a grant of their own.
-  const addReason = restricted && !(hasOrgAdminClaim(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
+  const addReason = restricted && !(orgWideAdmin(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
   const publicReason = restricted
     ? PUBLIC_RESTRICTED_REASON
     : publicGrantAllowed(whoami, admin)
