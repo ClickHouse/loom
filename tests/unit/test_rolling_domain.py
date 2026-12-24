@@ -277,6 +277,7 @@ def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
     assert keys[rolling.DECISIONS_AFTER_KEY] == []
     assert keys[rolling.EXPIRED_KEY] == {} and keys[rolling.REMOVED_DONE_KEY] is False
     assert (keys[rolling.MAX_AGE_KEY], keys[rolling.PURGED_KEY]) == (0, 0)
+    assert (keys[rolling.REDERIVED_KEY], keys[rolling.REDERIVE_QUEUED_KEY]) == (0, 0)
     # Each call answers fresh containers: a caller's write never reaches the next.
     keys[rolling.EXPIRED_KEY]["f"] = "r"
     assert rolling.cleared()[rolling.EXPIRED_KEY] == {}
