@@ -1,25 +1,28 @@
 """`knowledge.links.audit` against a ClickHouse server, through the profile, sync write,
 audit, links read, worklist and erasure calls in this process: an extractor held inline
-in a source's profile derives links from synced items, an admin's sample draws them with
-the span that matched in each item's text, and each label counts toward the version's
-interval and leaves the sample out of the next draw. Until the labels pass a version whose
-links a trust entry stores strong, a links read serves them as leads and the admins'
-worklist lists it; once they pass, both change at the next read. A shipped rule's links
-read strong until labels put it below the floor, then as leads, counted for the alert, and
-stay leads when a new version is applied before any backfill; once the backfill derives
-the new version's links and their labels pass it, they read strong again. Another org's admin, or an
-admin of another namespace, with a source of the same name, who names a sample gets the
-answer for a sample nobody drew and labels nothing; an end in a namespace the admin does
-not read is never sampled; and the labelling admin's erasure, then the namespace's, leave
-no label.
+in a source's profile derives links from synced items, a sample drawn by a person who
+administers the namespace, on their own HTTP call, shows them with the span that matched
+in each item's text, and each label counts toward the version's interval and leaves the
+sample out of the next draw. A service account's admin token over HTTP is refused sample
+and label, so nothing is drawn and no label is written, while status answers it. Until
+the labels pass a version whose links a trust entry stores strong, a links read serves
+them as leads and the admins' worklist lists it; once they pass, both change at the next
+read. A shipped rule's links read strong until labels put it below the floor, then as
+leads, counted for the alert, and stay leads when a new version is applied before any
+backfill; once the backfill derives the new version's links and their labels pass it,
+they read strong again. A person who administers another org, or another namespace, with
+a source of the same name, who names a sample gets the answer for a sample nobody drew and
+labels nothing; an end in a namespace the sampling person does not read is never sampled;
+and the labelling person's erasure, then the namespace's, leave no label.
 
-A defect these fail on: a draw statement ClickHouse refuses or that misses the version's
-live links, a span cut from other text than the one the derive matched, a sample drawn
-twice, a sample or label keyed without the namespace or org, a links read that serves an
-unaudited extractor's links strong, or a passing one's as leads, a shipped rule below
-the floor whose links still read strong, an old version's links read strong once the
-profile runs another, a label no erasure finds. The wire cases are the unit tests'
-(`test_link_audits_app.py`). Skips without LOOM_CH_HOST."""
+A defect these fail on: a token that stands for no person shown item text or writing a
+label, a draw statement ClickHouse refuses or that misses the version's live links, a
+span cut from other text than the one the derive matched, a sample drawn twice, a sample
+or label keyed without the namespace or org, a links read that serves an unaudited
+extractor's links strong, or a passing one's as leads, a shipped rule below the floor
+whose links still read strong, an old version's links read strong once the profile runs
+another, a label no erasure finds. The other wire cases, a person's call over MCP among
+them, are the unit tests' (`test_link_audits_app.py`). Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -108,7 +111,8 @@ INLINE_V2 = SourceProfile.model_validate(
     }
 )
 URI = "https://tracker.example.com/acme/41"
-# The person who samples and labels, whose erasure finds their labels.
+# The subject of every call: the person who samples and labels, whose erasure finds their
+# labels.
 LABELLER = "ops@example.com"
 TEXT = "The deploy failed with error 62."
 NOBODY = "0" * 16
@@ -128,18 +132,23 @@ def gate_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
-async def _as[T](org: str, ns: str, call: Callable[[], Awaitable[T]]) -> T:
-    """`call()` awaited as an admin of `org` in `ns` alone."""
+async def _as[T](org: str, ns: str, call: Callable[[], Awaitable[T]], *, person: bool = False) -> T:
+    """`call()` awaited as LABELLER, an admin of `org` in `ns` alone: by default on a
+    service account's token, as an agent holds, under the transport the caller bound; with
+    `person`, on a person's token over their own HTTP call."""
     caller = AuthInfo(
-        subject="ops@example.com",
+        subject=LABELLER,
         org=org,
         namespaces=(ns,),
         roles=(Role.ADMIN,),
-        is_service_account=True,
+        is_service_account=not person,
     )
     token = current_auth_var.set(caller)
     try:
-        return await call()
+        if not person:
+            return await call()
+        with invocation.bind({"transport": "http"}):
+            return await call()
     finally:
         current_auth_var.reset(token)
 
@@ -147,7 +156,8 @@ async def _as[T](org: str, ns: str, call: Callable[[], Awaitable[T]]) -> T:
 async def _source(
     ch_client: Any, org: str, ns: str, profile: SourceProfile = PROFILE
 ) -> KnowledgeSource:
-    """The source NAME of `ns`, its profile `profile`."""
+    """The source NAME of `ns`, its profile `profile`, applied by a service account's
+    admin token."""
     seed_source(ch_client, org, ns, NAME)
     src = await sources_store.get_source(org, ns, NAME)
     assert src is not None
@@ -230,17 +240,9 @@ async def _audit(
     org: str, ns: str, extractor: str = ERROR_CODES["id"], **args: Any
 ) -> KnowledgeLinksAuditOutput:
     """`knowledge.links.audit` of an inline extractor, as a person who administers `org`
-    in `ns`, on their own HTTP call: only a person samples and labels."""
+    in `ns`, LABELLER, on their own HTTP call: only a person samples and labels."""
     body = KnowledgeLinksAuditInput(org=org, namespace=ns, source=NAME, extractor=extractor, **args)
-    person = AuthInfo(
-        subject=LABELLER, org=org, namespaces=(ns,), roles=(Role.ADMIN,), is_service_account=False
-    )
-    token = current_auth_var.set(person)
-    try:
-        with invocation.bind({"transport": "http"}):
-            return await link_audits.handle_knowledge_links_audit(body)
-    finally:
-        current_auth_var.reset(token)
+    return await _as(org, ns, lambda: link_audits.handle_knowledge_links_audit(body), person=True)
 
 
 async def _tickets(org: str, **args: Any) -> KnowledgeLinksAuditOutput:
@@ -279,28 +281,32 @@ async def test_an_admin_samples_and_labels_a_link(ch_client: Any, gate_open: Non
 async def test_a_service_account_admin_is_refused_samples_and_labels(
     ch_client: Any, gate_open: None
 ) -> None:
-    """An agent's admin token over HTTP is refused sample and label before any read, so
-    nothing is drawn and no label is written; status, counts alone, answers it. Fails
-    when a token that stands for no person is shown item text or labels a link."""
+    """A service account's admin token over HTTP, as an agent holds, is refused sample and
+    label before any read, so nothing is drawn and no label is written; status answers it,
+    with counts, the interval and the serving state, no item text. Fails when a token that
+    stands for no person is shown item text or labels a link."""
     org = unique_org("audit-agent")
     async with stores():
         src = await _source(ch_client, org, NS)
         await _synced(src)
         refused = []
-        for args in (
-            {"action": "sample", "count": 5},
-            {"action": "label", "sample_id": NOBODY, "label": "correct"},
-        ):
-            body = KnowledgeLinksAuditInput(
-                org=org, namespace=NS, source=NAME, extractor=ERROR_CODES["id"], **args
+        with invocation.bind({"transport": "http"}):
+            for args in (
+                {"action": "sample", "count": 5},
+                {"action": "label", "sample_id": NOBODY, "label": "correct"},
+            ):
+                body = KnowledgeLinksAuditInput(
+                    org=org, namespace=NS, source=NAME, extractor=ERROR_CODES["id"], **args
+                )
+                with pytest.raises(AuthInsufficientError) as e:
+                    await _as(org, NS, lambda b=body: link_audits.handle_knowledge_links_audit(b))
+                refused.append(e.value.extra)
+            status_body = KnowledgeLinksAuditInput(
+                org=org, namespace=NS, source=NAME, extractor=ERROR_CODES["id"]
             )
-            with invocation.bind({"transport": "http"}), pytest.raises(AuthInsufficientError) as e:
-                await _as(org, NS, lambda b=body: link_audits.handle_knowledge_links_audit(b))
-            refused.append(e.value.extra)
-        status_body = KnowledgeLinksAuditInput(
-            org=org, namespace=NS, source=NAME, extractor=ERROR_CODES["id"]
-        )
-        status = await _as(org, NS, lambda: link_audits.handle_knowledge_links_audit(status_body))
+            status = await _as(
+                org, NS, lambda: link_audits.handle_knowledge_links_audit(status_body)
+            )
         rows = await _rows(ch_client, org)
     assert refused == [{"reason": "person_only", "refused_action": "link_audit"}] * 2
     assert (status.labels, status.unlabelled) == (0, 0) and rows == []
@@ -309,9 +315,10 @@ async def test_a_service_account_admin_is_refused_samples_and_labels(
 async def test_knowledge_links_audit_out_of_reach_answers_as_missing(
     ch_client: Any, gate_open: None
 ) -> None:
-    """Another org's admin, and an admin of another namespace of this org, each with a
-    source of the same name and profile, name this namespace's sample. Fails when the
-    answer differs from the one for a sample nobody drew, or a label lands anywhere."""
+    """A person who administers another org, and one who administers another namespace of
+    this org, each with a source of the same name and profile, name this namespace's
+    sample. Fails when the answer differs from the one for a sample nobody drew, or a label
+    lands anywhere."""
     org, other = unique_org("audit-home"), unique_org("audit-other")
     async with stores():
         src = await _source(ch_client, org, NS)
@@ -446,9 +453,9 @@ NEXT_DOOR = "https://tracker.example.com/acme/42"
 async def test_an_end_the_admin_cannot_read_is_never_sampled(
     ch_client: Any, gate_open: None
 ) -> None:
-    """An item of the source links to one stored in a namespace the admin does not read,
-    and to one it reads. Only the readable link is sampled, and nothing of the other
-    item, not its title, is answered."""
+    """An item of the source links to one stored in a namespace the sampling person, an
+    admin of the source's namespace alone, does not read, and to one they read. Only the
+    readable link is sampled, and nothing of the other item, not its title, is answered."""
     org = unique_org("audit-reach")
     async with stores():
         seed_source(ch_client, org, "restricted", "vault")
@@ -479,7 +486,7 @@ async def _rows(ch_client: Any, org: str) -> list[tuple[str, str]]:
 
 
 async def test_erasure_removes_labels(ch_client: Any, gate_open: None) -> None:
-    """The labelling admin's erasure finds the sample they labelled by their principal and
+    """The labelling person's erasure finds the sample they labelled by their principal and
     deletes every version of it; the namespace's erasure deletes the rest."""
     org = unique_org("audit-erase")
     async with stores():
