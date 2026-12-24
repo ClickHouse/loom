@@ -2222,13 +2222,15 @@ def sources_moved_for(
     version's tree to another's, where `node_modules/@x` is a link to `packages`, moves it
     though neither tree changes, and so does a copy of a package of the checkout the
     window adds or deletes in a `node_modules`, or behind a link on the way to one, or
-    whose `package.json` there it changes, or a file a link in a copy leads to
-    (`_Links.copied`). Any other edit adds or deletes nothing, and a file no resolution
-    reaches, or under the rewrite one it reaches after the file it takes, moves no alias.
-    The files of a package also import it by its own name, by its `exports`, and a `#`
-    import by its `imports`, with no link and no alias, under the resolutions that read
-    them (`InEffect.package_scoped`, or where a config's options are unknown), and through
-    a link back to it in a `node_modules` inside the package, or in or above its directory
+    whose `package.json` it changes, `exports_moved` reading those outside node_modules
+    and dot-directories, or a file a link in a copy leads to (`_Links.copied`); `changed`
+    holds a manifest a link names where the window changes its file (`manifest_links`).
+    Any other edit adds or deletes nothing, and a file no resolution reaches, or under the
+    rewrite one it reaches after the file it takes, moves no alias. The files of a package
+    also import it by its own name, by its `exports`, and a `#` import by its `imports`,
+    with no link and no alias, under the resolutions that read them
+    (`InEffect.package_scoped`, or where a config's options are unknown), and through a
+    link back to it in a `node_modules` inside the package, or in or above its directory
     or that of a config it holds, from any of its files, one whose nearest `package.json`
     is another, or one the compiler reads as `{}`, among them: the configs the package
     holds innermost, whose directory holds it, or whose `include` or `files`, its own or
@@ -2242,12 +2244,14 @@ def sources_moved_for(
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
     relinked = _relinked_at(checkout, base, changed | deleted)
-    # each `package.json` the window changes in a `node_modules`, which `exports_moved`
-    # leaves out: a copy's moves the import of its name by any field (`_Links.copied`)
+    # each `package.json` the window changes that `exports_moved` leaves out, in a
+    # `node_modules` or a dot-directory: a copy's moves the import of its name by any
+    # field (`_Links.copied`)
     manifests = frozenset(
         path
         for path in changed
-        if path.rpartition("/")[2] == "package.json" and "node_modules" in path.split("/")[:-1]
+        if (parts := path.split("/"))[-1] == "package.json"
+        and any(part == "node_modules" or part.startswith(".") for part in parts[:-1])
     )
     if not added and not deleted and not relinked and not manifests:
         return SourcesMoved(False, frozenset())
@@ -5097,7 +5101,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.base:
                     hubs |= hubs_at(args.checkout, args.base, changed, args.projects)
             if args.checkout:
-                changed = _with_links(changed, manifest_links(args.checkout, args.projects))
+                links = manifest_links(args.checkout, args.projects)
+                changed = _with_links(changed, links)
                 if args.umbrella and tree is not None:
                     moved = covered_moved(tree, args.checkout, args.base, edited, deleted)
                     if args.base and not moved:
@@ -5113,7 +5118,7 @@ def main(argv: list[str] | None = None) -> int:
                     found = sources_moved_for(
                         args.checkout,
                         args.base,
-                        edited,
+                        _with_links(edited, links),  # a copy's manifest a link names
                         deleted,
                         args.projects,
                         paths=args.workspace_paths,

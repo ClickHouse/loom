@@ -1298,15 +1298,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   `src/node_modules/@x/lib/index.ts`, `src/node_modules/@x/lib.ts`,
   `src/node_modules/@x/chart.ts` for `@x/chart.js`, or
   `src/node_modules/@types/x__lib/index.d.ts`, and so does a change to the copy's
-  `package.json` alone, by any field, as its fields name the file the compiler takes. Any
-  other name that begins so counts too, which rebuilds more than the copy needs, as for a
-  dependency the checkout commits, `webpack/` for a package `web` or `typescript/` for
-  `types`. A link on the way to such a name leads it elsewhere, whether a link reaches the
-  package or not, so a path the window adds or deletes counts too below the real path of a
-  `node_modules` a member reads, or of a scope directory there, `@types` among them, at a
-  name that begins so, unless the entry there leads to the package of that name, whose own
-  path and files the check reads as above, and at or below what an entry at such a name
-  that leads elsewhere leads to: `vendor/lib/index.ts`, `vendor/lib.ts` or any path below
+  `package.json` alone, by any field, as its fields name the file the compiler takes, in a
+  dot-directory too, or to the file a `package.json` link leads to. Any other name that
+  begins so counts too, which rebuilds more than the copy needs, as for a dependency the
+  checkout commits, `webpack/` for a package `web` or `typescript/` for `types`. A link on
+  the way to such a name leads it elsewhere, whether a link reaches the package or not, so
+  a path the window adds or deletes counts too below the real path of a `node_modules` a
+  member reads, or of a scope directory there, `@types` among them, at a name that begins
+  so, unless the entry there leads to the package of that name, whose own path and files
+  the check reads as above, and at or below what an entry at such a name that leads
+  elsewhere leads to: `vendor/lib/index.ts`, `vendor/lib.ts` or any path below
   `vendor/lib/` where a nearer `node_modules/@x` is a link to `vendor/`, and
   `vendor/types/x__lib.d.ts` where a nearer `node_modules/@types` is one to
   `vendor/types`, as for a nearer `node_modules` linked to `vendor/nm`, one that leads

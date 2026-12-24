@@ -7061,6 +7061,58 @@ def test_an_import_moves_by_the_manifest_of_a_copy_of_a_package_in_a_tracked_nod
     assert [p for p in out.stdout.decode().split("\0") if p] == (["apps/web"] if moves else [])
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["manifest", "linked-manifest"])
+@pytest.mark.parametrize(
+    "copy",
+    [".vendor/lib", "vendor/lib", "packages/node_modules/@x/lib"],
+    ids=["behind-a-link-to-a-dot-directory", "behind-a-link", "tracked"],
+)
+def test_a_member_s_import_moves_by_the_manifest_of_a_nearer_copy_wherever_it_lies(
+    tmp_path: Path, copy: str, linked: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and the root's
+    `node_modules/@x` is a link to `packages`. A nearer copy of `@x/lib`, at `copy`,
+    holds a `package.json` whose `types` names `a.d.ts`, beside `a.d.ts` and `b.d.ts`:
+    `.vendor/lib` or `vendor/lib`, where `app`'s `node_modules/@x` is a link to the
+    directory above it, or `packages/node_modules/@x/lib`, which git tracks where
+    `.gitignore` names the root's `/node_modules/` alone. The `package.json` is the file
+    itself, or a link to `shared/lib.json`. `app`'s `src/use.ts` imports `@x/lib` under
+    Node10, and the window switches only that `types` to `b.d.ts`, in the manifest or in
+    the file it leads to: the compiler takes the copy's `a.d.ts` at the base and its
+    `b.d.ts` at the head (tsc 5.9.3), which moves the import and selects `app`, which
+    holds none of those files."""
+    tracked = "node_modules" in copy
+    _write(tmp_path, ".gitignore", "/node_modules/\n" if tracked else "node_modules\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    if not tracked:
+        (tmp_path / "packages/app/node_modules").mkdir(parents=True)
+        (tmp_path / "packages/app/node_modules/@x").symlink_to(f"../../../{copy.split('/')[0]}")
+    manifest = tmp_path / copy / "package.json"
+    edited = tmp_path / "shared/lib.json" if linked else manifest
+    _write(tmp_path, f"{copy}/a.d.ts", "export declare const f: 1;\n")
+    _write(tmp_path, f"{copy}/b.d.ts", "export declare const f: 2;\n")
+    _write(tmp_path, str(edited.relative_to(tmp_path)), json.dumps({"types": "a.d.ts"}))
+    if linked:
+        manifest.symlink_to(os.path.relpath(edited, manifest.parent))
+    base = _commit(tmp_path, "base")
+    edited.write_text(json.dumps({"types": "b.d.ts"}))
+    _commit(tmp_path, "head")
+    rel = str(edited.relative_to(tmp_path))
+    out = _run("filter", tmp_path, rel, "--base", base, "--", "packages/app")
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == ["packages/app"]
+    out = _run("has-config", tmp_path, rel, "--base", base, "packages/app")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
 @pytest.mark.parametrize(
     ("manifest", "link", "ends", "moves"),
