@@ -650,6 +650,11 @@ def decision_record_rows(
                 "created_at": at,
                 "updated_at": at,
                 "tombstoned_at": None,
+                # No label: a seeded record derives from no read of another namespace.
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [],
+                "derived_from_run": "",
             }
         )
     return rows
