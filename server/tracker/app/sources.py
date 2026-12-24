@@ -769,14 +769,15 @@ async def credential_facts(
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
 
+    await registry_sources.refresh_db_sources()
+    held = registry_sources.by_name()
+
     def holds_credential(ep: Any) -> bool:
         if ep.store != "loom":
             return True
         row = held.get((ep.org, ep.name))
         return row is not None and bool(row.host)
 
-    await registry_sources.refresh_db_sources()
-    held = registry_sources.by_name()
     every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
     by_org: dict[str, list[Any]] = {}
     for ep in every:
@@ -1618,6 +1619,8 @@ async def handle_tracker_source_set_mapping(
     key, src = await _authority(input.org, name, "every")
     if input.store is not None or input.store_spec is not None:
         return await _switch_store(input, name, key, src)
+    if input.allow_address_ids:
+        raise ValidationError("allow_address_ids applies to store loom only", code="BAD_INPUT")
     if src.store == "loom":
         raise ValidationError(
             f"{name!r} reads Loom's store, which takes no mapping", code="NOT_EXTERNAL"
@@ -1700,8 +1703,10 @@ async def _switch_store(
             )
         mapping_json, spec_json = src.mapping_json, store_loom.spec_json(spec)
     else:
-        if input.store_spec is not None:
-            raise ValidationError("store_spec applies to store loom only", code="BAD_INPUT")
+        if input.store_spec is not None or input.allow_address_ids:
+            raise ValidationError(
+                "store_spec and allow_address_ids apply to store loom only", code="BAD_INPUT"
+            )
         if not src.host:
             raise ValidationError(
                 f"{name!r} keeps no external database to switch to", code="NO_EXTERNAL"
@@ -1836,17 +1841,23 @@ def _with_audience(
     src: DbSource, entry: dict[str, Any], audience: Audience | None
 ) -> dict[str, Any]:
     """The namespace `entry` of `src`, as its row holds it now, with `audience` as sent. On
-    Loom's store the containers are `_spelled`, as every build reads them, and an entry that
-    keeps its external database's spelling keeps them there as sent (`_on_loom`)."""
+    Loom's store the containers are `_spelled`, as every build reads them. An entry that
+    keeps its external database's spelling (`_on_loom`) keeps them there too: one the entry
+    already names, as a container or a repository, in the database's spelling even when
+    sent as the listing spells it, and a new one as sent."""
     out = {k: v for k, v in entry.items() if k != "audience"}
     if audience is not None:
         out["audience"] = audience.model_dump()
     if src.store != "loom":
         return out
+    spec = store_loom.parse_spec(src.store_spec_json)
     sent = list(audience.containers) if audience is not None else []
     if (kept := out.get(DATABASE_SPELLING)) is not None:
-        out[DATABASE_SPELLING] = {**kept, "containers": sent}
-    spec = store_loom.parse_spec(src.store_spec_json)
+        database = {store_loom.spelled(spec, c): c for c in (*kept["repos"], *kept["containers"])}
+        out[DATABASE_SPELLING] = {
+            **kept,
+            "containers": sorted({database.get(store_loom.spelled(spec, c), c) for c in sent}),
+        }
     return _respelled(out, {"repos": out["repos"], "containers": _spelled(spec, sent)})
 
 

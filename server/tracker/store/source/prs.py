@@ -286,7 +286,7 @@ class PrReads(SourceBase):
         the numbers it names. [] over Loom's store, where it would scan the body of
         every merged change request."""
         wanted = sorted({int(n) for n in numbers if int(n or 0) > 0})[:40]
-        if not wanted or not (repos := await self.repos()) or self.on_loom:
+        if not wanted or await self.reads_loom() or not (repos := await self.repos()):
             return []
         needles = [f"#{n}" for n in wanted] + [f"/pull/{n}" for n in wanted]
         refs = "arrayMap(x -> toUInt32OrZero(x), extractAll(body, {re:String}))"

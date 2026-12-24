@@ -3513,6 +3513,43 @@ async def test_an_audience_set_while_switched_is_kept_as_sent_for_the_way_back(
 
 
 @pytest.mark.asyncio
+async def test_an_audience_sent_as_listed_while_switched_keeps_the_database_spelling(
+    _cfg, monkeypatch
+) -> None:
+    """While the binding reads Loom's store the listing spells its containers as Loom's
+    addresses do: one sent back so that the entry already names, as an audience container
+    or a repository, keeps the database's spelling for the way back, and a new one is kept
+    as sent."""
+    from server.tracker.domain.namespaces import tracker_namespace
+
+    private = TrackerSourceNamespaceSpec(
+        namespace=PRIVATE, repos=["ClickHouse/stack-private"], restricted=True
+    )
+    await _external_binding(monkeypatch, namespaces=[private])
+    await _audience_change(PRIVATE, "ClickHouse/Shared")
+    await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    )
+    listed = _snapshot_entry(PRIVATE)
+    assert (listed["repos"], listed["audience"]["containers"]) == (
+        ["clickhouse/stack-private"],
+        ["clickhouse/shared"],
+    )
+    sent = [*listed["audience"]["containers"], *listed["repos"], "Acme/Private"]
+    await handle_tracker_source_set_audience(
+        TrackerSourceSetAudienceInput(
+            org=ORG, name="clickstack", namespace=PRIVATE, audience={"containers": sent}
+        )
+    )
+    database = ["Acme/Private", "ClickHouse/Shared", "ClickHouse/stack-private"]
+    assert _snapshot_entry(PRIVATE)[qs.DATABASE_SPELLING]["containers"] == database
+    await handle_tracker_source_set_mapping(_switch(store="external"))
+    assert _snapshot_entry(PRIVATE)["audience"]["containers"] == database
+    cfg = tracker_namespace(ORG, PRIVATE)
+    assert cfg is not None and cfg.aud_containers == tuple(database)
+
+
+@pytest.mark.asyncio
 async def test_a_check_after_a_switch_another_replica_served_checks_the_store_it_reads(
     _cfg, monkeypatch
 ) -> None:
@@ -3634,6 +3671,8 @@ async def test_a_binding_on_loom_rotates_the_credential_it_keeps_for_switching_b
             "store loom takes no mapping",
         ),
         ({"store_spec": {"read_namespaces": [READ_NS]}}, "BAD_INPUT", "store loom only"),
+        ({"store": "external", "allow_address_ids": True}, "BAD_INPUT", "store loom only"),
+        ({"allow_address_ids": True}, "BAD_INPUT", "store loom only"),
     ],
 )
 async def test_a_switch_refuses_what_its_store_cannot_take(

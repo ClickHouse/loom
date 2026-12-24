@@ -249,7 +249,7 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   host document id, so their id follows their address, it refuses 422
   `IDS_FOLLOW_ADDRESSES` and names the count in `ids_follow_addresses`; a sync of their
   source records the ids, or `allow_address_ids: true` accepts them. A dry run answers the
-  filled spec and the count.
+  filled spec and the count. Any other call refuses `allow_address_ids` with `BAD_INPUT`.
 - **Back to the external database.** `store: external` probes the database the binding
   keeps, with its stored credential, before it switches. An omitted `mapping` keeps the
   stored one; `mapping: null` returns to Loom's views. A binding added on Loom's store
@@ -263,7 +263,9 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   audience containers as Loom's addresses spell them, lower-cased where the kind
   lower-cases its addresses, as an add on Loom's store does, and keeps the external
   database's spelling beside them for the switch back. An audience set meanwhile is kept in
-  both spellings. `tracker.source.list` shows a binding on Loom's store with the `host` and
+  both spellings: a container the namespace already names, as a container or a repository,
+  keeps the database's spelling even when sent as the listing spells it, and a new one is
+  kept as sent. `tracker.source.list` shows a binding on Loom's store with the `host` and
   `database` it keeps, empty when it keeps none, and an external binding with the
   `store_spec` it keeps to an admin of every one of its namespaces. The dashboard's Store…
   starts from that spec and sends each field the admin leaves as it is.

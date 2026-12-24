@@ -409,8 +409,7 @@ async def reconciled_store(org: str, name: str, store: str) -> tuple[ActiveStore
         if not _store_differs(row, store):
             return row, False
         await refresh_db_sources(force=True)
-    except Exception as e:
-        # re-raised as the refusal every reader of the binding answers
+    except Exception as e:  # re-raised as the refusal every reader of the binding answers
         logger.warning("tracker: the binding's store read failed: %s", type(e).__name__)
         raise TrackerUnavailable(_UNREAD) from e
     # a refresh that failed keeps the last snapshot, and a second switch may have landed
