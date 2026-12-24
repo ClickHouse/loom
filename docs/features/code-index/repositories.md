@@ -431,7 +431,9 @@ The answer names each branch's namespace. Branches it could not add come back in
   Neither holds an underscore, which every derived name holds, so a named directory is
   never the one another entry derives. Any other path, and a
   directory another index here already uses (a mirror of another repository, or another
-  index's checkout), is refused (`BAD_DIRECTORY`).
+  index's checkout), is refused (`BAD_DIRECTORY`). So is a mirror that an operator's entry
+  of the same repository spells another way (with a trailing slash, through a link): spell
+  it in `LOOM_CODE_REPOS_JSON` as it is named here.
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
   of the remote the entry's mirror carries, fetched at each pass, never indexed by the
   entry itself. Entries that share a mirror with different globs each fetch their own.

@@ -101,6 +101,37 @@ async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
     assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("python",), ("web",))
 
 
+async def test_an_update_is_listed_at_once_past_a_lagging_replica(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's repro: a replica answers ordinary registry reads with the row before
+    the write. Fails when an update that says `depends_on` applies at once leaves this
+    process listing the old value (the Postgres head has no lagging read)."""
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads_active
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main")
+    )
+    before = await CodeRepo().registry_rows()
+    real = CodeRepo.registry_rows
+
+    async def lagging(self: Any, *a: Any, **k: Any) -> Any:
+        return await real(self, *a, **k) if sequential_reads_active() else before
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", lagging)
+    out = await repo_admin.handle_code_repo_update(
+        CodeRepoUpdateInput(org=org, namespace=added.namespace, depends_on=["code-lib"])
+    )
+    assert out.applies_at_once == ["depends_on"]
+    cfg = repo_for_namespace(org, added.namespace)
+    assert cfg is not None and cfg.depends_on == ("code-lib",)
+
+
 async def test_a_write_over_a_row_that_changed_since_it_was_read_writes_nothing(
     admin_of: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -26,6 +26,7 @@ import os
 import re
 import time
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.domain import inheritance
@@ -533,6 +534,23 @@ async def active_counts(orgs: Sequence[str], ch: Any | None = None) -> dict[str,
     return await CodeRepo(ch).active_code_repo_counts(orgs)
 
 
+def _registered_at(org: str, repo: str, git_remote: str, now: datetime) -> datetime:
+    """The `created_at` of an entry added at `now`: later than that of every entry listed
+    under the same `repo` from another remote. The first registered keeps the repository's
+    documents (`repos.repo_members`), and two adds within one second, all a `created_at`
+    holds, or on two hosts' clocks would leave no first."""
+    remote = repo_key(repo, git_remote)
+    others = [
+        c.created_at + timedelta(seconds=1)
+        for c in registry_repos()
+        if c.org == org
+        and c.repo == repo
+        and c.created_at is not None
+        and repo_key(c.repo, c.git_remote) != remote
+    ]
+    return max([now, *others])
+
+
 async def insert_entry(
     *,
     org: str,
@@ -591,7 +609,7 @@ async def insert_entry(
             ),
             "created_by": created_by,
             "active": True,
-            "created_at": now,
+            "created_at": _registered_at(org, repo, git_remote, now),
             "updated_at": now,
             "version": time.time_ns(),
         }

@@ -107,6 +107,28 @@ async def test_mirror_outside_the_self_service_root_is_never_deleted(tmp_path, m
     assert await retire.remove_mirror_if_orphaned(cfg2, [cfg2]) is True and not mine.exists()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelled", ["m.git/", "x/../m.git", "link/m.git"])
+async def test_a_mirror_the_operator_spells_another_way_outlives_a_registry_entry(
+    tmp_path, monkeypatch, spelled: str
+) -> None:
+    """The operator writes an entry over a registry entry's mirror after it was added, so no
+    add compared the two. Fails when removing the registry entry deletes the mirror the
+    operator's entry reads."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
+    mirror = tmp_path / "m.git"
+    mirror.mkdir()
+    (tmp_path / "x").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path)
+    mine = SimpleNamespace(org=ORG, namespace="code-w-dev", git_dir=str(mirror), label="dev")
+    theirs = SimpleNamespace(org=ORG, namespace="code-w", git_dir=f"{tmp_path}/{spelled}")
+    assert await retire.remove_mirror_if_orphaned(mine, [mine, theirs]) is False
+    assert mirror.exists()
+    assert await retire.remove_mirror_if_orphaned(mine, [mine]) is True
+
+
 def test_a_removed_entry_s_mirror_goes_while_another_org_keeps_its_own(
     tmp_path, monkeypatch
 ) -> None:

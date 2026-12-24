@@ -468,6 +468,43 @@ async def test_a_mirror_is_one_repositorys_and_two_spellings_are_one(
     assert retire.mirror_still_used(cfg.git_dir, ORG, cfg.namespace, configured_repos())
 
 
+@pytest.mark.parametrize("spelled", ["m.git", "m.git/", "x/../m.git"])
+async def test_a_mirror_an_operators_entry_spells_another_way_is_not_shared(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    spelled: str,
+) -> None:
+    """The reviewer's repro: the operator's entry on `main` stores `m.git/` and an add on
+    `dev` names `m.git`. Fails where both are stored, since the mirror's locks, its fetch
+    groups and `trunk_entry` compare the two as written; one spelling is shared."""
+    import json
+
+    from server.code.app.index import retire
+    from server.code.domain.index.repos import configured_repos
+    from tests.unit.principals import acting_as
+
+    entry = {
+        "org": ORG,
+        "namespace": "code-widgets",
+        "repo": "acme/widgets",
+        "git_branch": "main",
+        "git_dir": f"{ROOT}/{spelled}",
+    }
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    add = CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="dev", git_dir=f"{ROOT}/m.git")
+    with acting_as(_platform_admin()):
+        if spelled != "m.git":
+            with pytest.raises(ValidationError, match=f"name it {ROOT}/m.git") as refused:
+                await admin.handle_code_repo_add(add)
+            assert refused.value.to_detail()["code"] == "BAD_DIRECTORY"
+            assert _registered(plane) == []
+            return
+        await admin.handle_code_repo_add(add)
+    await reg.refresh_db_repos(force=True)
+    cfg = next(c for c in configured_repos() if c.git_branch == "dev")
+    assert retire.mirror_still_used(cfg.git_dir, ORG, cfg.namespace, configured_repos())
+
+
 async def test_the_sweep_keeps_a_named_checkout_while_its_entry_is_active(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

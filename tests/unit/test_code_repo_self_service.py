@@ -3808,6 +3808,48 @@ async def test_the_original_keeps_its_documents_option_beside_a_forks_main(
         assert leg._trunk_of(repos.repo_for_namespace(ORG, ns)).namespace == "code-handbook"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("behind_s", [0, 5], ids=["one second", "a clock behind"])
+async def test_a_fork_registered_in_the_originals_second_never_takes_its_documents(
+    plane, monkeypatch: pytest.MonkeyPatch, behind_s: int
+) -> None:
+    """The reviewer's repro: the repository is named acme/handbook-lite, which neither
+    remote is, and the second `main` entry, from fork/handbook, is registered in the same
+    second or by a host whose clock is behind. Fails when the namespace that sorts first
+    holds the documents."""
+    import datetime as clock
+
+    from server.code.app import repo_scope
+
+    seconds = [30]
+
+    class _Clock(clock.datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> _Clock:
+            return cls(2026, 12, 24, 0, 42, seconds[0], tzinfo=tz)
+
+    monkeypatch.setattr(clock, "datetime", _Clock)
+    _probes(monkeypatch)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG, repo="acme/handbook", repo_name="acme/handbook-lite", branch="main"
+        )
+    )
+    original = _registered(plane)[0]["namespace"]
+    plane.ch.heads[original] = "b" * 40
+    seconds[0] -= behind_s
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG, namespace=original, branch="main", git_remote="fork/handbook", name="a-fork"
+        )
+    )
+    assert [r["repo"] for r in _registered(plane)] == ["acme/handbook-lite"] * 2
+    members = [c.namespace for c in repos.repo_members(ORG, "acme/handbook-lite")]
+    assert members == [original, "code-a-fork"] != sorted(members)
+    for ns in members:
+        assert repo_scope.trunk_namespace_of(ORG, ns) == original
+
+
 @pytest.mark.parametrize("identity", ["acme:widgets", "two words", "a/b", "x" * 129, "ok\n"])
 def test_a_git_proxy_identity_outside_its_shape_is_refused_on_the_wire(identity: str) -> None:
     from pydantic import ValidationError as WireError

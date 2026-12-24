@@ -431,8 +431,9 @@ async def _named_directories(
     mirror's or a checkout's name directly in the repositories root), BAD_DIRECTORY for
     one that is not, or that another listed entry holds: a mirror another repository's
     entry fetches into, compared as the operator's entries are (`_clone_keys`: the resolved
-    path, and the directory itself once it exists), or another entry's checkout, among
-    the entries as the registry reads now, in every org (the disk is the host's)."""
+    path, and the directory itself once it exists), one the repository's own entry spells
+    otherwise, or another entry's checkout, among the entries as the registry reads now, in
+    every org (the disk is the host's)."""
     out: dict[str, str] = {}
     for field, path in (("git_dir", git_dir), ("scip_checkout_dir", scip_checkout_dir)):
         if path:
@@ -445,7 +446,9 @@ async def _named_directories(
 
 def _require_directories_free(repo: str, git_remote: str, named: Mapping[str, str]) -> None:
     """BAD_DIRECTORY for a directory of `named` (`_named_directories`) another listed
-    entry holds, among the entries as the registry snapshot reads them."""
+    entry holds, among the entries as the registry snapshot reads them. Entries of one
+    repository share a mirror only under one spelling: its lock files, the fetch groups,
+    `trunk_entry` and the readers of a mirror's branches compare `git_dir` as written."""
     want = repo_key(repo, git_remote)
     for field, path in named.items():
         keys = set(code_repos._clone_keys(path))
@@ -456,6 +459,12 @@ def _require_directories_free(repo: str, git_remote: str, named: Mapping[str, st
             if field == "scip_checkout_dir" or repo_key(c.repo, c.git_remote) != want:
                 raise ValidationError(
                     f"{field}: another index here uses that directory", code="BAD_DIRECTORY"
+                )
+            if held != path:
+                raise ValidationError(
+                    f"{field}: an index of this repository spells that directory another way; "
+                    f"name it {path} in that entry too",
+                    code="BAD_DIRECTORY",
                 )
 
 
@@ -1584,7 +1593,8 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
             raise GrantBusyError(
                 f"{quoted_name(cfg.namespace)} changed while this update was made; retry"
             )
-    await reg.refresh_db_repos(force=True)
+    with sequential_reads():  # a lagging replica would leave the row before the write
+        await reg.refresh_db_repos(force=True, ch=ch)
     changed = [f for f in _UPDATABLE if _column_of(f) in changes]
     return CodeRepoUpdateOutput(
         org=cfg.org,

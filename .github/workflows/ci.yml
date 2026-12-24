@@ -2151,6 +2151,7 @@ jobs:
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repo_name_stem.py::test_a_stem_a_retired_row_left_is_not_inherited_by_a_branch
+          tests/integration/test_code_repo_update.py::test_a_change_postgres_cannot_store_records_nothing_in_the_journal
           tests/integration/test_code_repos_changes_pg.py
           tests/integration/test_registry_settings_pg.py
           tests/integration/test_request_path_registry_pg.py

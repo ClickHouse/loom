@@ -17218,8 +17218,14 @@ in ClickHouse as before.
      `master` entry takes that entry as its trunk, and a branch registered after it reads
      that entry's readers there. The new parameters of `code.repo.add` and
      `code.repo.add_branch` are named in N-1's `ignored_args`, and N-1 has no
-     `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation. A rollback
-     keeps the columns and their values. The mixed-version gate does not check this rule.
+     `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation. Under the
+     Postgres authority an add on N-1 that takes the namespace of a repository removed on N
+     writes the columns N-1 names alone, so the new entry keeps the removed one's values of
+     these six, `org_readable` among them: until the last N-1 process is gone, add no
+     repository under the name of a removed one. An entry that kept them gets its own by
+     removing it and adding it again on N, and `code.repo.update` sets `org_readable`. A
+     rollback keeps the columns and their values. The mixed-version gate does not check this
+     rule.
 
 ## What checks them
 

@@ -22,7 +22,7 @@ import os
 import shutil
 from typing import Any
 
-from server.code.domain.index.repos import externally_indexed
+from server.code.domain.index.repos import _clone_keys, externally_indexed
 
 logger = logging.getLogger("loom.code_index.retire")
 
@@ -119,12 +119,15 @@ async def deactivate_registry_row(ch: Any, org: str, namespace: str) -> bool:
 
 
 def mirror_still_used(git_dir: str, org: str, namespace: str, repos: list[Any]) -> bool:
-    """True when another active entry (config or registry) shares the mirror. An entry
-    another Loom instance indexes has no mirror here, so it keeps none."""
+    """True when another active entry (config or registry) shares the mirror, however
+    either spells it (`_clone_keys`): the operator can write an entry over a registry
+    entry's mirror later. An entry another Loom instance indexes has no mirror here, so it
+    keeps none."""
+    keys = set(_clone_keys(git_dir))
     return any(
-        c.git_dir == git_dir
-        and not (c.org == org and c.namespace == namespace)
+        not (c.org == org and c.namespace == namespace)
         and not externally_indexed(c)
+        and not keys.isdisjoint(_clone_keys(c.git_dir))
         for c in repos
     )
 
@@ -147,7 +150,7 @@ async def remove_mirror_if_orphaned(cfg: Any, repos: list[Any]) -> bool:
     git_dir = cfg.git_dir
     if not await asyncio.to_thread(_under_self_service_root, git_dir):
         return False
-    if mirror_still_used(git_dir, cfg.org, cfg.namespace, repos):
+    if await asyncio.to_thread(mirror_still_used, git_dir, cfg.org, cfg.namespace, repos):
         return False
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         return False

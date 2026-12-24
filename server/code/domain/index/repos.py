@@ -1039,7 +1039,9 @@ def _clone_taken(
     """Whether an earlier entry holds `git_dir` with another `git_remote` (both after
     `_entry_clone_fields` applies the defaults); records the entry's config error when
     one does. The first entry claims a clone; branches share it by spelling the remote
-    the same way. Only this check treats two spellings of a directory as one (the same
+    the same way. This check, an add that names a directory
+    (`repo_admin._require_directories_free`) and the removal of a retired entry's mirror
+    (`retire.mirror_still_used`) treat two spellings of a directory as one (the same
     canonical path, or the same directory by identity once it exists); the mirror
     sweep, its lock files and `trunk_entry` compare `git_dir` as written."""
     keys = _clone_keys(git_dir)
