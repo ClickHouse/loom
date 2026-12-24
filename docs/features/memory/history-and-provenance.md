@@ -508,19 +508,19 @@ a `memory.delete` call names for the same principal, so one `actor` filter finds
 principal's `memory.delete` calls and the requests to forget in the windows they sent,
 queued ones included. A queued window is extracted later, with no token: its row names
 the principal the window was queued under, has the time of the extraction and no request
-id, and says so with `queued: true`. A window with no principal behind it, sent in a
-request or extracted from the queue, names the one user of a single-user server that
-only its own machine reaches. Anywhere else it names `anonymous` in a request and
-`process:extraction-worker` when it comes from the queue. A session that one of Loom's
-workers replays on its own names `process:loom` on every server: no request and no
-queued window stands behind it.
+id, and says so with `queued: true`. A window with no principal behind it that is
+extracted inside its request names the one user of a single-user server that only its
+own machine reaches, and `anonymous` anywhere else. Extracted from the queue it names
+`process:extraction-worker` on every server. A session that one of Loom's workers
+replays on its own names `process:loom` on every server: no request stands behind it.
 
 In two cases the `actor` is not the one a `memory.delete` call of the same caller
 names:
 
-- On a single-user server the row of a queued window names the server's one user
-  whatever address its request arrived on. A window extracted inside a request that
-  arrived on an address other than loopback names `anonymous`.
+- On a single-user server the row of a queued window names `process:extraction-worker`,
+  where the user's own `memory.delete` call names the server's one user: the queue
+  keeps no principal for a window sent without a token, and the address its request
+  arrived on is not known when it is extracted.
 - A service account whose subject is the name of one of Loom's own pipeline actors
   (subject `consolidation`, which reads as `process:consolidation`) is named on a
   queued window's row as that process, `process:<name>`, so an exact `actor` filter on

@@ -683,7 +683,7 @@ async def test_a_token_outranks_the_stage_on_the_row_of_a_request_to_forget(
     stage's principal, or the stage itself: the token's subject is who asked, as on the
     row the transport writes for that caller's own `memory.delete` call."""
 
-    async def delete(inp: Any) -> Any:
+    async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
         return SimpleNamespace(tombstoned=True)
 
     audited: list[dict[str, Any]] = []
@@ -717,11 +717,12 @@ async def test_a_token_outranks_the_stage_on_the_row_of_a_request_to_forget(
         ("process:sa:ci", True, "", "", "sa:ci"),
         # A token queued the window: its subject outranks a single-user server's user.
         ("human:alice", True, "", "you", "alice"),
-        # A queue item with no enqueuer: the single user, else the queue's own worker.
-        ("process:extraction-worker", True, "", "you", "you"),
+        # A queue item with no enqueuer: the queue's own worker, on a single-user server
+        # too, where the address the window's request arrived on is no longer known.
+        ("process:extraction-worker", True, "", "you", "process:extraction-worker"),
         ("process:extraction-worker", True, "", "", "process:extraction-worker"),
         # A worker's own replay of a session, under no stage: Loom's own process, on a
-        # single-user server too, where no request and no queued window stands behind it.
+        # single-user server too, where no request stands behind it.
         ("", False, "", "", "process:loom"),
         ("", False, "", "you", "process:loom"),
         # One of Loom's own stages outside a request and the queue: the stage.
@@ -742,12 +743,12 @@ async def test_a_request_to_forget_with_no_token_names_who_stands_behind_the_win
     """Fails when the row of a request to forget in a window with no token names another
     actor than the transport's `memory.delete` row has for the same principal, names
     `anonymous` outside a request, where no unauthenticated caller exists, names a
-    single-user server's user for a worker's own replay, which no request and no queued
-    window of theirs stands behind, or leaves out `queued` on a row a queued window's
-    replay writes: that row has the replay's time and no request id, and without the mark
-    it reads as its actor's act at that time."""
+    single-user server's user outside a request, where the address the call arrived on
+    is not known and the transport may have named it `anonymous`, or leaves out `queued`
+    on a row a queued window's replay writes: that row has the replay's time and no
+    request id, and without the mark it reads as its actor's act at that time."""
 
-    async def delete(inp: Any) -> Any:
+    async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
         return SimpleNamespace(tombstoned=True)
 
     audited: list[dict[str, Any]] = []
@@ -779,7 +780,7 @@ async def test_a_cancel_during_the_audit_insert_keeps_the_rows(monkeypatch) -> N
         audited.append({"event_type": event_type, **row})
         inserted.set()
 
-    async def delete(inp: Any) -> Any:
+    async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
         return SimpleNamespace(tombstoned=True)
 
     monkeypatch.setattr(audit, "emit_many", emit_many)

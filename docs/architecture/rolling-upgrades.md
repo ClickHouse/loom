@@ -18168,7 +18168,9 @@ in ClickHouse as before.
      where a replica on N extracted the window, which is every window once every replica
      runs N. The insert fails open, as every audit row's does: a row whose insert failed
      is counted (`audit_writes_dropped`), and a process that stops before the insert
-     writes none. The audit rows are ordinary ones: a rollback needs no step.
+     writes none. The audit rows are ordinary ones: a rollback needs no step. The
+     dashboard of N-1 knows no `outcome` and words an `unconfirmed` row as a memory that
+     was deleted, until the browser loads N's bundle.
      `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
      does not check this rule.
 

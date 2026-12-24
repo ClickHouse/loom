@@ -497,7 +497,7 @@ async def test_forget_retires_the_named_memories_and_writes_nothing_for_them(
     capture = _BulkCapture()
     deleted: list[tuple[str, str, str]] = []
 
-    async def fake_delete(inp):
+    async def fake_delete(inp, *, expected_version=None):
         deleted.append((inp.memory_key, inp.agent, inp.user_id))
 
         class _Out:
@@ -548,7 +548,7 @@ async def test_forget_with_nothing_else_still_retires(monkeypatch: pytest.Monkey
     capture = _BulkCapture()
     deleted: list[str] = []
 
-    async def fake_delete(inp):
+    async def fake_delete(inp, *, expected_version=None):
         deleted.append(inp.memory_key)
 
         class _Out:
@@ -643,7 +643,7 @@ async def test_a_phrased_forget_request_is_never_stored(monkeypatch: pytest.Monk
     capture = _BulkCapture()
     deleted: list[str] = []
 
-    async def fake_delete(inp):
+    async def fake_delete(inp, *, expected_version=None):
         deleted.append(inp.memory_key)
 
         class _Out:

@@ -24,6 +24,7 @@ from server.core.errors import PreconditionFailedError, caller_text, status_and_
 from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL
+from server.core.shielded import shielded
 from server.embedding.documents import fit_inputs
 from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
@@ -609,25 +610,26 @@ async def _fetch_for_forget_requests(
     return out
 
 
-def _forget_actor(queued: bool) -> str:
+def _forget_actor() -> str:
     """Who the audit rows of a request to forget name: the principal as the transport
     names it on a `memory.delete` call's own row, so one exact `actor` filter of
     `audit.list` finds a principal's calls, the requests in their windows and those in
     the windows they queued. The token's subject; with no token the principal of the
-    stage the window runs as, which for a queued window (`queued`) is its enqueuer; then,
-    inside a request or on a queued window, the one user of a single-user server. With no
-    principal: the transport's `anonymous` inside a request, and outside one the stage
-    (the queue's worker, for an item with no enqueuer), else `process:loom`, as the store
-    names a write of Loom's own jobs (`pg_publish.audit_row_for`).
+    stage the window runs as, which for a queued window is its enqueuer; then, inside a
+    request, the one user of a single-user server. With no principal: the transport's
+    `anonymous` inside a request, and outside one the stage (the queue's worker, for an
+    item with no enqueuer), else `process:loom`, as the store names a write of Loom's own
+    jobs (`pg_publish.audit_row_for`).
 
-    A worker's own replay of a session (`observe_extract`) is neither a request nor a
-    queued window, so no call of a single-user server's user stands behind it: there too
-    it names the stage, else `process:loom`.
+    The one user of a single-user server is named inside a request alone, where the
+    address the call arrived on is known (`single_user_subject`). A queued window with no
+    enqueuer keeps none of its request, and no call of that user stands behind a worker's
+    own replay of a session (`observe_extract`): both name the stage, else `process:loom`.
 
     Two rows name another actor than their principal's own `memory.delete` row. A queued
-    window on a single-user server names the one user whatever address its request
-    arrived on. An enqueuer whose actor is one of Loom's own pipeline actors, for which
-    `subject_of` answers '', is named as that process."""
+    window the one user of a single-user server sent names the queue's worker. An
+    enqueuer whose actor is one of Loom's own pipeline actors, for which `subject_of`
+    answers '', is named as that process."""
     from server.auth.context import current_auth  # lazy, as in `writer_actor`
     from server.auth.single_user import single_user_subject
 
@@ -639,7 +641,7 @@ def _forget_actor(queued: bool) -> str:
     else:
         stage = pipeline_actor_var.get()
         principal = subject_of(stage)
-        if not principal and (in_request or queued):
+        if not principal and in_request:
             principal = single_user_subject()
     if principal:
         return principal
@@ -663,9 +665,9 @@ async def _audit_forgotten(
 
     One insert for the request, after its deletes: a process that dies before it loses
     the rows, as it loses the transport's row of a finished call. A failed insert is
-    counted (`audit.emit_many`), and the insert is shielded, since a cancelled one would
-    drop its rows uncounted. Raises only a cancel that arrives during the insert, which
-    then finishes on its own."""
+    counted (`audit.emit_many`), and the insert is shielded (`shielded`), since a cancelled
+    one would drop its rows uncounted. Raises only a cancel that arrives during the
+    insert, which then finishes on its own and which the drain waits for."""
     marks: dict[str, Any] = {"via": "memory.set_from_messages"}
     if state.queued:
         marks["queued"] = True
@@ -675,15 +677,16 @@ async def _audit_forgotten(
     ]
     if not subjects:
         return
-    await asyncio.shield(
+    await shielded(
         audit.emit_many(
             "memory.delete",
             org=state.org,
             namespace=state.namespace,
-            actor=_forget_actor(state.queued),
+            actor=_forget_actor(),
             subjects=subjects,
             request_id=request_id_var.get() or "",
-        )
+        ),
+        name="forget-audit",
     )
 
 
@@ -728,10 +731,7 @@ class _ForgetDeletes:
         from server.memory.app.handlers import handle_memory_delete
 
         try:
-            if expected_version is None:
-                out = await handle_memory_delete(sent)
-            else:
-                out = await handle_memory_delete(sent, expected_version=expected_version)
+            out = await handle_memory_delete(sent, expected_version=expected_version)
         except MemoryProtectedError:
             self.state.skipped_protected.append(sent.memory_key)
             return
@@ -744,7 +744,7 @@ class _ForgetDeletes:
             if not _refused(e):
                 self.unconfirmed.append(sent)
             raise
-        if getattr(out, "tombstoned", False):
+        if out.tombstoned:
             self.removed.append(sent)
 
 
