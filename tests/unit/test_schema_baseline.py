@@ -492,7 +492,7 @@ def test_the_journal_files() -> None:
         "395_person_identities.sql",
         "396_skill_reviews.sql",
         "397_recording_content_gate.sql",
-        "396_ontology_layer_gate.sql",
+        "398_ontology_layer_gate.sql",
     ]
 
 

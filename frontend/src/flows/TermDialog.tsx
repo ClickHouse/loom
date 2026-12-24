@@ -515,8 +515,11 @@ export function TermDialog({
       ? t("ui.structure.name_needed")
       : taken
         ? t(
+            // A decision relation is never hidden, so only another name frees it.
             taken.other.origin === "seed" && taken.other !== exact
-              ? "ui.structure.taken_reason_inherited"
+              ? taken.other.reserved
+                ? "ui.structure.taken_reason_reserved"
+                : "ui.structure.taken_reason_inherited"
               : "ui.structure.taken_reason",
             {
               other: taken.other.name,

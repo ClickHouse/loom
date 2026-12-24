@@ -44,6 +44,8 @@ describe("undoOf", () => {
     ["hide", {}, "show"],
     ["hide", { status: "pending" as const }, "show"],
     ["show", {}, "hide"],
+    // a decision relation is never hidden
+    ["show", { reserved: true }, null],
     ["follow", {}, "copy"],
     ["follow", { status: "pending" as const }, null],
     ["use_for_memory_facts", { memory_facts_own: false }, "inherit_memory_facts"],

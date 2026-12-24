@@ -2908,9 +2908,12 @@ async def test_a_namespace_relation_of_a_decision_relations_name_reads_as_shadow
     # Every row of a seed relation's name is the seed's term: none lists as the namespace's.
     assert [e.name for e in await _list(origin="namespace", status=None)] == []
 
-    # Drop the copy as Structure does: follow, with no digest, keeps the row's status.
+    # Drop the copy as Structure does: follow, over the row's digest the list served, keeps
+    # the row's status.
+    assert listed["supersedes"].copy_of == "seed"
     clock[0] += timedelta(minutes=1)
-    assert (await _inherited("follow", name="supersedes")).written
+    digest = listed["supersedes"].sha256
+    assert (await _inherited("follow", name="supersedes", if_match_sha256=digest)).written
     newest = [r for r in table.final() if r["name"] == "supersedes"]
     assert [(r["status"], r["inverse"]) for r in newest] == [("accepted", "")]
     listed = await served()
@@ -3000,6 +3003,174 @@ async def test_a_memory_verb_of_a_decision_relations_name_stays_transitive(
     rmap = (await onto.load_snapshot("acme", "eng")).relation_map
     assert rmap.by_stored["supersed"] == ("supersedes", False)
     assert rmap.defs["supersedes"].transitive
+
+
+async def test_a_decision_relations_row_lists_its_memory_facts_use_and_digest(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the list answers the seed entry for a decision relation the namespace
+    stores a row of: Use then reads as unused, and a change sent back with the digest
+    the list served is refused as moved."""
+    await _inherited("use_for_memory_facts", name="supersedes")
+    [listed] = await _list(names=["supersedes"])
+    assert (listed.origin, listed.reserved, listed.memory_facts, listed.memory_facts_own) == (
+        "seed",
+        True,
+        True,
+        True,
+    )
+    assert listed.sha256 != "absent" and listed.created_by == "admin@example.com"
+    # Links read the seed's relation fields, which the row does not store.
+    assert (listed.inverse, listed.to_types) == ("superseded_by", ["item:decision"])
+    clock[0] += timedelta(minutes=1)
+    stopped = await _inherited(
+        "stop_using_for_memory_facts", name="supersedes", if_match_sha256=listed.sha256
+    )
+    assert stopped.written
+    [listed] = await _list(names=["supersedes"])
+    assert (listed.memory_facts, listed.memory_facts_own) == (False, True)
+    assert listed.sha256 == stopped.entry.sha256
+
+
+def test_the_cli_stops_memory_facts_use_of_a_decision_relation(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The command sends back the digest the list serves for the row Use stored.
+    asyncio.run(_inherited("use_for_memory_facts", name="supersedes"))
+    clock[0] += timedelta(minutes=1)
+    command = "loom ontology set supersedes --no-memory-facts --namespace eng"
+    _cli_register(monkeypatch, tmp_path, capsys, command)
+    assert table.final()[0]["status"] == "unused"
+
+
+async def test_a_decision_relations_retired_row_is_shown_again_and_never_hidden(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a row of a decision relation's name an earlier build retired, which
+    reads hidden, cannot be shown, or when a decision relation can be hidden."""
+    retired = _stored("restates", status="tombstoned", derived_json="")
+    await table.ch.insert("loom.namespace_ontology", [retired])
+    [listed] = await _list(names=["restates"], status=None)
+    assert (listed.status, listed.hidden, listed.reserved) == ("tombstoned", True, True)
+    clock[0] += timedelta(minutes=1)
+    shown = await _inherited("show", name="restates", if_match_sha256=listed.sha256)
+    assert shown.written and (shown.entry.status, shown.entry.hidden) == ("accepted", False)
+    # Memory facts use it again, as before the retire.
+    assert [e.name for e in await onto.load_ontology("acme", "eng")] == ["restates"]
+    clock[0] += timedelta(minutes=1)
+    with pytest.raises(ValidationError) as refused:
+        await _inherited("hide", name="restates")
+    assert refused.value.extra["reason"] == "relation_reserved"
+    assert refused.value.message == (
+        "Not changed: restates is a decision relation that Loom writes from decision lineage, "
+        "so eng cannot hide it; it can drop a copy of its fields with follow, and choose its "
+        "memory-facts use."
+    )
+    assert table.final()[0]["status"] == "accepted"
+
+
+async def test_a_word_a_decision_relation_holds_is_refused_naming_no_hide(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a refusal over a decision relation tells the admin to hide it, which
+    namespace.set_inherited_ontology refuses."""
+    with pytest.raises(ValidationError) as name:
+        await _entity(name="Supersedes")
+    assert name.value.message == (
+        "Not registered: Supersedes matches the same words as the seed relation supersedes, "
+        "a decision relation that Loom writes from decision lineage, which eng cannot hide; "
+        "choose another name."
+    )
+    assert name.value.extra == {
+        "reason": "name_taken",
+        "field": "name",
+        "other_kind": "relation_verb",
+        "other": "supersedes",
+        "other_origin": "seed",
+        "other_reserved": True,
+    }
+    with pytest.raises(ValidationError) as alias:
+        await _entity(name="ruling", aliases=["revises"])
+    assert alias.value.message == (
+        "Not registered: alias revises is the name of the decision relation revises, which "
+        "Loom writes from decision lineage and eng cannot hide; choose another alias."
+    )
+    assert alias.value.extra["other_reserved"] is True
+    with pytest.raises(ValidationError) as status:
+        await _register(name="decided_in", status="tombstoned")
+    assert (status.value.extra["reason"], status.value.extra["action"]) == (
+        "inherited_term",
+        "hide",
+    )
+    assert status.value.message == (
+        "Not registered: decided_in is a decision relation that Loom writes from decision "
+        "lineage, which eng cannot hide, and a register does not change its status."
+    )
+    # A seed relation that is no decision relation keeps the hide that frees its name.
+    with pytest.raises(ValidationError) as seed:
+        await _entity(name="Blocks")
+    assert "hide blocks" in seed.value.message and "other_reserved" not in seed.value.extra
+    assert table.ch.inserted("namespace_ontology") == []
+
+
+async def test_a_spelling_a_decision_relations_row_holds_is_refused_naming_no_hide(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a refusal over the spellings of a decision relation's row, which an
+    earlier build stored with an alias, names a hide of it as the way out."""
+    # Removing the alias leaves the row an inverse, which a decision relation's name
+    # refuses, so no command on the row frees the alias.
+    legacy = {"inverse": "replaced_by", "aliases": ["related_to"], "derived_json": ""}
+    await table.ch.insert("loom.namespace_ontology", [_stored("supersedes", **legacy)])
+    # A save that follows the seed serves its alias, which the row holds as words.
+    with pytest.raises(ValidationError) as words:
+        await _register(name="references", description="Ours.")
+    assert words.value.message == (
+        "Not registered: references would serve the seed relation's alias related_to, which "
+        "is already an alias of relation supersedes; remove the alias from references in the "
+        "same write: in Structure, or by sending `aliases: []`, or, if `loom ontology set` "
+        "sent this write, by adding `--remove-alias related_to` to that command."
+    )
+    # A copy that drops its own fields takes the seed's alias, whose stored form the row
+    # holds while memory facts use it.
+    copy = _stored("references", inverse="cited_by", derived_json="")
+    await table.ch.insert("loom.namespace_ontology", [copy])
+    clock[0] += timedelta(minutes=1)
+    with pytest.raises(ValidationError) as form:
+        await _register(name="references", inverse="")
+    assert "; stop using supersedes for memory facts, or " in form.value.message
+    assert "hide" not in form.value.message
+
+
+async def test_a_seed_change_over_a_decision_relations_spelling_names_no_hide(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when namespace.set_inherited_ontology, refusing a change over a spelling a
+    decision relation holds, names a hide of it as the way out."""
+    await table.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored("supersedes", status="pending", aliases=["related_to"], derived_json=""),
+            _stored("mentions", status="tombstoned_follows", aliases=["restates"], derived_json=""),
+        ],
+    )
+    with pytest.raises(ValidationError) as pending:
+        await _inherited("use_for_memory_facts", name="references")
+    assert pending.value.message == (
+        "Not changed: references would store its alias related_to as supersedes does, a "
+        "pending copy in eng; drop that copy with follow first, or keep references unused."
+    )
+    with pytest.raises(ValidationError) as words:
+        await _inherited("show", name="mentions")
+    assert words.value.message == (
+        "Not changed: mentions would match the same words (restates) as the decision "
+        "relation restates in eng, which is never hidden; keep mentions hidden."
+    )
 
 
 async def test_a_register_hands_its_rows_to_the_writer_only_when_its_refs_or_acceptance_change(

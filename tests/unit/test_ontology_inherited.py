@@ -83,7 +83,7 @@ async def test_a_hide_stores_the_seed_relations_row_and_answers_before_and_after
         [],
         "admin@example.com",
     )
-    assert fleet == [396]
+    assert fleet == [398]
     # Hidden already: nothing is stored.
     again = await _inherited("hide", name="blocks")
     assert not again.written and len(table.ch.inserted("namespace_ontology")) == 1
@@ -704,12 +704,31 @@ async def test_the_verbs_read_nothing_at_limit_0_or_outside_a_memory_namespace(
     assert verbs == []
 
 
-@pytest.mark.parametrize("action", ["hide", "show"])
-async def test_a_decision_relation_is_never_hidden_or_shown(
-    table: Ontology, fleet: list[int], action: str
-) -> None:
+async def test_a_decision_relation_is_never_hidden(table: Ontology, fleet: list[int]) -> None:
     with pytest.raises(ValidationError) as refused:
-        await _inherited(action, name="supersedes")
+        await _inherited("hide", name="supersedes")
     assert refused.value.extra["reason"] == "relation_reserved"
     assert fleet == []  # refused before the gate
     assert table.final() == []
+    # Show is refused only as for any seed relation that is not hidden.
+    with pytest.raises(ValidationError) as shown:
+        await _inherited("show", name="supersedes")
+    assert shown.value.extra["reason"] == "not_hidden"
+
+
+async def test_the_consequence_counts_facts_once_the_claim_is_released(
+    table: Ontology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a change reads the namespace's facts while it holds the vocabulary claim,
+    which every other save of the namespace waits on."""
+    claims = memory_claims(monkeypatch)
+    held: list[set[str]] = []
+
+    async def counts(*_: Any, **__: Any) -> dict[str, int]:
+        held.append(set(claims.held))
+        return {CAUSES: 8}
+
+    monkeypatch.setattr(ontology_inherited.namespace_tune, "relation_form_counts", counts)
+    out = await _inherited("use_for_memory_facts", name="caused_by")
+    assert out.written and "8 stored facts written as causes" in out.consequence
+    assert claims.taken and held == [set()]

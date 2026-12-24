@@ -39,8 +39,9 @@ export type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pe
  *  term's Reject in the row's menu, as every row list keeps one action beside its open
  *  button. A seed term is hidden and shown again instead of retired and restored, and its
  *  other changes (`inheritedActions`) are in the menu. A decision relation's row is Loom's:
- *  no edit, no status change and no hide, and when the namespace's own row of its name is
- *  shadowed, Drop this namespace's copy in the menu. A namespace relation named as a decision
+ *  no edit, no status change and no hide, only its memory-facts use and the Show of a row an
+ *  earlier build retired, and when the namespace's own row of its name is shadowed, Drop this
+ *  namespace's copy in the menu. A namespace relation named as a decision
  *  relation's inverse says that links no longer use it, and one that lists a decision
  *  relation's spelling says which spelling links read as Loom's. */
 export const TermRow = memo(function TermRow({
@@ -107,8 +108,9 @@ export const TermRow = memo(function TermRow({
   const seed = e.origin === "seed";
   const reserved = relation && e.reserved;
   // Links read a decision relation as the seed's whatever the namespace stores, so only its
-  // memory-facts use is the namespace's to change.
-  const inherited = inheritedActions(e).filter((a) => !reserved || a.endsWith("memory_facts"));
+  // memory-facts use is the namespace's to change, and the Show that gives it back to a row
+  // an earlier build retired.
+  const inherited = inheritedActions(e).filter((a) => !reserved || a === "show" || a.endsWith("memory_facts"));
   // A shadowed namespace relation's inverse and aliases that links read as a decision
   // relation's; none when its name is one, which takes the whole relation out of links.
   const lost =
@@ -116,10 +118,10 @@ export const TermRow = memo(function TermRow({
       ? [e.inverse ?? "", ...(e.aliases ?? [])].filter((s) => decisions.has(s))
       : [];
   // A seed term's inline action is Show again when hidden, Accept when pending, else none.
-  const [action, label, named]: [RowAction | "show", DocsTextKey, DocsTextKey] | [null, null, null] = reserved
-    ? [null, null, null]
-    : e.hidden
-      ? ["show", "ui.structure.inherited.show", "ui.structure.inherited_show_named"]
+  const [action, label, named]: [RowAction | "show", DocsTextKey, DocsTextKey] | [null, null, null] = e.hidden
+    ? ["show", "ui.structure.inherited.show", "ui.structure.inherited_show_named"]
+    : reserved
+      ? [null, null, null]
       : e.status === "pending"
         ? ["accept", "ui.structure.accept", "ui.structure.accept_named"]
         : seed
@@ -142,13 +144,14 @@ export const TermRow = memo(function TermRow({
           },
         ]
       : []),
-    // The namespace's copy of a decision relation's fields, dropped when it is shadowed.
+    // The namespace's copy of a decision relation's fields, dropped with a follow when it is
+    // shadowed.
     ...(reserved && e.shadowed
       ? [
           {
             label: docsText("ui.structure.relation_drop_copy"),
             danger: true,
-            reason: registerReason,
+            reason: inheritedReason,
             disabled: busy,
             onSelect: () => onDropCopy(e),
           },
@@ -248,7 +251,7 @@ export const TermRow = memo(function TermRow({
           {relation && (
             <span className="text-xs text-text-muted">
               {/* A seed relation the namespace stores no row of was never changed here. */}
-              {seed && (reserved || e.sha256 === "absent") ? (
+              {seed && e.sha256 === "absent" ? (
                 docsText("ui.structure.relation_no_change")
               ) : (
                 <>

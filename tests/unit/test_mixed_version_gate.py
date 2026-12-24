@@ -1510,7 +1510,7 @@ def test_n_stores_a_seed_relations_row_only_once_n_1_stops(
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
     if carried:
-        (migrations / "396_ontology_layer_gate.sql").write_text("SELECT 1;\n")
+        (migrations / "398_ontology_layer_gate.sql").write_text("SELECT 1;\n")
     clock = ManualClock()
     monkeypatch.setattr(mixed_version, "time", clock)
     builds = _SeedLayerBuilds(**world)

@@ -24,9 +24,9 @@ form. Each entry carries a digest of its stored fields (`ontology_hash`): a save
 
 A relation verb may instead be a derived rule (`derived`), a relation computed at read
 from a path of stored ones (`server/knowledge/domain/derived_rules.py`). A decision
-relation (`relations.is_reserved`) is Loom's: the list answers the seed entry for its
-name, and a namespace row of the name serves memory verbs alone; the register answers
-that row, as stored.
+relation (`relations.is_reserved`) is Loom's: a namespace row of the name serves memory
+verbs alone, the list answers it with the seed's relation fields, which links read, and
+the register answers it as stored.
 """
 
 from __future__ import annotations
@@ -80,6 +80,7 @@ from server.identity.domain.ontology_layers import (
     OntologySnapshot,
     Refused,
     counts_live,
+    is_hidden,
     refs_live,
     served_description,
     served_status,
@@ -249,6 +250,10 @@ _TEXT = {
         "Not registered: {name} comes from the seed, and a register does not change its "
         'status; hide it in {namespace} with namespace.set_inherited_ontology {{action: "hide"}}.'
     ),
+    "inherited_term_reserved": (
+        "Not registered: {name} is a decision relation that Loom writes from decision "
+        "lineage, which {namespace} cannot hide, and a register does not change its status."
+    ),
     "inherited_term_show": (
         "Not registered: {name} comes from the seed and is hidden in {namespace}, and a "
         "register does not change its status; show it with namespace.set_inherited_ontology "
@@ -262,6 +267,15 @@ _TEXT = {
     "alias_inherited": (
         "Not registered: alias {alias} is {held} of the seed relation {other}; hide {other} "
         'in {namespace} with namespace.set_inherited_ontology {{action: "hide"}}{copy}.'
+    ),
+    "name_reserved": (
+        "Not registered: {name} matches the same words as {holder}, a decision relation "
+        "that Loom writes from decision lineage, which {namespace} cannot hide; choose "
+        "another name."
+    ),
+    "alias_reserved": (
+        "Not registered: alias {alias} is {held} of the decision relation {other}, which "
+        "Loom writes from decision lineage and {namespace} cannot hide; choose another alias."
     ),
 }
 # The spelling a refusal names and what it is to the verb holding it: a name is the verb.
@@ -426,8 +440,11 @@ def _layered(
 
 def _inherited_term(input: NamespaceRegisterOntologyInput, why: Refused) -> ValidationError:
     """The refusal of a register that sends a seed relation a status asking for a hide or a
-    show, naming that action."""
-    text = _TEXT[f"inherited_term_{why.action}"].format(name=input.name, namespace=input.namespace)
+    show, naming that action; a decision relation's hide names none, as none is taken."""
+    key = f"inherited_term_{why.action}"
+    if why.action == "hide" and relations.is_reserved(input.name):
+        key = "inherited_term_reserved"
+    text = _TEXT[key].format(name=input.name, namespace=input.namespace)
     return ValidationError(text, reason="inherited_term", field="status", action=why.action)
 
 
@@ -814,7 +831,8 @@ def _check_names(
     on both sides as the list serves them (`_served_aliases`), compared in the
     vocabulary's one space (`key_text`): two terms that fold alike would match the same
     words in every prompt and file, whichever was written first. A seed relation holding
-    the word is named with the hide that frees it (`other_origin: seed`). The aliases are checked
+    the word is named with the hide that frees it (`other_origin: seed`), and a decision
+    relation, which no hide frees, with none (`other_reserved`). The aliases are checked
     with the name and on a write that sends aliases or relation fields, which decide them.
     `relation` is the relation verb the write stores, None for another kind. A write that
     stores the entry retired checks nothing."""
@@ -833,7 +851,9 @@ def _check_names(
             continue
         theirs, other = hit
         words = {"alias": alias, **_held_words(theirs, other)}
-        if alias in (input.aliases or ()) and other.get("seed"):
+        if alias in (input.aliases or ()) and _reserved(other):
+            text = _TEXT["alias_reserved"].format(**words, namespace=input.namespace)
+        elif alias in (input.aliases or ()) and other.get("seed"):
             copy = f", or save a copy of {other['name']} without it" if theirs else ""
             text = _TEXT["alias_inherited"].format(**words, namespace=input.namespace, copy=copy)
         elif alias in (input.aliases or ()):
@@ -861,7 +881,8 @@ def _check_names(
         holder = f"the seed relation {other['name']}"
         if theirs is not None:
             holder = f"{theirs}, an alias of {holder}"
-        text = _TEXT["name_inherited"].format(
+        key = "name_reserved" if _reserved(other) else "name_inherited"
+        text = _TEXT[key].format(
             name=input.name, holder=holder, other=other["name"], namespace=input.namespace
         )
     elif theirs is None:
@@ -943,7 +964,8 @@ def _unsent_alias(
     field or alias set when that write would follow the seed and serve an alias another
     term holds (`_still_held`). The second has the holder give `alias` up: by removing it
     where that frees the term (`_frees`), by retiring otherwise, or by hiding a seed
-    relation, which a namespace never retires. It is named only when no
+    relation, which a namespace never retires; a decision relation, which it never hides
+    either, gets no other. It is named only when no
     other alias of `own` is held and `holders` counts one term for `alias`, so that one
     command frees every alias of `own` other terms hold. It is never named for a relation
     this build cannot read (`_unreadable`), whose `set` and `retire` this server refuses."""
@@ -956,14 +978,16 @@ def _unsent_alias(
     theirs, other = held[key]
     if not also_held and holders[key] == 1 and not _unreadable(other):
         commands = _commands(other, input.namespace)
+        fix = command = ""
         if theirs is not None and _frees(theirs, other, input.name, own, layers):
             fix = f"remove the alias from {other['name']}"
             command = f"{commands['set']} --remove-alias {shlex.quote(theirs)}"
-        elif other.get("seed"):  # a seed relation is hidden, never retired
-            fix, command = f"hide {other['name']} in {input.namespace}", commands["hide"]
-        else:
+        elif not other.get("seed"):
             fix, command = f"retire {other['name']}", commands["retire"]
-        or_fix = f"; or {fix}: in Structure, or with `{command}`"
+        elif not _reserved(other):  # a seed relation is hidden, never retired
+            fix, command = f"hide {other['name']} in {input.namespace}", commands["hide"]
+        if fix:  # none for a decision relation, which is neither hidden nor retired
+            or_fix = f"; or {fix}: in Structure, or with `{command}`"
     words = {"name": input.name, "or_fix": or_fix}
     # The write keeps the stored aliases only when it sends none.
     stored_alias = input.aliases is None and alias in ((stored or {}).get("aliases") or ())
@@ -1074,11 +1098,19 @@ def _other(row: Mapping[str, Any]) -> dict[str, str]:
     return {"kind_word": KIND_WORD.get(row["kind"], row["kind"]), "other": row["name"]}
 
 
-def _who(row: Mapping[str, Any]) -> dict[str, str]:
-    """The detail that names the entry a refusal points at, and `other_origin: seed` when
-    it is a seed relation, which a hide frees rather than a retire."""
-    seed = {"other_origin": "seed"} if row.get("seed") else {}
+def _who(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The detail that names the entry a refusal points at, `other_origin: seed` when it
+    is a seed relation, which a hide frees rather than a retire, and `other_reserved` when
+    it is a decision relation, which nothing frees."""
+    seed: dict[str, Any] = {"other_origin": "seed"} if row.get("seed") else {}
+    if _reserved(row):
+        seed["other_reserved"] = True
     return {"other_kind": row["kind"], "other": row["name"], **seed}
+
+
+def _reserved(row: Mapping[str, Any]) -> bool:
+    """Whether a holder of `_words_held` is a decision relation, which no hide frees."""
+    return bool(row.get("seed")) and relations.is_reserved(str(row["name"]))
 
 
 def _commands(row: Mapping[str, Any], namespace: str) -> dict[str, str]:
@@ -1403,8 +1435,6 @@ def _check_spellings(
     holder = _HOLDER_WORDS[hit.role or "name"].format(verb=hit.other, spelling=hit.other_spelling)
     if hit.other == candidate.name:  # two of its own spellings, read from both ends
         holder = f"{hit.other_spelling}, its own {hit.role}"
-    # A seed relation holds the spelling while memory facts use it or as a pending copy: a
-    # hide frees it in both, as a retire frees the namespace's own verb.
     origin = "seed" if seed_name("relation_verb", hit.other) else "namespace"
     text = _TEXT[hit.reason].format(holder=holder, **words)
     # The spelling is the seed's, which the request never sent, when the save leaves the
@@ -1417,7 +1447,7 @@ def _check_spellings(
     )
     if field_name != "name" and seeded:
         role, way = _seed_way_out(served, hit)
-        free = f"hide {hit.other}" if origin == "seed" else f"retire {hit.other}"
+        free = _freed_by(hit.other, origin, defs)
         text = _TEXT["relation_spelling_seed"].format(
             name=candidate.name, role=role, holder=holder, free=free, way=way, **words
         )
@@ -1431,6 +1461,20 @@ def _check_spellings(
         other_spelling=hit.other_spelling,
         **words,
     )
+
+
+def _freed_by(other: str, origin: str, defs: Sequence[RelationDef]) -> str:
+    """What frees a spelling the relation `other` holds in stored form (`_check_spellings`).
+    A seed relation holds it while memory facts use it or as a pending copy, and a hide
+    frees it in both, as a retire frees the namespace's own verb; a decision relation takes
+    no hide, so Stop using frees the one and follow drops the copy."""
+    if origin != "seed":
+        return f"retire {other}"
+    if not relations.is_reserved(other):
+        return f"hide {other}"
+    if any(d.name == other and d.status == "pending" for d in defs):
+        return f"drop the pending copy of {other} with follow"
+    return f"stop using {other} for memory facts"
 
 
 def _takes_seed(name: str, stored: Mapping[str, Any] | None) -> bool:
@@ -1566,10 +1610,11 @@ def served_entry(
     live: Sequence[RefRow] = (),
     warnings: Sequence[tuple[str, str]] = (),
 ) -> _OntologyEntry:
-    """A stored entry as the list serves it: at the status every reader reads
-    (`ontology_layers.served_status`) with its layer state, a relation verb with its
-    relation fields, an entry of a seed name with every one at its default taking the
-    seed's, an entity type with its aliases, the code refs in repositories `view` reads,
+    """A stored entry as the register answers it, and the list once `_listed`: at the
+    status every reader reads (`ontology_layers.served_status`) with its layer state, a
+    relation verb with its relation fields, an entry of a seed name with every one at its
+    default taking the seed's, an entity type with its aliases, the code refs in
+    repositories `view` reads,
     in display and in id form, each with its state from the entry's `live` rows (the
     others only counted, and only said to be stale), whether agents are told it, and the
     (code, text) of its `warnings`. A relation verb of a decision relation's name is
@@ -1712,7 +1757,7 @@ def _folds_to(wanted: set[str], name: str, aliases: Iterable[str]) -> bool:
     return any(key_text(n) in wanted for n in (name, *aliases))
 
 
-def seed_served(rel: RelationDef, *, shadowed: bool = False) -> _OntologyEntry:
+def seed_served(rel: RelationDef) -> _OntologyEntry:
     return _OntologyEntry(
         kind="relation_verb",
         name=rel.name,
@@ -1723,18 +1768,28 @@ def seed_served(rel: RelationDef, *, shadowed: bool = False) -> _OntologyEntry:
         updated_at=_SEED_UPDATED_AT,
         origin="seed",
         reserved=rel.reserved,
-        shadowed=shadowed,
         memory_facts=False,
         **_relation_wire(rel),
     )
 
 
-def _shadowed(row: Mapping[str, Any] | None) -> bool:
+def _listed(entry: _OntologyEntry) -> _OntologyEntry:
+    """A stored entry as the list serves it. Links read a decision relation as the seed's
+    whatever its row stores, so that row is listed with the seed's relation fields; its
+    status, layer state, own fields and digest stay the row's, so a change sent back over
+    it names the row it changes (`check_precondition`)."""
+    if not entry.reserved:
+        return entry
+    return entry.model_copy(update=_relation_wire(SEED_BY_NAME[entry.name]))
+
+
+def _shadowed(row: Mapping[str, Any]) -> bool:
     """Whether a namespace row is a live relation that loses spellings to a decision
     relation (`relations.shadowed`): named as one, which links no longer read at all, or
-    listing one as its inverse or an alias. Structure lists a decision relation's seed
-    entry in place of a row of its name, so the flag is how the admin sees that row."""
-    if row is None or row["kind"] != "relation_verb" or row["status"] == "tombstoned":
+    listing one as its inverse or an alias. Structure lists a decision relation's row with
+    the seed's relation fields (`_listed`), so the flag is how the admin sees the row's
+    own."""
+    if row["kind"] != "relation_verb" or is_hidden(str(row["status"])):
         return False
     rel = relations.from_row(row)
     return rel is not None and relations.shadowed(rel)
@@ -1775,31 +1830,18 @@ async def handle_namespace_list_ontology(
         and input.status in (None, t.status)
         and input.origin in (None, t.origin)
     ]
-    # A decision relation answers its seed entry in place of the namespace's row of its
-    # name, which only says whether that row is shadowed.
-    reserved = [
-        (d, t.row)
-        for t in terms
-        if t.kind == "relation_verb"
-        for d in [relations.seed_entry(t.name)]
-        if d is not None and d.reserved and (not wanted or _folds_to(wanted, d.name, d.aliases))
-    ]
-    held = {("relation_verb", d.name) for d, _row in reserved}
     # Filtered by name before the view, so a lookup of one term checks only the
     # repositories of its own refs.
     shown = [
         t.row
         for t in terms
-        if t.row is not None
-        and (t.kind, t.name) not in held
-        and (not wanted or _folds_to(wanted, t.name, row_aliases(t.row)))
+        if t.row is not None and (not wanted or _folds_to(wanted, t.name, row_aliases(t.row)))
     ]
     seeds = [
         t.relation
         for t in terms
         if t.row is None
         and t.relation is not None
-        and (t.kind, t.name) not in held
         and (not wanted or _folds_to(wanted, t.name, t.relation.aliases))
     ]
     # A list of every accepted entry decides the entry cap (a seed relation with no row is
@@ -1815,12 +1857,11 @@ async def handle_namespace_list_ontology(
         admin = await authz.row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False)
         view = replace(view, admin=admin)
     entries = [
-        served_entry(r, view, delivery, live.get(key, ()), warned.get(key, ()))
+        _listed(served_entry(r, view, delivery, live.get(key, ()), warned.get(key, ())))
         for r in shown
         for key in [(str(r["kind"]), str(r["name"]))]
     ]
     entries += [seed_served(d) for d in seeds]
-    entries += [seed_served(d, shadowed=_shadowed(row)) for d, row in reserved]
     entries.sort(key=lambda e: (e.kind, e.name))
     return NamespaceListOntologyOutput(
         entries=entries,

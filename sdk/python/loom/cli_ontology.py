@@ -35,7 +35,8 @@ Every namespace inherits Loom's seed relations. `hide` turns one off in the name
 the seed's apply again. `set --memory-facts` has memory facts use a seed relation, so that
 facts stored under its aliases and inverse read as the relation; `--no-memory-facts` stops
 it and `--inherit-memory-facts` returns to the seed's default, not used. A seed relation
-is hidden, never retired.
+is hidden, never retired, and a decision relation (decided_in, supersedes, restates,
+revises) is never hidden.
 
 `verbs` lists the verbs the namespace's facts store that no term of its vocabulary holds,
 as stored (lemmatised), with how many facts and memories state each.
@@ -1084,7 +1085,12 @@ async def _registered(
         if reason == "relation_fields_on_kind":
             if body.get("kind") == "entity_type" and "aliases" in body:
                 raise _Stop(1, _OLDER_SERVER_ALIASES) from e
-        elif detail.get("other_origin") == "seed" and detail.get("other"):
+        # A decision relation is never hidden, so its refusal gets no hide.
+        elif (
+            detail.get("other_origin") == "seed"
+            and detail.get("other")
+            and not detail.get("other_reserved")
+        ):
             hide = ["loom", "ontology", "hide", str(detail["other"])]
             hide += ["--kind", str(detail.get("other_kind") or "relation_verb")]
             command = cli_output.printed_command(
@@ -1421,6 +1427,9 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     kind, term = await _existing(agent, args)
     name, restore = str(term["name"]), args.action == "restore"
     if term.get("origin") == "seed":
+        if term.get("reserved") and not restore:
+            said = f"{_line(name)} is a decision relation from the seed"
+            raise _Stop(1, f"{said}; a namespace never retires or hides it")
         # A seed relation is hidden and shown, never retired or restored.
         verb, done = ("unhide", "show it") if restore else ("hide", "hide it")
         argv = ["loom", "ontology", verb, name, "--kind", kind]

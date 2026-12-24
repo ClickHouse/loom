@@ -4523,7 +4523,7 @@ class Scenario:
             )
 
     def seed_layers_wait_for_the_fleet(self) -> None:
-        """A namespace's choices about the seed relations (rule 774). While N-1 serves, N
+        """A namespace's choices about the seed relations (rule 785). While N-1 serves, N
         refuses a register that first stores a seed relation's row and an action of
         `namespace.set_inherited_ontology` with a 503, a 30-second retry and reason
         `rollout_incomplete`, and stores no row. Once N-1 stops, N stores the first row as

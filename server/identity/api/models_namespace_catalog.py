@@ -530,7 +530,8 @@ class _OntologyEntry(BaseModel):
     # decision relation's inverse, so links no longer use it, or listing a decision
     # relation's spelling as its inverse or an alias. Register the relation under another
     # name or give it another inverse or alias, point source profiles and schemas at it,
-    # and retire a row named as a decision relation's spelling.
+    # and retire a row named as a decision relation's inverse or alias; a row of the
+    # decision relation's own name is dropped with follow, since no namespace retires it.
     shadowed: bool = False
 
 

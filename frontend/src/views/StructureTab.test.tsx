@@ -2210,6 +2210,7 @@ describe("StructureTab team vocabulary", () => {
     const RESERVED = "Links under this name are written only by Loom, from decision lineage.";
     const SHADOWED =
       "This namespace keeps its own copy of the supersedes relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.";
+    // As the server lists one the namespace stores no row of.
     const decision = (name: string, inverse: string, extra: Partial<OntologyEntry> = {}) =>
       term("relation_verb", name, {
         ...api.RELATION_DEFAULTS,
@@ -2218,11 +2219,30 @@ describe("StructureTab team vocabulary", () => {
         created_by: "",
         updated_at: "1970-01-01T00:00:00Z",
         reserved: true,
+        memory_facts: false,
+        sha256: "absent",
         ...extra,
       });
+    // The namespace's row of the name, kept from before it was reserved: a copy of relation
+    // fields links ignore, which memory facts use; listed with the row's digest.
+    const ROW = "d".repeat(64);
+    const copied: Partial<OntologyEntry> = {
+      shadowed: true,
+      copy_of: "seed",
+      memory_facts: true,
+      memory_facts_own: true,
+      sha256: ROW,
+      created_by: "ana@acme.com",
+    };
     const rowWith = async (text: string) => must((await screen.findByText(text)).closest("li"), `the row of ${text}`);
+    const items = async (name: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      return within(await screen.findByRole("menu"))
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent);
+    };
 
-    it("is Loom's: the Seed badge and its inverse, no edit, no status change and no menu", async () => {
+    it("is Loom's: the Seed badge and its inverse, no edit, no status change, and only its memory-facts use in the menu", async () => {
       listed(decision("revises", "revised_by"));
       signIn("admin");
       const { container } = render(<StructureTab />);
@@ -2230,14 +2250,68 @@ describe("StructureTab team vocabulary", () => {
       expect(within(row).getByText("Seed")).toBeInTheDocument();
       expect(within(row).getByText("inverse revised_by")).toBeInTheDocument();
       expect(within(row).getByText("—")).toBeInTheDocument();
-      expect(within(row).queryAllByRole("button")).toEqual([]);
+      expect(
+        within(row)
+          .getAllByRole("button")
+          .map((b) => b.getAttribute("aria-label")),
+      ).toEqual(["Actions for revises"]);
       expect(screen.queryByRole("button", { name: "Edit revises" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Retire revises" })).toBeNull();
       expect(await axeViolations(container)).toEqual([]);
+      expect(await items("revises")).toEqual(["Use for memory facts"]);
+    });
+
+    // Fails if a decision relation's row reads unused after Use, or a change sends a digest
+    // other than the row's, which the server refuses as moved.
+    it("stops memory-facts use of the namespace's row of its name, over the row's digest", async () => {
+      const used = decision("supersedes", "superseded_by", { memory_facts: true, memory_facts_own: true, sha256: ROW });
+      const stopped = decision("supersedes", "superseded_by", { memory_facts_own: true, sha256: "e".repeat(64) });
+      listed(used);
+      vi.mocked(api.setInherited).mockResolvedValueOnce({
+        entry: stopped,
+        previous: used,
+        written: true,
+        consequence: "supersedes is no longer used for memory facts in team.",
+        folds: [],
+      });
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowWith(RESERVED);
+      expect(row).toHaveTextContent("Used for memory facts");
+      expect(within(row).queryByText("—")).toBeNull();
+      expect(await items("supersedes")).toEqual(["Stop using for memory facts"]);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Stop using for memory facts" }));
+      await waitFor(() =>
+        expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([used, "stop_using_for_memory_facts"]),
+      );
+      expect(vi.mocked(api.setInherited).mock.lastCall?.[1].sha256).toBe(ROW);
+    });
+
+    // Fails if a decision relation's row an earlier build retired cannot be shown, or its
+    // show offers an Undo, a hide the server refuses.
+    it("shows the namespace's retired row of its name again, with no Undo", async () => {
+      const hidden = decision("restates", "restated_by", { status: "tombstoned", hidden: true, sha256: ROW });
+      const shown = decision("restates", "restated_by", { memory_facts: true, memory_facts_own: true });
+      listed(hidden);
+      vi.mocked(api.setInherited).mockResolvedValueOnce({
+        entry: shown,
+        previous: hidden,
+        written: true,
+        consequence: "restates applies in team again, as it was before it was hidden.",
+        folds: [],
+      });
+      signIn("admin");
+      render(<StructureTab />);
+      await pick("Retired, rejected and hidden");
+      const row = await rowWith(RESERVED);
+      expect(within(row).queryByRole("button", { name: "Actions for restates" })).toBeNull();
+      await userEvent.click(within(row).getByRole("button", { name: "Show restates again" }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith("restates applies in team again.", "ok", undefined));
+      expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([hidden, "show"]);
     });
 
     it("over the namespace's own row of its name says so, with a menu that drops its copy", async () => {
-      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      listed(decision("supersedes", "superseded_by", copied));
       signIn("admin");
       render(<StructureTab />);
       const row = await rowWith(SHADOWED);
@@ -2247,13 +2321,13 @@ describe("StructureTab team vocabulary", () => {
           .getAllByRole("button")
           .map((b) => b.getAttribute("aria-label")),
       ).toEqual(["Actions for supersedes"]);
-      await userEvent.click(within(row).getByRole("button", { name: "Actions for supersedes" }));
-      const retire = await screen.findByRole("menuitem", { name: "Drop this namespace's copy" });
+      expect(await items("supersedes")).toEqual(["Drop this namespace's copy", "Stop using for memory facts"]);
+      const retire = screen.getByRole("menuitem", { name: "Drop this namespace's copy" });
       expect(retire.className).toMatch(/danger/);
     });
 
     it("keeps Drop listed for a writer, unavailable with the role it needs, and sends nothing", async () => {
-      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      listed(decision("supersedes", "superseded_by", copied));
       signIn("writer");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
@@ -2267,7 +2341,7 @@ describe("StructureTab team vocabulary", () => {
 
     it("sends nothing when the confirm is cancelled", async () => {
       vi.mocked(confirmAction).mockResolvedValueOnce(false);
-      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      listed(decision("supersedes", "superseded_by", copied));
       signIn("admin");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
@@ -2283,32 +2357,33 @@ describe("StructureTab team vocabulary", () => {
       expect(api.setInherited).not.toHaveBeenCalled();
     });
 
-    it("drops the namespace's copy once confirmed, reads the list again and then shows a plain reserved row", async () => {
-      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+    it("drops the namespace's copy once confirmed over the row's digest, reads the list again and then shows the row without it", async () => {
+      listed(decision("supersedes", "superseded_by", copied));
       signIn("admin");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
-      listed(decision("supersedes", "superseded_by"));
+      // The row keeps its memory-facts use; only the copy goes.
+      listed(decision("supersedes", "superseded_by", { memory_facts: true, memory_facts_own: true, sha256: ROW }));
       const reads = vi.mocked(api.listOntology).mock.calls.length;
       await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
       await waitFor(() =>
         expect(api.setInherited).toHaveBeenCalledWith(
           expect.objectContaining(scope),
-          { kind: "relation_verb", name: "supersedes" },
+          expect.objectContaining({ kind: "relation_verb", name: "supersedes", sha256: ROW }),
           "follow",
         ),
       );
       expect(toast).toHaveBeenCalledWith("Dropped this namespace's copy of supersedes", "ok");
       await waitFor(() => expect(screen.queryByText(SHADOWED)).toBeNull());
       expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads);
-      const row = await rowWith(RESERVED);
-      expect(within(row).queryAllByRole("button")).toEqual([]);
+      expect(await items("supersedes")).toEqual(["Stop using for memory facts"]);
     });
 
     // Fails if Open in the name check opens the edit dialog for a decision relation, whose
     // save would store a memory verb the list never shows.
     it("brings a new name that is a decision relation to its row and opens no dialog for it", async () => {
-      listed(decision("supersedes", "superseded_by"));
+      // A term of the namespace's own, so the page is past its first-run Add term.
+      listed(decision("supersedes", "superseded_by"), term("entity_type", "customer"));
       signIn("admin");
       render(<StructureTab />);
       const row = await rowWith(RESERVED);
@@ -2367,10 +2442,55 @@ describe("StructureTab team vocabulary", () => {
       expect(within(row).getByRole("button", { name: "Retire amends" })).toBeInTheDocument();
     });
 
+    it("says who changed the row when the drop finds it changed, and reads the list again", async () => {
+      vi.mocked(api.setInherited).mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "CONFLICT",
+          message: "moved",
+          detail: {
+            reason: "ontology_entry_moved",
+            current_sha256: "a".repeat(64),
+            changed_by: "bob@acme.com",
+            changed_at: "",
+          },
+        }),
+      );
+      listed(decision("supersedes", "superseded_by", copied));
+      signIn("admin");
+      render(<StructureTab />);
+      const reads = vi.mocked(api.listOntology).mock.calls.length;
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^bob@acme.com changed supersedes/), "info"),
+      );
+      await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("says a server without the op does not support the drop yet", async () => {
+      vi.mocked(api.setInherited).mockRejectedValueOnce(
+        new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no" }),
+      );
+      listed(decision("supersedes", "superseded_by", copied));
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(
+          "This server does not support hiding, showing or following inherited terms yet; try again after its upgrade.",
+          "info",
+        ),
+      );
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
     it("says why the drop failed", async () => {
       const refused = new Error("refused");
       vi.mocked(api.setInherited).mockRejectedValueOnce(refused);
-      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      listed(decision("supersedes", "superseded_by", copied));
       signIn("admin");
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));

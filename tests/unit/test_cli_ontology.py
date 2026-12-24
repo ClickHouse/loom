@@ -1907,30 +1907,44 @@ def test_a_seed_relation_is_hidden_never_retired(
     assert server.bodies(REGISTER) == []
 
 
-def test_a_name_a_seed_relation_holds_names_its_hide(
+def test_a_decision_relation_is_never_retired(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when `retire` of a decision relation prints a `hide` the server refuses."""
+    server = wired(_term("supersedes", "relation_verb", origin="seed", reserved=True))
+    code, _, err = _run(capsys, "retire", "supersedes")
+    assert (code, err) == (
+        1,
+        "loom ontology retire: supersedes is a decision relation from the seed; a namespace "
+        "never retires or hides it\n",
+    )
+    assert server.bodies(REGISTER) == [] and server.bodies(SET_INHERITED) == []
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_a_name_a_seed_relation_holds_names_its_hide(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], reserved: bool
+) -> None:
+    """Fails when the hide is not named for a seed relation, or is named for a decision
+    relation (`other_reserved`), which is never hidden."""
     server = wired()
     message = "Not registered: Block matches the same words as the seed relation blocks; ..."
-    server.refusal = (
-        422,
-        {
-            "detail": {
-                "code": "VALIDATION_FAILED",
-                "message": message,
-                "reason": "name_taken",
-                "other_kind": "relation_verb",
-                "other": "blocks",
-                "other_origin": "seed",
-            }
-        },
-    )
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": message,
+        "reason": "name_taken",
+        "other_kind": "relation_verb",
+        "other": "blocks",
+        "other_origin": "seed",
+    }
+    server.refusal = (422, {"detail": detail | ({"other_reserved": True} if reserved else {})})
     code, _, err = _run(capsys, "set", "Block", "--apply")
     assert code == 1
-    assert (
+    hide = (
         "hide blocks with `loom ontology hide blocks --kind relation_verb --org acme "
         "--namespace billing`"
-    ) in err
+    )
+    assert (hide in err) is not reserved
 
 
 def test_show_says_where_a_seed_relation_comes_from(

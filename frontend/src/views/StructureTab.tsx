@@ -1038,9 +1038,33 @@ function Vocabulary({
     [identity, refresh, settle],
   );
 
+  // How a seed term's change says it failed: one refused because the term changed after the
+  // list was read says who changed it and reads the list again, so a retry sends the new
+  // digest; a server without the op says it does not support the change yet.
+  const inheritedFailed = useCallback(
+    (name: string, sent: InheritedAction | "copy") => (err: unknown) => {
+      const moved = termMoved(err);
+      if (moved) {
+        toast(movedWords("ui.structure.moved_row", moved, name), "info");
+        return refresh();
+      }
+      if (isOpAbsent(err))
+        return toast(
+          docsText(
+            sent.endsWith("memory_facts")
+              ? "ui.structure.memory_facts_unsupported"
+              : "ui.structure.inherited_unsupported",
+          ),
+          "info",
+        );
+      toastError(docsText("ui.structure.change_failed", { name }), err);
+    },
+    [refresh],
+  );
+
   // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
-  // confirmed: the row follows the seed again and keeps its description and memory-facts
-  // use. It names no digest: the row listed is the seed's, not the namespace's.
+  // confirmed, over the row as the list read it: the row follows the seed again and keeps its
+  // description and memory-facts use.
   const dropCopy = useCallback(
     async (e: OntologyEntry) => {
       const key = termKey(e);
@@ -1057,23 +1081,22 @@ function Vocabulary({
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       try {
-        await setInherited(identity, { kind: e.kind, name }, "follow");
+        await setInherited(identity, e, "follow");
         toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
         refresh();
       } catch (err) {
-        toastError(docsText("ui.structure.change_failed", { name }), err);
+        inheritedFailed(name, "follow")(err);
       } finally {
         busy.current.delete(key);
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh, settle],
+    [identity, refresh, settle, inheritedFailed],
   );
 
   // A seed term's change: Use for memory facts asks first, with what a dry run says it
   // changes. Each change toasts with an Undo that sends back the state the answer's
-  // `previous` carried; one refused because the term changed after the list was read says
-  // who changed it, as a status write does.
+  // `previous` carried, and says how it failed as `inheritedFailed` does.
   const actInherited = useCallback(
     async (e: OntologyEntry, action: InheritedAction) => {
       const key = termKey(e);
@@ -1082,23 +1105,7 @@ function Vocabulary({
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       const words = { name: e.name, namespace: identity.namespace };
-      const failed = (sent: InheritedAction | "copy") => (err: unknown) => {
-        const moved = termMoved(err);
-        if (moved) {
-          toast(movedWords("ui.structure.moved_row", moved, e.name), "info");
-          return refresh();
-        }
-        if (isOpAbsent(err))
-          return toast(
-            docsText(
-              sent.endsWith("memory_facts")
-                ? "ui.structure.memory_facts_unsupported"
-                : "ui.structure.inherited_unsupported",
-            ),
-            "info",
-          );
-        toastError(docsText("ui.structure.change_failed", { name: e.name }), err);
-      };
+      const failed = (sent: InheritedAction | "copy") => inheritedFailed(e.name, sent);
       // A pending copy shown again is pending, not applying.
       const doneText = (sent: InheritedAction | "copy", entry?: OntologyEntry) =>
         docsText(
@@ -1143,7 +1150,7 @@ function Vocabulary({
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh, settle],
+    [identity, refresh, settle, inheritedFailed],
   );
 
   // "Open {other}" in the dialog's name check, or Reload after a save refused because the

@@ -1165,6 +1165,19 @@ describe("TermDialog", () => {
         ),
       );
     });
+
+    // Fails if a decision relation holding a new name is offered with a hide, which the
+    // server refuses for it.
+    it("names no hide for a decision relation that holds a new name", async () => {
+      vi.mocked(listOntologyNames).mockResolvedValue([{ ...seedFixes, name: "supersedes", reserved: true }]);
+      open(null);
+      await userEvent.type(screen.getByLabelText("Name"), "Supersedes");
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription(
+          "Change the name: supersedes is one of Loom's decision relations.",
+        ),
+      );
+    });
   });
 
   describe("a relation for a verb facts store", () => {

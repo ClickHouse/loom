@@ -6,8 +6,9 @@ drops the namespace's copy of the relation fields, hide and show turn the relati
 on in the namespace, and the memory-facts actions choose whether memory facts use its
 aliases and inverse (`ontology_layers.transition`). It runs as a register does: under the
 namespace's vocabulary claim, over the rows read under it, with the `if_match_sha256`
-precondition, the term's code-ref rows written after the claim is released, and with
-`dry_run` it answers and refuses as the change would and writes nothing.
+precondition, the term's code-ref rows written and its stored facts counted after the
+claim is released, and with `dry_run` it answers and refuses as the change would and
+writes nothing.
 
 `ontology_verbs` lists the verbs the namespace's facts store that its vocabulary holds in
 no form, so an admin can register them.
@@ -84,8 +85,8 @@ _TEXT = {
     "not_hidden": "Not changed: {name} is not hidden in {namespace}.",
     "relation_reserved": (
         "Not changed: {name} is a decision relation that Loom writes from decision lineage, "
-        "so {namespace} cannot hide or show it; it can drop a copy of its fields with "
-        "follow, and choose its memory-facts use."
+        "so {namespace} cannot hide it; it can drop a copy of its fields with follow, and "
+        "choose its memory-facts use."
     ),
     "pending_copy": (
         "Not changed: {name} is pending in {namespace}; accept it with "
@@ -111,6 +112,10 @@ _TEXT = {
         "Not changed: {name} would store its {role} {spelling} as {other} does, a pending "
         "copy in {namespace}; hide {other} first, or keep {name} {kept}."
     ),
+    "spelling_stored_pending_reserved": (
+        "Not changed: {name} would store its {role} {spelling} as {other} does, a pending "
+        "copy in {namespace}; drop that copy with follow first, or keep {name} {kept}."
+    ),
     "spelling_words": (
         "Not changed: {name} would match the same words ({spelling}) as {kind_word} {other} "
         "in {namespace}; retire {other} first, or keep {name} {kept}."
@@ -118,6 +123,10 @@ _TEXT = {
     "spelling_words_seed": (
         "Not changed: {name} would match the same words ({spelling}) as the seed relation "
         "{other} in {namespace}; hide {other} first, or keep {name} {kept}."
+    ),
+    "spelling_words_reserved": (
+        "Not changed: {name} would match the same words ({spelling}) as the decision "
+        "relation {other} in {namespace}, which is never hidden; keep {name} {kept}."
     ),
     "hide": "{name} stops applying in {namespace}: links refuse it, and no fact reads it.",
     "show": "{name} applies in {namespace} again, as it was before it was hidden.",
@@ -156,20 +165,29 @@ async def handle_namespace_set_inherited_ontology(
 ) -> NamespaceSetInheritedOntologyOutput:
     if not onto.seed_name(input.kind, input.name):
         await _refuse_own(input)
-    if relations.is_reserved(input.name) and input.action in ("hide", "show"):
-        # Links read a decision relation as the seed's whatever the namespace stores.
+    if relations.is_reserved(input.name) and input.action == "hide":
+        # Links read a decision relation as the seed's whatever the namespace stores. Show
+        # stays open: a row of the name an earlier build retired reads hidden, and show is
+        # how its memory-facts use comes back.
         words = {"name": input.name, "namespace": input.namespace}
         text = _TEXT["relation_reserved"].format(**words)
         raise ValidationError(text, reason="relation_reserved", field="action")
     # Every action may store a status an older build reads as not accepted.
     await onto.require_layer_fleet()
     if input.dry_run:
-        return (await _change(input))[0]
-    async with ontology_lease.scope_lease(input.org, input.namespace):
-        out, written = await _change(input)
-    if written is None:
+        changed = await _change(input)
+    else:
+        async with ontology_lease.scope_lease(input.org, input.namespace):
+            changed = await _change(input)
+    out = changed.out
+    if changed.moved is not None:
+        # Counted once the claim is released: the namespace's other vocabulary saves never
+        # wait on a read of its facts.
+        consequence = await _consequence(input, *changed.moved)
+        out = out.model_copy(update={"consequence": consequence})
+    if changed.written is None:
         return out
-    return await _follow_refs(input, out, written)
+    return await _follow_refs(input, out, changed.written)
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +198,17 @@ class _Written:
     stored: dict[str, Any] | None  # the row before the action
     refs: onto.Refs  # the refs the row keeps, and how the caller sees them
     live: list[RefRow]  # the live ref rows read before the action
+
+
+@dataclass(frozen=True, slots=True)
+class _Changed:
+    """What `_change` answers, before the consequence it leaves to the caller."""
+
+    out: NamespaceSetInheritedOntologyOutput
+    # the term before and after the change; None when it already had the asked state
+    moved: tuple[Term, Term] | None = None
+    # the row stored, for `_follow_refs`; None for a dry run or no change
+    written: _Written | None = None
 
 
 async def _refuse_own(input: NamespaceSetInheritedOntologyInput) -> NoReturn:
@@ -200,12 +229,10 @@ async def _refuse_own(input: NamespaceSetInheritedOntologyInput) -> NoReturn:
     raise ValidationError(_TEXT[key].format(**words), reason=reason, field="name")
 
 
-async def _change(
-    input: NamespaceSetInheritedOntologyInput,
-) -> tuple[NamespaceSetInheritedOntologyOutput, _Written | None]:
+async def _change(input: NamespaceSetInheritedOntologyInput) -> _Changed:
     """The action over the rows read now: refused, answered unchanged when the term
-    already has the asked state, or stored (with `dry_run`, only answered). The row stored
-    comes back beside the answer, for `_follow_refs`."""
+    already has the asked state, or stored (with `dry_run`, only answered). The answer
+    comes back without its consequence, which reads the namespace's facts."""
     org, ns, key = input.org, input.namespace, (input.kind, input.name)
     with sequential_reads():
         with query_step_tag("ontology.layers"):
@@ -220,7 +247,7 @@ async def _change(
     previous = _entry(stored, view, live, input.name)
     moved = ontology_layers.transition(term, input.action)
     if moved is None:
-        return _answer(input, previous, previous, term, term, written=False), None
+        return _Changed(_answer(input, previous, previous, term, term, written=False))
     # As a register's: a change sent over a term changed since it was read is told who
     # changed it (409) before it is refused for a state the caller did not see.
     onto.check_precondition(input.name, input.if_match_sha256, stored, view)
@@ -230,7 +257,6 @@ async def _change(
     after = term_of(row)
     _check_spellings(input, layers, term, after)
     onto.check_count(stored, moved.status, layers.rows)
-    consequence = await _consequence(input, term, after)
     written: _Written | None = None
     if not input.dry_run:
         await store.insert_entry(row)
@@ -238,7 +264,7 @@ async def _change(
         written = _Written(row, stored, onto.Refs(refs, view), live)
     entry = _entry(row, view, live, input.name)
     out = _answer(input, entry, previous, term, after, written=not input.dry_run)
-    return out.model_copy(update={"consequence": consequence}), written
+    return _Changed(out, (term, after), written)
 
 
 async def _follow_refs(
@@ -326,10 +352,15 @@ def _check_spellings(
             key = "spelling_stored"
             if origin == "seed":
                 # a seed relation is never retired: one memory facts use is stopped, and a
-                # pending copy, which Stop using refuses, is hidden
+                # pending copy, which Stop using refuses, is hidden, or dropped with follow
+                # when it is a decision relation's, which no hide takes
                 holder = layers.terms.get("relation_verb", hit.other)
-                pending = holder is not None and holder.status == "pending"
-                key = "spelling_stored_pending" if pending else "spelling_stored_seed"
+                if holder is None or holder.status != "pending":
+                    key = "spelling_stored_seed"
+                elif relations.is_reserved(hit.other):
+                    key = "spelling_stored_pending_reserved"
+                else:
+                    key = "spelling_stored_pending"
             text = _TEXT[key].format(
                 name=input.name,
                 namespace=input.namespace,
@@ -355,9 +386,12 @@ def _check_spellings(
             continue
         for w in (r["name"], *onto.row_aliases(r)):
             if (spelling := words.get(key_text(w))) is not None:
-                # a seed relation is hidden, never retired
+                # a seed relation is hidden, never retired, and a decision relation neither
                 origin = "seed" if r.get("seed") else "namespace"
-                key = "spelling_words_seed" if origin == "seed" else "spelling_words"
+                key = "spelling_words"
+                if origin == "seed":
+                    reserved = relations.is_reserved(r["name"])
+                    key = "spelling_words_reserved" if reserved else "spelling_words_seed"
                 text = _TEXT[key].format(
                     name=input.name,
                     namespace=input.namespace,

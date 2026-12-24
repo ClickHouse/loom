@@ -858,6 +858,7 @@ export const DOCS_TEXT = {
   // A new name that a seed term applying here already holds.
   "ui.structure.taken_reason_inherited":
     "Change the name, or hide {other} in {namespace} from its row menu if {namespace} does not use it.",
+  "ui.structure.taken_reason_reserved": "Change the name: {other} is one of Loom's decision relations.",
   // What a row does with a seed term (`namespace.set_inherited_ontology`), and its toasts.
   "ui.structure.inherited.follow": "Follow the seed",
   "ui.structure.inherited.hide": "Hide in {namespace}",

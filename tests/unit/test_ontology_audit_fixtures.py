@@ -20,7 +20,17 @@ from server.insights.store.audit import ONTOLOGY_EVENTS
 
 # The keys a build before them did not write.
 OLDER = frozenset(
-    {"rejected", "written", "copy_of", "hidden", "memory_facts", "memory_facts_own", "derived"}
+    {
+        "rejected",
+        "written",
+        "copy_of",
+        "hidden",
+        "memory_facts",
+        "memory_facts_own",
+        "derived",
+        "reserved",
+        "shadowed",
+    }
 )
 ROWS = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "ontology_audit_rows.json").read_text()
@@ -50,8 +60,8 @@ def test_register_rows_carry_the_writers_keys() -> None:
         # A new term has no entry before the write: null, as the writer leaves it.
         if subject["before"] is None:
             subject["before"] = subject["after"]
-        # A row an earlier build wrote has no verdict, no `written`, no layer state and no
-        # derived rule; every other key is the writer's.
+        # A row an earlier build wrote has no verdict, no `written`, no layer state, no
+        # derived rule and no decision-relation flags; every other key is the writer's.
         older = OLDER if row.get("older_build") else frozenset()
         assert _shape(subject) == _shape(emitted, without=older), row["case"]
 

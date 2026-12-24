@@ -49,9 +49,9 @@ from server.identity.domain.type_tree import TypeEntry, TypeTree
 from server.identity.domain.vocabulary_fold import key_text
 from server.memory.domain.entity_kinds import EntitySpec, stored_spec
 
-# schemas/migrations/396_ontology_layer_gate.sql: the first build that reads the statuses
+# schemas/migrations/398_ontology_layer_gate.sql: the first build that reads the statuses
 # of `RESERVED` over seed relation names.
-ONTOLOGY_LAYER_MIGRATION: Final = 396
+ONTOLOGY_LAYER_MIGRATION: Final = 398
 RESERVED: Final = frozenset(
     {"follows", "unused", "tombstoned_follows", "tombstoned_unused", "tombstoned_pending"}
 )

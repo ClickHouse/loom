@@ -393,8 +393,9 @@ The last four are the decision relations, of authority class `strong`. Only deci
 lineage writes links under them, and a namespace cannot take their names over:
 
 - a registration that gives one of the names relation fields or a derived rule is refused
-  `relation_reserved`, unless it retires the row; a memory verb of the name registers as
-  any memory verb does, and links still read the seed entry;
+  `relation_reserved`, unless the row stays hidden; a memory verb of the name registers
+  as any memory verb does, and links still read the seed entry; a namespace never hides
+  one ([team vocabulary](team-vocabulary.md#seed-relations));
 - a link under any of their spellings, from a declaration, a profile field rule, an
   extractor output, a block field or a finding schema's `link`, is refused
   `relation_reserved`, and a source profile or a schema that names one is refused at its

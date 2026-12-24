@@ -23,10 +23,10 @@ export function inheritedActions(e: OntologyEntry): InheritedAction[] {
  * What an Undo of `action` sends, from the term as the answer's `previous` carried it: an
  * action, "copy" for a register of the copy's fields (`copyFields`), or null when nothing
  * gives that state back. Hide and show undo each other: a pending copy shown again is
- * pending again. Use or Stop using undoes to the seed's default when the namespace had made
- * no choice, else to the choice it had; Inherit undoes to the choice it dropped. A follow is
- * undone by registering the copy again, except a pending copy's: a register stores no row
- * as pending.
+ * pending again, and a decision relation, which is never hidden, has no undo of its show.
+ * Use or Stop using undoes to the seed's default when the namespace had made no choice, else
+ * to the choice it had; Inherit undoes to the choice it dropped. A follow is undone by
+ * registering the copy again, except a pending copy's: a register stores no row as pending.
  */
 export function undoOf(action: InheritedAction, previous: OntologyEntry): InheritedAction | "copy" | null {
   const choice = previous.memory_facts ? "use_for_memory_facts" : "stop_using_for_memory_facts";
@@ -34,7 +34,7 @@ export function undoOf(action: InheritedAction, previous: OntologyEntry): Inheri
     case "hide":
       return "show";
     case "show":
-      return "hide";
+      return previous.reserved ? null : "hide";
     case "follow":
       return previous.status === "pending" ? null : "copy";
     case "inherit_memory_facts":
