@@ -26942,6 +26942,9 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     audience_attested: NotRequired[Optional[bool]]
     private_repositories_attested: NotRequired[Optional[bool]]
     unshare_bound_s: NotRequired[Optional[int]]
+    archived: NotRequired[Optional[Literal["keep", "retire"]]]
+    private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
+    private_teams_attested: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -28043,6 +28046,8 @@ class KnowledgeSourceTeam(TypedDict, total=False):
     private: NotRequired[bool]
     withheld: NotRequired[Optional[int]]
     documents: NotRequired[Optional[int]]
+    listing_state: NotRequired[str]
+    acl_state: NotRequired[str]
 
 
 class KnowledgeSourceFollow(TypedDict, total=False):

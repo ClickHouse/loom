@@ -13715,6 +13715,9 @@ type KnowledgeSourceKindOptions struct {
 	AudienceAttested            Optional[bool]                         `json:"audience_attested,omitempty"`
 	PrivateRepositoriesAttested Optional[bool]                         `json:"private_repositories_attested,omitempty"`
 	UnshareBoundS               Optional[int64]                        `json:"unshare_bound_s,omitempty"`
+	Archived                    Optional[string]                       `json:"archived,omitempty"`
+	PrivateTeams                Optional[KnowledgeSourcePrivateAccess] `json:"private_teams,omitempty"`
+	PrivateTeamsAttested        Optional[bool]                         `json:"private_teams_attested,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -14167,13 +14170,15 @@ type KnowledgeSourceSyncNowOutput struct {
 
 // KnowledgeSourceTeam is a model used by Loom operations.
 type KnowledgeSourceTeam struct {
-	ID        string          `json:"id"`
-	Key       *string         `json:"key,omitempty"`
-	Name      *string         `json:"name,omitempty"`
-	Status    *string         `json:"status,omitempty"`
-	Private   *bool           `json:"private,omitempty"`
-	Withheld  Optional[int64] `json:"withheld,omitempty"`
-	Documents Optional[int64] `json:"documents,omitempty"`
+	ID           string          `json:"id"`
+	Key          *string         `json:"key,omitempty"`
+	Name         *string         `json:"name,omitempty"`
+	Status       *string         `json:"status,omitempty"`
+	Private      *bool           `json:"private,omitempty"`
+	Withheld     Optional[int64] `json:"withheld,omitempty"`
+	Documents    Optional[int64] `json:"documents,omitempty"`
+	ListingState *string         `json:"listing_state,omitempty"`
+	ACLState     *string         `json:"acl_state,omitempty"`
 }
 
 // KnowledgeSourceTraversal is a model used by Loom operations.

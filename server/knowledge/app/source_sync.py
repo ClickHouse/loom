@@ -261,6 +261,7 @@ from server.knowledge.domain.sources import (
     is_assigned,
     is_worker_source,
     json_object,
+    linear_mirrored,
     mines,
     mirror_synced,
     mirror_uri,
@@ -1840,11 +1841,11 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         from server.knowledge.app import source_sync_crawl
 
         return source_sync_crawl.turn
-    if (
-        src.credential_mode == "connected"
-        and src.kind in {"notion", "linear"}
-        and mirror_synced(src)
+    if mirror_synced(src) and (
+        src.kind == "linear" or (src.credential_mode == "connected" and src.kind == "notion")
     ):
+        # A person's page or project source, or a tracker source whose private teams are
+        # read for their members.
         from server.knowledge.app import source_sync_connected
 
         return source_sync_connected.turn
@@ -2869,9 +2870,9 @@ def source_uri_of(f: dict[str, Any]) -> str:
 
 
 def bound_source_uri(src: KnowledgeSource, uri: str) -> str:
-    """Personal copies, and a slack source's copies kept for its channels' members, keep
-    their source identity even when two sources list one URL."""
-    bound = src.credential_mode == "connected" or slack_mirrored(src)
+    """Personal copies, and a slack or tracker source's copies kept for its channels' or
+    teams' members, keep their source identity even when two sources list one URL."""
+    bound = src.credential_mode == "connected" or slack_mirrored(src) or linear_mirrored(src)
     return mirror_uri(uri, src.source_id) if bound and uri else uri
 
 

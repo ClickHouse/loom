@@ -1022,19 +1022,29 @@ class KnowledgeSourceTeam(BaseModel):
     # Its key, as its issues' identifiers carry it (ENG in ENG-12).
     key: str = ""
     name: str = ""
-    # ok, private_withheld (a private team: its issues are left out), not_visible (the
-    # credential does not see it: its copies stay, unless `private` says it is taken as
-    # private) or archived.
+    # ok, private_withheld (a private team the source does not read: its issues are left
+    # out), not_visible (the credential does not see it: its copies stay, unless `private`
+    # says it is taken as private) or archived.
     status: str = "ok"
-    # Whether its copies go to the privacy removal: a private team, or a not_visible one
-    # the key sees no issue of, taken as private.
+    # Whether it keeps its issues to its members: a private team, or a not_visible one the
+    # key sees no issue of, taken as private. Its copies go to the privacy removal unless
+    # the source reads private teams and the team is visible.
     private: bool = False
     # A private team's issues left out, as its last full listing counted them; None before
     # one, and for a public team.
     withheld: int | None = None
-    # The copies the source holds of the team's issues after its last turn; None to a
-    # caller shown the team's name alone.
+    # The copies of the team's issues the caller may read: on a member-access source as
+    # the catalogue last counted them, null when not counted; on another source as its
+    # last turn counted them. Null to a caller shown the team's name alone.
     documents: int | None = None
+    # A member-access source's access lists, fresh, stale (its copies admit nobody) or
+    # unknown; '' for another source.
+    listing_state: str = ""
+    # How a private team's members were last read for a source that keeps its copies for
+    # them: ok, unread (nobody is admitted to its copies) or members_over_limit (more
+    # members than an access list holds: nobody is admitted); '' for any other team, and
+    # to a caller shown the team's name alone.
+    acl_state: str = ""
 
 
 class KnowledgeSourceRepositoryState(BaseModel):
@@ -2184,6 +2194,23 @@ class KnowledgeSourceKindOptions(ClosedModel):
         f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "
         "keeps the stored value on update.",
     )
+    archived: Literal["keep", "retire"] | None = Field(
+        default=None,
+        description="linear team and workspace sources: keep an archived issue with status "
+        "archived (keep, the default) or retire it (retire); null keeps the stored value.",
+    )
+    private_teams: KnowledgeSourcePrivateAccess | None = Field(
+        default=None,
+        description="linear, add only: copy private teams' issues for each team's members "
+        "(members, the namespace's mirror) or for every reader of the namespace (namespace, "
+        "which needs private_teams_attested); null leaves private teams out.",
+    )
+    private_teams_attested: bool | None = Field(
+        default=None,
+        description="linear, add only: a person attests that every reader of the namespace "
+        "may read the private teams' issues; required for private_teams access namespace; "
+        "refused over MCP (a person gives it).",
+    )
 
 
 _KIND_OPTIONS = (
@@ -2385,8 +2412,8 @@ class KnowledgeSourceEntry(BaseModel):
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
     # team, in name order, as far as the caller is shown it (a private team in full to a
-    # platform admin, by its name and counts of what is withheld to a namespace admin, to
-    # no one else), at most 500; [] otherwise.
+    # member its copies admit and to a platform admin, by its name and state to a
+    # namespace admin, to no one else), at most 500; [] otherwise.
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
@@ -3588,8 +3615,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
     # team, in name order, as far as the caller is shown it (a private team in full to a
-    # platform admin, by its name and counts of what is withheld to a namespace admin, to
-    # no one else), at most 500; [] otherwise.
+    # member its copies admit and to a platform admin, by its name and state to a
+    # namespace admin, to no one else), at most 500; [] otherwise.
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
