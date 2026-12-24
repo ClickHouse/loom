@@ -1794,9 +1794,10 @@ async def get_many_by_keys(
     exclude_high_sensitivity: bool = False,
     max_value_chars: int | None = None,
 ) -> list[MemoryRow]:
-    """Bulk read: one round trip for N keys under one identity tuple. Under Postgres the
-    authority's heads (`pg_memory.heads_for_identity`), so a write ClickHouse has not
-    published reads as memory.get reads it.
+    """Bulk read under one identity tuple: locates N keys in one statement, then fetches the
+    located rows by `(memory_id, version)`. Under Postgres the authority's heads
+    (`pg_memory.heads_for_identity`), so a write ClickHouse has not published reads as
+    memory.get reads it.
 
     Used by memory.bulk_get, by procedure.match and procedure.list for their
     candidate bodies, by a search's `bodies="unit"` read, by the extraction
@@ -1844,8 +1845,8 @@ async def get_many_by_keys(
         columns=f"{_LOCATE_COLUMNS}, created_at",
     )
     rows = await _located(ch, body, params, memory_keys, strong=strong)
-    if not rows or all(_is_full_row(r) for r in rows):
-        return _hydrate_bulk(rows, max_value_chars)
+    if not rows:
+        return []
     # `strong`: the heads feed a write — memory.touch writes
     # a version row from each — so the fetch takes whole rows (every column
     # the builder carries forward), never bulk_get's subset: a missing column

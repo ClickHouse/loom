@@ -494,7 +494,8 @@ def test_the_journal_files() -> None:
         "397_recording_content_gate.sql",
         "398_ontology_layer_gate.sql",
         "399_person_erasure_derived_gate.sql",
-        "400_erasure_receipts.sql",
+        "400_tracker_loom_store.sql",
+        "401_erasure_receipts.sql",
     ]
 
 

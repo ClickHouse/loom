@@ -1460,9 +1460,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.qa_sources": (
         "A tracker source a person registered (host, database, read-only user, "
-        "an encrypted password, the tracker namespaces reading it) — deployment configuration "
-        "keyed by (org, name), holding no memory or record content; retired by active=false, "
-        "a version that keeps no password."
+        "an encrypted password, the tracker namespaces reading it, or for store loom a "
+        "store_spec of namespace names, kinds, facet fields and relation names) — deployment "
+        "configuration keyed by (org, name), holding no memory or record content; retired by "
+        "active=false, a version that keeps no password."
     ),
     "loom.task_inboxes": (
         "An inbox a namespace admin registered (owner agent, posters, "

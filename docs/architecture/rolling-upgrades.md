@@ -10843,6 +10843,15 @@ in ClickHouse as before.
      checks the op's side: beside a base build without migration 280, N answers an empty
      dry run 503 `OVERLOADED` `rollout_incomplete` with `retry_after_s` 30, and once every
      process runs it, 422 `MODE_REQUIRED` with a positive `max_bytes` and `max_parts`.
+     The confirm and the import need no migration: the `confirm` decision row and the
+     `running` job row are rows the table already takes. A build with the op but no
+     confirm refuses a confirm before its handler runs, since its transport refuses a
+     write sent a `preview_sha256` it has no field for (422 `UNKNOWN_ARGUMENT`, the key
+     in `ignored_args`), so nothing is written and the job stays previewed until a build
+     that confirms answers. That build's leg previews only, so its turns leave a queued
+     or running job for a turn of a build that imports; a job left unmoved for seven days
+     stalls and ends `failed`. Its `ops.incidents` lists no import failure. The gate
+     checks that refusal where the base build has the op without the confirm.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -18699,7 +18708,7 @@ in ClickHouse as before.
      settings carry a default label, which the gate refuses to everyone. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
      creator holds no admin grant; to a token with a role map that acts for no one,
-     those the map does not name; on a restricted namespace, to a token whose own role is
+     those the map does not name at admin; on a restricted namespace, to a token whose own role is
      below admin; and those on a namespace with a default label. While both builds serve,
      a poll that lands on N-1 lists those requests to the token and a poll on N leaves
      them out, so the dashboard's bell can count them on one poll and not the next;
@@ -18807,8 +18816,52 @@ in ClickHouse as before.
      both (`hold_waits.DERIVED_SCOPES`). `tests/unit/test_speaker_derived_step.py` checks
      the gate.
 
-788. **An erasure's audit rows around its ledger rows** (migration
-     `400_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+788. **A tracker binding may read Loom's own store** (`400_tracker_loom_store.sql`:
+     `qa_sources.store`, `qa_sources.store_spec` and the materialized
+     `documents.host_document_id` and `documents.host_created_at`;
+     `store_loom.TRACKER_STORE_MIGRATION`; wire change). N-1 reads every row of
+     `loom.qa_sources` as an external source and leaves a row with no host out of its
+     registry snapshot, so on N-1 a binding on Loom's store serves nothing: its tracker
+     namespaces read as namespaces nobody configured, and every change of the source
+     answers it as unknown. So N's `tracker.source.add` with `store: loom` writes a row
+     only once `machines.require_fleet` says every live process runs migration 400 (503
+     `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and no N-1
+     process is live when the first such row exists. N-1 refuses an add that sends no host
+     (`VALIDATION_FAILED`). Every other write of N refuses a binding on Loom's store or
+     keeps its store, and a row N-1 writes holds no `store`, which N reads as `external`.
+     A part written before the migration computes the materialized columns on read until
+     a merge writes them. Rollback: the columns stay, and N-1 ignores them. A binding on
+     Loom's store left in the registry serves nothing on N-1, which cannot remove it, so
+     remove each with `tracker.source.remove` on N before rolling back
+     ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
+     `tests/unit/test_tracker_source_add.py` checks N's gate; the mixed-version gate does
+     not check this rule.
+
+789. **A synthesis keeps no stored answer** (no migration; wire change: `replays` of
+     `knowledge.synthesize` in `GET /v1/operations` and `ops.capabilities`). N declares
+     `knowledge.synthesize` `replays=False`: it neither stores the answer of a keyed call
+     nor reads one, so a repeat of the key runs the handler, which answers from the
+     documents its caller may read at that time. N-1 stores the answer for 24 hours and
+     serves it to the same caller with `X-Idempotent-Replay: true`. A call is answered by
+     the build of the replica it reaches: while both serve, a repeat that reaches an N-1
+     replica is served the answer N-1 stored for the key, and one that reaches N runs. N
+     takes no in-progress claim for the op, so a duplicate that reaches N while the first
+     call runs is answered by the handler, where N-1 answers 503
+     `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs on N and is 409
+     `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key whose first call
+     reached N-1: a first call on N leaves no claim and no answer, so a duplicate or a
+     repeat of it that reaches N-1 runs the handler there, and N-1 stores that call's
+     answer for 24 hours when it succeeds. The op is idempotent, so an SDK resends it
+     after a timeout: N runs the synthesis again, and where the first attempt reached
+     N-1, N-1 answers a resend that carries the call's key 503 `IDEMPOTENT_IN_PROGRESS`
+     or the stored answer. An answer N-1 stored expires unread once every replica runs
+     N, and a rollback needs no step.
+     `tests/unit/test_idempotency_no_replay_ops.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
+     gate does not check this rule.
+
+790. **An erasure's audit rows around its ledger rows** (migration
+     `401_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -18841,14 +18894,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 399: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 400: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 400 when that is later, or from when the last `loom`
+     first process applied migration 401 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -18881,7 +18934,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-789. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+791. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's
@@ -19002,7 +19055,8 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `rollout_incomplete` and a 30-second retry, and the base build answers it as 404; once
   the base build has stopped, this build answers the empty dry run 422 `MODE_REQUIRED`
   with a positive `max_bytes` and `max_parts`, and beside a base build with the table it
-  does so at once (rule 510);
+  does so at once; a base build with the op but no confirm answers a confirm 422
+  `UNKNOWN_ARGUMENT` with `preview_sha256` in `ignored_args` (rule 510);
 - while a base build without the recording scope's marker migration serves, this build
   answers a `knowledge.source.add` of a recording source that reads people with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once the base build has

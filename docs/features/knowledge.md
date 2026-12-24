@@ -550,6 +550,7 @@ operation.
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
   a namespace admin records a chat source's import of its workspace export as a dry run job,
+  confirms its preview by the source's name and the preview's hash, which starts the import,
   or cancels one, with `loom call knowledge.source.import_archive`; `knowledge.source.inspect`
   shows the source's jobs to its namespace's admins. Not served over MCP: a person decides
   what history a source takes in.
@@ -6977,7 +6978,8 @@ Search finds a passage; three other reads cover the rest of the work with a long
   holding anything else, or naming a source with a blank, comma or semicolon, is prose
   and stays as written (of nested brackets, the innermost is read). An answer that is
   empty (no letter or digit) as written or once those citations are removed abstains
-  with `abstain_reason="empty_answer"`.
+  with `abstain_reason="empty_answer"`. A call sent again with the same idempotency key
+  runs again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas and proposes a `knowledge.query` plan, which the
@@ -7439,7 +7441,9 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   masked. Only the values of each document's live revision are listed. One call reads at
   most five pages of stored rows, so a source whose rows are mostly left out can answer
   fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
-  no document.
+  no document. On a mirrored source the list holds what the admin may read when it is
+  sent, and a list that held a document's values, sent again with the same idempotency
+  key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
   as any other, so a search finds its words, and a later copy of the same value in the
@@ -7461,7 +7465,10 @@ the purge keeps, without the sealed value or the preview.
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
-otherwise prints the command that confirms. When another write took the document since
+otherwise prints the command that confirms. On a mirrored source that refusal names the
+document's title and address, and a purge's `LEGAL_HOLD` refusal names its address, so
+each is checked against the admin's access to the document before it is sent, as the
+list is. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one

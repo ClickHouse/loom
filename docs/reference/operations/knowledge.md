@@ -1965,7 +1965,7 @@ List the values a source's documents hold aside (`hold` secret policy), or relea
 
 ## `knowledge.source.import_archive`
 
-Preview or cancel a chat source's import of its platform's workspace export: one mode per request, `dry_run` with `upload_ids` or `cancel_job`.
+Preview, confirm or cancel a chat source's import of its platform's workspace export.
 
 `POST /v1/knowledge.source.import_archive` · not served over MCP · role `admin` · write · experimental
 
@@ -1979,12 +1979,14 @@ Preview or cancel a chat source's import of its platform's workspace export: one
 | `since` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) at or after this time; default the export's start. |
 | `until` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) before this time; default the source's read floor. |
 | `dry_run` | `bool` | `False` | Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. |
+| `confirm` | `str` | `''` | The source's name, to start the import of its previewed job; sent with preview_sha256 and nothing else. |
+| `preview_sha256` | `str` | `''` | The preview_sha256 of the source's unexpired previewed job, which the confirm starts. |
 | `cancel_job` | `str` | `''` | The id of the source's job to stop; what it wrote stays. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source name. |
-| `job` | `KnowledgeSourceArchiveImport` | The job the call recorded or stopped. |
+| `job` | `KnowledgeSourceArchiveImport` | The job the call recorded, confirmed or stopped. |
 | `starts_after` | `str` | When the source's next turn may start, ISO UTC; '' when none was requested. |
 
 ## `knowledge.source.inspect`
@@ -3230,7 +3232,7 @@ Record how every case of a suite's current revision went for one exact content o
 
 Complete a task over WHOLE documents, not a search slice: every active chunk of the named documents is read in order, in windows that respect section boundaries, each window is noted once, and the…
 
-`POST /v1/knowledge.synthesize` · MCP `loom_knowledge_synthesize` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.synthesize` · MCP `loom_knowledge_synthesize` · role `viewer` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -13277,6 +13277,10 @@ export interface KnowledgeSourceImportArchiveInput {
   until?: string | null;
   /** Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. Writes no document. */
   dry_run?: boolean;
+  /** The source's name, to start the import of its previewed job; sent with preview_sha256 and nothing else. */
+  confirm?: string;
+  /** The preview_sha256 of the source's unexpired previewed job, which the confirm starts. */
+  preview_sha256?: string;
   /** The id of the source's job to stop; what it wrote stays. Nothing else may be sent with it. */
   cancel_job?: string;
 }
@@ -13294,10 +13298,14 @@ export interface KnowledgeSourceArchiveImport {
   paused_reason?: string;
   /** Who started the job with a dry run. */
   requested_by?: string;
+  /** Who confirmed the preview; '' before a confirm. */
+  confirmed_by?: string;
   /** Who cancelled the job; '' when nobody did. */
   cancelled_by?: string;
   /** When the dry run recorded the job, ISO UTC. */
   created_at?: string;
+  /** When the preview was confirmed, ISO UTC; '' before a confirm. */
+  confirmed_at?: string;
   /** When the job's work started, ISO UTC; '' before. */
   started_at?: string;
   /** When the job ended, ISO UTC; '' while it is open. */
@@ -13310,6 +13318,8 @@ export interface KnowledgeSourceArchiveImport {
   preview_expires_at?: string;
   /** The job's counts so far. */
   counts?: ArchiveCountsOut;
+  /** Channels whose skip reason at the import's end differs from the preview's, sorted; set once the import is done. */
+  changed_channels?: string[];
 }
 
 export interface ArchiveCountsOut {
@@ -13363,7 +13373,7 @@ export interface ArchiveChannelCountOut {
 export interface KnowledgeSourceImportArchiveOutput {
   /** The source name. */
   name: string;
-  /** The job the call recorded or stopped. */
+  /** The job the call recorded, confirmed or stopped. */
   job: KnowledgeSourceArchiveImport;
   /** When the source's next turn may start, ISO UTC; '' when none was requested. */
   starts_after?: string;
@@ -27783,6 +27793,35 @@ export interface TrackerSimilarOutput {
   namespaces?: string[];
 }
 
+export interface StoreSpec {
+  /** The namespaces whose documents it reads. */
+  read_namespaces: string[];
+  /** Per family (issue, change): kind and address template. */
+  kinds?: Record<string, FamilySpec> | null;
+  /** Item column -> the facet field that holds it. */
+  columns?: Record<string, string> | null;
+  /** Edge type -> the link relation that holds it. */
+  relations?: Record<string, string> | null;
+  /** Derived tables by contract name. */
+  tables?: Record<string, DerivedTable>;
+}
+
+export interface FamilySpec {
+  /** The source kind that writes them. */
+  kind: string;
+  /** The address template, e.g. github://{container}/issues/{number}. */
+  address: string;
+}
+
+export interface DerivedTable {
+  /** The family whose items the rows come from. */
+  family: "issue" | "change";
+  /** A facet field: one row per value of it. */
+  explode?: string | null;
+  /** Contract column -> facet:<field>, item:<column> or explode, each optionally followed by |upper or |lower. */
+  columns?: Record<string, string>;
+}
+
 export interface TrackerSourceNamespaceSpec {
   /** qa-<team>; standard or restricted. */
   namespace: string;
@@ -27808,18 +27847,22 @@ export interface TrackerSourceAddInput {
   org: string;
   /** Source name: 2–32 lower-case letters, digits, - or _. */
   name: string;
-  /** ClickHouse host (a URL is accepted; only the host is kept). */
-  host: string;
+  /** ClickHouse host (a URL is accepted; only the host is kept). Required for store external. */
+  host?: string;
   /** HTTPS port (8443 on ClickHouse Cloud). */
   port?: number;
   /** TLS. */
   secure?: boolean;
-  /** The database holding the contract views. */
-  database: string;
-  /** A READ-ONLY user (SELECT on the views and system.columns). */
-  user: string;
+  /** The database holding the contract views. Required for store external. */
+  database?: string;
+  /** A READ-ONLY user (SELECT on the views and system.columns). Required for store external. */
+  user?: string;
   /** Stored encrypted at rest; never returned. */
-  password: string;
+  password?: string;
+  /** external: a ClickHouse database holding the record contract; loom: Loom's own documents, facets and links of the namespaces store_spec names. */
+  store?: "external" | "loom";
+  /** For store loom: the namespaces, kinds, facet columns, relations and derived tables the binding reads; only read_namespaces is required. */
+  store_spec?: StoreSpec | null;
   /** The tracker namespaces reading this source. */
   namespaces: TrackerSourceNamespaceSpec[];
   /** Per logical table (github_issues, github_prs, edges, …): the team's table (`source`) and, per logical column, an expression over its columns — a column name, {l */
@@ -27853,6 +27896,8 @@ export interface TrackerSourceAddOutput {
   written?: boolean;
   view_templates?: Record<string, string>;
   audiences?: AudienceCheck[];
+  store?: "external" | "loom";
+  store_spec?: StoreSpec | null;
 }
 
 export interface TrackerSourceCheckInput {
@@ -27884,6 +27929,7 @@ export interface TrackerSourceCheckOutput {
   id_basis?: "upstream_id" | "source_id" | "";
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
+  store?: "external" | "loom";
 }
 
 export interface TrackerSourceInspectInput {
@@ -27994,6 +28040,10 @@ export interface TrackerSourceSetMappingInput {
   mapping?: Record<string, unknown> | null;
   /** Check and write nothing. */
   dry_run?: boolean;
+  /** The store to switch the tracker to; a build without tracker store switching refuses it. */
+  store?: "external" | "loom" | null;
+  /** As tracker.source.add's `store_spec`; a build without tracker store switching refuses it. */
+  store_spec?: StoreSpec | null;
 }
 
 export interface TrackerSourceSetMappingOutput {
@@ -29869,7 +29919,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
+  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "expected_draft_sha256": "", "expected_revision": "outcome", "labels": "label_checked", "replaces": "", "audience": "audience"}, storesContent: true },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": ""} },

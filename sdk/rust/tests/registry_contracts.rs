@@ -22758,7 +22758,8 @@ fn tracker_source_set_audience() {
 }
 #[test]
 fn tracker_source_add() {
-    let value: clickhouse_loom::TrackerSourceAddInput = serde_json::from_str("{\"org\":\"sample\",\"name\":\"sample\",\"host\":\"sample\",\"database\":\"sample\",\"user\":\"sample\",\"password\":\"sample\",\"namespaces\":[]}").unwrap();
+    let value: clickhouse_loom::TrackerSourceAddInput =
+        serde_json::from_str("{\"org\":\"sample\",\"name\":\"sample\",\"namespaces\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::TrackerSourceAddOutput =
@@ -22805,6 +22806,16 @@ fn tracker_source_add() {
         encoded["audiences"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.source.add:audiences"
+    );
+    assert_eq!(
+        encoded["store"],
+        serde_json::from_str::<serde_json::Value>("\"external\"").unwrap(),
+        "tracker.source.add:store"
+    );
+    assert_eq!(
+        encoded["store_spec"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.source.add:store_spec"
     );
 }
 #[test]
@@ -22861,6 +22872,11 @@ fn tracker_source_check() {
         encoded["dangling_edges"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "tracker.source.check:dangling_edges"
+    );
+    assert_eq!(
+        encoded["store"],
+        serde_json::from_str::<serde_json::Value>("\"external\"").unwrap(),
+        "tracker.source.check:store"
     );
 }
 #[test]
