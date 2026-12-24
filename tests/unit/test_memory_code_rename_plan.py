@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -57,6 +58,9 @@ def _link(path: str, qn: str, *, was: tuple[str, str] | None = None, **fields: A
         "suggestion": "",
         "judged_hash": "",
         "policy_due": 0,
+        "deps_changed": [],
+        "deps_more": 0,
+        "deps_checked_commit": "",
         "version": 7,
     }
     return row | fields
@@ -1317,6 +1321,22 @@ async def test_the_link_pass_writes_the_edits_a_plan_offers(writer: dict) -> Non
     assert memory["inputs"] != "inputs"
     (link,) = writer["stored"]
     assert (link["state"], link["inputs_hash"]) == ("fresh", memory["inputs"])
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_link_keeps_the_changed_callees_of_the_one_it_replaces(
+    writer: dict,
+) -> None:
+    """A rename says nothing of the functions the linked code calls: the link made from the
+    revised text carries the changed callees, their count and the commit they were
+    computed at."""
+    at = datetime(2026, 1, 2, tzinfo=UTC)
+    callee = {"path": PATH, "name": "parse_rows", "commit": "c3", "at": at}
+    deps = {"deps_changed": [callee], "deps_more": 2, "deps_checked_commit": "c3"}
+    assert await _revise(writer, link=RENAMED | deps)
+    (link,) = writer["stored"]
+    assert (link["path"], link["qualified_name"], link["state"]) == (PATH, NEW, "fresh")
+    assert {key: link[key] for key in deps} == deps
 
 
 @pytest.mark.asyncio

@@ -141,6 +141,95 @@ describe("Audit rows", () => {
     expect(eventLabel("custom")).toBe("Other event");
   });
 
+  describe("a widening change a restore did not re-apply", () => {
+    const event = {
+      kind: "namespace_grants",
+      ids: { subject: "public" },
+      fields: ["role"],
+      label: "access granted",
+      control: "—",
+      redo: "a namespace admin grants it again from the namespace's members (`grants.create`)",
+      part: "whole",
+      // A value field a later build might add is never printed.
+      value: "viewer",
+    };
+
+    it("names the change, its ids and how to make it again, never the inventory kind", () => {
+      const line = summarize("governance.restore_not_reapplied", event);
+      expect(line).toBe(
+        "Not re-applied after a restore: access granted (subject public). " +
+          "Redo: a namespace admin grants it again from the namespace's members (grants.create)",
+      );
+      expect(line).not.toContain("namespace_grants");
+      expect(line).not.toContain("viewer");
+    });
+
+    it("names the dashboard control that makes it again", () => {
+      const quota = {
+        ...event,
+        ids: { kind: "tenant.quota", key: '["acme","documents"]' },
+        label: "org quota raised",
+        control: "Orgs",
+        redo: "a platform admin raises the org's limit again from its row (`/v1/admin/tenant_quota.set`)",
+      };
+      expect(summarize("governance.restore_not_reapplied", quota)).toBe(
+        'Not re-applied after a restore: org quota raised (kind tenant.quota, key ["acme","documents"]). ' +
+          "Redo in Orgs: a platform admin raises the org's limit again from its row (/v1/admin/tenant_quota.set)",
+      );
+    });
+
+    it("says not to redo a change a later restriction superseded, and names what one reverses", () => {
+      expect(summarize("governance.restore_not_reapplied", { ...event, superseded_by: "r-2" })).toMatch(
+        /\. superseded by a later restriction; do not redo$/,
+      );
+      const released = {
+        ...event,
+        ids: { hold_no: "7" },
+        label: "legal hold released or narrowed",
+        control: "Holds and erasures → Legal holds",
+        redo: "a namespace admin releases the hold again",
+        reverses: "r-1",
+      };
+      expect(summarize("governance.restore_not_reapplied", released)).toBe(
+        "Not re-applied after a restore: legal hold released or narrowed (hold_no 7). " +
+          "Redo in Holds and erasures → Legal holds: a namespace admin releases the hold again. reverses r-1",
+      );
+    });
+
+    it("asks for a check before redoing a change whose restored row was not read", () => {
+      expect(summarize("governance.restore_not_reapplied", { ...event, checked: false })).toMatch(
+        /\. not checked: confirm before redoing$/,
+      );
+      expect(summarize("governance.restore_not_reapplied", { ...event, checked: true })).not.toContain("not checked");
+    });
+
+    it("says a change's namespace was not restored, naming no ids", () => {
+      const missing = { ...event, ids: {}, namespace_missing: true };
+      expect(summarize("governance.restore_not_reapplied", missing)).toBe(
+        "Not re-applied after a restore: access granted. " +
+          "Redo: a namespace admin grants it again from the namespace's members (grants.create). " +
+          "its namespace was not restored",
+      );
+      expect(summarize("governance.restore_not_reapplied", { ...event, namespace_missing: false })).not.toContain(
+        "not restored",
+      );
+    });
+
+    it("prints a self-service change's redo as its plain Redo text", () => {
+      const consent = {
+        ...event,
+        ids: { bot_id: "triage-bot", consent_id: "c-1" },
+        label: "consent to a bot given or widened",
+        redo: "the person accepts the bot's next consent link",
+        self_service: true,
+      };
+      expect(summarize("governance.restore_not_reapplied", consent)).toBe(
+        "Not re-applied after a restore: consent to a bot given or widened (bot_id triage-bot, consent_id c-1). " +
+          "Redo: the person accepts the bot's next consent link",
+      );
+    });
+  });
+
   // Fails when a run's record reads as a bare event name, a preview reads as a run, or a
   // record without its source counts does not say so.
   it("a withheld run row says Source counts withheld", () => {
@@ -185,6 +274,22 @@ describe("Audit rows", () => {
     expect(screen.getByText('Deleted "k2" — stale')).toBeTruthy();
     expect(screen.getByText('Recorded outcome for "k3"')).toBeTruthy();
     expect(screen.queryByText(/object Object/)).toBeNull();
+  });
+
+  // Fails when a delete that failed or was cancelled reads as a memory that was deleted:
+  // its row says the outcome is unconfirmed, and the memory may still be there.
+  it("says a delete was tried when its row's outcome is unconfirmed", async () => {
+    const forgotten = { memory_key: "user_salary", via: "memory.set_from_messages" };
+    expect(summarize("memory.delete", forgotten)).toBe('Deleted memory "user_salary"');
+    expect(summarize("memory.delete", { ...forgotten, outcome: "unconfirmed" })).toBe(
+      'Tried to delete memory "user_salary". Outcome unconfirmed',
+    );
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [row("alice", JSON.stringify({ ...forgotten, outcome: "unconfirmed" }), "memory.delete")],
+    });
+    render(<Audit />);
+    expect(await screen.findByText('Tried to delete memory "user_salary". Outcome unconfirmed')).toBeTruthy();
+    expect(screen.queryByText(/^Deleted memory/)).toBeNull();
   });
 
   it("says when Loom retired memories on its own, and when one was restored", async () => {

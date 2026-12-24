@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/app/installations/4242/access_tokens"
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"token\":\"conformance-fixture-token\",\"expires_at\":\"2026-12-31T00:00:00Z\",\"permissions\":{\"issues\":\"read\",\"metadata\":\"read\"}}"
+  }
+}

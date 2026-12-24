@@ -1350,15 +1350,7 @@ done
 def _module_index(path: str, cls: str) -> bytes:
     """scip-java's index of a module whose one source, at the module-relative `path`,
     defines the class `cls`."""
-    spec = importlib.util.spec_from_file_location(
-        "scip_pb2",
-        Path(__file__).resolve().parents[2]
-        / "sdk"
-        / "python"
-        / "loom"
-        / "scip"
-        / "vendor/scip_pb2.py",
-    )
+    spec = importlib.util.spec_from_file_location("scip_pb2", _SCIP_HARNESS / "vendor/scip_pb2.py")
     assert spec is not None and spec.loader is not None
     pb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pb)

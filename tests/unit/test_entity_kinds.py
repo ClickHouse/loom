@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 from server.core import keyed_hash
-from server.core.errors import ValidationError
 from server.erasure.domain.person_hash import person_hash
 from server.memory.domain import entity_kinds as ek
 from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, RecordRefused
@@ -342,9 +341,15 @@ def test_an_address_round_trips_and_a_foreign_one_is_none() -> None:
     assert ek.parse_address("entity:/billing") is None
 
 
-@pytest.mark.parametrize("value", ["entity:service/billing", " ENTITY:service/x"])
-def test_an_entity_address_where_names_are_decided_is_refused(value: str) -> None:
-    with pytest.raises(ValidationError) as refused:
-        ek.refuse_entity_addresses(entity="billing", other=value)
-    assert refused.value.extra == {"reason": "entity_address_unsupported", "field": "other"}
-    ek.refuse_entity_addresses(entity="billing service", other=None)
+@pytest.mark.parametrize(
+    ("value", "address"),
+    [
+        ("entity:service/billing", True),
+        (" ENTITY:service/x", True),
+        ("billing service", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_an_entity_address_in_a_name_field_is_told_apart(value: str | None, address: bool) -> None:
+    assert ek.names_entity_address(value) is address

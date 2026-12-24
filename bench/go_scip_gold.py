@@ -14,7 +14,7 @@ repository's rows replaced by the same checkout's symbols: what the index
 holds once the whole repository is ingested.
 
 `compare` scores it against a scip-go delta produced by
-`sdk/python/loom/scip/scip_to_delta.py` (keys of the form
+`scripts/scip_harness/scip_to_delta.py` (keys of the form
 `<dotted dir>.<clause>::Type::Method`): call edges by (path, line) — exact
 target, same bare name on another type (a WRONG binding), missed, and edges
 at lines the gold has none; `inherits` recall and precision; function
@@ -165,10 +165,11 @@ def derive(files: dict[str, bytes]) -> dict[str, Any]:
 def gold_key(qn: str) -> str | None:
     """A gold qualified name as a comparison key, None outside the repository:
     the converter spells names like the fast tier
-    (`<dotted dir>.<clause>::Type::Method`); a scope with a `/` or without a
-    `.` is a library's (`strconv`, `github.com/x/y`)."""
+    (`<dotted dir>.<clause>::Type::Method`, `/.<clause>::…` at the top level);
+    another scope with a `/`, or one without a `.`, is a library's (`strconv`,
+    `github.com/x/y`)."""
     scope, sep, _tail = qn.partition("::")
-    if not sep or "/" in scope or "." not in scope:
+    if not sep or "/" in scope.removeprefix("/.") or "." not in scope:
         return None
     return fast_key(qn)
 

@@ -26,7 +26,7 @@ Every tier runs the same five steps; only the first is language-specific.
 | ------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | window  | `<base>..<head>` of the source checkout: changed files, and deleted ones (a rename's old path included)      | `lib.sh` `window_files`                                                                                                       |
 | index   | the tier's indexer writes one SCIP file; a window of only deletions skips it (an empty index)                | `run_delta.sh` (scip-clang), `run_python_delta.sh`, `run_typescript_delta.sh`, `run_go_monorepo_delta.sh`, `run_jvm_delta.sh` |
-| convert | SCIP file to loom's JSON delta, documents sorted by path                                                     | `scip_to_delta.py` (Python SDK)                                                                                               |
+| convert | SCIP file to loom's JSON delta, documents sorted by path                                                     | `scip_to_delta.py`                                                                                                            |
 | deliver | `DELTA_OUT=<file>` (`DELTA_OUT_DIR` for Go) writes the delta; otherwise it is uploaded to `code.scip_ingest` | `lib.sh` `convert_delta`                                                                                                      |
 | apply   | the worker (or `code_scip_apply` for an upload) applies the delta and advances the tier's watermark          | `server/code/workers/scip_*.py`, `server/code/app/index/scip_delta.py`                                                        |
 
@@ -81,9 +81,6 @@ member failed.
   ~2–4 GB RAM per parallel job
 - `git`, `python3` with `pip install 'protobuf>=7.35.1' httpx`
   (harness-only deps — deliberately NOT loom server deps)
-- the converter, `scip_to_delta.py`, with `scip_ts_paths.py`, `utf8_paths.py` and
-  the `scip_pb2` bindings, from the Python SDK (`sdk/python/loom/scip/`); the harness
-  runs them from the checkout, the image or Loom Lite's wheel
 - a loom WRITER token for the code namespace in `LOOM_API_KEY`
 
 ## Per-merge delta
@@ -138,9 +135,13 @@ once per `go.mod` directory (or the `MODULES_FILE` list a merge touched, NUL-sep
 so a module directory ending in a newline survives) and converts each through the same
 `scip_to_delta.py`. scip-go's symbols
 (`scip-go gomod <module> <version> <pkg>/<Name>#|().`) parse through the
-generic descriptor grammar, no scheme branch: `<module>/<pkg>::<Name>`
-functions, `class` structs, `calls` / `inherits` / `overrides` edges. The
-parser tier (lang_go) folds with them by path, bare name and line.
+generic descriptor grammar, with the package path of a repository module
+named as the fast tier's lane names it (`lang_go.go_scope`): the package's
+directory dotted, then its clause (`lib.proto.proto::Block::Rows`), and the
+top level `/` for a package at the top (`/.clickhouse::Open`). A dependency's
+symbol keeps `<module>/<pkg>::<Name>`. They give functions, `class` structs,
+and `calls` / `inherits` / `overrides` edges. The parser tier (lang_go) folds
+with them by path, bare name and line.
 
 A single-module repository is the case of one `go.mod` at the root: that
 module's directory is `.`, its path prefix is empty, and in `DELTA_OUT_DIR`
@@ -170,23 +171,13 @@ by `LOOM_CODE_REPOS_JSON` for the CLI runs the pass once from the worktree.
 ## Conversion only (no upload)
 
 ```bash
-python3 sdk/python/loom/scip/scip_to_delta.py \
+python3 scripts/scip_harness/scip_to_delta.py \
     --index index.scip --commit $sha --dry-run delta.json
 ```
 
-## An index built elsewhere
-
-A build that already writes `index.scip` (a CI job, a build host) converts and uploads
-it with the Python SDK alone, no checkout of this repository:
-
-```bash
-pip install 'clickhouse-loom[scip]'
-LOOM_API_KEY=... LOOM_BASE_URL=https://loom.example python -m loom scip-upload \
-    --index index.scip --namespace <ns> --producer clang --commit $sha --source-root .
-```
-
-`--producer` is `clang`, `typescript`, `go` or `python`; `--part-bytes` lowers the part
-size under a proxy's body cap; `python -m loom scip-upload --help` lists the rest.
+`python -m loom scip-upload` of the Python SDK runs this converter over a whole index and
+sends the delta, or sends a delta file these scripts wrote with `DELTA_OUT`
+([feed the compiler tier from your build host](../../docs/guides/feed-the-compiler-tier.md)).
 
 ## Failure model
 
@@ -248,12 +239,7 @@ What the converter makes of a scip-typescript symbol
   `package.json` files (`--source-root`), so the qualified name is the
   tree-sitter tier's module-scoped name
   (`packages.shared.src.server.repositories.scores::getScoreById`) and
-  reads merge the tiers by qualified name; `loom scip-upload` (the SDK's
-  `write_delta_file`) refuses the whole conversion, naming the package, when
-  the checkout does not declare each package the index defines files of
-  exactly once, at the index's own directory, or declares more than once a
-  package any other symbol it reads names (an occurrence, a
-  `SymbolInformation` or a relationship target);
+  reads merge the tiers by qualified name;
 - `Name#` is a class / interface / type alias / enum (the keyword on the
   definition's line decides), `f().` a function or method, `x.` a
   const — or a function when its definition has a body span (a const-bound
@@ -296,7 +282,7 @@ checkout, where a relative entry would find a file the repository committed.
 **An unbuilt monorepo loses every cross-package reference**: a package's
 `exports` table points at its `dist/`, which does not exist, so
 `import { f } from "@langfuse/shared"` resolves to nothing. Run
-`sdk/python/loom/scip/scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
+`scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
 the workspace packages' `exports` (dist → src) into each consumer's
 `tsconfig.json` (backups beside them; `--restore` puts them back) — or build the
 packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
@@ -458,7 +444,7 @@ unreadable pin skips it with its reason, and so does owning no Scala source outs
 meta-build). Without `sbt` on the harness's `PATH` the harness passes `--missing sbt` to
 `jvm_roots.py roots`, and every sbt root is skipped with
 `sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR`. A Scala document's
-qualified name is its path's dotted scope (`root.` before an undotted one) and the
+qualified name is its path's dotted scope (`/.` before an undotted one) and the
 descriptor chain joined by `.`, without the `<File>$package` object Scala 3 wraps
 top-level definitions in, as the fast tier's Scala lane names it;
 `tests/fixtures/scip_jvm/sbt2` and `sbt3` are a Scala 2 and a Scala 3 build.
@@ -475,7 +461,7 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   `java-mod.src.main.java.example.App::App.main`), so the tiers fold by
   qualified name;
 - a Kotlin document's names are the fast tier's Kotlin lane spelling: the
-  path's `dotted_scope` (`root.` in front of an undotted scope, as for Scala),
+  path's `dotted_scope` (`/.` in front of an undotted scope, as for Scala),
   then the chain joined with `::`
   (`app/src/main/kotlin/com/acme/Item.kt`'s `price` is
   `app.src.main.kotlin.com.acme.Item::Item::price`). The facade of the

@@ -4,12 +4,13 @@
 //
 // A shell command that failed with an environment error (a port in use, a missing package or
 // variable, a refused connection) is looked up in memory: one bounded context.pack of the
-// home namespace's memories and decisions, whose query is the program, its subcommand and at
-// most three error lines, redacted (lib/error-signature.mjs). The agent gets at most one
-// record, and only when the pack is confident and the record names the same port, package,
-// variable, error code or command (lib/error-recall.mjs). Each agent asks once for one
-// failure between two compactions, and five times a session. A record that the session's
-// start or a prompt gave may come back once here, where it is needed.
+// home namespace's memories and decisions, which brings the person's private notes too. Its
+// query is the program, its subcommand and at most three error lines, redacted
+// (lib/error-signature.mjs). The agent gets at most one record, and only when the pack is
+// confident and the record names the same port, package, variable, error code or command
+// (lib/error-recall.mjs). Each agent asks once for one failure between two compactions, and
+// five times a session. A record that the session's start or a prompt gave may come back
+// once here, where it is needed.
 //
 // Off the record, under `loom: no-recall`, for a memory-free subagent, in the holdout and
 // while the session's recall is paused it asks nothing (lib/recall-gate.mjs).
@@ -36,7 +37,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { acceptedSections, heldCommits, recallBody, recallPayload, recallSettings } from "../lib/prompt-recall.mjs";
-import { answeredCall, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
+import { answeredCall, likelyUsedLib, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 
 /** When the hook gives up on git, inside the launcher's wait of 2 s. */
@@ -83,10 +84,14 @@ async function answer(wait) {
     holds: (commit) => held.has(commit),
     had: shown(session, agentId, { by: "error" }),
   });
+  if (!found) return undefined;
+  const likely = await likelyUsedLib();
   // An answer the launcher no longer waits for is never printed: git may have taken the rest.
-  if (!found || wait?.aborted) return undefined;
+  if (wait?.aborted) return undefined;
   addShown(session, agentId, [found.cite], { by: "error" });
   noteAdded(session, { kind: "error", notes: 1 });
+  const printed = [{ cite: found.cite, text: found.line, section: found.section }];
+  likely?.noteServed(session, agentId, likely.packRecords(printed, scope.namespace), { call: payload });
   return recallPayload(found.text, "PostToolUseFailure");
 }
 

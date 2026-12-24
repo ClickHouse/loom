@@ -1,12 +1,16 @@
 """The shared route walk (`tests/unit/served_routes.py`) reads every route the server
-serves and the declared body of each route that is not an op route."""
+serves, the routes of a router a setting attaches included, and the declared body of each
+route that is not an op route."""
 
 from __future__ import annotations
 
+import sys
+
+from fastapi import APIRouter
 from fastapi.routing import APIRoute
 
 from server.insights.app.admin_models import SettingsHistoryInput
-from tests.unit.served_routes import flattened, route_bodies
+from tests.unit.served_routes import every_route, flattened, route_bodies
 
 
 def test_flattened_puts_each_included_routers_routes_in_its_place() -> None:
@@ -18,6 +22,23 @@ def test_flattened_puts_each_included_routers_routes_in_its_place() -> None:
     routes = list(flattened(app.routes))
     assert not [r for r in routes if getattr(r, "original_router", None) is not None]
     assert "/v1/admin/settings.history" in {r.path for r in routes if isinstance(r, APIRoute)}
+
+
+def test_every_route_holds_the_routes_of_each_router_the_server_builds() -> None:
+    """Fails when a module of the server builds a router whose routes the walk misses: one
+    attached only where a setting is on that `attached_by_a_setting` does not name, whose
+    routes no test that reads every route would then see. It judges the modules the app
+    and that list import, so a router in a module only a setting's branch imports is seen
+    only where another test imported it."""
+    walked = {id(route) for route in every_route()}  # imports the app, and so each router
+    missed = sorted(
+        f"{name}.{attribute}"
+        for name, module in list(sys.modules.items())
+        if name.startswith("server.") and module is not None
+        for attribute, value in list(vars(module).items())
+        if isinstance(value, APIRouter) and any(id(r) not in walked for r in value.routes)
+    )
+    assert not missed, f"routers the walk does not read: {', '.join(missed)}"
 
 
 def test_route_bodies_reads_an_admin_routes_body() -> None:

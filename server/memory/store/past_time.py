@@ -1221,7 +1221,7 @@ def _changes(
     at `until_ns` the request may not read is not returned, and one whose version at
     `since_ns` it may not read compares as one with no version then; a delete and a
     version in the window count only where the request may read them. The content hash
-    and who wrote the after version are read apart, for the keys of one page alone
+    and the writer the after version stores are read apart, for the keys of one page alone
     (`_change_details`). The aggregate's time is that of the keys in its range, so a
     page bounds the range (`changed_keys`) and only the counts read the whole window."""
     in_range, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)

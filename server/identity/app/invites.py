@@ -75,7 +75,12 @@ from server.identity.api.models_grants import (
     _InviteEntry,
 )
 from server.identity.app import mail
-from server.identity.app.grants import enforce_principal_target, public_reserved, store_grant
+from server.identity.app.grants import (
+    enforce_principal_target,
+    listed_subject,
+    public_reserved,
+    store_grant,
+)
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
 from server.identity.domain.join_policy import CODE_KIND, code_role_ceiling_violation, role_word
@@ -162,8 +167,7 @@ async def _held(org: str, person: str) -> str | None:
 
     if "@" in person:
         return await verified_owner(org, person)
-    handle = await namespaces_repo.account_handle(org, person)
-    return handle or await grants_repo.granted_spelling(org, person)
+    return await listed_subject(org, person)
 
 
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
@@ -209,14 +213,16 @@ async def _granted(
     has no inviter to count them against, and emails nobody."""
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
-    _, stored = await store_grant(
+    granted = await store_grant(
         GrantsCreateInput(
             org=input.org, namespace=input.namespace, subject=subject, role=input.role
         )
     )
     maker = mail_maker()
     emailed = bool(notify and maker) and await _notify(input, maker, notify.lower())
-    return GrantsInviteOutput(outcome="granted", role=input.role, subject=stored, emailed=emailed)
+    return GrantsInviteOutput(
+        outcome="granted", role=input.role, subject=granted.subject, emailed=emailed
+    )
 
 
 async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
@@ -240,14 +246,22 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
 
 
 async def tell_admins(
-    org: str, namespace: str, *, kind: str, requester: str, role: str, admins: list[str]
+    org: str,
+    namespace: str,
+    *,
+    kind: str,
+    requester: str,
+    role: str,
+    admins: list[str],
+    restricted: bool = False,
 ) -> None:
     """Tell up to `_MAILBOXES_ASKED` mailboxes of `admins`, the first in address order,
     that `requester` asks for `role` on `namespace`, as the server sends mail and the mail
-    limits allow. The limits count the person behind the request (`mail_maker`), so tokens
-    they delegate do not multiply theirs, and a request with no token has nobody to count
-    them against, so it emails nobody. The request is on file, so nothing here fails the
-    join."""
+    limits allow; on a `restricted` namespace, also that only a token whose own role there
+    is admin decides it. The limits count the person behind the request (`mail_maker`), so
+    tokens they delegate do not multiply theirs, and a request with no token has nobody to
+    count them against, so it emails nobody. The request is on file, so nothing here fails
+    the join."""
     maker = mail_maker()
     if not admins or not maker or not mail.can_send():
         return
@@ -258,7 +272,9 @@ async def tell_admins(
     # A failed send is logged in `_deliver`.
     await asyncio.gather(
         *(
-            mail.send_request(to, requester=name, namespace=namespace, role=word, url=url)
+            mail.send_request(
+                to, requester=name, namespace=namespace, role=word, url=url, restricted=restricted
+            )
             for to in admitted
         )
     )

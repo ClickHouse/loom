@@ -71,7 +71,6 @@ import {
   PRIVACY_AND_RETENTION,
   PROFILE_CHANGED,
   rateLimitLine,
-  readsPeople,
   retentionLine,
   retentionSummary,
   takesControls,
@@ -89,6 +88,7 @@ import {
   STORE_WORDS,
   startedStoreCheck,
   storeCheckRowLine,
+  storeHeldLines,
   unconvertedDetail,
   withheldSourcesWords,
   workerKind,
@@ -129,6 +129,7 @@ import { Tip } from "../components/ui/Tooltip";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
+import type { WhoAdds } from "./Catalogue";
 import { SourcesTabs, sourcesTabOf } from "./SourcesTabs";
 import { sourceColumns } from "../lib/sourceColumns";
 import { docsUrl } from "../lib/docsLinks";
@@ -220,6 +221,8 @@ type State =
       selfService: boolean;
       /** A slack source may read private channels of a restricted place here. */
       slackPrivateChannels: boolean;
+      /** A tracker source may keep its private teams for each team's members here. */
+      linearPrivateTeamMembers: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
       /** How many sources have withheld copies, in words; "" for none. */
@@ -362,12 +365,10 @@ function SourceRow({
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
-  // A source that reads people's meetings takes no check: one left from its meeting ids
-  // offers nothing.
-  const storeLine =
-    admin && s.kind === "recording" && !readsPeople(s.config)
-      ? storeCheckRowLine(s.store_check, s.follow_store === true)
-      : null;
+  const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
+  // Zoom's deletions held over the share Loom removes at once, and for an admin, who can
+  // take them, the steps out of the hold.
+  const [heldCount, heldSteps] = s.kind === "recording" ? storeHeldLines(s.sync.store_deleted_held) : [];
   // Answered to a namespace admin alone, for an assigned source: copies withheld for a
   // stale access list, documents not stored without one, and those the worker kept back.
   const access = assigned ? accessCountsLine(s) : "";
@@ -553,6 +554,19 @@ function SourceRow({
                     : stopped === "rules"
                       ? RULE_WORDS.saveAgain
                       : "Check again"}
+                </Link>
+              </>
+            )}
+          </div>
+        )}
+        {heldCount && (
+          <div className="text-xs text-text-muted break-words">
+            {heldCount}
+            {admin && (
+              <>
+                {` ${heldSteps} `}
+                <Link component="button" type="button" size="sm" disabled={!idle} onClick={onSaveRetention}>
+                  {STORE_WORDS.heldAction}
                 </Link>
               </>
             )}
@@ -775,6 +789,7 @@ function ScopedSourcesList({
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
           slackPrivateChannels: r.slack_private_channels === true,
+          linearPrivateTeamMembers: r.linear_private_team_members === true,
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
@@ -1207,7 +1222,12 @@ function ScopedSourcesList({
         <Suspense fallback={null}>
           <AddSourceToDestination
             org={org}
-            opened={{ namespace, label: place.label, noun: place.noun }}
+            opened={{
+              namespace,
+              label: place.label,
+              noun: place.noun,
+              teamMembers: state.kind === "ready" && state.linearPrivateTeamMembers,
+            }}
             admin={manageable}
             destinations={destinations}
             onOpenChange={(v) => {
@@ -1239,6 +1259,7 @@ function ScopedSourcesList({
             noun={place.noun}
             allowShared={manageable}
             slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
+            linearPrivateTeamMembers={state.kind === "ready" && state.linearPrivateTeamMembers}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
@@ -1473,6 +1494,11 @@ function ScopedSourcesList({
   // The list this toggle was shown for already says whether a source's copies are
   // withheld and whether one holds a retirement: the mark costs no request.
   const marks = state.kind === "ready" ? [state.withheld, state.held].filter(Boolean).join(", ") : "";
+  // The empty Catalogue words adding a source as this list does: Add a source where it is
+  // offered here, the writers and admins otherwise, and nothing while adding is turned off,
+  // the place takes no new sources, or the list has not been read.
+  const whoAdds: WhoAdds =
+    state.kind !== "ready" || !state.accepts || !state.selfService ? null : canAdd ? "you" : "others";
   const label = marks ? `${name}: ${marks}` : name;
   return (
     <>
@@ -1506,6 +1532,8 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               admin={manageable}
+              noun={place.noun}
+              whoAdds={whoAdds}
               onTabChange={tabMoved}
               onChanged={reload}
             />

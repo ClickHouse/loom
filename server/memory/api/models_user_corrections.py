@@ -12,6 +12,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
@@ -203,7 +204,7 @@ class UserCorrectionsUndeclineInput(BaseModel):
     org: str
     namespace: str
     # The declined offer's subject or its offer id.
-    subject: str = Field(min_length=3, max_length=80)
+    subject: Annotated[str, LEDGER_WITHHELD] = Field(min_length=3, max_length=80)
 
 
 class UserCorrectionsUndeclineOutput(BaseModel):

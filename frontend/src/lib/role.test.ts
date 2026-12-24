@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
   adminEverywhere,
-  canSeeReads,
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
@@ -11,7 +10,7 @@ import {
   readsOrg,
   wieldedRoles,
 } from "./role";
-import { canUpdateNamespace, hasWriterClaim, holdsAdminGrant, restrictedMisses } from "./namespaceUpdate";
+import { canSeeReads, canUpdateNamespace, hasWriterClaim, holdsAdminGrant, restrictedMisses } from "./namespaceUpdate";
 
 // Who sees the Admin drawer, and which claim each admin surface and /v1/admin/* route takes.
 

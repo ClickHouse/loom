@@ -1,8 +1,8 @@
 """The links read's statements on clickhouse-local over the production tables: each key's
 rows in key order, a page past the one before, the newest version of each assertion,
-the owner namespaces and the one authority rule, the rows live and holding at a past
-time and the aliases each item owns; and the index analysis of each read, which prunes
-by its key and starts a later page at its position's granule."""
+the owner namespaces, the one authority rule and the relations a read skips, the rows
+live and holding at a past time and the aliases each item owns; and the index analysis of
+each read, which prunes by its key and starts a later page at its position's granule."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from server.core import ch_params
 from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import (
+    LINEAGE_ASSERTER,
     Authority,
     Basis,
     ItemRef,
@@ -57,7 +58,7 @@ def row(
 
 
 def terms(authority: str) -> Any:
-    scope = LinkScope(ORG, ("pub",), 0, None, (), None)  # type: ignore[arg-type]
+    scope = LinkScope(ORG, ("pub",), 0, None, (), None, StrongOnly(frozenset()))  # type: ignore[arg-type]
     return authority_terms(scope, authority)  # type: ignore[arg-type]
 
 
@@ -136,6 +137,9 @@ async def test_end_rows_reads_the_stored_pairs_and_directions(tmp_path: Path) ->
     assert seen(await read(ch, pairs=[("fixes", "in")])) == {("fixes", "in", "kb://docs/c.md")}
     assert seen(await read(ch, direction="in")) == {("fixes", "in", "kb://docs/c.md")}
     assert len(await read(ch, direction="out")) == 2
+    # Rows under a derived rule's name are skipped, whether pairs name it or not.
+    assert seen(await read(ch, skip=["fixes"])) == {("mentions", "out", "kb://docs/b.md")}
+    assert await read(ch, pairs=[("fixes", "out")], skip=["fixes"]) == []
 
 
 async def test_a_downgraded_extractor_is_served_as_a_lead(tmp_path: Path) -> None:
@@ -210,6 +214,30 @@ async def test_end_rows_as_of_reads_the_rows_live_then_and_holding_then(tmp_path
     assert {r.other_address for r in await read(ch)} == {
         "kb://docs/early.md", "kb://docs/late.md", "kb://docs/window.md"
     }  # fmt: skip
+
+
+async def test_a_decision_relation_is_served_only_as_lineage_asserted_it(
+    tmp_path: Path,
+) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    await insert(
+        ch,
+        "loom.item_links",
+        [
+            # as an older replica may have stored it from a field rule
+            row("kb://docs/a.md", relation="revises", asserter="field:status"),
+            row("kb://docs/b.md", relation="supersedes", asserter="person:ada"),
+            row("kb://docs/c.md", relation="decided_in", asserter=LINEAGE_ASSERTER),
+            row("kb://docs/d.md", relation="fixes", asserter="field:status"),
+            # as a namespace relation an earlier build registered under an inverse wrote it
+            row("kb://docs/e.md", relation="revised_by", asserter="field:status"),
+        ],
+    )
+    for authority in ("all", "strong"):
+        served = {(r.relation, r.other_address) for r in await read(ch, authority=authority)}
+        assert served == {("decided_in", "kb://docs/c.md"), ("fixes", "kb://docs/d.md")}
+        for pair in (("revises", "out"), ("revised_by", "out")):
+            assert await read(ch, authority=authority, pairs=[pair]) == []
 
 
 async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:

@@ -24,8 +24,8 @@ import pytest
 from server.code.app.index import scip_delta as sd
 from server.code.store import index as store
 
-_SCIP = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip"
-_CONVERTER = _SCIP / "scip_to_delta.py"
+_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
+_CONVERTER = _HARNESS / "scip_to_delta.py"
 
 _A = "scip-typescript npm a 1.0.0 "
 _B = "scip-typescript npm b 1.0.0 "
@@ -44,7 +44,7 @@ _B_SRC = "export const f = () => 1;\n"
 
 
 def _pb() -> Any:
-    spec = importlib.util.spec_from_file_location("scip_pb2", _SCIP / "vendor" / "scip_pb2.py")
+    spec = importlib.util.spec_from_file_location("scip_pb2", _HARNESS / "vendor" / "scip_pb2.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules.setdefault("scip_pb2", mod)

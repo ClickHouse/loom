@@ -28,7 +28,6 @@ bench/fixtures/goal_report/
 sdk/typescript/src/generated/
 schemas/
 scripts/scip_harness/vendor/
-sdk/python/loom/scip/vendor/
 # Prompt text agents read verbatim: padding costs tokens on every session.
 skills/
 integrations/**/skills/

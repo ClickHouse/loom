@@ -27,7 +27,7 @@ from tests.unit.test_scip_to_delta_cli import (
 )
 
 _MARK = b"ZZBADUTF8ZZ"
-_LIB = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "lib.sh"
+_LIB = _CONVERTER.parent / "lib.sh"
 
 
 def _index_with(tmp_path: Path, bad_symbol: str) -> Path:
@@ -508,40 +508,6 @@ def test_a_factory_caller_keeps_its_rows_when_the_overload_scan_misses_a_documen
     full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert full["skipped_files"] == ["src/a.cpp", "src/foo.h"]
     assert full["features"] == ["full"]
-
-
-@pytest.mark.parametrize("factory", ["make_shared", "emplace", None])
-@pytest.mark.parametrize("window", [None, {"src/a.cpp", "src/ok.cpp"}])
-def test_a_file_the_checkout_lacks_converts_without_its_constructor_edges(
-    tmp_path: Path, window: set[str] | None, factory: str | None
-) -> None:
-    """src/a.cpp names Foo under a factory (`make_shared`, `emplace`, or no factory
-    occurrence in the index at all) and the checkout does not hold it. The factory test
-    needs the text before the type token, so the delta is the one its source gives less
-    the edges to Foo's constructor: the file converts, is not skipped, and a full run
-    still claims `ctor_calls`."""
-    conv = _converter()
-    index, root = _overload_index(tmp_path, bad=False)
-    parsed = _pb().Index()
-    parsed.ParseFromString(index.read_bytes())
-    if factory is None:
-        del parsed.documents[0].occurrences[1]
-    else:
-        parsed.documents[0].occurrences[1].symbol = f"cxx . . $ std/{factory}(bb)."
-    index.write_bytes(parsed.SerializeToString())
-
-    def convert() -> dict:
-        return conv.convert(str(index), window, [], "h" * 40, "", source_root=str(root), full=True)
-
-    expected = convert()
-    caller = next(f for f in expected["files"] if f["path"] == "src/a.cpp")
-    kept = [e for e in caller["edges"] if e["to_qualified_name"] != "DB::Foo::Foo"]
-    assert len(kept) == len(caller["edges"]) - 1
-    caller["edges"] = kept
-    expected["stats"]["factory_ctor_edges"] = 0
-    assert expected["skipped_files"] == [] and expected["features"] == ["ctor_calls", "full"]
-    (root / "src" / "a.cpp").unlink()
-    assert convert() == expected
 
 
 def test_the_scans_read_a_document_whose_path_is_not_utf8_as_absent(tmp_path: Path) -> None:

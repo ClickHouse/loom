@@ -24,7 +24,6 @@ import {
   repoDir,
   runHeader,
 } from "../bin/loom-mcp-headers.mjs";
-import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
 import { projectContextOn, sessionContextOn } from "../lib/plugin-options.mjs";
 import { loomConfigPath, repoIdentity, resolveServerUrl } from "../lib/loom-client.mjs";

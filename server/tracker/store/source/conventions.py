@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 
 from server.settings import settings
+from server.tracker.domain import store_loom
 from server.tracker.store.source import contract_reports
 from server.tracker.store.source.qa_intel import redact_table_function
 
@@ -24,6 +25,13 @@ def checks_config(org: str, namespace: str) -> tuple[str, str]:
     cfg = tracker_namespace(org, namespace)
     if cfg is None:
         return "", ""
+    if cfg.store == "loom":
+        # Loom's store holds a CI history only as a derived `checks` table; the operator's
+        # FROM clause names the external database's
+        spec = cfg.store_spec
+        held = spec is not None and store_loom.report(spec).provides("checks")
+        repo = cfg.repos[0] if held and len(cfg.repos) == 1 else ""
+        return (f"{cfg.database}.checks", repo) if held else ("", "")
     ep = sources.endpoint(cfg.credential)
     frm = ep.checks_from if ep is not None else ""
     repo = ep.checks_repo if ep is not None else ""

@@ -35,12 +35,13 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
-from typing import Any, get_args
+from typing import Any, Final, Literal, get_args
 
 from server.core.diagnostics import public_only
 from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
+from server.observability import label_cap
 from server.observability.token_estimate import estimate_value
 from server.settings import rerank_endpoint_map
 from server.settings import settings as _settings
@@ -77,12 +78,17 @@ _memory_drops: Any = None
 _memory_protected: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
+_links_derived_evaluations: Any = None
+_findings: Any = None
 _links_written: Any = None
 _links_deferred: Any = None
 _link_read_seconds: Any = None
 _link_read_cuts: Any = None
 _links_unresolved: Any = None
+_link_target_checks: Any = None
 _extractor_matches: Any = None
+_entity_resolutions: Any = None
+_entity_suggestions: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -100,15 +106,22 @@ _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
+_unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
 _ontology_notes: Any = None
 _ontology_fold: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
+_archive_messages: Any = None
+_archive_documents: Any = None
+_archive_jobs: Any = None
+_archive_job_seconds: Any = None
 _store_check_checked: Any = None
 _access_withheld: Any = None
 _access_stale_sources: Any = None
+_access_group_cap: Any = None
+_identity_turns: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
@@ -118,8 +131,10 @@ _source_fields_dropped: Any = None
 _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
+_change_requests_written: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
+_person_identified: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -137,6 +152,9 @@ _question_events: Any = None
 _run_label_refusals: Any = None
 _run_reads_incomplete: Any = None
 _run_reads_recorded: Any = None
+_run_reads_label_fallback: Any = None
+_write_derivation_missing: Any = None
+_write_label_declared_empty: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -145,6 +163,7 @@ _tracker_sections: Any = None
 _tracker_section_ms: Any = None
 _tracker_not_provided: Any = None
 _tracker_edges_dropped: Any = None
+_facet_query_ms: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -169,6 +188,7 @@ _security_events: Any = None
 _read_audience: Any = None
 _members_in: Any = None
 _code_audience_config: Any = None
+_masked_values: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -266,7 +286,10 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
+        _init_link_check_instruments(meter)
+        _init_finding_instruments(meter)
         _init_document_instruments(meter)
+        _init_entity_instruments(meter)
         _init_ontology_instruments(meter)
         _init_ontology_write_instruments(meter)
         _init_lineage_instruments(meter)
@@ -292,6 +315,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_rerank_instruments(meter)
         _init_read_receipt_instruments(meter)
         _init_live_instruments(meter)
+        _init_field_class_instruments(meter)
         _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
 
@@ -415,8 +439,8 @@ def _init_memory_instruments(meter: Any) -> None:
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
-    global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
-    global _extractor_matches, _memory_protected
+    global _links_deferred, _link_read_seconds, _link_read_cuts
+    global _extractor_matches, _memory_protected, _links_derived_evaluations
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -470,19 +494,28 @@ def _init_memory_instruments(meter: Any) -> None:
     )
 
     # Links refused at write; `reason` is a closed enum (`self_link`, the relation
-    # registry's `relation_unknown`, `relation_retired` and `endpoint_type`, and
+    # registry's `relation_unknown`, `relation_retired`, `endpoint_type`,
+    # `derived_relation` and `relation_reserved` (written only by decision lineage), and
     # `source_unknown`: a mirrored copy no registered source names, not derived).
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
         unit="1",
     )
-    # A links read of `knowledge.get`, by depth, and per read the share of its served
-    # links of each relation whose other end is an entity no item answers.
+    # A links read of `knowledge.get`, by depth, and the walk of one derived rule, by its
+    # path's length and its name (capped per process, `label_cap`; '' for a plain read).
     _link_read_seconds = meter.create_histogram(
         name="loom.links.read",
-        description="Seconds one links read took, by depth",
+        description="Seconds one links read or derived rule walk took, by depth and rule",
         unit="s",
+    )
+    # Derived rule walks by outcome, a closed set: `ok`, `cut` (the node or seed bound
+    # stopped it; a hub left out alone counts as `ok`) and `relation_retired` (a relation
+    # of its path is not accepted).
+    _links_derived_evaluations = meter.create_counter(
+        name="loom.links.derived_evaluations",
+        description="Derived rule walks of a links read, by outcome",
+        unit="1",
     )
     # Links reads cut short, once a read by `reason`: limit (a node's `limit`, or past an
     # item's sorted block), hub (a node not walked through), nodes (the node cap), or
@@ -491,11 +524,6 @@ def _init_memory_instruments(meter: Any) -> None:
     _link_read_cuts = meter.create_counter(
         name="loom.links.read_cuts",
         description="Links reads cut short, by reason",
-        unit="1",
-    )
-    _links_unresolved = meter.create_histogram(
-        name="loom.links.unresolved_ratio",
-        description="Served links of one relation whose other end is unresolved, per read",
         unit="1",
     )
 
@@ -607,19 +635,55 @@ def _init_memory_instruments(meter: Any) -> None:
     }
 
 
+def _init_link_check_instruments(meter: Any) -> None:
+    """The link target check worker's instruments."""
+    global _link_target_checks, _links_unresolved
+    # The link target check worker's rows by outcome, a closed set: a first check
+    # `resolved` or `unresolved`, `unresolvable_skipped` (a scheme its source declares,
+    # never looked up), `rechecked` and `retracted`. Set by its pass: per relation (capped,
+    # `label_cap`), the share of the pass's first checks whose target did not resolve.
+    _link_target_checks = meter.create_counter(
+        name="loom.link_target_checks",
+        description="Link target check rows written, by outcome",
+        unit="1",
+    )
+    _links_unresolved = meter.create_gauge(
+        name="loom.links.unresolved_ratio",
+        description="Share of a check pass's first link checks of one relation whose target "
+        "did not resolve",
+        unit="1",
+    )
+
+
+def _init_finding_instruments(meter: Any) -> None:
+    """The instruments of agent findings, records of a schema that declares a link."""
+    global _findings
+    # By `event`, a closed set: `written` (a record write asserted its link), `confirmed` (a
+    # person's confirmation) and `refused` (a confirmation refused on the finding itself);
+    # and by `relation` (capped per process, `label_cap`).
+    _findings = meter.create_counter(
+        name="loom.findings",
+        description="Agent findings written, confirmed or refused, by event and relation",
+        unit="1",
+    )
+
+
 def _init_document_instruments(meter: Any) -> None:
     """The instruments of documents and of the sources that write them, which the knowledge
     plane records."""
     _init_anchor_instruments(meter)
     _init_governance_instruments(meter)
+    _init_archive_import_instruments(meter)
     _init_access_instruments(meter)
     _init_catalog_instruments(meter)
     _init_source_field_instruments(meter)
+    _init_facet_instruments(meter)
     _init_revalidation_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
     _init_document_purge_instruments(meter)
     _init_rolling_instruments(meter)
+    _init_unshare_instruments(meter)
     _init_discussion_instruments(meter)
     _init_stt_instruments(meter)
     _init_knowledge_window_instruments(meter)
@@ -682,10 +746,37 @@ def _init_governance_instruments(meter: Any) -> None:
     )
 
 
+def _init_archive_import_instruments(meter: Any) -> None:
+    """The instruments of chat archive imports."""
+    global _archive_messages, _archive_documents, _archive_jobs, _archive_job_seconds
+    _archive_messages = meter.create_counter(
+        name="loom.knowledge.archive_import.messages",
+        description="Archive messages an import job handled, by outcome (written, skipped) "
+        "and skip reason",
+        unit="1",
+    )
+    _archive_documents = meter.create_counter(
+        name="loom.knowledge.archive_import.documents_written",
+        description="Documents archive import jobs wrote",
+        unit="1",
+    )
+    _archive_jobs = meter.create_counter(
+        name="loom.knowledge.archive_import.jobs",
+        description="Archive import jobs that ended, by state (done, cancelled, failed, "
+        "refused); a preview that ends previewed is not counted",
+        unit="1",
+    )
+    _archive_job_seconds = meter.create_histogram(
+        name="loom.knowledge.archive_import.job_seconds",
+        description="Seconds from an archive import job's start to its end, by state",
+        unit="s",
+    )
+
+
 def _init_access_instruments(meter: Any) -> None:
     """The instruments of the uploads an access list kept from their readers, and of the
     mirrored sources the copy age scan finds with stale lists."""
-    global _access_withheld, _access_stale_sources
+    global _access_withheld, _access_stale_sources, _access_group_cap, _identity_turns
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
@@ -699,6 +790,23 @@ def _init_access_instruments(meter: Any) -> None:
         "age scan found holding a copy whose access list is past the source's bound, so no "
         "reader is shown it; each pass adds the sources of the page it read",
         unit="{source}",
+    )
+    _access_group_cap = meter.create_counter(
+        name="loom.knowledge.access.group_cap",
+        description="Over-cap rows an identity turn of a mirrored source wrote, by outcome: "
+        "the row names readers in more of the source's groups than the cap, whom its group "
+        "entries no longer admit (exceeded); the count could not be read, so the source's "
+        "group entries admit nobody until a later turn counts it (unreadable)",
+        unit="{source}",
+    )
+    _identity_turns = meter.create_counter(
+        name="loom.knowledge.identity.turns",
+        description="Identity turns of worker sources, which read a source's users and "
+        "groups, by how they ended: ok, partial, failed (also a turn whose lease lapsed "
+        "before its last page landed, counted when the source's next identity turn is "
+        "claimed), rate_limited (the turn ran out of its upstream budget, or the budget "
+        "granted none at the claim) or no_identity_reader",
+        unit="{turn}",
     )
 
 
@@ -760,13 +868,43 @@ def _init_source_field_instruments(meter: Any) -> None:
     )
 
 
+def _init_facet_instruments(meter: Any) -> None:
+    """The instrument of the facet reads of a search and of a facets dataset."""
+    global _facet_query_ms
+    _facet_query_ms = meter.create_histogram(
+        name="loom.facet.query_ms",
+        description="Wall time of the facet reads of a request, by kind: counts (a search's "
+        "counts statement) or aggregate (a knowledge.query facets dataset's aggregate "
+        "statement and presence read, run together)",
+        unit="ms",
+    )
+
+
+@public_only
+def record_facet_query(kind: str, ms: float) -> None:
+    """The wall time of a request's facet reads of `kind` (`counts` or `aggregate`). The
+    label is bounded: a fixed set of kinds, no namespace, no field name."""
+    if _facet_query_ms is None:
+        return
+    try:
+        _facet_query_ms.record(float(ms), attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def _init_revalidation_instruments(meter: Any) -> None:
-    """The instrument of the revalidation pass at the end of a source's sync turn."""
-    global _revalidation
+    """The instruments of the revalidation pass at the end of a source's sync turn and of
+    the change requests a sync writes, which that pass reads again while they are open."""
+    global _revalidation, _change_requests_written
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
         "skipped, partial, error",
+        unit="1",
+    )
+    _change_requests_written = meter.create_counter(
+        name="loom.knowledge.change_requests_written",
+        description="Change request documents a source's sync wrote",
         unit="1",
     )
 
@@ -795,6 +933,38 @@ def _init_rolling_instruments(meter: Any) -> None:
         "purged_unrederived (the governance pass removed a live copy at its window less a "
         "day, none derived again), expired_retired (it removed a retired copy at that age), "
         "versions_purged (it purged the older versions below a newer copy)",
+        unit="1",
+    )
+
+
+def _init_entity_instruments(meter: Any) -> None:
+    """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
+    tied, unresolved); and entity suggestions by the state they entered: `open` and
+    `dropped` from the suggestion pass, `decided` when a decision on entity addresses
+    settles one, `reopened` when that decision's revoke opens it again."""
+    global _entity_resolutions, _entity_suggestions
+    _entity_resolutions = meter.create_counter(
+        name="loom.entity.resolution",
+        description="Entity links resolved per served link, by outcome",
+        unit="1",
+    )
+    _entity_suggestions = meter.create_counter(
+        name="loom.entity.suggestions",
+        description=(
+            "Entity suggestions by the state they entered: opened or dropped by the suggestion "
+            "pass, decided by a decision on entity addresses, reopened by its revoke"
+        ),
+        unit="1",
+    )
+
+
+def _init_unshare_instruments(meter: Any) -> None:
+    """The instrument of the pages a page store source's id pass retired past its unshare
+    bound."""
+    global _unshare_bound_missed
+    _unshare_bound_missed = meter.create_counter(
+        name="loom.knowledge.unshare_bound_missed",
+        description="Pages a page store source's id pass retired past the source's unshare bound",
         unit="1",
     )
 
@@ -898,11 +1068,20 @@ def _init_hidden_text_instruments(meter: Any) -> None:
 
 def _init_discussion_instruments(meter: Any) -> None:
     """The instruments of meeting and chat documents."""
-    global _turn_map_writes
+    global _turn_map_writes, _person_identified
     _turn_map_writes = meter.create_counter(
         name="loom.knowledge.turn_map.writes",
         description="Turn maps written beside a stored meeting or chat document, by outcome: "
         "written, or deferred when the map insert failed after the document's row",
+        unit="1",
+    )
+    _person_identified = meter.create_counter(
+        name="loom.person.identified",
+        description="Turn-map participants identified at a sync write or the turn backfill, "
+        "by basis: email or upstream_id (each once per participant), none, fleet_wait (a "
+        "replica runs an older build, or the replica heartbeats cannot be read) or "
+        "unavailable (the entity key or the record read failed, beside email when the "
+        "participant's own email gave a key)",
         unit="1",
     )
 
@@ -945,11 +1124,21 @@ def _init_procedure_instruments(meter: Any) -> None:
     )
 
 
+# The causes of a content call served after its run's record failed to store
+# (`server.memory.app.run_reads`), the `reason` of `loom.run.reads_incomplete`.
+RunReadsIncompleteReason = Literal[
+    "store_unavailable", "label_state", "served_unknown", "answer_too_large"
+]
+RUN_READS_INCOMPLETE_REASONS: tuple[str, ...] = get_args(RunReadsIncompleteReason)
+RUN_READS_INCOMPLETE_OUTCOMES = ("marked", "unmarked")
+
+
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
     global _code_why_verdicts, _question_events
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
+    global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1008,17 +1197,53 @@ def _init_run_instruments(meter: Any) -> None:
         description="Content and run.begin calls refused: the run's record was not stored",
         unit="1",
     )
-    # Content calls served while their record could not be stored, a person's call or one
-    # that wrote: each marks its runs incomplete.
+    # Content calls served after their record failed to store, a person's read or a call
+    # that wrote, by cause (`reason`, `RUN_READS_INCOMPLETE_REASONS`) and `outcome`:
+    # `marked` once each run key is marked incomplete, `unmarked` for a call that wrote
+    # whose marker failed too, served with its runs' records short of its reads and no
+    # marker saying so. No org or namespace attribute.
     _run_reads_incomplete = meter.create_counter(
         name="loom.run.reads_incomplete",
-        description="Content calls served with their runs marked incomplete",
+        description=(
+            "Content calls served after their run's record failed to store, by cause and "
+            "whether their runs were marked incomplete"
+        ),
         unit="1",
     )
+    # A zero for every cause and outcome, so a process's first count after a start moves
+    # increase().
+    for reason, outcome in product(RUN_READS_INCOMPLETE_REASONS, RUN_READS_INCOMPLETE_OUTCOMES):
+        _run_reads_incomplete.add(0, attributes={"reason": reason, "outcome": outcome})
     # Rows of runs' records written, read rows and begin rows alike.
     _run_reads_recorded = meter.create_counter(
         name="loom.run.reads_recorded",
         description="Rows written to runs' records of the namespaces they read",
+        unit="1",
+    )
+    # Namespaces a reply's record took without their served rows' label columns, one per
+    # namespace and reply, which it records from what any row of the namespace could
+    # carry, by kind (`shadow`, `target`): a read path that does not select the columns
+    # shows here.
+    _run_reads_label_fallback = meter.create_counter(
+        name="loom.run.reads_label_fallback",
+        description=(
+            "Namespaces a reply's record took from their labels for want of their rows' "
+            "label columns, by kind"
+        ),
+        unit="1",
+    )
+    # Bots' writes stored without a label because they declared no derivation and their
+    # runs read nothing (`label_unchecked_reason`), by op.
+    _write_derivation_missing = meter.create_counter(
+        name="loom.write.derivation_missing",
+        description="Bot writes stored without a label for want of a declared derivation, by op",
+        unit="1",
+    )
+    # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
+    # no namespace to a run that read nothing), by op and declaration.
+    _write_label_declared_empty = meter.create_counter(
+        name="loom.write.label_declared_empty",
+        description="Writes stored as content from outside Loom, by op and declaration",
         unit="1",
     )
 
@@ -1094,7 +1319,7 @@ def _init_cost_instruments(meter: Any) -> None:
         description="Fail-open cost checks that went ahead with no spend read",
         unit="1",
     )
-    # A zero each, so the first increase after a start moves increase().
+    # A zero each, so a process's first count after a start moves increase().
     _budget_backoff_served.add(0)
     _budget_unverified.add(0)
     # What a client reads before its first call: one point per `tools/list` answer. The
@@ -1484,6 +1709,21 @@ def _init_upstream_budget_instruments(meter: Any) -> None:
         "another), contended (a draw left undecided), unavailable (no answer) or "
         "unwritten_report (an observation not stored)",
         unit="{event}",
+    )
+
+
+def _init_field_class_instruments(meter: Any) -> None:
+    """The field-class masking instrument (docs/architecture/sharing.md, Field classes)."""
+    global _masked_values
+    # Its `class` values are the built-in classes and at most 64 custom ones.
+    _masked_values = meter.create_counter(
+        name="loom.read.masked_values",
+        description=(
+            "Values a read served as masked because the caller's access does not include"
+            " their field class, by class and surface: one per hidden cell and one per"
+            " text field whose spellings of a hidden value were replaced"
+        ),
+        unit="1",
     )
 
 
@@ -1955,6 +2195,20 @@ def record_security_event(*, outcome: str) -> None:
         return
     try:
         _security_events.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_masked_values(*, cls: str, surface: str, n: int) -> None:
+    """`n` on `loom.read.masked_values`; `surface` is `search`, `fetch`, `list`, `grep`,
+    `outline`, `synthesize`, `download`, `live`, `ingest_status`, `dataset`, `covering`,
+    `for_file`, `citations`, `corrections`, `metadata`, `draft` or `aggregate`. Never
+    raises."""
+    if _masked_values is None or n <= 0:
+        return
+    try:
+        _masked_values.add(n, attributes={"class": cls, "surface": surface})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2828,16 +3082,52 @@ def record_vocabulary_read(read: str, result: str) -> None:
 
 
 @public_only
-def record_link_read(seconds: float, *, depth: int, cuts: Iterable[str] = ()) -> None:
+def record_link_read(
+    seconds: float, *, depth: int, cuts: Iterable[str] = (), rule: str = ""
+) -> None:
     """Record one links read's time by the depth it was asked to walk, clamped to the
-    hops setting (a small whole number), and each reason it was cut for, from a closed
-    set. Never raises."""
+    hops setting (a small whole number), and by `rule` for a derived rule's walk (a
+    capped label, `label_cap.capped`; '' for a links read), and count each reason it was
+    cut for, from a closed set. Never raises."""
     if _link_read_seconds is None or _link_read_cuts is None:
         return
     try:
-        _link_read_seconds.record(float(seconds), attributes={"depth": str(int(depth))})
+        _link_read_seconds.record(
+            float(seconds), attributes={"depth": str(int(depth)), "rule": str(rule)[:64]}
+        )
         for reason in cuts:
             _link_read_cuts.add(1, attributes={"reason": str(reason)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+FINDING_EVENTS: Final = ("written", "confirmed", "refused")
+
+
+@public_only
+def record_finding(event: str, relation: str) -> None:
+    """Count one finding event (`FINDING_EVENTS`; any other is dropped) of `relation`, a
+    capped label (`label_cap.capped`). Never raises."""
+    if _findings is None or event not in FINDING_EVENTS:
+        return
+    try:
+        label = label_cap.capped("findings.relation", str(relation)[:64])
+        _findings.add(1, attributes={"event": event, "relation": label})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+DERIVED_OUTCOMES: Final = ("ok", "cut", "relation_retired")
+
+
+@public_only
+def record_derived_evaluation(outcome: str) -> None:
+    """Count one derived rule walk by outcome (`DERIVED_OUTCOMES`; any other is
+    dropped). Never raises."""
+    if _links_derived_evaluations is None or outcome not in DERIVED_OUTCOMES:
+        return
+    try:
+        _links_derived_evaluations.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2856,6 +3146,31 @@ def record_links_written(written: Mapping[tuple[str, str], int]) -> None:
 
 
 @public_only
+def record_entity_resolution(outcome: str, n: int = 1) -> None:
+    """Count `n` served entity links that resolved to `outcome`, a closed enum. Never
+    raises."""
+    if _entity_resolutions is None:
+        return
+    try:
+        _entity_resolutions.add(int(n), attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_entity_suggestions(state: str, n: int) -> None:
+    """Count `n` entity suggestions that entered `state`: `open` or `dropped` by the
+    suggestion pass, `decided` by a decision on entity addresses, `reopened` by its revoke.
+    Never raises."""
+    if _entity_suggestions is None or n <= 0:
+        return
+    try:
+        _entity_suggestions.add(int(n), attributes={"state": str(state)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_links_deferred(n: int) -> None:
     """Count `n` documents of a write, or copies of a sync's catch-up, whose links were
     deferred. Never raises."""
@@ -2868,14 +3183,37 @@ def record_links_deferred(n: int) -> None:
 
 
 @public_only
-def record_links_unresolved(relation: str, ratio: float) -> None:
-    """Record the unresolved share of one read's served links of `relation`: a relation
-    every namespace starts with, or `other` for one a namespace registered, so the label
-    stays bounded. Never raises."""
+def record_link_target_checks(counts: Mapping[str, int]) -> None:
+    """Count one pass's link target check rows by outcome, the pass's closed set
+    (`link_checks.LINK_CHECK_OUTCOMES`); an outcome with no rows is not counted. Never
+    raises."""
+    if _link_target_checks is None:
+        return
+    try:
+        for outcome, n in counts.items():
+            if n:
+                _link_target_checks.add(int(n), attributes={"outcome": str(outcome)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def set_links_unresolved_ratio(by_relation: Mapping[str, Sequence[int]]) -> None:
+    """Set, per relation, the share of a pass's first checks whose target did not resolve
+    from its (unresolved, checked) counts; the relations past the label cap share `other`
+    (`label_cap.capped`). A relation the pass checked nothing of keeps its last value.
+    Never raises."""
     if _links_unresolved is None:
         return
     try:
-        _links_unresolved.record(float(ratio), attributes={"relation": str(relation)[:64]})
+        shares: dict[str, list[int]] = {}
+        for relation, (unresolved, checked) in by_relation.items():
+            seen = shares.setdefault(label_cap.capped("relation", str(relation)), [0, 0])
+            seen[0] += int(unresolved)
+            seen[1] += int(checked)
+        for label, (unresolved, checked) in shares.items():
+            if checked:
+                _links_unresolved.set(unresolved / checked, attributes={"relation": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2979,6 +3317,29 @@ def record_governance_removals(
             _governance_removed.add(removed, attributes=attributes)
         if _governance_deferred is not None and deferred > 0:
             _governance_deferred.add(deferred, attributes=attributes)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_group_cap(outcome: str) -> None:
+    """Count one over-cap row an identity turn wrote: one that names a reader past the
+    per-reader cap (`exceeded`), or one written for a count that could not be read
+    (`unreadable`). No org, namespace, source or reader. Never raises."""
+    try:
+        if _access_group_cap is not None:
+            _access_group_cap.add(1, attributes={"outcome": outcome[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_identity_turn(outcome: str) -> None:
+    """Count one identity turn by how it ended. No org, namespace or source. Never
+    raises."""
+    try:
+        if _identity_turns is not None:
+            _identity_turns.add(1, attributes={"outcome": outcome[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3116,6 +3477,42 @@ def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
         pass
 
 
+@public_only
+def record_change_request_written() -> None:
+    """Add one change request document a source's sync wrote. No attribute. Never raises."""
+    try:
+        if _change_requests_written is not None:
+            _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_archive_import(*, outcome: str, reason: str, messages: int, documents: int = 0) -> None:
+    """Count an import's messages by `outcome` (`written`, `skipped`) and skip `reason`
+    ('' when written), and the documents it wrote."""
+    if _archive_messages is None:
+        return
+    try:
+        if messages:
+            _archive_messages.add(messages, attributes={"outcome": outcome, "reason": reason})
+        if documents and _archive_documents is not None:
+            _archive_documents.add(documents)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_archive_job(*, state: str, seconds: float) -> None:
+    """Count an import job's end by `state`, and how long it ran."""
+    if _archive_jobs is None:
+        return
+    try:
+        _archive_jobs.add(1, attributes={"state": state})
+        if _archive_job_seconds is not None:
+            _archive_job_seconds.record(max(seconds, 0.0), attributes={"state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_document_purge(*, purged: int, left: int) -> None:
     """Count one purge batch's documents by outcome."""
     if _document_purge is None:
@@ -3150,6 +3547,16 @@ def record_rolling(
         ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_unshare_bound_missed(n: int) -> None:
+    """`n` ticks of `loom.knowledge.unshare_bound_missed`. Never raises."""
+    if _unshare_bound_missed is None or n <= 0:
+        return
+    try:
+        _unshare_bound_missed.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3228,6 +3635,18 @@ def record_turn_map_write(*, outcome: str, n: int = 1) -> None:
         return
     try:
         _turn_map_writes.add(n, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_person_identified(*, basis: str, n: int = 1) -> None:
+    """`n` ticks of `loom.person.identified`; `basis` is email, upstream_id, none,
+    fleet_wait or unavailable. Never raises."""
+    if _person_identified is None:
+        return
+    try:
+        _person_identified.add(n, attributes={"basis": str(basis)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3415,12 +3834,15 @@ def count_run_label_refusal(*, reason: str) -> None:
 
 
 @public_only
-def count_run_reads_incomplete() -> None:
-    """Count one content call served with its runs marked incomplete."""
+def count_run_reads_incomplete(*, reason: RunReadsIncompleteReason, marked: bool) -> None:
+    """Count one content call served after its run's record failed to store, by cause and
+    by whether its runs were marked incomplete (`outcome`: `marked`, `unmarked`)."""
     if _run_reads_incomplete is None:
         return
     try:
-        _run_reads_incomplete.add(1)
+        _run_reads_incomplete.add(
+            1, attributes={"reason": reason, "outcome": "marked" if marked else "unmarked"}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3432,6 +3854,40 @@ def count_run_reads_recorded(rows: int) -> None:
         return
     try:
         _run_reads_recorded.add(rows)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_reads_label_fallback(kind: str) -> None:
+    """Count one namespace a reply's record took without its rows' label columns, by kind
+    (`shadow`, `target`)."""
+    if _run_reads_label_fallback is None:
+        return
+    try:
+        _run_reads_label_fallback.add(1, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_derivation_missing(op: str) -> None:
+    """Count one bot write stored without a label for want of a declared derivation."""
+    if _write_derivation_missing is None:
+        return
+    try:
+        _write_derivation_missing.add(1, attributes={"op": op})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_label_declared_empty(op: str, declaration: str) -> None:
+    """Count one write stored as content from outside Loom, by its declaration."""
+    if _write_label_declared_empty is None:
+        return
+    try:
+        _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3594,7 +4050,7 @@ def _init_usage_meter_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # A zero for every reason, so the first increase after a start moves increase().
+    # A zero for every reason, so a process's first count after a start moves increase().
     for reason in usage_meter.LOST_REASONS:
         _meter_lost.add(0, attributes={"reason": reason})
     for reason in usage_meter.UNATTRIBUTED_REASONS:
@@ -3804,7 +4260,7 @@ def _init_task_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # A zero, so the first increase after a start moves increase().
+    # A zero, so a process's first count after a start moves increase().
     _task_late_commits.add(0)
 
 

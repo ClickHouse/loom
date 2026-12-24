@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as grants from "../../api";
 import * as api from "../../api/knowledgeSources";
 import {
   type ExtractorListing,
@@ -14,6 +15,10 @@ import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
 import { EXTRACTORS_SINCE } from "./Content";
 
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listGrants: vi.fn(),
+}));
 vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
   inspectKnowledgeSource: vi.fn(),
@@ -72,6 +77,9 @@ const LIST: KnowledgeSourceList = {
   ],
 };
 
+/** The field classes the deployment defines: the built-in ones and a custom one. */
+const DEFINED = ["contact", "customer_id", "region", "security_posture"];
+
 /** The source's standing for each role of the matrix. */
 const CALLERS: Record<TestRole, SourceCaller> = {
   viewer: { subject: "viewer", admin: false, writer: false, platformAdmin: false, closed: false },
@@ -125,6 +133,8 @@ beforeEach(() => {
   vi.mocked(api.setSourceProfile).mockReset();
   vi.mocked(api.listKnowledgeSources).mockReset();
   vi.mocked(api.listKnowledgeSources).mockResolvedValue(LIST);
+  vi.mocked(grants.listGrants).mockReset();
+  vi.mocked(grants.listGrants).mockResolvedValue({ rows: [], defined_field_classes: DEFINED });
 });
 afterEach(() => cleanup());
 
@@ -219,6 +229,72 @@ describe("Content", () => {
     const [row, single] = await extractorRows();
     expect(row).toContain("matched 1,204, linked 1,180; dropped: capped 3; 2 items read in part");
     expect(single).toContain("matched 1,204, linked 1,180; 1 item read in part");
+  });
+
+  // Fails when an extractor's audit is left out or worded wrongly, when Audit links opens
+  // anything but the Link audits tab with this source's extractor picked, or when an entry
+  // the list answers no audit for shows one.
+  it("shows each extractor's audit with a link to label its samples", async () => {
+    const [source] = LIST.sources;
+    const [closing, tickets] = source.extractors ?? [];
+    vi.mocked(api.listKnowledgeSources).mockResolvedValue({
+      ...LIST,
+      sources: [
+        {
+          ...source,
+          extractors: [
+            { ...closing, serving: "lead", labels: 12, lower_bound: 0.7354, labels_to_pass: 61 },
+            { ...tickets, serving: "strong", labels: 1, lower_bound: 0.951 },
+          ],
+        },
+      ],
+    });
+    const { baseElement } = render(dialog(CALLERS.admin));
+    const list = await screen.findByRole("list", { name: EXTRACTORS_SINCE });
+    const [lead, strong] = within(list).getAllByRole("listitem");
+    expect(lead).toHaveTextContent(
+      "links are leads, 12 labels, precision at least 73.5%, 61 more correct labels to promote",
+    );
+    expect(strong).toHaveTextContent("links are strong, 1 label, precision at least 95.1%");
+    expect(strong).not.toHaveTextContent("to promote");
+    const link = within(lead).getByRole("link", { name: "Audit links of closing_references" });
+    const href = new URL(link.getAttribute("href") ?? "", window.location.origin);
+    expect(href.searchParams.get("tab")).toBe("link_audits");
+    expect(href.searchParams.get("audit_source")).toBe("tickets");
+    expect(href.searchParams.get("audit_extractor")).toBe("closing_references");
+    expect(await axeViolations(baseElement)).toEqual([]);
+    cleanup();
+    // The list answers no audit: no words and no link.
+    vi.mocked(api.listKnowledgeSources).mockResolvedValue(LIST);
+    render(dialog(CALLERS.admin));
+    const plain = await screen.findByRole("list", { name: EXTRACTORS_SINCE });
+    expect(within(plain).queryByRole("link")).toBeNull();
+    expect(plain).not.toHaveTextContent("links are");
+  });
+
+  it("offers a facet rule every field class the deployment defines, and no picker without them", async () => {
+    const customer = { id: "customer", field: "customer", type: "keyword", rule: { kind: "field", path: "customer" } };
+    const facets = { ...DETAIL, profile: { ...DETAIL.profile, facets: [customer] } };
+    const edit = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for customer" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+      await screen.findByRole("textbox", { name: "Rule JSON" });
+    };
+    render(dialog(CALLERS.admin, facets));
+    await edit();
+    await userEvent.click(await screen.findByLabelText("Field class"));
+    // Click UI's Select items carry no option role; each item is its label.
+    expect(await screen.findByText("region")).toBeInTheDocument();
+    expect(grants.listGrants).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team" },
+      expect.objectContaining({ limit: 1 }),
+    );
+    cleanup();
+    // An older server answers no defined classes.
+    vi.mocked(grants.listGrants).mockResolvedValue({ rows: [] });
+    render(dialog(CALLERS.admin, facets));
+    await edit();
+    expect(screen.queryByLabelText("Field class")).not.toBeInTheDocument();
   });
 
   it("lists no extractor for an older server, and says when the list could not be read", async () => {

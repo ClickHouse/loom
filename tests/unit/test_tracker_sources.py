@@ -15,6 +15,7 @@ import server.tracker.domain.namespaces as qn
 import server.tracker.domain.sources as qs
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
+from server.core import remote_ch
 from server.settings import settings
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import COLUMNS_READ
@@ -176,9 +177,7 @@ async def test_client_connects_to_the_sources_endpoint(monkeypatch) -> None:
         captured.update(kw)
         return object()
 
-    import clickhouse_connect
-
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _fake)
+    monkeypatch.setattr(remote_ch, "driver_client", _fake)
     await qi._get_client("clickstack")
     assert captured["host"] == "cs.example" and captured["database"] == "loom_qa"
     assert captured["username"] == "cs_ro" and captured["password"] == "s3cret"
@@ -505,3 +504,46 @@ async def test_frames_leg_says_not_provided_when_the_source_has_no_incidents(mon
     out = await _similar_frames_leg(_Src(), _In(), q, None, ["issue", "incident"], None, "", status)
     assert out == [] and status["frames_incident"] == "not_provided"
     assert status["frames"] == "empty"
+
+
+# ---------------------------------------------------------------- a binding on Loom's store
+
+
+def test_a_registry_row_on_loom_s_store_is_a_source_without_an_endpoint(monkeypatch) -> None:
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import store_loom
+    from tests.unit import _tracker_loom as tl
+
+    spec = store_loom.default_spec(["team"])
+    try:
+        registry_sources.reset_for_tests([tl.loom_row(spec=spec)])
+        monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+        qs.reset_for_tests()
+        key = qs.registry_key(tl.ORG, tl.NAME)
+        ep = qs.endpoints()[key]
+        assert (ep.store, ep.host, ep.database, ep.configured) == ("loom", "", "", False)
+        assert store_loom.parse_spec(ep.store_spec_json) == spec
+        assert not qs.credential_configured(key)  # no client is ever built for it
+        cfg = qn.tracker_namespace(tl.ORG, tl.NAMESPACE)
+        assert cfg is not None and cfg.store == "loom" and cfg.store_spec == spec
+        assert cfg.database == store_loom.LOOM_STORE_DB
+    finally:
+        registry_sources.reset_for_tests()
+        qs.reset_for_tests()
+
+
+def test_the_operator_s_json_declares_external_sources_only(monkeypatch) -> None:
+    """A source the operator's JSON marks `store: loom` still needs a host and a
+    database: no deployment setting binds Loom's store."""
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json(
+            {REPO: PUB},
+            extra_sources={"mine": {"store": "loom", "store_spec": '{"read_namespaces":["x"]}'}},
+            org=ORG,
+        ),
+    )
+    qs.reset_for_tests()
+    assert "mine" not in qs.endpoints()
+    assert qs.endpoints()["qa"].store == "external"

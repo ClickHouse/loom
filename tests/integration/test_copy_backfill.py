@@ -251,9 +251,7 @@ async def test_the_namespaces_searched_most_are_copied_first_and_read_from_their
         stamp = stamp_batches(org, ns, actor=actor)
 
         async def before(row: dict[str, Any]) -> bool:
-            block = await vector_search_option._copy(
-                org, ns, model=model, chunks_live=rows[(org, ns)]
-            )
+            block = await vector_search_option._copy(org, ns, model=model, rows=rows[(org, ns)])
             assert block is not None, ns
             shown = block.model_dump(mode="json")
             seen.append((ns, shown, knowledge_vector_search.copy_line(shown)))

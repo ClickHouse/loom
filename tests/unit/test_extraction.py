@@ -622,3 +622,70 @@ def test_an_extractor_this_build_does_not_run_holds_every_version_of_its_links()
     )
     assert c.held == {"extractor:tickets/shipped_later@", "extractor:tickets/later@"}
     assert [a.asserter for a in c.links] == ["extractor:tickets/ticket_refs@1"]
+
+
+# ---- what an audit shows of a link ----
+
+
+def test_asserted_spans_name_each_link_at_its_first_match() -> None:
+    """Fails when an audit's span is taken from a later match, from the other field, or
+    from an output that asserts no link."""
+    p = _profile(TICKET, TEAM)
+    ticket, team = _compiled(p)
+    inp = _input(p, "See OPS-7, then OPS-9 and OPS-7 again; ask @infra now", title="OPS-9 fails")
+    facts = extraction.item_facts(inp, extraction.NO_CONTAINER)
+
+    spans = extraction.asserted_spans(facts, ticket, limit=500)
+    assert spans == {
+        ("references", "https://tracker.example.com/OPS/9"): ("title", 0, 5),
+        ("references", "https://tracker.example.com/OPS/7"): ("body", 4, 9),
+    }
+    assert {to for (_, to) in extraction.asserted_spans(facts, team, limit=500)} == {
+        "entity:team/infra"
+    }
+    # The same ends as the derive asserts, under this extractor alone.
+    derived = {(r, to) for r, to, a in _ends(_run(inp)) if a.endswith("/ticket_refs@1")}
+    assert derived == set(spans)
+
+
+def _specs(*entries: dict[str, Any]) -> tuple[ExtractorSpec, ...]:
+    """The extractors a profile of `entries` runs."""
+    return extractor_specs(_profile(*entries).extractors, reference_rules.default_rules())
+
+
+# The shipped URL rule held inline with another pattern, at the shipped version.
+INLINE_URL: dict[str, Any] = {
+    **reference_rules.default_rule("url_references").model_dump(mode="json"),
+    "pattern": r"https?://example\.com/(?P<owner>\w+)/(?P<repo>\w+)/issues/(?P<number>\d+)",
+}
+
+
+def test_a_version_given_to_another_rule_is_found() -> None:
+    """Fails when a changed rule keeps its version unnoticed, when a shipped rule takes an
+    inline rule's id and version, or when an inline rule comes back at an audited version;
+    a rule run as it was, a new version and a shipped rule brought back pass."""
+    narrowed = {**TICKET, "pattern": r"\b(?P<project>OPS)-(?P<number>[0-9]{1,6})\b"}
+    before = _specs(TICKET)
+    assert extraction.reused_version(before, _specs(TICKET), set()) is None
+    assert extraction.reused_version(before, _specs({**narrowed, "version": 2}), set()) is None
+    assert extraction.reused_version(before, _specs(narrowed), set()) == _specs(narrowed)[0]
+    default = _specs({"default": "url_references"})
+    assert extraction.reused_version(_specs(INLINE_URL), default, set()) == default[0]
+    audited = {("ticket_refs", 1), ("url_references", 1)}
+    assert extraction.reused_version((), _specs(narrowed), audited) == _specs(narrowed)[0]
+    # The rows at a shipped rule's id and version are its own: an inline version's go
+    # with the apply that stops running it (`stopped_inline`).
+    assert extraction.reused_version((), default, audited) is None
+
+
+def test_an_inline_version_run_at_neither_origin_is_stopped() -> None:
+    """Fails when an inline version the change stops running keeps its audit rows, or
+    when a version run on, at either origin, or a shipped rule dropped loses them."""
+    before = _specs(TICKET, INLINE_URL)
+    assert extraction.stopped_inline(before, before) == []
+    assert extraction.stopped_inline(before, _specs({**TICKET, "version": 2})) == [
+        ("ticket_refs", 1),
+        ("url_references", INLINE_URL["version"]),
+    ]
+    assert extraction.stopped_inline(before, _specs(TICKET, {"default": "url_references"})) == []
+    assert extraction.stopped_inline(_specs({"default": "url_references"}), ()) == []

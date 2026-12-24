@@ -160,12 +160,13 @@ async def _replayed(
     st: journal_store.JournalStore, restored: Restored, *, apply: bool, ch: Any, drain: bool = False
 ) -> JournalRun:
     """A run verified, drained when `drain` (only an outbox of the test's own: the
-    session's holds every test's rows), and replayed."""
+    session's holds every test's rows), its widening changes' rows read, and replayed."""
     run = _run(st, restored, apply=apply)
     assert await run.prepare(restored) == 0
     assert run.report.recovery_target_met, run.report.recovery_target_reasons
     if drain:
         assert await run.drain(apply=apply, ch=ch) == 0
+    await run.read_widening_heads(restored, ch=ch)
     assert await run.replay(restored, apply=apply, ch=ch) == 0
     return run
 

@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
-_VENDOR = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip" / "vendor"
+_VENDOR = _HARNESS / "vendor"
 
 
 def _load(name: str) -> Any:

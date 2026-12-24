@@ -15,7 +15,7 @@ _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "sc
 _SPEC = importlib.util.spec_from_file_location("scip_merge_indexes", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
-_VENDOR = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip" / "vendor"
+_VENDOR = _SCRIPT.parent / "vendor"
 
 
 def _scip_pb2() -> Any:

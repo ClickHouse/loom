@@ -68,7 +68,12 @@ from server.memory.store import key_write_lock
 from server.memory.store import past_time as past_time_store
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import budget, event_args, ledger
-from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, UNPLACED_ROW_KEYS
+from server.observability.event_args import (
+    IDENTIFIER_KEYS,
+    TEXT_KEYS,
+    UNPLACED_ROW_KEYS,
+    WITHHELD_KEY,
+)
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -212,6 +217,15 @@ def _name_entries(row: Any) -> list[str]:
     return sorted(IDENTIFIER_KEYS & set(row.args) - UNPLACED_ROW_KEYS)
 
 
+def _keeps_text(row: Any, text: str) -> bool:
+    """Whether the row keeps the call's text entry as the row of a namespace that is not
+    restricted keeps it: a `reason` as its digest and length, and an update's `value`,
+    which the ledger withholds whatever it holds, as its length under `_withheld`."""
+    if text == "value":
+        return row.args.get(WITHHELD_KEY) == f"value={len(_TEXT)}" and "value" not in row.args
+    return row.args[text].startswith("sha256:") and row.args[text].endswith(_DIGEST)
+
+
 _BY_ROW = [("by_id", _UPDATE, "value"), ("in_scope", _REDACT, "reason")]
 
 
@@ -240,7 +254,8 @@ def test_the_row_of_a_call_by_id_into_a_restricted_namespace_holds_no_text(
 ) -> None:
     """Fails when the row of a call by id into a restricted namespace holds a text-class
     entry (`value`, `reason`), or loses the id it names; or when the row of the same call
-    into a namespace that is not restricted loses the entry's digest and length."""
+    into a namespace that is not restricted loses the entry's length, and a `reason` its
+    digest (`_keeps_text`)."""
     op = getattr(env, probe_op)
     row = _serve(env, op, body, transport)
     assert _tenant(row) == ("o", "n")
@@ -249,7 +264,7 @@ def test_the_row_of_a_call_by_id_into_a_restricted_namespace_holds_no_text(
     monkeypatch.setattr(event_args, "directory", lambda: _Directory())
     row = _serve(env, op, body, transport)
     assert _tenant(row) == ("o", "n")
-    assert row.args[text].startswith("sha256:") and row.args[text].endswith(_DIGEST)
+    assert _keeps_text(row, text)
 
 
 def _is_unplaced(row: Any) -> None:
@@ -278,9 +293,9 @@ def test_a_call_by_id_whose_namespace_no_check_named_is_filed_as_admitted_withou
     # A keyed call is filed where its handler's check placed it, and its replay, which
     # runs no handler, where the check of the namespace the stored answer records did.
     first = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
-    assert _tenant(first) == ("o", "n") and first.args["value"].endswith(_DIGEST)
+    assert _tenant(first) == ("o", "n") and _keeps_text(first, "value")
     replay = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
-    assert _tenant(replay) == ("o", "n") and replay.args["value"] == first.args["value"]
+    assert _tenant(replay) == ("o", "n") and _keeps_text(replay, "value")
     rows.clear()
     refused = {**_UPDATE, "char_limit": "not-a-number"}
     if transport == "http":
@@ -380,7 +395,7 @@ def test_a_batch_entrys_noted_namespace_names_no_other_entrys_row(
     assert [(a["id"], a["result"]["isError"]) for a in answers] == [(1, False), (2, False)]
     noting, unplaced = env.rows
     assert (noting.operation, _tenant(noting)) == (env.by_id.name, ("o", "n"))
-    assert noting.args["value"].endswith(_DIGEST)
+    assert _keeps_text(noting, "value")
     assert unplaced.operation == env.unreached.name
     _is_unplaced(unplaced)
 
@@ -595,7 +610,8 @@ def test_a_read_of_the_past_by_id_notes_the_one_namespace_whose_history_holds_it
     async def _holders(_org: str, _memory_id: str) -> list[str]:
         return ["gone", "other"]
 
-    async def _reach(_org: str, namespace: str) -> bool | None:
+    async def _reach(_org: str, namespace: str, role: Role) -> bool | None:
+        assert role is Role.VIEWER
         return reach.get(namespace, False)
 
     monkeypatch.setattr(past_time_store, "namespaces_of_id", _holders)
@@ -1307,9 +1323,13 @@ def _filed_as(row: Any) -> tuple[Any, ...]:
 
 
 _NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
-# The calls that find the namespace of the row a call acts on, beside a check that
-# passes `files_row` and a function that notes the namespace itself.
-_FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id")
+# The calls that find the namespace of the row a call acts on (by its id among the live
+# heads, by its id in the history, or as an in-process caller names it), beside a check
+# that passes `files_row` and a function that notes the namespace itself.
+_FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id", "namespace_named")
+# The functions those lookups answer through, which note the namespace for them: any other
+# function that calls one finds the namespace too.
+_NOTES_FOR_THE_LOOKUPS = ("one_reached_holder", "_one_reached")
 
 
 class _Sites(ast.NodeVisitor):
@@ -1320,8 +1340,10 @@ class _Sites(ast.NodeVisitor):
     argument names; `finders` are the functions that find the namespace, and `calls` each
     call of the file: the function called, the one that calls it, and whether the call
     passes `files_row`. A function that calls `note_row_namespace` itself is a finder
-    too, outside `server/auth` (the check every `files_row` goes through) and the
-    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders."""
+    too, outside `server/auth` (the check every `files_row` goes through), the
+    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders, and the functions
+    those lookups answer through (`_NOTES_FOR_THE_LOOKUPS`), which only a function that
+    is neither may call without being a finder."""
 
     finders: set[tuple[str, str]]
     calls: set[tuple[str, tuple[str, str], bool]]
@@ -1352,10 +1374,10 @@ class _Sites(ast.NodeVisitor):
             (op,) = node.args
             assert isinstance(op, ast.Constant), where  # the op's name, written out
             self.found[(f"gate_row {op.value}", *where)] += 1
-        notes = (
-            called == "note_row_namespace"
-            and not self.file.startswith("server/auth/")
-            and "".join(self.enclosing[-1:]) not in _FINDS_THE_NAMESPACE
+        a_lookup = "".join(self.enclosing[-1:]) in (*_FINDS_THE_NAMESPACE, *_NOTES_FOR_THE_LOOKUPS)
+        notes = not a_lookup and (
+            called in _NOTES_FOR_THE_LOOKUPS
+            or (called == "note_row_namespace" and not self.file.startswith("server/auth/"))
         )
         if files_row or called in _FINDS_THE_NAMESPACE or notes:
             self.finders.add(where)
@@ -1371,7 +1393,14 @@ def _sites() -> tuple[Counter[tuple[str, str, str]], set[tuple[str, str]]]:
     for path in sorted(_SERVER.rglob("*.py")):
         text = path.read_text()
         if any(
-            name in text for name in ("files_row", "gate_row", *_NOTE_CALLS, *_FINDS_THE_NAMESPACE)
+            name in text
+            for name in (
+                "files_row",
+                "gate_row",
+                *_NOTE_CALLS,
+                *_FINDS_THE_NAMESPACE,
+                *_NOTES_FOR_THE_LOOKUPS,
+            )
         ):
             sites = _Sites(path.relative_to(_SERVER.parent).as_posix(), found)
             sites.visit(ast.parse(text))
@@ -1405,7 +1434,7 @@ def _callers_of(finder: tuple[str, str]) -> set[tuple[str, str]]:
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
-    by the five checks that note the namespace they admitted the caller on, once each.
+    by the four checks that note the namespace they admitted the caller on, once each.
     `files_row` is passed by the checks of the fourteen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,
@@ -1421,8 +1450,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
         ("note_row_namespace", "server/code/app/draft_doc.py", "_require_target"): 1,
         ("note_row_namespace", "server/identity/app/namespace.py", "handle_namespace_register"): 1,
-        ("note_row_namespace", "server/memory/app/handlers.py", "_history_namespace_of_id"): 1,
-        ("note_row_namespace", "server/memory/app/id_namespace.py", "namespace_for_id"): 1,
+        ("note_row_namespace", "server/memory/app/id_namespace.py", "_one_reached"): 1,
         ("files_row", "server/code/app/draft_targets.py", "handle_code_draft_targets"): 1,
         ("files_row", "server/code/app/repo_scope.py", "readable_repository"): 1,
         ("files_row", "server/code/app/repo_scope.py", "requested_repository"): 1,
@@ -1539,8 +1567,8 @@ _CHECKS_A_STORED_ANSWER = {("server/transport/gates.py", "_stored_answer_admitte
 
 def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules() -> None:
     """Fails when a function of `server/` finds the namespace of the row a call acts on
-    (`namespace_for_id`, the past-time lookup, a check that passes `files_row`, or its
-    own `note_row_namespace` call outside `server/auth`) and is
+    (`namespace_for_id`, the past-time lookup, `namespace_named`, a check that passes
+    `files_row`, or its own `note_row_namespace` call outside `server/auth`) and is
     neither one of the functions of `_ASKS_THE_RULES` nor a finder of `_FINDS_IT_FOR`,
     nor the transport's check of the namespace a stored answer records; or
     when a function that calls such a finder, in the finder's file or in another, is not
@@ -1760,6 +1788,7 @@ _FILED_UNDER_NO_NAMESPACE = {
     "code.repo_group.delete": _GROUP_MEMBERS,
     "code.repo_group.list": _GROUP_MEMBERS,
     "code.repo_group.set": _GROUP_MEMBERS,
+    "session.list": "the handler reads every namespace of the caller's sessions, not one",
     "tracker.source.set_audience": "the call writes the named tracker source's one "
     "registry row, which holds every namespace the source serves",
 }

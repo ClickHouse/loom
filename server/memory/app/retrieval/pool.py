@@ -197,7 +197,7 @@ def _row_place(who: RowIdentity | None, key: str) -> tuple[str, ...]:
 
 
 def fold_shared_set_chunks(hits: list[SearchHit]) -> list[SearchHit]:
-    """Under shared scope, where the writer's private row is never served, a chunk folds onto
+    """Under shared scope, where the writer's own row is never served, a chunk folds onto
     a pooled fact of its key, or becomes the hit of the key's promoted row."""
     return _fold(hits, lambda h: _SHARED_SET_CHUNK_ROW, lambda who, key: (key,))
 

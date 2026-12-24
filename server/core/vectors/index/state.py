@@ -59,10 +59,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import instances, pg
+from server.core import instances, naming, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
@@ -517,7 +518,8 @@ async def write_build(
 ) -> None:
     """The namespace's `build` row, newer than the one it holds: `detail`, over the
     times of the held row named in `keep`, with ClickHouse's clock under each key of
-    `stamp`."""
+    `stamp`. A derived shadow keeps no index state (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_build(
             org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
@@ -547,7 +549,9 @@ async def write_method(
     actor: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `method` row, newer than the one it holds."""
+    """The namespace's `method` row, newer than the one it holds; none for a derived
+    shadow (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_method(org, namespace, value, actor=actor)
         return
@@ -629,7 +633,12 @@ async def write_slot(
 ) -> None:
     """The namespace's `slot` row, newer than the one it holds, in the layers of
     `write_build`: an `ivf` build's `generation`, `copy` and `table` rows. A slot of
-    the index's own (`vi.SLOTS`) has its own writer, and is refused here."""
+    the index's own (`vi.SLOTS`) has its own writer, and is refused here, and so is a
+    derived shadow's row (`_refuse_shadow`) unless the write empties it, keeping and
+    stamping nothing, as `clear_slots` does: a build that does not know shadows may have
+    written one."""
+    if value or detail != "{}" or keep or stamp:
+        _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_slot(
             org, namespace, slot, value, detail=detail, keep=keep, stamp=stamp, actor=actor
@@ -671,6 +680,14 @@ async def clear_slots(
             )
 
 
+def _refuse_shadow(namespace: str) -> None:
+    """A derived shadow is searched by scan and never indexed, clustered or copied: with no
+    state, no index, cluster or copy holds one of its rows, so none mixes into its
+    target's."""
+    if naming.is_shadow(namespace):
+        raise ValueError(f"no index state for a derived shadow: {quoted_name(namespace)}")
+
+
 # --- The cached state of an org ---
 
 
@@ -699,6 +716,15 @@ class _State:
             (str(r.get("namespace") or ""), str(r.get("slot") or "")): slot_value(r)
             for r in self.rows
         }
+
+    @functools.cached_property
+    def by_namespace(self) -> dict[str, dict[str, str]]:
+        """`values` by namespace, then slot, built at the first lookup of this read: a
+        caller that walks one namespace's slots walks no other's."""
+        out: dict[str, dict[str, str]] = {}
+        for (namespace, slot), value in self.values.items():
+            out.setdefault(namespace, {})[slot] = value
+        return out
 
     @functools.cached_property
     def vectors(self) -> dict[tuple[str, str], SlotVectors]:
@@ -766,23 +792,33 @@ def forget(spec: IndexSpec, org: str) -> None:
     _verified.pop((spec, org), None)
 
 
+async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
+    """One read of the org's state, kept for the cache period unless the process forgot
+    the org's state meanwhile; the store's error when it cannot be read."""
+    now = time.monotonic()
+    forgets = _forgets.get((spec, org))
+    # A fresh read is of rows another replica may just have written or deleted.
+    with own_write_reads() if fresh else nullcontext():
+        rows = await read_state(spec, org)
+    indexed = indexed_in(rows)
+    width = await declared_width(spec) if indexed else 0
+    state = _State(rows, indexed, width)
+    if _forgets.get((spec, org)) == forgets:
+        _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
+    return state
+
+
 async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | None:
     """The org's state, from the cache unless `fresh`; None when it cannot be read."""
-    now = time.monotonic()
     hit = _cache.get((spec, org))
-    if not fresh and hit is not None and hit[0] > now:
+    if not fresh and hit is not None and hit[0] > time.monotonic():
         return hit[1]
-    forgets = _forgets.get((spec, org))
     from server.core.ch import get_client
 
     if getattr(get_client(), "_client", "absent") is None:
         return None  # no connection yet: as unreadable as a failed read
     try:
-        # A fresh read is of rows another replica may just have written or deleted.
-        with own_write_reads() if fresh else nullcontext():
-            rows = await read_state(spec, org)
-        indexed = indexed_in(rows)
-        width = await declared_width(spec) if indexed else 0
+        return await _read(spec, org, fresh=fresh)
     except Exception as e:  # noqa: BLE001 — an unreadable state is "no index", never an error
         log.warning(
             "vector index state unreadable for org %s; no index: %s",
@@ -790,10 +826,6 @@ async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | 
             error_summary(e),
         )
         return None
-    state = _State(rows, indexed, width)
-    if _forgets.get((spec, org)) == forgets:
-        _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
-    return state
 
 
 async def state_rows(
@@ -812,6 +844,20 @@ async def slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str] |
     state that turns anything on."""
     state = await _state(spec, org)
     return None if state is None else state.values
+
+
+async def fresh_slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str]:
+    """`slot_values` read now, with sequential consistency, for a caller that writes what
+    it read next. A state that cannot be read raises the store's error, so a Postgres
+    that did not answer is 503 POSTGRES_UNAVAILABLE."""
+    return (await _read(spec, org, fresh=True)).values
+
+
+async def namespace_slots(spec: IndexSpec, org: str, namespace: str) -> dict[str, str] | None:
+    """The value of each slot of one namespace of `org`'s state, from the read
+    `slot_values` keeps; None when the state cannot be read."""
+    state = await _state(spec, org)
+    return None if state is None else state.by_namespace.get(namespace, {})
 
 
 async def slot_vectors(spec: IndexSpec, org: str) -> dict[tuple[str, str], SlotVectors] | None:
@@ -941,8 +987,8 @@ async def _has_method(spec: IndexSpec, org: str, namespace: str) -> bool:
     """Whether a purge request of the namespace is written: the index is on for the
     deployment and the org's state gives the namespace a `method` row, or cannot be
     read. A namespace with no method row has no writer copying a row into an index, and
-    a method set later comes with a reset, whose build drops the partitions once every
-    writer reads that method."""
+    a set that later names `hnsw` first writes a reset and a `queued` build row, whose
+    build drops the partitions once every writer reads that method."""
     if switched_off():
         return False
     state = await _state(spec, org)
@@ -967,9 +1013,10 @@ async def request_purge(
     deleted source rows whose vector copies the index still holds. Nothing while the
     index is turned off for the deployment: the build then drops every partition. Nor
     for a namespace the org's state gives no `method` row: no writer copies a row into
-    it, and a method set later comes with a reset, whose build drops the partitions
-    once every writer reads that method. An unreadable state writes the request. A
-    failed write raises, so the caller's delete is not answered as done."""
+    it, and a set that later names `hnsw` first writes a reset and a `queued` build row,
+    whose build drops the partitions once every writer reads that method. An unreadable
+    state writes the request. A failed write raises, so the caller's delete is not
+    answered as done."""
     if not await _has_method(spec, org, namespace):
         return
     await _write_purge(spec, org, namespace, actor=actor, ch=ch)

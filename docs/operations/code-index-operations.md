@@ -26,7 +26,12 @@ docker exec loom-workers loom code stats --namespace code-myrepo
 ```
 
 `--org` / `--namespace` default to `LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`. Pass both
-when the deployment indexes more than one repository.
+when the deployment indexes more than one repository. A command that reads an entry, as
+`init`, `backfill` and `scip-full` do, runs the entry of the org and namespace it
+addresses and exits when no configured entry holds them: it runs no other entry in
+their place. The exit gives the reason the configuration holds no such entry, or the
+flags of the entries the command can mean; where those are more than four it names
+`loom code entries`, which lists every entry.
 
 ## Prerequisites
 
@@ -51,9 +56,9 @@ when the deployment indexes more than one repository.
   on the server's `PATH`). C/C++ needs scip-clang and the project's build setup.
 
 - **An embedder.** Chunks are embedded with the server's `LOOM_EMBEDDING_MODEL`.
-  `loom code backfill --embed` refuses the fake embedder unless you pass
-  `--allow-fake-embedder` (development only), and exits 2 before indexing when an
-  HTTP provider refuses the credentials: a 403, a 401 outside the workload-token
+  `loom code backfill --embed` and `--phase embed` refuse the fake embedder unless you
+  pass `--allow-fake-embedder` (development only), and `--embed` exits 2 before indexing
+  when an HTTP provider refuses the credentials: a 403, a 401 outside the workload-token
   bearer mode, where the next call reads the token file again, or Gemini's 400 for a
   bad key, from its own API (`API_KEY_INVALID`) or its OpenAI-compatible endpoint.
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
@@ -171,7 +176,9 @@ add refuses any other, so the two spell a host alike.
 An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
 query, no fragment and no character that does not print (a tab among them;
-percent-encoded where a URL's path holds one). A token goes in `github_token` or
+percent-encoded where a URL's path holds one), with a port, where one is written, from
+1 to 65535, and for `login@host:path` with a login that does not start with `-` and a
+path that does not start with `//`. A token goes in `github_token` or
 `LOOM_CODE_GITHUB_TOKEN`, never in the URL: git receives it as a header, under the user
 name `x-access-token` for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2`
 for any other host. An entry
@@ -625,9 +632,12 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `--no-edges-second-pass`, and is sized from the host because it runs the pass
   anyway. `--workers 1` keeps any run in the command's
   own process; on a host the backfill shares with a busy server, set the flag or the
-  setting. The run cuts its files into about four batches per worker, from 25 to 200
-  files each, so no worker waits while another finishes the heaviest batch. The cursor
-  is an index into the file list, so a run resumes at it under any worker count.
+  setting. Under Loom Lite (`LOOM_STORAGE=chdb`) every run stays in the command's own
+  process, which holds the data directory that chDB lets one process open; a run that
+  names more workers says on standard error that it runs one. The run cuts its files into
+  about four batches per worker, from 25 to 200 files each, so no worker waits while
+  another finishes the heaviest batch. The cursor is an index into the file list, so a
+  run resumes at it under any worker count.
 - The first full backfill of a namespace also re-derives every file's edges after the
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
   it, unless batches were written side by side by this run or by an earlier run that
@@ -879,20 +889,6 @@ index does.
 
 An upload from the JVM harness run elsewhere moves the Java, Kotlin and Scala tier too, and yields
 to the worker where the worker runs ([JVM tier](#jvm-tier)).
-
-A build that writes its own `index.scip` (scip-clang, scip-typescript, scip-go or
-scip-python, in a CI job or on a build host) uploads it with the Python SDK alone:
-`pip install 'clickhouse-loom[scip]'`, then `python -m loom scip-upload --index index.scip
---namespace <ns> --producer <clang|typescript|go|python> --commit <sha>` with a writer
-token. It converts the index with the converter the harness runs, uploads the delta
-through `code.scip_ingest` in parts of at most `--part-bytes`, and waits for
-`code_scip_apply` to apply it, which moves that tier's watermark. A Go module below the
-repository root names its directory with `--path-prefix` and the repository checkout with
-`--source-root`; `--exclude-generated` leaves out generated files. Both reach the
-converter as the Go harness's flags do. Keep the checkout the index was built from until the
-upload ran: a Go package whose files it lacks is named by its directory instead of its
-package clause, a C++ file it lacks loses its constructor edges through factories, and
-neither is reported.
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
@@ -1264,7 +1260,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   part is gone fails naming it, and its producer uploads it again.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
-  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
+  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README). A build host without a Loom
+  checkout sends an index or a delta file with the Python SDK's `loom scip-upload`
+  ([guide](../guides/feed-the-compiler-tier.md)).
 
 ### JVM tier
 
@@ -2449,9 +2447,12 @@ of a local remote:
   entry's read runs there as a plain process, with the network and the disk of the
   account that runs the server, unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which
   refuses it.
-- The server's git reads a mirror outside any job, as a plain process. A program that
-  ran inside a clone or a fetch could leave configuration or a hook in the mirror,
-  which would run there.
+- The server's git reads and maintains a mirror outside any job, as a plain process.
+  Loom disables hooks and the file system monitor for these commands and for jobs.
+  It selects the SSH command, disables signature programs and advertises no alternate
+  tips during fetch. A fetch can transfer more objects as a result. History and diff
+  reads ignore external diff drivers and text conversion. Keep the mirror writable
+  only by trusted accounts because Git still reads its local configuration.
 - What keeps the repository's config from starting a program inside the job is git's
   own behaviour: the host's git must be a release whose `upload-pack` fetches no
   object the repository lacks from a promisor remote. Each such job also sets

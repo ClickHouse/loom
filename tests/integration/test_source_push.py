@@ -120,7 +120,7 @@ async def test_a_proven_delivery_of_a_denied_type_requests_no_sync(
             assert detail["requested_at"] and detail["full"] is False
             assert await requested_at(name) == detail["requested_at"]
 
-        await post("namespace.register", owner_email="owner@example.com")
+        await post("namespace.register", owner_email="test-suite")
         await post(
             "knowledge.source.add",
             name="pages",
@@ -193,7 +193,7 @@ async def test_twenty_deliveries_a_second_answer_inside_the_callback_budget(
     namespace = "push-burst"
     async with _push_app(mint_test_token, monkeypatch, org=org, namespace=namespace) as admin:
         client, post = admin.client, admin.post
-        await post("namespace.register", owner_email="owner@example.com")
+        await post("namespace.register", owner_email="test-suite")
         await post(
             "knowledge.source.add",
             name="projects",
@@ -269,7 +269,7 @@ async def test_push_setup_provider_proofs_source_lifecycle_and_erasure(
         viewer = mint_test_token(
             org=org, namespaces=[namespace], roles=["viewer"], subject="push-viewer"
         )
-        await post("namespace.register", owner_email="owner@example.com")
+        await post("namespace.register", owner_email="test-suite")
         await post(
             "knowledge.source.add",
             name="pages",

@@ -8,7 +8,7 @@ import { RefusalLine } from "./DryRunConfirm";
 import { FieldControl } from "./FieldControl";
 import {
   type Hold,
-  isTextRow,
+  isDraftRow,
   rereadFailedLine,
   saveFields,
   SETTING_FIELDS,
@@ -22,12 +22,13 @@ import { fieldServed, type SettingsSubject, type SettingsTab } from "./tabs";
 const unheld: Hold = (run) => run();
 
 /**
- * The `SETTING_FIELDS` rows of one tab, for a namespace or a collection. A date or list row
- * is edited in place, and Save changes sends every changed one in one call; a row that is a dry run
- * first saves through its own control. A row whose field the server did not return renders
- * disabled and says why. After a save the subject is read again, a field the server did not
- * apply keeps its draft, and the others show what is stored. When that read fails, every
- * draft stays, since the rows would show the settings read before the save, and a line says so.
+ * The `SETTING_FIELDS` rows of one tab, for a namespace or a collection. A date, list or
+ * choice row is edited in place, and Save changes sends every changed one in one call; a
+ * row that is a dry run first saves through its own control. A row whose field the server
+ * did not return renders disabled and says why. After a save the subject is read again, a
+ * field the server did not apply keeps its draft, and the others show what is stored. When
+ * that read fails, every draft stays, since the rows would show the settings read before
+ * the save, and a line says so.
  * A save the server refused outright stored nothing: its drafts stay, and nothing is read.
  */
 export function SettingRows({
@@ -60,7 +61,7 @@ export function SettingRows({
   const [error, setError] = useState<unknown>(null);
   const [unread, setUnread] = useState<string | null>(null);
   const changed = rows.filter(
-    (f) => isTextRow(f) && drafts[f.name] !== undefined && drafts[f.name] !== storedText(f, info),
+    (f) => isDraftRow(f) && drafts[f.name] !== undefined && drafts[f.name] !== storedText(f, info),
   );
 
   const saveChanged = async () => {

@@ -31,12 +31,12 @@ from server.core.yaml_shape import (
 )
 from server.knowledge.domain.decision_links import FM_KEY, parse_ref, split_comment
 from server.knowledge.domain.section_split import frontmatter_block
+from server.settings import settings
 
 ANCHOR_KEYS: tuple[str, ...] = ("paths", "globs", "applyTo", "fileMatchPattern", "covers")
 LINK_KEYS: tuple[str, ...] = ("replaces", "supersedes")
 DECISION_KEYS: tuple[str, ...] = (FM_KEY,)
 LOOM_KEYS: tuple[str, ...] = ("loom-repo", "loom-auto-anchors", "loom-check")
-PROPERTIES_MAX = 32  # not a setting: a property filter reads a bounded map
 PROPERTY_KEY_CHARS_MAX = 64  # not a setting: a property filter reads a bounded map
 PROPERTY_VALUE_CHARS_MAX = 256  # not a setting: a property filter reads a bounded map
 PROPERTY_FILTERS_MAX = 4  # not a setting: the pairs one list matches, each a map lookup
@@ -181,8 +181,8 @@ class _Reading:
             )
         elif len(text) > PROPERTY_VALUE_CHARS_MAX:
             self.skipped.append(f"{key}: value over {PROPERTY_VALUE_CHARS_MAX} characters")
-        elif len(self.properties) >= PROPERTIES_MAX:
-            self.skipped.append(f"{key}: more than {PROPERTIES_MAX} properties")
+        elif len(self.properties) >= (limit := settings.knowledge_frontmatter_properties_max):
+            self.skipped.append(f"{key}: more than {limit} properties")
         else:
             self.properties[key] = text
 

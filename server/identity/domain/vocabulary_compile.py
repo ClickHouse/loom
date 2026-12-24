@@ -16,6 +16,7 @@ from typing import Any, Final
 
 from server.code.domain.anchor import names_symbol
 from server.identity.domain.code_refs import split_stored
+from server.identity.domain.ontology_layers import served_description
 from server.identity.domain.vocabulary import DESCRIPTION_CHARS, deliverable
 from server.identity.domain.vocabulary_fold import code_only, fold_tokens
 from server.identity.domain.vocabulary_match import Matcher, MatchKey
@@ -192,7 +193,7 @@ def _entry(
         kind=kind,
         name=name,
         aliases=aliases,
-        description=shown_description(str(row.get("description") or "")),
+        description=shown_description(served_description(row)),
         usage_notes=str(row.get("usage_notes") or ""),
         transitive=bool(row.get("transitive")),
         refs=refs,

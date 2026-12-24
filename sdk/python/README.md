@@ -55,8 +55,6 @@ The `Agent` exposes 33 client modules: `client`, `account`, `deployment`, `assis
 
 Framework adapters live under `loom.integrations`: LangChain retrievers (`pip install 'clickhouse-loom[langchain]'`), a LlamaIndex retriever and memory block (`[llamaindex]`), a Haystack document store and retriever (`pip install "clickhouse-loom[haystack]"`), OpenAI Agents SDK tools and sessions (`[openai-agents]`), CrewAI crew memory (`[crewai]`), an AutoGen memory (`[autogen]`), an AG2 recall policy and tools (`[ag2]`), a Microsoft Agent Framework context provider (`[agent-framework]`), a Claude API memory tool backend (`[claude-memory]`), a Google ADK memory service (`[google-adk]`), an Agno user-memory database (`[agno]`), a Pydantic AI toolset (`[pydantic-ai]`), a Pipecat memory service (`[pipecat]`), DSPy retrievers (`[dspy]`), a LangGraph store and a Strands Agents memory store ([frameworks](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md)).
 
-A build that writes a SCIP index uploads it as a code namespace's compiler tier with `loom.scip` or `python -m loom scip-upload` (`pip install 'clickhouse-loom[scip]'`): the index is converted with the converter the server's harness runs and uploaded in parts through `code.scip_ingest`.
-
 For Pipecat installation, pipeline placement, the single-file text example and its
 checked scope, see the [Pipecat integration README](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat/README.md).
 
@@ -193,11 +191,17 @@ the same block. See the
 `loom_remember` returns the server's receipt: `stored` confirms a persisted row, while
 `noop` and `merged_into_key` distinguish reuse of an existing fact. Conflicts retain their
 peers and next action. `loom_recall` preserves abstention, code freshness, row status,
-provenance and verification fields when the server supplies them. `retrieval_risk` and
-`retrieval_confidence` score non-governed hits; `governed` identifies authoritative
-definitions and `term_leg` reports the definition lookup status. A missing attestation
-is not verification. Memory results remain valid JSON: whole memories that do not fit are
-counted in `omitted`; metadata that cannot fit returns `insufficient` and
+provenance and verification fields when the server supplies them. A memory says how far it
+holds in `code_changed_since`, `upstream_changed`, `names_replaced`,
+`contradicted_by_user`, `protected`, `fact_scope_label`, `fact_branch` and
+`fact_scope_ended`, each present only when set. The caller's own
+[private notes](https://github.com/ClickHouse/loom/blob/main/docs/features/namespaces-and-sharing.md#private-notes)
+are placed among the memories by similarity, each with `private: true`; `abstain` judges
+the team's memories alone. `searched` says where a search that found nothing looked.
+`retrieval_risk` and `retrieval_confidence` score non-governed hits; `governed` identifies
+authoritative definitions and `term_leg` reports the definition lookup status. A missing
+attestation is not verification. Memory results remain valid JSON: whole memories that do
+not fit are counted in `omitted`; metadata that cannot fit returns `insufficient` and
 `metadata_omitted`. A budget too small for that marker is rejected before the call.
 
 For a durable fact about code, the application can use `agent.memory.set(...,

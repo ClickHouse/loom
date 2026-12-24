@@ -5,7 +5,9 @@ one on a schedule: `loom export` reads it from the private Loom, and
 `loom import --prune` writes it to the public Loom. The public side never gets a
 route or a token into the private Loom. `deploy/okf-sync/cronjob.yaml` is the
 Kubernetes example: a CronJob every 15 minutes, its ServiceAccount and a
-NetworkPolicy.
+NetworkPolicy. Two machines that each run a Loom and both write use the same two
+commands in both directions:
+[two machines that both write](#two-machines-that-both-write).
 
 ```bash
 LOOM_API_KEY="$PRIVATE_VIEWER" loom export --server-url "$PRIVATE_URL" \
@@ -18,10 +20,10 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
 
 - **Nothing, when nothing changed.** The import reads the live rows and pending proposals
   under its identity first and skips a concept whose row already holds the same value,
-  type, tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the
-  declared class, else `imported`), and the entities, the pin and the files when the
-  bundle carries them. Tags `memory.set` adds itself (`sensitivity:`, `attribute:`) are
-  not a difference, nor are the
+  type, tags, confidence, `valid_at`, `valid_to`, source resource (`sources:`),
+  `source_trace` and `source_class` (the declared class, else `imported`), and the
+  entities, the pin and the files when the bundle carries them. Tags `memory.set` adds
+  itself (`sensitivity:`, `attribute:`) are not a difference, nor are the
   [tags the server owns](../concepts/memory.md#how-the-state-is-stored) (`kind-status:`,
   `set-aside:`, `decision:owner:`, `decision:maker:` and their companions), which the
   public Loom drops from a write, nor the `semantic` type it stores
@@ -29,14 +31,14 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   that is already live. When several concepts in the bundle share a key (rows of different
   writers), the most recently updated one is written. Re-sending an identical row would
   count as a reinforcement: a version row, an audit row and a higher ranking boost on
-  every run. A concept with `sources:` is the exception: it is written on every run,
-  because the reads the import makes do not return the source it links to. So is a concept
-  the target merges into another key's row: each run sends it again and reinforces that
-  row, and the last line counts it as merged. A duplicate at the source that a pinned copy
-  refuses is sent again and counted the same way, and each run names its file in a
-  `skipped <path>` line. A concept the public Loom stores as a
-  proposal is sent once: while the proposal is pending and holds the concept, each run
-  counts it as unchanged and names its key among the writes that wait for an
+  every run. A concept the target merges into another key's row is sent again on each run,
+  and the last line counts it as merged. It reinforces that row once: the public Loom
+  records the merge as evidence only while the import's agent has none on the row
+  ([limits](../features/integrations/okf.md#limits)). A
+  duplicate at the source that a pinned copy refuses is sent again and counted the same
+  way, and each run names its file in a `skipped <path>` line. A concept the public Loom
+  stores as a proposal is sent once: while the proposal is pending and holds the concept,
+  each run counts it as unchanged and names its key among the writes that wait for an
   administrator, and a concept that changed is sent to it as a proposal, whoever runs the
   import. A rejection at the public Loom stands until the concept's text changes: a
   concept whose copy was rejected there, as a proposal or with `memory.reject`, is not
@@ -72,6 +74,9 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   job's token and flags, but without `--prune`, which refuses an edited bundle. A
   `memory.set` on the copy with `files: []` clears them too, but replaces the `okf:`
   trace, and `--prune` then leaves that row when its source is deleted.
+- **A memory's source resource, and its removal.** The first mapping in `sources:` sets
+  the copy's source resource when it names a `resource`, and a memory that stops naming one
+  is sent once, after which its copy holds none.
 - **One `memory.delete_version` per pruned row.** `--prune` deletes only rows under the
   import's `--agent`, written by its token, whose `source_trace` starts with `okf:` and
   whose key is no longer in the bundle, a pending proposal among them: it is withdrawn
@@ -127,15 +132,21 @@ names no org with no `--org`, or an agent's run without a token.
   it was read (a write while it paged, or a row deleted before its full read), and prints
   which; a bundle an older release wrote has no marker.
 - The export carries the source's superseded and duplicate rows as `status: deprecated`,
-  so a key the source folds into another stays in the copy instead of being pruned.
+  so a key the source folds into another stays in the copy instead of being pruned. It
+  carries no rejected row: a row rejected at the source leaves the bundle as a deleted row
+  does, and the next run prunes its copy. A later run writes the copy again once the
+  source serves that row again.
 - Export pages the source by offset, so a write to the source mid-listing can shift the
-  pages and skip a live row. After the pages it reads `memory.keys`, every live row's
-  identity and key in one statement (the namespace at one moment), and calls the listing
-  whole only when each of those rows was listed. A row written after that moment is a
-  later change, which the next run carries. It lists up to three times in all, and
-  otherwise leaves `loom.complete` off, so that run copies without pruning and a later,
-  quieter run prunes. A source too old to answer `memory.keys`, or one with more than
-  100,000 live rows, is never marked complete.
+  pages and skip a live row. After the pages it reads `memory.keys`, the identity and key
+  of every row that listing serves, in one statement (the namespace at one moment), and
+  calls the listing whole only when each of those rows was listed. A row written after
+  that moment is a later change, which the next run carries. It lists up to three times in
+  all, and otherwise leaves `loom.complete` off, so that run copies without pruning and a
+  later, quieter run prunes. A source too old to answer `memory.keys`, or one with more
+  than 100,000 such rows, is never marked complete. Neither is a source too old to leave
+  a rejected row out of `memory.keys`, while it holds one: the first complete export
+  after that source is upgraded carries every removal made while it held one, and the
+  import of that bundle prunes them.
 - Before each delete it reads the row under its own identity again, and goes on only if
   that row is under its `--agent`, was written by its own token (the agent name alone is
   the caller's choice), is still the version the import's listing saw with an `okf:`
@@ -156,13 +167,15 @@ names no org with no `--org`, or an agent's run without a token.
   deletes anything: a run with a copy to prune in that window exits 1 with its writes
   sent, and the first run after the upgrade prunes the copies. The job needs no pause.
   `--dry-run` sends no delete, so it shows neither answer.
-- Upgrade the public Loom before the job's CLI. When a bundle carries `loom.files` and the
-  target's listing returns one of its rows (a live row or a pending proposal, not a
-  rejected copy), the import reads `files` of those rows with `memory.bulk_get`. A replica
-  too old to serve that field answers 422, and the run exits 1 before any write; a later
-  run against an upgraded replica writes the changes. Of a concept the listing did not
-  return, the import reads by key only `status`, `content_sha256`, `source_trace` and
-  `updated_at`, and a replica that does not serve one of them by key answers the same way.
+- Upgrade the public Loom before the job's CLI. When the target's listing returns a row
+  of the bundle (a live row or a pending proposal, not a rejected copy), the import reads
+  `valid_to`, `source_class`, `content_sha256`, `entities` and `source_resource_id` of
+  those rows with `memory.bulk_get`, and `files` when the bundle carries `loom.files`. A
+  replica too old to serve one of those fields answers 422, and the run exits 1 before
+  any write; a later run against an upgraded replica writes the changes. Of a concept the
+  listing did not return, the import reads by key only `status`, `content_sha256`,
+  `source_trace` and `updated_at`, and a replica that does not serve one of them by key
+  answers the same way.
 - A link is retracted only from a bundle whose `index.md` carries
   `loom.links_complete: true`, which the export writes when it marked the bundle complete
   and read every typed edge: not with `--no-links`, and not when a page of edges was
@@ -293,6 +306,151 @@ host-name policy or an egress proxy when they change.
 When the private release sets `networkPolicy.enabled` with `ingressFrom`, add the job's
 pods (`app.kubernetes.io/name: okf-sync`) or their namespace to `ingressFrom`. Otherwise
 the release's own policy refuses the export.
+
+## Two machines that both write
+
+One person runs a Loom on each of two machines, each with its own store, and writes
+memory on both. The machines exchange it through a private git repository that holds a
+folder for each of them. A run on a machine imports the other machine's folder, under
+an agent named for that machine and with `--prune`, and then exports the rows this
+machine wrote itself into its own folder
+([`loom export --own`](../features/integrations/okf.md#own-rows)).
+
+Every row keeps one writer, and no file or row is merged. No two machines write one
+file, so a pull meets no conflict. A row from the other machine is a copy: the import
+stores it under its agent with an `okf:` trace, and the own export leaves it out, so it
+never travels back. A search reads the copies beside the machine's own rows. A copy is
+`imported`, so with `LOOM_MEMORY_SEARCH_TRUST_WEIGHT` above 0 (the default is 0) it
+ranks below a first-hand row.
+
+On the machine `dev-a`, with the other machine `dev-b` and the namespace `NS`:
+
+```bash
+cd ~/loom-exchange
+git pull --rebase
+if [ -d dev-b ]; then loom import dev-b --namespace NS --agent okf-dev-b --prune; fi
+loom export --own --namespace NS --out dev-a/NS
+git add dev-a
+git diff --cached --quiet || git commit -m "dev-a export"
+git push        # if rejected: git pull --rebase, then push again
+```
+
+`dev-b` runs the same lines with the two names swapped. On a single-user server, as
+Loom Lite runs, neither command takes a token; on a server with sign-in,
+[the token's actor](#tokens) decides which copies a prune may withdraw.
+
+### The first run
+
+- **The repository gets its first commit before the second machine clones it**, for
+  example `git commit --allow-empty -m "Start"` and `git push -u origin HEAD` in the
+  first clone. Two machines that each commit in a clone of an empty repository make two
+  root commits, which are unrelated histories: a pull that merges refuses them, and
+  `git pull --rebase`, the line above, replays one root commit on the other. The first
+  commit is needed all the same: the lines above start with a pull, and a pull in a
+  clone of an empty repository has no commit to pull and fails.
+- **The import names the machine's folder** (`dev-b`), not the namespace's
+  (`dev-b/NS`). A machine that has written nothing in the namespace yet, or has deleted
+  the last row it wrote, exports a bundle with no concepts. `--prune` refuses such a
+  bundle imported by its own path and takes it through the folder that holds it
+  ([Import](../features/integrations/okf.md#import)): the copies of the rows that left
+  are withdrawn and the run exits 0.
+- **One agent for each machine imported from, on every run**, the first included:
+  `--prune` withdraws only the rows of its `--agent`. Nothing but the import writes
+  under that agent.
+- **The other machine's folder appears with its first push.** Until then the `if`
+  skips the import.
+
+### What a run changes
+
+The import writes the other machine's new and changed rows, withdraws the copies of the
+rows that machine deleted, and writes nothing for a row that has not changed
+([what a run writes](#what-a-run-writes)). It sends one `memory.set` for each concept
+it writes, or one for the newest where several share a key: every one on the first
+import of a folder, later each new or changed one, and on every run each one merged
+into another key or refused by a previous deletion.
+The export rewrites the files of the rows that changed on this machine and removes
+those of the rows that left it. A run with
+nothing new on either machine changes no concept file. The root `index.md` and
+`log.md` carry the day of the export, so the first export of a day rewrites those two
+files and commits them.
+
+The export reads every row of the namespace, the copies too, before it leaves them
+out, so it costs what an export of every row costs
+([what a run costs](#what-a-run-costs)). The import sends every raw chunk and session
+digest of the folder on every run: the server embeds each of them again, and writes the
+chunks and each digest it stores again. `--no-evidence` on the import skips them.
+
+The digest of a named session does not travel in this flow. An import stores a digest
+only where it finds the rows the digest repeats, under the import's agent in the
+digest's own session, and the copies land in session `-`. The import's evidence line
+counts such a digest as skipped
+(`0/1 session digests re-embedded by the server, 1 skipped`) and the run exits 0. The
+digest of the default session, `-`, of rows with no user is stored: the copies of its
+rows are where the import looks for them.
+
+A machine that stores the other machine's digest of the default session no longer
+exports its own. The evidence export reads one digest for each session id, the one
+written last. That is the copy, which every import writes again, and the own export
+leaves a copy's digest out.
+
+### A delete
+
+A row is deleted on the machine that wrote it.
+
+| Delete                                                     | On that machine                                                                                                                                        | On the other machine                                                                                     |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| The writer deletes its row                                 | The next export removes the file from its folder                                                                                                       | The next import withdraws the copy (`1 pruned`) and refuses no text                                      |
+| The holder deletes a copy (`memory.delete`)                | The copy is gone and its text is refused there: each later import prints `skipped <path>: refused by a previous deletion`, counts it apart and exits 0 | Nothing: the row and its file stay                                                                       |
+| Both wrote the fact under one key, and one deletes its row | Its row is gone. Its copy of the other machine's row stays                                                                                             | The next import withdraws the copy of the deleted row. The machine's own row stays                       |
+| Both wrote the fact under two keys, with one text          | Its row is gone and the text is refused there: each later import skips the other machine's concept as `refused by a previous deletion` and exits 0     | Its own row stays; it holds no copy, because its import merged the other machine's concept into that row |
+
+A delete of a copy is local: it removes the fact from the machine that holds the copy
+and tells the writer nothing. To remove a fact from both machines, delete it on the
+machine that wrote it. A fact both machines wrote is two rows with two writers, and each
+machine deletes its own: until both have, the fact is still served, on the machine that
+kept its row and, when the two rows share a key, through the copy on the other.
+
+### An edit of a copy
+
+A fact is edited on the machine that wrote it; the next run carries the new text to the
+other machine. An edit made to a copy does not travel:
+
+- An edit that keeps the `okf:` trace (`memory.update`, the dashboard's edit) is
+  overwritten by the next import, which counts the concept as written and prints
+  nothing more.
+- A `memory.set` under the import's agent replaces the trace, so the row becomes that
+  machine's own. Its own export then carries the row, and the writer receives a copy of
+  its own fact. Each later import names the file,
+  `changed in Loom since the export, not written: export again and re-apply any edit of this file`,
+  and exits 1. The line's advice to export again does not apply to a file from the other
+  machine's folder, which this machine does not export. The import exits 1 until the
+  writer changes the fact again, which the import then writes over the rewritten row, or
+  until the rewritten row is deleted: deleting that row lets the next import write the
+  other machine's text back as a copy. It ends too when the writer deletes the fact:
+  the file leaves the folder, the import has no concept to skip and exits 0, and the
+  rewritten row stays, because `--prune` withdraws only copies.
+
+To state something else about the same key, write a row under this machine's own agent:
+the machine then holds two rows, its own and the copy, and so does the other.
+
+### What stays where it is
+
+- **A machine never imports its own folder.** With `--agent` the import writes a second
+  row for each row the machine wrote. With or without it, the import stores the
+  machine's own raw chunks with an import's mark, and the next own export leaves them
+  out.
+- **Rows with `sensitivity` `high` stay home**, with the raw chunks and session digests
+  linked to them, unless the export passes `--include-high`
+  ([the copied namespace is published](#the-copied-namespace-is-published)).
+- **Git keeps every exported version.** A delete in Loom removes a file from the
+  folder and leaves its text in the repository's history, and an erasure does not reach
+  the repository.
+- **Two texts under one key are not a conflict.** When both machines write a key, each
+  holds its own row and the copy of the other's, whatever the two say: a write is not
+  compared with other rows of its own key.
+- **A link between a row a machine wrote and a copy stays on that machine.** A typed
+  link travels when both its keys are rows of one machine's folder and no import wrote
+  it: the import marks each link it writes, and the own export leaves a marked link out.
 
 ## Related
 

@@ -1,10 +1,10 @@
 """Legal holds: the reads every deleting path asks, the five `knowledge.legal_hold.*` ops,
 and the admin-only hold fields of document and source reads.
 
-A read of the holds goes past every cache (`sequential_reads()`): a hold placed a moment
-ago on another replica counts. One that fails, or a row this build cannot parse, means
-every document of the namespace is held (`HoldsUnreadable`). Every write of a namespace's
-holds runs under its lease and builds the whole row from the row it read.
+A read of the holds is at sequential consistency (`sequential_reads()`): a hold placed a
+moment ago on another replica counts. One that fails, or a row this build cannot parse,
+means every document of the namespace is held (`HoldsUnreadable`). Every write of a
+namespace's holds runs under its lease and builds the whole row from the row it read.
 docs/architecture/legal-holds.md has the design."""
 
 from __future__ import annotations
@@ -263,6 +263,7 @@ async def assert_not_held(
     caller_is_admin: bool | None = None,
     named: int | None = None,
     prior_names: Mapping[str, frozenset[str]] | None = None,
+    holds_of: str = "",
 ) -> None:
     """Refuse a call that would delete, move (`verb` 'delete' or 'move') or strip the
     source tags of (`retag`) a held document of `uris`, or move a document over a held
@@ -273,14 +274,17 @@ async def assert_not_held(
     read. None for `caller_is_admin` asks the caller's role only when something is held.
     `prior_names` adds, per address, the source names of the row the caller read to its
     ClickHouse head's: under the Postgres authority a committed row may not be published
-    there yet. A mirror's refusal names no hold: nobody administers a mirror."""
+    there yet. A mirror's refusal names no hold: nobody administers a mirror. `holds_of`:
+    the namespace whose holds apply and whose admin reads them, when it is not the one
+    the documents are stored in (a derived shadow's target); the refusal names it."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
     uris = list(dict.fromkeys(uris))
     if not uris:
         return
+    holder = holds_of or namespace
     try:
-        holds = await _active_holds(org, namespace)
-        held = held_set_in(namespace, holds)
+        holds = await _active_holds(org, holder)
+        held = held_set_in(holder, holds)
         if held.empty():
             return
         presence = (
@@ -293,15 +297,15 @@ async def assert_not_held(
     hits = _covered(held, uris, presence)
     if not hits:
         return
-    admin = not is_mirror_name(namespace) and (
+    admin = not is_mirror_name(holder) and (
         caller_is_admin
         if caller_is_admin is not None
-        else bool(await authz.row_reach(org, namespace, Role.ADMIN))
+        else bool(await authz.row_reach(org, holder, Role.ADMIN))
     )
     named = len(uris) if named is None else named
     if admin and named == 1 and not presence:
         presence = await _titles(org, namespace, uris)
-    raise _refusal(verb, namespace, named, uris, hits, holds, presence, admin=admin)
+    raise _refusal(verb, holder, named, uris, hits, holds, presence, admin=admin)
 
 
 async def assert_tags_kept(
@@ -312,6 +316,7 @@ async def assert_tags_kept(
     verb: str = "retag",
     named: int | None = None,
     caller_is_admin: bool | None = None,
+    holds_of: str = "",
 ) -> None:
     """Refuse a write (address -> its prior row, live or deleted, and the tags it writes)
     that drops a `source:*` tag of a held document: a hold on a source covers the
@@ -319,7 +324,7 @@ async def assert_tags_kept(
     (`assert_not_held` with `verb`: `retag`, or `move_over` for a move's copies over
     deleted documents). Adding a tag is never refused, and a write that keeps every
     source tag of its prior row reads nothing. `named`, the documents the call names, is
-    those of `writes` by default."""
+    those of `writes` by default; `holds_of` as `assert_not_held` takes it."""
     dropping = {
         uri: source_names_of(prior.tags)
         for uri, (prior, tags) in writes.items()
@@ -333,6 +338,7 @@ async def assert_tags_kept(
         caller_is_admin=caller_is_admin,
         named=len(writes) if named is None else named,
         prior_names=dropping,
+        holds_of=holds_of,
     )
 
 

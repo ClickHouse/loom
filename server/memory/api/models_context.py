@@ -26,7 +26,7 @@ from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Cove
 from server.identity.api.models_vocabulary import VocabularyManifest
 from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
 from server.knowledge.api.models_discussion import DiscussionHit
-from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_common import HoldsPrivateNotes, IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.event_refs import EventFlag
@@ -61,9 +61,12 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     )
     # Size cap of the rendered pack in tokens (about 4 characters each), not counting
     # the `skills` section, which adds at most 200 tokens, the `other_namespaces`
-    # section, which adds at most 400, plus a 500-token allowance its guides share, and the
-    # `taken_up_memories` section, which adds at most 300; a longer pack is cut and
-    # `truncated` is set. No other section is shorter with those three than without.
+    # section, which adds at most 400, plus a 500-token allowance its guides share, the
+    # `taken_up_memories` section, which adds at most 300, the `private_notes` section,
+    # which adds at most 250 and its head line, and the `vocabulary` section, which adds at
+    # most 250; a longer pack is cut and `truncated` is set. No other section is shorter
+    # with those five than without. What a line says of a replaced decision its memory names
+    # is not counted either, so it pushes no line out.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
@@ -117,13 +120,13 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     )
     # Optional caller-specified block ordering. Values are section names: skills,
     # other_namespaces, working_memory, profile, namespace_health, namespace_guide,
-    # mentor, vocabulary, memory_stack, memories, taken_up_memories, procedures,
-    # decisions, knowledge, conversations, runs. Empty keeps Loom's default ordering. An
-    # order that puts a section ahead of skills or other_namespaces lets the pack's cut
-    # fall inside them; taken_up_memories follows memories by default, and the cut can
-    # fall inside it.
+    # mentor, vocabulary, memory_stack, memories, taken_up_memories, private_notes,
+    # procedures, decisions, knowledge, conversations, runs. Empty keeps Loom's default
+    # ordering. An order that puts a section ahead of skills or other_namespaces lets the
+    # pack's cut fall inside them; taken_up_memories and private_notes follow memories by
+    # default, and the cut can fall inside them.
     block_order: list[str] = Field(
-        default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
+        default_factory=list, max_length=17, json_schema_extra=MCP_HIDDEN
     )
     # The caller's own session bookmark (`session:<project>`,
     # the plugin's Stop-hook note). Set, the pack leaves out every OTHER
@@ -133,7 +136,8 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # Restrict the pack to these sections. Empty = every section the mode allows.
     # A caller that already holds the session primer asks for memories, decisions, procedures.
     # `skills` lists the published skills of this namespace and of the namespaces the
-    # caller took up, one line a skill.
+    # caller took up, one line a skill. `private_notes` holds the caller's own private notes
+    # about this namespace, which nobody else's pack does; `memories` brings it too.
     only_sections: list[
         Literal[
             "working_memory",
@@ -151,8 +155,9 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
             "other_namespaces",
             "skills",
             "vocabulary",
+            "private_notes",
         ]
-    ] = Field(default_factory=list, max_length=15)
+    ] = Field(default_factory=list, max_length=16)
     # Decision-typed hits leave the memories block and render as their own
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
@@ -276,7 +281,7 @@ class ContextDiscussion(BaseModel):
     )
 
 
-class ContextPackOutput(AudienceEcho):
+class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # The (namespace, memory_key) of each stored row whose item line `rendered` still
     # holds, which the op records as served to the agent. Private, never on the wire.
     _served_rows: list[tuple[str, str]] = PrivateAttr(default_factory=list)
@@ -287,11 +292,13 @@ class ContextPackOutput(AudienceEcho):
     _served_items: list[Any] = PrivateAttr(default_factory=list)
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
-    # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens). The body of a
-    # section that holds text copied from outside Loom or read live sits inside its tag
-    # between `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes
-    # for the same body; the pack's own cut never leaves such a fence open.
+    # cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories`,
+    # `private_notes` and `vocabulary` sections (at most 200, 400 plus 500 its guides share,
+    # 300, 250 plus its head line, and 250 tokens) and what its lines say of a replaced
+    # decision their memory names, with the legend of those words. The body of a section that
+    # holds text copied from outside Loom or read live sits inside its tag between
+    # `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes for the
+    # same body; the pack's own cut never leaves such a fence open.
     rendered: Annotated[str, CONTENT]
     # Each section's body by name, in block order, unfenced; sections that rendered
     # nothing are absent.
@@ -318,7 +325,10 @@ class ContextPackOutput(AudienceEcho):
     # `taken_up_memories` entry, the third section served on top of the budget (at most
     # 300 tokens), carries its own `added_chars`, the `namespaces` of its lines and the
     # taken-up `namespaces_skipped`, the ones after the third and, with no `user_id`, those
-    # of the first three past `search_scope_ceiling_rows`. An entry carries `copied: true`
+    # of the first three past `search_scope_ceiling_rows`. The `private_notes` entry, the
+    # fourth, carries its own `added_chars`, `evidence_truncated` (true when a note was left
+    # out) and, for a pack with a `query`, the `abstain` and `retrieval_confidence` of the
+    # search of the caller's notes. An entry carries `copied: true`
     # when its section holds text copied from outside Loom or read live, which `rendered`
     # fences.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -330,17 +340,17 @@ class ContextPackOutput(AudienceEcho):
     token_budget: int
     # Echo of the input `mode`.
     mode: str = "task"
-    # Budget pressure. `tokens_estimate` is the rendered
-    # pack's size on the same estimator the blocks use, the `skills`,
-    # `other_namespaces` and `taken_up_memories` sections included; `fill_ratio` is the
-    # size without those three over `token_budget`. A harness that watches the ratio climb across
-    # sessions knows the always-loaded sections are due a rewrite before the
-    # pack starts truncating: a size trigger exposed as a number instead of
-    # acted on server-side.
+    # Budget pressure. `tokens_estimate` is the rendered pack's size on the same estimator
+    # the blocks use, the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes`
+    # and `vocabulary` sections included; `fill_ratio` is the size without those five over
+    # `token_budget`. A harness that watches the ratio climb across sessions knows the
+    # always-loaded sections are due a rewrite before the pack starts truncating: a size
+    # trigger exposed as a number instead of acted on server-side.
     tokens_estimate: int = 0
-    # The pack's tokens without the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (the third at most 300 tokens) over `token_budget`, to three places: the
-    # same figure with and without them.
+    # The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories`,
+    # `private_notes` and `vocabulary` sections over `token_budget`, to three places: the
+    # same figure with and without them. What the lines say of a replaced decision is not
+    # counted.
     fill_ratio: float = 0.0
     # The leading run of `rendered` that does not depend on `query` or
     # `situation` — the same bytes for every question this identity asks

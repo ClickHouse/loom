@@ -32,7 +32,7 @@ from server.code.app.index.entry_lock import (
     pass_lease,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
-from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
+from server.code.app.index.gitrepo import git_args, is_local_remote, upload_pack_args
 from server.code.app.index.local_paths import path_entry_skip
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.code_index.compiler_tier")
 
-# The line the converter (sdk/python/loom/scip/scip_to_delta.py) writes for each
+# The line the converter (scripts/scip_harness/scip_to_delta.py) writes for each
 # document it skipped; a harness run logs the first few of them and the count.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
@@ -985,7 +985,16 @@ async def git(
         try:
             done = await run_job(
                 # never a repack inside a fetch: the tier's own gc does it (`gc_checkout`)
-                ["git", "-C", str(cwd), "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
+                [
+                    "git",
+                    "-C",
+                    str(cwd),
+                    "-c",
+                    "gc.auto=0",
+                    "-c",
+                    "maintenance.auto=false",
+                    *git_args(*args),
+                ],
                 **job,
             )
         except GitProxyRefused as e:
@@ -1064,11 +1073,11 @@ async def run_harness(
     Go tier's module lines alone. It runs the
     repository's own build files, so only the checkout, `out_dir` and `writable`
     are writable; the checkout's .git stays read-only (a hook or config planted
-    there would run outside the sandbox later), as do the harness scripts and the converter.
+    there would run outside the sandbox later), as do the harness scripts.
     RuntimeError naming the timeout past `timeout_s`. The converter skips a document
     that fails, or stops on it with `code_scip_stop_on_failed_document`; the first
     skipped documents' warning lines are logged here, and how many there were."""
-    from server.core.paths import SCIP_CONVERTER_DIR, SCIP_HARNESS_DIR
+    from server.core.paths import SCIP_HARNESS_DIR
 
     stop = "1" if settings.code_scip_stop_on_failed_document else "0"
     try:
@@ -1077,7 +1086,7 @@ async def run_harness(
             env={**env, "SCIP_STOP_ON_FAILED_DOCUMENT": stop},
             timeout_s=timeout_s,
             writable=[checkout, out_dir, *writable],
-            readonly=[checkout / ".git", SCIP_HARNESS_DIR, SCIP_CONVERTER_DIR, *readonly],
+            readonly=[checkout / ".git", SCIP_HARNESS_DIR, *readonly],
             network=network,
             merge_stderr=True,
             forwarded=forwarded_values(env),

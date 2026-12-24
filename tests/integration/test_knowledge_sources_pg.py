@@ -456,22 +456,30 @@ async def test_the_erasure_strips_a_mapping_and_keeps_options_it_cannot_read(dsn
 
 
 async def test_the_admin_reads_join_the_registry_and_the_sync_heads(ch: Any) -> None:
+    """A failing head is read with the items its turns could not read, from the detail
+    as the sync writes it (`state_row`), a name JSON escapes included."""
     org = unique_org("sources-pg")
     await sources.insert_source(_source(org), ch=ch)
     await sources.insert_source(_source(org, name="quiet", source_id=OTHER_ID), ch=ch)
     await _copied_sync_rows()
+    unread = ["acme/api", "acme/caf\u00e9"]
+    detail = sources.state_row(SOURCE_ID, "", {"status": "failed", "no_access": unread}).detail
     await pg.execute(
         "INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, status, "
-        "last_synced_at) VALUES ($1, $2, $3, 'docs', $4, 'failed', now()), "
-        "($1, $2, $3, 'quiet', $5, 'ok', now())",
+        "last_synced_at, detail) VALUES ($1, $2, $3, 'docs', $4, 'failed', now(), $6), "
+        "($1, $2, $3, 'quiet', $5, 'ok', now(), '')",
         org,
         SYNC_STATE_CONSUMER,
         NS,
         SOURCE_ID,
         OTHER_ID,
+        detail,
     )
     failing, found = await sources.failing_sources(org, sample=3, scope="", scope_params={}, ch=ch)
-    assert (failing, found) == (1, [{"namespace": NS, "name": "docs", "status": "failed"}])
+    assert (failing, found) == (
+        1,
+        [{"namespace": NS, "name": "docs", "status": "failed", "no_access": unread}],
+    )
 
 
 def _id(n: int) -> str:
@@ -535,8 +543,8 @@ async def test_the_failing_sources_count_and_order_the_failed_heads_of_live_sour
     assert await failing(2) == (
         3,
         [
-            {"namespace": NS, "name": "e", "status": "auth_failed"},
-            {"namespace": NS, "name": "a", "status": "failed"},
+            {"namespace": NS, "name": "e", "status": "auth_failed", "no_access": []},
+            {"namespace": NS, "name": "a", "status": "failed", "no_access": []},
         ],
     )
     count, sample = await failing(5)
@@ -793,6 +801,47 @@ async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
         if org in detail
     ]
     assert found == [f"{org}/live"]
+
+
+async def test_the_unshare_read_takes_each_active_notion_source_s_due_by_alone(
+    ch: Any,
+) -> None:
+    """Only the id pass's `due_by` is read, as the sync writer spells it, from each active
+    `notion` source's own head, beside an escape jsonb refuses: a removed source and
+    another kind's source are left out."""
+    org = unique_org("sources-pg")
+    registered = {"wiki": ("notion", True), "gone": ("notion", False), "chat": ("slack", True)}
+    for n, (name, (kind, active)) in enumerate(registered.items(), start=1):
+        src = _source(org, name=name, kind=kind, source_id=_id(n))
+        await pg_sources.upsert(sources._row(src, sources._raw_columns(src)))
+        if not active:
+            await pg.execute(
+                "UPDATE loom.knowledge_sources SET active = false "
+                "WHERE org = $1 AND namespace = $2 AND name = $3",
+                org,
+                NS,
+                name,
+            )
+    await _copied_sync_rows()
+    for n, name in enumerate(registered, start=1):
+        detail = {"queue": ["a\x00b"], "unshare": {"step": "done", "due_by": f"{org}/{name}"}}
+        await pg.execute(
+            "INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, detail) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            org,
+            SYNC_STATE_CONSUMER,
+            NS,
+            name,
+            _id(n),
+            sources.state_row(_id(n), "", detail).detail,
+        )
+
+    found = [
+        due
+        for due in await pg_sources.unshare_due_bys(SYNC_STATE_CONSUMER, limit=100_000)
+        if org in due
+    ]
+    assert found == [f"{org}/wiki"]
 
 
 async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any) -> None:

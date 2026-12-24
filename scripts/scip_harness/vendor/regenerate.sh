@@ -36,8 +36,6 @@ esac
 CHECK=0
 [[ "${1:-}" == "--check" ]] && CHECK=1
 VENDOR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# scip.proto and scip_pb2.py ship with the converter in the Python SDK (`loom.scip`).
-SCIP_VENDOR="$(cd "$VENDOR/../../../sdk/python/loom/scip/vendor" && pwd)"
 PYTHON=${PYTHON:-python3}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -53,10 +51,8 @@ fi
 chmod +x "$WORK/protoc/bin/protoc"
 mkdir "$WORK/out"
 for PROTO in scip semanticdb; do
-  DIR=$VENDOR
-  [[ "$PROTO" == scip ]] && DIR=$SCIP_VENDOR
-  "$WORK/protoc/bin/protoc" -I "$DIR" --python_out="$WORK/out" "$DIR/$PROTO.proto"
-  if cmp -s "$WORK/out/${PROTO}_pb2.py" "$DIR/${PROTO}_pb2.py"; then
+  "$WORK/protoc/bin/protoc" -I "$VENDOR" --python_out="$WORK/out" "$VENDOR/$PROTO.proto"
+  if cmp -s "$WORK/out/${PROTO}_pb2.py" "$VENDOR/${PROTO}_pb2.py"; then
     echo "${PROTO}_pb2.py is current (protoc ${PROTOC_VERSION})"
     continue
   fi
@@ -64,6 +60,6 @@ for PROTO in scip semanticdb; do
     echo "${PROTO}_pb2.py differs from protoc ${PROTOC_VERSION} output; run $0" >&2
     exit 1
   fi
-  cp "$WORK/out/${PROTO}_pb2.py" "$DIR/${PROTO}_pb2.py"
+  cp "$WORK/out/${PROTO}_pb2.py" "$VENDOR/${PROTO}_pb2.py"
   echo "wrote ${PROTO}_pb2.py (protoc ${PROTOC_VERSION})"
 done

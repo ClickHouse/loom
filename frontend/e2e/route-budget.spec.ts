@@ -46,6 +46,7 @@ const NOT_ON_LOAD: Record<string, string> = {
 
 const ROUTES: Array<[string, string]> = [
   ["Memories", "/memories"],
+  ["Clean up", "/clean-up"],
   ["Recall", "/recall"],
   ["Copy rules", "/copy-rules"],
   ["Settings", "/settings"],

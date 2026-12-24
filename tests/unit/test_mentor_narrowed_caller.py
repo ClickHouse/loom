@@ -66,7 +66,6 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 6, raising=False)
     yield
     m.reset_cache()
-    ledger.set_hint_context("")
 
 
 # --- profiles ------------------------------------------------------------------------
@@ -203,47 +202,50 @@ def _token(**claims: Any) -> AuthInfo:
 
 @contextmanager
 def _caller(kind: str) -> Iterator[None]:
-    """The request context of one caller: its token, and the read scope a transport
-    bound for it where the case has one."""
-    if kind == "pinned_token":
-        with acting_as(_token(read_user_id="user-a")):
+    """The request context of one caller: its token, the read scope a transport bound for
+    it where the case has one, and the hint code its calls publish, which ends with it."""
+    try:
+        if kind == "pinned_token":
+            with acting_as(_token(read_user_id="user-a")):
+                yield
+        elif kind == "delegated_pinned_token":
+            with acting_as(_token(**_DELEGATED)):
+                yield
+        elif kind == "own_user_token_with_its_scope_bound":
+            auth = _token(read_scope="own_user")
+            with acting_as(auth), read_filters_bound(auth, _OWN_USER):
+                yield
+        elif kind == "own_user_scope_bound_with_no_token":
+            with read_filters_bound(None, _OWN_USER):
+                yield
+        elif kind == "own_user_token_naming_no_user":
+            # The scope does not resolve: such a token reads nothing until a user is named.
+            with acting_as(_token(read_scope="own_user")):
+                yield
+        elif kind == "own_session_token_with_its_scope_bound":
+            auth = _token(read_scope="own_session")
+            with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
+                yield
+        elif kind == "own_session_token_naming_no_session":
+            # The scope does not resolve: such a token reads nothing until a session is named.
+            with acting_as(_token(read_scope="own_session")):
+                yield
+        elif kind == "namespace_wide_token_with_a_narrowed_scope_bound":
+            auth = _token()
+            with acting_as(auth), read_filters_bound(auth, _OWN_USER):
+                yield
+        elif kind == "pinned_own_session_token_with_its_scope_bound":
+            auth = _token(read_user_id="user-a", read_scope="own_session")
+            with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
+                yield
+        elif kind == "namespace_wide_token":
+            with acting_as(_token()):
+                yield
+        else:
+            assert kind == "no_auth", kind
             yield
-    elif kind == "delegated_pinned_token":
-        with acting_as(_token(**_DELEGATED)):
-            yield
-    elif kind == "own_user_token_with_its_scope_bound":
-        auth = _token(read_scope="own_user")
-        with acting_as(auth), read_filters_bound(auth, _OWN_USER):
-            yield
-    elif kind == "own_user_scope_bound_with_no_token":
-        with read_filters_bound(None, _OWN_USER):
-            yield
-    elif kind == "own_user_token_naming_no_user":
-        # The scope does not resolve: such a token reads nothing until a user is named.
-        with acting_as(_token(read_scope="own_user")):
-            yield
-    elif kind == "own_session_token_with_its_scope_bound":
-        auth = _token(read_scope="own_session")
-        with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
-            yield
-    elif kind == "own_session_token_naming_no_session":
-        # The scope does not resolve: such a token reads nothing until a session is named.
-        with acting_as(_token(read_scope="own_session")):
-            yield
-    elif kind == "namespace_wide_token_with_a_narrowed_scope_bound":
-        auth = _token()
-        with acting_as(auth), read_filters_bound(auth, _OWN_USER):
-            yield
-    elif kind == "pinned_own_session_token_with_its_scope_bound":
-        auth = _token(read_user_id="user-a", read_scope="own_session")
-        with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
-            yield
-    elif kind == "namespace_wide_token":
-        with acting_as(_token()):
-            yield
-    else:
-        assert kind == "no_auth", kind
-        yield
+    finally:
+        ledger.set_hint_context("")
 
 
 def _told(

@@ -11,12 +11,11 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
-from urllib.parse import unquote
 
-from server.core.keyed_hash import contains_contact
 from server.knowledge.domain.addresses import (
     canonical,
     entity_address,
+    holds_contact,
     is_person_address,
     person_address,
 )
@@ -42,13 +41,6 @@ URL_RE: Final = re.compile(r"https?://[^\s<>\"'`()\[\]{}|\\^]+")
 _TRAILING: Final = ".,;:!?*~"
 STATED_RULE: Final = "text"
 STATED_RELATION: Final = "references"
-
-
-def holds_contact(text: str) -> bool:
-    """Whether `text` holds a contact as it stands or percent-decoded once: an address
-    keeps its query byte for byte, and an email in a query value is most often encoded
-    (`?attendee=ada%40example.com`)."""
-    return contains_contact(text) or ("%" in text and contains_contact(unquote(text)))
 
 
 def _values(metadata: Mapping[str, Any], path: str) -> list[Any]:

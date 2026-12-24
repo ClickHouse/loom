@@ -19,9 +19,12 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   restored checkpoint names, as in every run of the saga: no count reopens it. It
   rewrites a name set up to the second the erasure completed in, in Postgres's heads
   and owed rows and on ClickHouse's versions, and keeps one set after that second:
-  Postgres was not restored, so it may hold a name the erasure did not cover. The
-  erasure's ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a
-  row the recovery worker never resumes, and the saga's `completed` row and
+  Postgres was not restored, so it may hold a name the erasure did not cover. A user
+  erasure's steps key the person hashes of the user's verified emails that its saga
+  pinned in the Postgres ledger row (`saga_steps.pin_person_hashes`), since the directory
+  no longer ties those emails once `pg_personal.retire` ran. The erasure's ClickHouse row
+  reads `failed` with REPLAY_PENDING_REASON while they run, a row the recovery worker
+  never resumes, and the saga's `completed` row and
   `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres restore
   only the Postgres steps run, on the restored copy, which a restore leaves with nothing
   written after the point, and the `loom.erasure_ledger` row is completed once they ran;
@@ -66,7 +69,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   `loom.memory_refusals`, where each capture page also writes them (`copy_refusals`): a
   capture run again reads only what ClickHouse still holds, and a replay runs none.
 - An abandoned erasure (out of attempts) is not run: the operator's `loom
-  erasure-re-verify` owns it.
+  erasure-re-verify` owns it. After a Postgres restore the reconcile lists those
+  abandoned since the point (`abandoned_since`), and a run again reads the steps the
+  ledger row records and runs the Postgres steps it does not (`saga._run_steps`).
 - On a deployment with no Postgres authority the governance journal is the other store
   (`entry_from_journal`): an erasure whose completion record (`erasure.receipt`) the
   journal holds runs again under the receipt's requester and times, and one with none is
@@ -161,6 +166,7 @@ from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import speaker_saga
 from server.erasure.app.saga import (
+    PG_STEPS,
     RECOVERY_WORKER_ACTOR,
     audit_actor,
     audit_namespace,
@@ -178,10 +184,13 @@ from server.erasure.app.saga_steps import (
     PG_ONLY_STEPS,
     ErasureStepError,
     beside_holds,
+    census_contact_keys,
     census_spellings,
     erased_scope,
     folded_spellings,
     held_by_address,
+    pin_detail,
+    pinning_in,
     record_held_waits,
     scrub_pg_document_people_beside_holds,
     steps_for,
@@ -222,16 +231,15 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
     return await erasure_ledger.still_open()
 
 
-# The steps with a Postgres side: the authority's own, the replay answers' (a cache with
-# a Postgres copy) and the attribution opt-out adder's (the registry row it rewrites is a
-# head), which a Postgres restore undoes, and a speaker saga's that write through the
-# memory and knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either
-# authority runs the two named here, and neither marks the ledger row.
-PG_STEPS = (
-    PG_ONLY_STEPS
-    | {"idempotency.delete", "namespaces.forget_optout_adder"}
-    | speaker_saga.SPEAKER_PG_STEPS
-)
+async def abandoned_since(restored: Restored, point: datetime) -> list[dict[str, Any]]:
+    """The erasures ClickHouse records as abandoned (out of attempts) since `point`,
+    oldest first, which the reconcile lists after a Postgres restore and its erasure
+    steps do not run; the replay of a governance journal makes again the record of one
+    it selects. None after a ClickHouse restore, which reads no such list."""
+    if restored == "clickhouse":
+        return []
+    return await erasure_ledger.abandoned_since(point)
+
 
 # The refusal captures. Under the Postgres authority their rows are Postgres rows, one
 # transaction a page, so a Postgres restore can undo some while ClickHouse's checkpoint
@@ -368,9 +376,9 @@ def _request(
         requested_at=to_naive_utc(entry["requested_at"]),
         attempts=1,
         mirror_marked=bool(entry.get("mirror_marked")),
-        # A Postgres ledger entry holds neither: ''.
+        # A Postgres ledger entry holds no reference, and no detail but a user saga's pin.
         reference=str(entry.get("reference") or ""),
-        detail=str(entry.get("detail") or ""),
+        detail=str(entry.get("detail") or pin_detail(entry.get("person_hashes"))),
     )
     return input, row
 
@@ -638,14 +646,14 @@ async def replay(
 async def census(entry: Mapping[str, Any]) -> dict[str, int]:
     """The residue census of a completed erasure `entry` that `replay` ran again on a
     restored ClickHouse, per table, counted as its saga's `verify.residue` counts the
-    tables: a user's under every spelling the directory ties to them, a namespace scope
-    with its mirrors, a speaker's by its own census. It is bounded as the replay's steps
-    are, by the second the erasure was recorded in (`recorded_scope`): what the user wrote
-    after asking is not the erasure's to delete, and counting it would find residue on
-    every run. The document bucket is not counted: a restore does not take it back, so it
-    holds what the scope wrote after the erasure. Only `loom reconcile` of a deployment
-    with no other store calls it: over one that was not restored, it would count the
-    user's later writes too."""
+    tables: a user's under every spelling the directory ties to them and the person hashes
+    its saga pinned, a namespace scope with its mirrors, a speaker's by its own census. It
+    is bounded as the replay's steps are, by the second the erasure was recorded in
+    (`recorded_scope`): what the user wrote after asking is not the erasure's to delete,
+    and counting it would find residue on every run. The document bucket is not counted: a
+    restore does not take it back, so it holds what the scope wrote after the erasure.
+    Only `loom reconcile` of a deployment with no other store calls it: over one that was
+    not restored, it would count the user's later writes too."""
     input, row = _request(entry)
     scope_type = census_scope_type(input.scope_type)
     with erasure_mutations.recorded_scope(row["requested_at"]):
@@ -658,9 +666,11 @@ async def census(entry: Mapping[str, Any]) -> dict[str, int]:
         if input.scope_type == "namespace_list":
             scope = parse_namespace_list(input.scope_value)
         spellings = await census_spellings(input.org, scope_type, scope)
+        with pinning_in(row) if scope_type == "user_id" else contextlib.nullcontext():
+            contact_keys = await census_contact_keys(input.org, scope_type, scope)
         async with erased_scope(input.org, scope_type, scope) as expanded:
             return await erasure_census.residue_census(
-                input.org, scope_type, expanded, spellings=spellings
+                input.org, scope_type, expanded, spellings=spellings, contact_keys=contact_keys
             )
 
 
@@ -694,10 +704,11 @@ async def _run_steps(
     discover: bool = False,
 ) -> None:
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
-    name in the mutation tag, its failure an `ErasureStepError` naming it, and all of
-    them, a speaker erasure's included, inside the removal path `erasure.request` and the
-    erasure's exemption from the memory protection, as quorum writes, as the saga's own
-    run. `discover` reaches a speaker saga's steps (`replay`)."""
+    name in the mutation tag, a user erasure's keying the person hashes its saga pinned
+    (`saga_steps.pin_person_hashes`), its failure an `ErasureStepError` naming it, and all
+    of them, a speaker erasure's included, inside the removal path `erasure.request` and
+    the erasure's exemption from the memory protection, as quorum writes, as the saga's
+    own run. `discover` reaches a speaker saga's steps (`replay`)."""
     from server.core import namespace_write_marks as marks
 
     with governance_journal.journalled_by("erasure.request"), protection.exempt("erasure"):
@@ -715,6 +726,7 @@ async def _run_steps(
         with (
             erasure_mutations.saga_scope(erasure_id),
             erasure_mutations.recorded_scope(row["requested_at"]),
+            pinning_in(row) if input.scope_type == "user_id" else contextlib.nullcontext(),
         ):
             for name, step in steps:
                 with erasure_mutations.step_scope(name):

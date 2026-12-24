@@ -29,7 +29,7 @@ from server.code.domain.index.repos import registry_repos
 from server.code.store.index import CodeRepo
 from server.code.workers import ingest, scip_go_delta, scip_py_delta, scip_ts_delta
 from server.core.ch import get_client
-from server.core.paths import SCIP_CONVERTER_DIR
+from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
 ROOT = Path("/app/var/code_repos")
@@ -195,7 +195,7 @@ def jvm_toolchain() -> None:
         scip_java = ("scip-java", "index", "--build-tool=Maven", "--output", str(index))
         run(project, *scip_java, "--", *build, env=env, timeout=JVM_INDEX_TIMEOUT_S)
         assert index.is_file(), "scip-java wrote no index"
-        converter = (sys.executable, str(SCIP_CONVERTER_DIR / "scip_to_delta.py"))
+        converter = (sys.executable, str(SCIP_HARNESS_DIR / "scip_to_delta.py"))
         args = ("--index", str(index), "--commit", "0" * 40, "--producer", "scip-java")
         run(work, *converter, *args, "--source-root", str(project), "--dry-run", str(delta))
         (entry,) = json.loads(delta.read_text())["files"]

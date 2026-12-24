@@ -18,7 +18,8 @@
 // and the error recall only when the command may have written a file, the test
 // report only when it starts a test runner or shows a pytest refusing the
 // report's option, and the offer only when it ran `gh pr create` or `gh pr
-// edit`: where none is, the hook loads no script.
+// edit`, and after a `loom_op` call the note only when the call names a code
+// op: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -82,11 +83,14 @@
 // the launcher does itself is the ledger's, keeping the run's begin and
 // counting which store a tool call saved to, and memory's: noting the files a
 // tool call read or edited in the recall mode `topic`, reading the test
-// report at SessionEnd for the cost of a run that outlived its command, and
+// report at SessionEnd for the cost of a run that outlived its command,
 // noting the runs of a shell command for the repository's command conventions
-// and what a slow one took for its command cost.
+// and what a slow one took for its command cost, and noting what a prompt and a
+// tool call name, and the memories a Loom tool served, for the run's likely used
+// keys.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
+import { codeCall } from "../lib/code-answer.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
@@ -108,6 +112,7 @@ import {
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { hostText } from "../lib/host-text.mjs";
+import { likelyUsedLib } from "../lib/recall-gate.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
@@ -216,8 +221,8 @@ const TEST_REPORT = {
  *  waited for where that is less than the launcher's own wait
  *  (`runHooksTogether`). `recall` marks a lookup a `loom: no-recall` skips, a
  *  function of the environment where that follows a mode, and `local` a script
- *  that sends nothing, the only kind that runs while the session is off the
- *  record. */
+ *  that sends nothing off the record, the only kind that runs while the
+ *  session is. */
 export const WAITED = {
   UserPromptSubmit: [
     { script: "loom-prompt-pack", planes: ["code"], recall: true, on: (env) => promptPointersMode(env) !== "off" },
@@ -251,12 +256,13 @@ export const WAITED = {
       planes: ["memory", "code"],
       local: true,
     },
-    // Compared by git alone, and waited for past the script's own stop (its EXIT_MS).
+    // Off the record it compares by git alone. Waited for past its own stop (its EXIT_MS).
     {
       script: "loom-code-note",
-      tools: "mcp__plugin_clickhouse-loom_loom__loom_code_.*",
+      tools: "mcp__plugin_clickhouse-loom_loom__(loom_code_.*|loom_op)",
       planes: ["code"],
       local: true,
+      when: (payload) => codeCall(payload) !== null,
       waitMs: 2600,
     },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
@@ -495,6 +501,10 @@ async function hook(script, event, client) {
   if (event === "PostToolUse" && !off && planeEnabled("memory") && promptRecallMode() === "topic") {
     (await import("../lib/session-paths.mjs")).notePaths(payload);
   }
+  // What the prompt or the call mentions and which memories the call served, for the keys
+  // the run's close reports as likely used (lib/likely-used.mjs).
+  if (!off && prompt) (await likelyUsedLib())?.noteSpoken(payload.session_id, sent.prompt);
+  if (!off && event.startsWith("PostToolUse")) (await likelyUsedLib())?.noteAgentCall(payload);
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request. An off session's copy runs only for the
   // run's mark and its turn and wait (OFF_RECORDERS). Whether a tool call is

@@ -1,13 +1,14 @@
-"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom why`,
-`loom catch-up` or `loom pr decisions` command runs in, read with `git` itself, the
-comparison of a marked repository section with the checkout's copy, and the rule a
-repository reference, read from git or typed, is read by.
+"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom lookup`,
+`loom why`, `loom call`, `loom catch-up` or `loom pr decisions` command runs in, read with
+`git` itself, the comparison of a marked repository section with the checkout's copy, and
+the rule a repository reference, read from git or typed, is read by.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -21,7 +22,8 @@ from loom._section_split import hashed_sections, text_sha256
 GIT_TIMEOUT_S = 1.0  # one read of local refs or config; a hung git never holds a command
 LIST_TIMEOUT_S = 30.0  # a listing of a large checkout's files or changes, or a walk of its history
 # One walk of the history near HEAD (the remote branches holding it, a merge base) or a
-# diff of one file: a command that reads where its lines are waits no longer.
+# diff of the files an answer names: a command that reads where its lines are waits no
+# longer.
 NEAR_TIMEOUT_S = 5.0
 # A larger file is not read, so its sections are not compared.
 LOCAL_FILE_MAX_BYTES = 1024 * 1024
@@ -362,6 +364,13 @@ def canonical_remote(url: str) -> str:
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
+def repo_id(reference: str) -> str:
+    """The id in the `repo:<id>` tag of the repository `reference` names, as the server derives
+    it: 10 hex of the sha256 of its `canonical_remote`; '' where that is ''."""
+    hosted = canonical_remote(reference)
+    return hashlib.sha256(hosted.encode()).hexdigest()[:10] if hosted else ""
+
+
 def host_and_path(reference: str) -> str:
     """The host and path of a remote URL or a host/owner/name reference: every part of
     its reduction (`_identity_parts`) joined; '' for one that names no host, owner and
@@ -402,6 +411,27 @@ def find(cwd: str | None = None) -> Checkout | None:
     return Checkout(root, host_and_path(origin), head, branch, origin)
 
 
+def work_line() -> tuple[str, str]:
+    """The repository id and branch of the checkout the command runs in; both '' outside a
+    checkout, on a detached HEAD or a default branch, and for a remote that names no
+    repository. The branch is as the coding plugins name it, so that they recall there what is
+    saved for it (`currentBranch` in integrations/claude-code-plugin/lib/line-of-work.mjs): a
+    default branch is the one `upstream/HEAD` or `origin/HEAD` names, else `main` or `master`.
+    The repository is the `upstream` remote's, which a fork shares with its upstream, else
+    `origin`'s. The plugins also take it from `LOOM_REPO_REMOTE` and from the repository Loom
+    matched a fork to, which are not read here."""
+    checkout = find()
+    if checkout is None or checkout.branch in {"", "HEAD"}:
+        return "", ""
+    heads = ["refs/remotes/upstream/HEAD", "refs/remotes/origin/HEAD"]
+    named = git(["for-each-ref", "--format=%(symref:lstrip=3)", *heads], checkout.root) or ""
+    if checkout.branch.lower() in (named.lower().split() or ["main", "master"]):
+        return "", ""
+    upstream = git(["config", "--get", "remote.upstream.url"], checkout.root)
+    repo = repo_id(checkout_reference(upstream) if upstream else checkout.origin)
+    return (repo, checkout.branch) if repo else ("", "")
+
+
 def relative_path(checkout: Checkout, path: str, *, cwd: str | None = None) -> str:
     """`path`, given from `cwd` (the current directory for None) or absolute, as a path
     from the checkout's root with `/` between its parts; ValueError for one outside the
@@ -433,6 +463,19 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
         return False
     done = run_git(["diff", "--quiet", commit, "--", rel], checkout.root, NEAR_TIMEOUT_S)
     return done is not None and done[0] == 1
+
+
+def differing(checkout: Checkout, paths: Sequence[str], commit: str) -> list[str]:
+    """Those of `paths`, in their order, whose file in the checkout differs from its copy in
+    `commit`, each path read as written, from one git read however many they are; a file git
+    does not track is not among them. [] when git cannot tell, or `commit` is not 7 to 40 hex
+    characters."""
+    if not paths or not COMMIT.fullmatch(commit):
+        return []
+    # a path is no pattern, and one that starts with ':' no pathspec magic
+    args = ["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", commit]
+    changed = set(_paths(git([*args, "--", *paths], checkout.root, NEAR_TIMEOUT_S)) or ())
+    return [p for p in paths if p in changed]
 
 
 def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:

@@ -497,7 +497,7 @@ _NO_JSON = {
     "erasure export": "writes the answer to --out, then prints its counts and notes",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
     "compliance verify": "checks a pack file offline and reads no answer",
-    "scip-upload": "prints the conversion's counts, the batch and the outcome of its apply",
+    "scip-upload": "prints the batch and how its apply ended",
 }
 
 
@@ -560,6 +560,7 @@ _NO_SESSION = {
     "cli_live._run_query": _SUBJECT,
     "cli_live._verb": _SUBJECT,
     "cli_live.run": _SUBJECT,
+    "cli_memory_prune.<module>": _SUBJECT,
     "cli_namespace.<module>": _SENTENCE,
     "cli_namespace._set": _SUBJECT,
     "cli_namespace._set_previewed": _SUBJECT,

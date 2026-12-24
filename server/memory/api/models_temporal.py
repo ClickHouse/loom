@@ -206,7 +206,7 @@ class _MemoryHistoryRow(BaseModel):
     version_text: str = ""
     value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
     confidence: float
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     pinned: bool = False
     created_at: datetime
     expires_at: datetime | None = None
@@ -214,6 +214,10 @@ class _MemoryHistoryRow(BaseModel):
     redacted_at: datetime | None = None
     redaction_reason: Annotated[str, CONTENT] = ""
     content_sha256: str = ""
+    # The writer this version stores. A version that changes only the row's state (a
+    # lock, an unpin, an attestation, a restore, a delete) carries the writer of the
+    # version it was written over: a delete's is the writer of the removed version, and
+    # the audit log names who deleted it.
     actor: str = ""
     source_class: str = ""
     # The writer agent of this version: a namespace-wide
@@ -283,9 +287,11 @@ class MemoryHistoryOutput(AudienceEcho):
 
 
 class MemoryChangesInput(ReplyResume, PerItemInput):
-    """List the keys of a namespace that changed between two record times, how each
-    changed and who wrote the change. No entry carries a value: read the two texts
-    with memory.get and `version`."""
+    """List the keys of a namespace that changed between two record times and how each
+    changed. Each entry names the writer its newest version stores: for a `deleted`
+    change that is the writer of the removed version, and the audit log names who
+    removed it. No entry carries a value: read the two texts with memory.get and
+    `version`."""
 
     org: str
     namespace: str
@@ -334,7 +340,10 @@ class MemoryChange(BaseModel):
     # When the change took effect: the time a judged retirement names, else
     # `recorded_after`.
     changed_at: datetime
-    # Who wrote the after version, and its source, as stored.
+    # The writer, class and trace the after version stores. A version that changes only
+    # the row's state carries the writer of the version it was written over: for a
+    # `deleted` change `actor` is the writer of the removed version, and the audit log
+    # (`audit.list`) names who removed it.
     actor: str = ""
     source_class: str = ""
     source_trace: str = ""
@@ -413,7 +422,7 @@ class _MemoryTimelineEntry(DecisionTrustOptional):
 
 
 class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):
-    # Matching private memories in time order, each with a content excerpt.
+    # The namespace's own rows that match, in time order, each with a content excerpt.
     events: list[_MemoryTimelineEntry]
     # Total matches before top_k truncation, so callers can detect "there's more".
     total_matching: int = 0
@@ -431,12 +440,12 @@ class MemoryOutcomeInput(BaseModel):
     """External outcome signal for a memory row.
 
     Each positive outcome bumps `evidence_count`; a negative records a `harm`
-    and a `misled` event — the caller relied on the row and the work ended badly.
+    and a `misled` event — the caller used the row and the work ended badly.
     The fold subtracts the `harm` from the search-side reinforcement at
     LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT (default 0: counted, not charged),
     floored at the write-time base, so one bad reference takes back earned
     boost but never unlearns the row.
-    `used` says the agent RELIED on the memory in its work — distinct from
+    `used` says the memory went into the agent's work — distinct from
     a recall (the search returned it) and from an outcome (the work ended
     well): it bumps the search-side reinforcement (weighted by
     LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT), not the evidence gate.

@@ -1,7 +1,7 @@
 """Namespace registry client.
 
 await agent.namespaces.register(
-    owner_email="ops@example.com",
+    owner_email="ana",  # your own subject, "" for none, or a person of the org
     description="Detector → validator → reviewer pipeline",
     tags=["pipeline", "detection"],
 )
@@ -52,6 +52,7 @@ class NamespaceClient:
         retrieval_defaults: dict[str, Any] | None = None,
         review_policy: str | None = None,
         memory_protection: Literal["off", "people"] | None = None,
+        clean_up_auto: Literal["", "misleading", "misleading_and_unused"] | None = None,
         curator_mode: str | None = None,
         reminder_inbox: str | None = None,
         proposal_policy: dict[str, Any] | None = None,
@@ -59,8 +60,15 @@ class NamespaceClient:
         link_suggestions: bool | None = None,
         coverage_sweep: bool | None = None,
         document_review: Literal["off", "agent_drafts"] | None = None,
+        facet_person_grouping: Literal["allow", "deny"] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
+
+        `owner_email` is the caller's own subject, "" for no owner, or a
+        person of the org: the subject they hold a grant or a namespace
+        under, or an email verified for their account, which is stored as
+        its login handle. A server that requires a token refuses any other
+        owner (422, `reason` `owner_unknown`).
 
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,
@@ -100,12 +108,25 @@ class NamespaceClient:
         Only a signed-in person who administers the namespace changes it.
         Raises `NotAppliedError` when the server that answered does not keep it.
 
+        `clean_up_auto` — once a day Loom expires the memories no person wrote, changed,
+        pinned or verified that agents reported as misleading (`misleading`), or those and
+        the ones it served and no agent used (`misleading_and_unused`): at most 50 a day,
+        each restorable for 14 days; "" turns it off. Raises `ValidationError` with code
+        `RETENTION_APPLIES` where the namespace removes memories by age, and
+        `NotAppliedError` when the server that answered does not keep it.
+
         `document_review` — `agent_drafts` holds an agent's text edit of a
         published document as a draft a person publishes or rejects, and
         refuses its other changes to one; `off` publishes them. Only a
         person's call changes it, and the answer's `document_rules` holds
         the rules as stored. Raises `NotAppliedError` when the server that
         answered stored the row without it.
+
+        `facet_person_grouping` — `deny` refuses facet counts and facets
+        group_by over person-typed fields in this namespace (422
+        `person_grouping_denied`); a filter on one person still works.
+        Raises `NotAppliedError` when the server that answered does not
+        keep it.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -129,6 +150,7 @@ class NamespaceClient:
             "retrieval_defaults": retrieval_defaults,
             "review_policy": review_policy,
             "memory_protection": memory_protection,
+            "clean_up_auto": clean_up_auto,
             "curator_mode": curator_mode,
             "reminder_inbox": reminder_inbox,
             "proposal_policy": proposal_policy,
@@ -136,6 +158,7 @@ class NamespaceClient:
             "link_suggestions": link_suggestions,
             "coverage_sweep": coverage_sweep,
             "document_review": document_review,
+            "facet_person_grouping": facet_person_grouping,
         }
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)

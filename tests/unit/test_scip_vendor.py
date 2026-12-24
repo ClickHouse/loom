@@ -10,16 +10,10 @@ import sys
 from pathlib import Path
 
 _VENDOR = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "vendor"
-# scip.proto and its bindings ship with the converter in the Python SDK.
-_SCIP_VENDOR = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip" / "vendor"
-
-
-def _vendor(name: str) -> Path:
-    return _SCIP_VENDOR if name.startswith("scip") else _VENDOR
 
 
 def _load_pb2(name: str):
-    spec = importlib.util.spec_from_file_location(name, _vendor(name) / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, _VENDOR / f"{name}.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules.setdefault(name, mod)
@@ -60,7 +54,7 @@ def test_an_index_round_trips_through_the_bindings() -> None:
 
 def test_the_bindings_carry_every_top_level_type_of_the_schema() -> None:
     pb = _scip_pb2()
-    proto = (_SCIP_VENDOR / "scip.proto").read_text()
+    proto = (_VENDOR / "scip.proto").read_text()
     messages = set(re.findall(r"(?m)^message\s+(\w+)", proto))
     enums = set(re.findall(r"(?m)^enum\s+(\w+)", proto))
     assert messages and enums
@@ -118,6 +112,6 @@ def test_the_vendor_readme_records_the_files_checksums() -> None:
         "semanticdb.proto",
         "semanticdb_pb2.py",
     ):
-        digest = hashlib.sha256((_vendor(name) / name).read_bytes()).hexdigest()
+        digest = hashlib.sha256((_VENDOR / name).read_bytes()).hexdigest()
         row = next(line for line in readme.splitlines() if line.startswith(f"| `{name}`"))
         assert digest in row, f"{name}: README records a different sha256 than {digest}"

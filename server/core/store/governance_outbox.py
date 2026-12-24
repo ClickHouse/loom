@@ -23,6 +23,7 @@ COLUMNS: Final = (
     "filed_on",
     "change_id",
     "actor",
+    "config_generation",
     "body",
     "agent",
     "user_id",
@@ -34,7 +35,7 @@ COLUMNS: Final = (
 INSERT_PG: Final = f"""
 INSERT INTO {TABLE} ({", ".join(COLUMNS)})
 SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
-    $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[])
+    $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[])
 ON CONFLICT (org, record_id) DO NOTHING
 """
 

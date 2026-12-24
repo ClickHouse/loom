@@ -16,10 +16,13 @@ _ChannelId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9]{1,32}$")]
 
 
 class KnowledgeSourceImportArchiveInput(BaseModel):
-    """Preview or cancel a chat source's import of its platform's workspace export: one
-    mode per request, `dry_run` with `upload_ids` or `cancel_job`. A dry run with no
-    `upload_ids` answers the server's limits and writes nothing. Namespace admin; not
-    served on MCP."""
+    """Preview, confirm or cancel a chat source's import of its platform's workspace export.
+
+    One mode per request: `dry_run` with `upload_ids`, `confirm` (the source's name) with
+    `preview_sha256`, or `cancel_job`. A dry run with no `upload_ids` answers the server's
+    limits and writes nothing. A confirm whose `preview_sha256` is not the source's
+    unexpired preview answers 409 with `reason: "preview_stale"` and the job as it reads
+    now: show its counts and confirm its hash. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -49,6 +52,19 @@ class KnowledgeSourceImportArchiveInput(BaseModel):
         False,
         description="Record a previewing job for the export; its counts, preview_sha256 and "
         "expiry appear once a sync turn has read the export. Writes no document.",
+    )
+    confirm: str = Field(
+        "",
+        max_length=64,
+        description="The source's name, to start the import of its previewed job; sent with "
+        "preview_sha256 and nothing else.",
+    )
+    preview_sha256: str = Field(
+        "",
+        max_length=64,
+        pattern=r"^([0-9a-f]{64})?$",
+        description="The preview_sha256 of the source's unexpired previewed job, which the "
+        "confirm starts.",
     )
     cancel_job: str = Field(
         "",
@@ -156,12 +172,16 @@ class KnowledgeSourceArchiveImport(BaseModel):
     )
     paused_reason: str = Field(
         "",
-        description="Why the job waits: screen_unavailable, participants_unreadable or "
-        "publication_pending; '' when it does not.",
+        description="Why the job waits: screen_unavailable, participants_unreadable, "
+        "state_unreadable or publication_pending; '' when it does not.",
     )
     requested_by: str = Field("", description="Who started the job with a dry run.")
+    confirmed_by: str = Field("", description="Who confirmed the preview; '' before a confirm.")
     cancelled_by: str = Field("", description="Who cancelled the job; '' when nobody did.")
     created_at: str = Field("", description="When the dry run recorded the job, ISO UTC.")
+    confirmed_at: str = Field(
+        "", description="When the preview was confirmed, ISO UTC; '' before a confirm."
+    )
     started_at: str = Field("", description="When the job's work started, ISO UTC; '' before.")
     ended_at: str = Field("", description="When the job ended, ISO UTC; '' while it is open.")
     preview: ArchiveCountsOut | None = Field(
@@ -179,12 +199,17 @@ class KnowledgeSourceArchiveImport(BaseModel):
     counts: ArchiveCountsOut = Field(
         default_factory=ArchiveCountsOut, description="The job's counts so far."
     )
+    changed_channels: list[str] = Field(
+        default_factory=list,
+        description="Channels whose skip reason at the import's end differs from the "
+        "preview's, sorted; set once the import is done.",
+    )
 
 
 class KnowledgeSourceImportArchiveOutput(BaseModel):
     name: str = Field(..., description="The source name.")
     job: KnowledgeSourceArchiveImport = Field(
-        ..., description="The job the call recorded or stopped."
+        ..., description="The job the call recorded, confirmed or stopped."
     )
     starts_after: str = Field(
         "",

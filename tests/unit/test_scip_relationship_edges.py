@@ -11,7 +11,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
-    "scip_to_delta", Path(__file__).resolve().parents[2] / "sdk/python/loom/scip/scip_to_delta.py"
+    "scip_to_delta", Path(__file__).resolve().parents[2] / "scripts/scip_harness/scip_to_delta.py"
 )
 scip_to_delta = importlib.util.module_from_spec(_SPEC)
 assert _SPEC.loader is not None

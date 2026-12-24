@@ -41,8 +41,6 @@ from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
-# The converter the harness runs, in the Python SDK.
-_SCIP = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
 # the path-list filter, the build roots, the pom reader and the build helper are
@@ -1655,12 +1653,6 @@ def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_pa
     assert "sandbox" in done.stderr.lower()
 
 
-def _sdk_converter(root: Path) -> None:
-    """The converter under a Loom root built for a test, where the harness reads it."""
-    (root / "sdk" / "python" / "loom").mkdir(parents=True)
-    (root / "sdk" / "python" / "loom" / "scip").symlink_to(_SCIP)
-
-
 def test_a_sandbox_requirement_in_the_loom_root_env_file_holds_from_any_directory(
     tmp_path: Path,
 ) -> None:
@@ -1671,7 +1663,6 @@ def test_a_sandbox_requirement_in_the_loom_root_env_file_holds_from_any_director
     root = tmp_path / "loom"
     (root / "scripts").mkdir(parents=True)
     (root / "scripts" / "scip_harness").symlink_to(_SCRIPT.parent)
-    _sdk_converter(root)
     (root / ".env").write_text("LOOM_CODE_SANDBOX_REQUIRED=true\n")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -2820,7 +2811,6 @@ def test_no_compiled_java_is_an_empty_index(tmp_path: Path) -> None:
     # the same pass with a harness that drops the flag fails the root
     copy = tmp_path / "loom" / "scripts" / "scip_harness"
     shutil.copytree(_SCRIPT.parent, copy, ignore=shutil.ignore_patterns("__pycache__"))
-    _sdk_converter(tmp_path / "loom")
     script = copy / _SCRIPT.name
     text = script.read_text()
     assert text.count(" --aggregate-allow-empty-index") == 1

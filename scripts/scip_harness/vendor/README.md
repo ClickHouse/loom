@@ -1,8 +1,5 @@
 # Vendored SCIP and SemanticDB schemas
 
-`scip.proto` and `scip_pb2.py` sit with the converter in the Python SDK
-(`sdk/python/loom/scip/vendor/`), the SemanticDB files and `regenerate.sh` here.
-
 | File                 | What it is                                        | sha256                                                             |
 | -------------------- | ------------------------------------------------- | ------------------------------------------------------------------ |
 | `scip.proto`         | upstream schema, unmodified                       | `b38021b65ef90cbbf6af9c829ff75192859ad9b5da05439ef154bea4ceb2bf03` |
@@ -35,11 +32,11 @@ platform in `regenerate.sh`). Its Python gencode is "Protobuf Python
 Version: 7.35.1", so the protobuf runtime must be 7.x at 7.35.1 or later
 (the `scip` extra in `pyproject.toml`).
 
-Never edit a `_pb2.py` file by hand, and keep formatters and linters off both
-directories (`pyproject.toml` and `.prettierignore` exclude them). To update:
+Never edit a `_pb2.py` file by hand, and keep formatters and linters off this
+directory (`pyproject.toml` and `.prettierignore` exclude it). To update:
 
 ```bash
-curl -sSfL -o sdk/python/loom/scip/vendor/scip.proto \
+curl -sSfL -o scripts/scip_harness/vendor/scip.proto \
   https://raw.githubusercontent.com/scip-code/scip/<tag>/scip.proto
 curl -sSfL -o scripts/scip_harness/vendor/semanticdb.proto \
   https://raw.githubusercontent.com/scalameta/scalameta/<commit>/semanticdb/semanticdb/shared/src/main/proto/semanticdb.proto

@@ -117,7 +117,7 @@
     },
     {
       "name": "loom_memory_delete",
-      "description": "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
+      "description": "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
       "inputSchema": {
         "properties": {
           "namespace": {
@@ -256,12 +256,16 @@
             "type": "string"
           },
           "only_for": {
-            "description": "Keep a one-off ('for now', 'on this branch') to this `session` or `branch`; if refused, do not save it without.",
+            "description": "Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has.",
             "enum": [
               "session",
               "branch"
             ],
             "type": "string"
+          },
+          "private": {
+            "description": "Save this for the person only: their own namespace, shown beside this one.",
+            "type": "boolean"
           },
           "entities": {
             "items": {

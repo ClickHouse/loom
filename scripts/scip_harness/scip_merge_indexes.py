@@ -46,12 +46,10 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 _HARNESS = Path(__file__).resolve().parent
-# The converter and its helpers ship in the Python SDK (`loom.scip`).
-_CONVERTER = _HARNESS.parents[1] / "sdk" / "python" / "loom" / "scip"
 
 
-def _load_harness_module(name: str, directory: Path = _HARNESS) -> Any:
-    path = directory / f"{name}.py"
+def _load_harness_module(name: str) -> Any:
+    path = _HARNESS / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise SystemExit(f"cannot load {path}")
@@ -65,7 +63,7 @@ project_owns = _ts_projects.project_owns
 project_scope = _ts_projects.project_scope
 posix_path = _ts_projects.posix_path
 scope_specificity = _ts_projects.scope_specificity
-_converter = _load_harness_module("scip_to_delta", _CONVERTER)
+_converter = _load_harness_module("scip_to_delta")
 _read_index = _converter._read_index
 _top_level_records = _converter._top_level_records
 _document_path_bytes = _converter._document_path_bytes

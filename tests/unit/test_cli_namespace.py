@@ -106,6 +106,8 @@ STORED: dict[str, Any] = {
     "visibility": "private",
     "retention_days": 0,
     "review_policy": "off",
+    "memory_protection": "off",
+    "clean_up_auto": "",
     "curator_mode": "findings",
     "reminder_inbox": "",
     "proposal_policy": MANUAL,
@@ -871,18 +873,21 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
 ) -> None:
     assert set(cli_namespace.POLICY_FIELDS) <= set(NamespaceGetOutput.model_fields)
     assert set(cli_namespace.POLICY_FIELDS) <= set(NamespaceRegisterInput.model_fields)
+    assert set(cli_namespace.POLICY_FIELDS) <= set(STORED)
     # A line break in a stored text stays on the field's line.
     server.row["description"] = "Support team notes\nand runbooks"
     code, out, err = _run(capsys, "show", "support")
     assert (code, err) == (0, "")
     lines = out.split("\n")
-    assert lines[:15] == [
+    expected = [
         "support",
         _shown("owner_email", "alice@example.com"),
         _shown("tags", '["team"]'),
         _shown("visibility", "private"),
         _shown("retention_days", "0"),
         _shown("review_policy", "off"),
+        _shown("memory_protection", "off"),
+        _shown("clean_up_auto", '""'),
         _shown("curator_mode", "findings"),
         _shown("reminder_inbox", '""'),
         _shown("proposal_policy", json.dumps(MANUAL)),
@@ -893,11 +898,12 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
         _shown("kind", "memory"),
         _shown("description", "Support team notes\\nand runbooks"),
     ]
+    assert lines[: len(expected)] == expected
     # Then every other field of the answer, in the order served, one line each.
     (served,) = server.answers
     rest = [name for name in served if name not in cli_namespace.POLICY_FIELDS]
     rest = [name for name in rest if name not in ("found", "namespace")]
-    assert [line.split()[0] for line in lines[13:-1]] == rest
+    assert [line.split()[0] for line in lines[lines.index("") + 1 : -1]] == rest
     assert lines[-1] == ""
     assert server.calls == [(GET, SUPPORT)]
 
@@ -913,7 +919,8 @@ def test_show_prints_no_line_for_a_field_the_server_does_not_serve(
     assert (code, err) == (0, "degraded: guide_unread\n")
     names = [line.split()[0] for line in out.split("\n") if line.startswith("  ")]
     assert "user_corrections" not in names and "degraded" not in names
-    assert names[:10] == [n for n in cli_namespace.POLICY_FIELDS if n != "user_corrections"]
+    policy = [n for n in cli_namespace.POLICY_FIELDS if n != "user_corrections"]
+    assert names[: len(policy)] == policy
     code, out, err = _run(capsys, "show", "support", "--json")
     assert (code, err) == (0, "")
     assert json.loads(out) == server.answers[-1]

@@ -134,9 +134,9 @@ indexed_no_file() {
 paths_rewrite() {
   local args=("$CHECKOUT") cfg
   for cfg in "$@"; do args+=(--config "$cfg"); done
-  "$PYTHON" "$SCIP_DIR/scip_ts_paths.py" "${args[@]}" >&2
-  # shellcheck disable=SC2016 # $PYTHON and $SCIP_DIR expand when the exit hook runs
-  on_exit '"$PYTHON" "$SCIP_DIR/scip_ts_paths.py" '"$(printf '%q ' "${args[@]}")"'--restore >/dev/null 2>&1'
+  "$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "${args[@]}" >&2
+  # shellcheck disable=SC2016 # $PYTHON and $HARNESS_DIR expand when the exit hook runs
+  on_exit '"$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" '"$(printf '%q ' "${args[@]}")"'--restore >/dev/null 2>&1'
 }
 
 # plan_field VAR WHAT: the next NUL-terminated field of the plan, read from this
@@ -203,14 +203,19 @@ JSONEOF
       paths_rewrite "${configs[@]}"
     fi
   fi
-  local ws=() yarn_env=() modern_yarn lock
+  local ws=() ws_env=() modern_yarn lock
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
+  # scip-typescript lists a pnpm workspace by running `pnpm ls` with no flag;
+  # keep the shipped pnpm from fetching whatever version packageManager pins.
+  if [[ "$WORKSPACES" == --pnpm-workspaces ]]; then
+    ws_env+=(pnpm_config_pm_on_fail=ignore)
+  fi
   # scip-typescript lists a yarn workspace by running `yarn`, and neither Yarn may run the
   # repository's own Yarn binary. Yarn classic refuses a tree pinning a modern Yarn, so a
   # modern lockfile is listed with the shipped `yarn-modern`, under an rc name taken from
   # WORK's random suffix, which the repository cannot commit.
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
-    yarn_env+=(YARN_IGNORE_PATH=1)
+    ws_env+=(YARN_IGNORE_PATH=1)
     # A regular yarn.lock that holds `__metadata:`; a link is listed as classic.
     lock="$CHECKOUT/yarn.lock"
     if [[ -f "$lock" && ! -L "$lock" ]] && grep -qF '__metadata:' "$lock"; then
@@ -224,8 +229,8 @@ JSONEOF
       fi
       mkdir -p "$WORK/modern-yarn"
       ln -sf "$modern_yarn" "$WORK/modern-yarn/yarn"
-      yarn_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
-      yarn_env+=(YARN_ENABLE_TELEMETRY=0)
+      ws_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
+      ws_env+=(YARN_ENABLE_TELEMETRY=0)
     fi
   fi
   if [[ ${#targets[@]} -eq 0 ]]; then
@@ -237,7 +242,7 @@ JSONEOF
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
       (
         # A subshell, not `env`: env would read a binary path holding `=` as a variable.
-        [[ ${#yarn_env[@]} -eq 0 ]] || export "${yarn_env[@]}"
+        [[ ${#ws_env[@]} -eq 0 ]] || export "${ws_env[@]}"
         NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
           "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
       )

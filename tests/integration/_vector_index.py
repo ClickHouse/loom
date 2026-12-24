@@ -1,6 +1,6 @@
 """A namespace's document vector index for an integration test: its method row, written
-through the state module for a test that needs an index on a namespace below the size
-`knowledge.vector_search_set` offers one from; the raw state rows of an org and the
+through the state module for a test that needs an index without the op's dry run and
+budget checks; the raw state rows of an org and the
 clock of the store that holds them (ClickHouse's, or Postgres's under the Postgres
 authority); and the build's turns for that one namespace, run in the test's process
 against the test's stores. Each is called inside `tests.integration._in_process`, which

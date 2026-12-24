@@ -8,9 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
-import { hostEnv, withEnv } from "./host-env.mjs";
+import { hostEnv, withEnv, withTmpdir } from "./host-env.mjs";
 import { codeStashPath, shouldObserve } from "../lib/after-tool.mjs";
 import { eventId } from "../lib/code-events.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 /** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
@@ -427,9 +428,9 @@ const CAPTURE = fileURLToPath(new URL("../hooks/loom-capture.mjs", import.meta.u
 
 /** A stand-in Loom that answers {} and keeps each request as {op, body};
  *  `close` drops it. Then `fn({url, seen, tmp, capture})`, where `capture(event,
- *  payload)` runs the capture hook in code mode with `tmp` as its home and
- *  temp directory. */
-async function capturing(fn) {
+ *  payload, client)` runs the capture hook in the mode `mode` with `tmp` as its
+ *  home and temp directory. */
+async function capturing(fn, mode = "code") {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-capture-run-")));
   const seen = [];
   const server = http.createServer((req, res) => {
@@ -449,11 +450,11 @@ async function capturing(fn) {
     TMPDIR: tmp,
     LOOM_BASE_URL: url,
     LOOM_API_KEY: TOKEN,
-    LOOM_MODE: "code",
+    LOOM_MODE: mode,
   });
-  const capture = (event, payload) =>
+  const capture = (event, payload, ...client) =>
     new Promise((resolve) => {
-      const child = spawn(process.execPath, [CAPTURE, event], { env, stdio: ["pipe", "ignore", "ignore"] });
+      const child = spawn(process.execPath, [CAPTURE, event, ...client], { env, stdio: ["pipe", "ignore", "ignore"] });
       child.on("close", resolve);
       child.stdin.end(JSON.stringify({ hook_event_name: event, cwd: tmp, ...payload }));
     });
@@ -529,4 +530,17 @@ test("a code answer that names no repository reports no outcome: it would land o
       [["opened_file", "code-x", "trace-1"]],
     );
   });
+});
+
+test("Codex's capture notes a call once; under Claude Code the launcher has noted it", async () => {
+  await capturing(async ({ tmp, capture }) => {
+    const call = { session_id: "s1", tool_name: "exec_command", tool_input: { cmd: "make ch-up" } };
+    const noted = () => withTmpdir(tmp, () => readLog("likely-used", "s1")).map((line) => line.e);
+    await capture("PostToolUse", call);
+    assert.deepEqual(noted(), []);
+    await capture("PostToolUse", { ...call, loom_off_record: true }, "codex");
+    assert.deepEqual(noted(), []);
+    await capture("PostToolUse", call, "codex");
+    assert.deepEqual(noted(), ["call"]);
+  }, "both");
 });

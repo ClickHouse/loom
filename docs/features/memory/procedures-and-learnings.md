@@ -177,12 +177,12 @@ The sequential test decides as soon as the evidence is strong enough. A reverted
 goes into `rejected_revisions`, and `procedure.revise` refuses to re-propose it unless
 `force=true`.
 
-### Whose procedures a pack injects
+### Whose procedures a pack carries
 
-`context.pack` and `memory.stack` inject a matched procedure as steps to follow, so with
+`context.pack` and `memory.stack` add a matched procedure as steps to follow, so with
 auth on they carry only procedures the calling principal wrote (the row's `actor`). A
 teammate's procedure in a shared namespace is still returned by an explicit
-`procedure.match`, whose matches carry `actor`. With auth off every match is injected.
+`procedure.match`, whose matches carry `actor`. With auth off every match is added.
 
 ### Measuring whether a procedure helps
 

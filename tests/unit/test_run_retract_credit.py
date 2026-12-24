@@ -82,7 +82,14 @@ def env(monkeypatch: pytest.MonkeyPatch):
     async def retract(org, namespace, **kw):
         calls.append({"org": org, "namespace": namespace, **kw})
         return CreditRetraction(
-            used=2, evidence=1, harm=0, misled=0, likely_used=0, events_written=3, more=False
+            memories=0,
+            used=2,
+            evidence=1,
+            harm=0,
+            misled=0,
+            likely_used=0,
+            events_written=3,
+            more=False,
         )
 
     monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
@@ -334,7 +341,14 @@ async def test_an_admin_finds_a_run_with_no_row_missing_only_without_labels(
     async def retract(org, namespace, **kw):
         calls.append(kw)
         return CreditRetraction(
-            used=0, evidence=0, harm=0, misled=0, likely_used=0, events_written=0, more=False
+            memories=0,
+            used=0,
+            evidence=0,
+            harm=0,
+            misled=0,
+            likely_used=0,
+            events_written=0,
+            more=False,
         )
 
     async def run_has_labels(org, namespace, run_id, *, ch=None):

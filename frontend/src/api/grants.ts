@@ -10,8 +10,9 @@ export async function createGrant(
   /** The server refuses a create below the subject's current role (409
    *  GRANT_WOULD_DOWNGRADE) unless `replace` is set. Only the explicit "change role"
    *  control passes it; "add member" never does, so re-adding an existing admin as writer
-   *  cannot demote them. */
-  opts: { replace?: boolean } = {},
+   *  cannot demote them. `fieldClasses` sets the field classes the grant lets its subject
+   *  read unmasked; left out, the grant keeps those it lists. */
+  opts: { replace?: boolean; fieldClasses?: string[] } = {},
 ): Promise<unknown> {
   return post("/v1/grants.create", {
     org: id.org,
@@ -20,6 +21,7 @@ export async function createGrant(
     role,
     granted_by: "dashboard",
     ...(opts.replace ? { replace: true } : {}),
+    ...(opts.fieldClasses ? { field_classes: opts.fieldClasses } : {}),
   });
 }
 

@@ -79,6 +79,7 @@ def _rows(n: int) -> list[dict[str, Any]]:
             "filed_on": "namespace",
             "change_id": f"req-{i}",
             "actor": "alice@example.com",
+            "config_generation": "",
             "body": json.dumps({"ids": [f"m{i}"]}),
             "agent": "-",
             "user_id": "-",

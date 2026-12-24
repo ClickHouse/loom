@@ -13,17 +13,18 @@ import asyncio
 import itertools
 import logging
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import label_scope, pg
 from server.core.ch_writes import async_insert_settings, encodable_row
-from server.core.datetimes import UNIX_EPOCH, naive_utc_now, to_naive_utc
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.domain.session_memory import OUTCOMES, Signal
 from server.memory.store import pg_memory
 from server.settings import settings
 
@@ -363,6 +364,59 @@ async def rejection_count(org: str, namespace: str, memory_id: str, *, ch: _CHCl
     return int((row or {}).get("n") or 0)
 
 
+async def evidence_recorded_by(
+    org: str,
+    namespace: str,
+    memory_ids: Iterable[str],
+    agent: str,
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The ids of `memory_ids` that hold an `evidence` event of the server's own under
+    `agent` (a merge, an identity duplicate or a restatement; an agent's label carries
+    its actor): one this process still buffers, or one stored inside the usage window.
+    The buffer is read first, since an event only moves from it to the table; one that a
+    flush has taken and not yet stored is in neither. The statement reads the granules
+    that hold its ids' events, found by the leading columns of the table's sort key,
+    whether or not `agent` holds one, less those the skip indexes on `credited_at` and
+    `actor` leave out. Its `LIMIT` can end the read early and is no bound on it. No
+    statement is sent when the buffer answers for every id. A failed read raises."""
+    wanted = {str(i) for i in memory_ids if i}
+    buffered = wanted & {
+        str(e["memory_id"])
+        for e in _USAGE_BUFFER
+        if e["event_type"] == EVIDENCE_EVENT
+        and e["agent"] == agent
+        and not e["actor"]
+        and (e["org"], e["namespace"]) == (org, namespace)
+    }
+    unanswered = sorted(wanted - buffered)
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT DISTINCT toString(memory_id) AS mid
+        FROM loom.memory_usage_events
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_id IN {{ids:Array(UUID)}}
+          AND event_type = 'evidence' AND agent = {{agent:String}} AND actor = ''
+          AND {USAGE_WINDOW}
+        LIMIT {{lim:UInt32}}
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "ids": unanswered,
+            "agent": agent,
+            # One row per id at most, so the bound cuts no answer. Once every id has answered
+            # it can end the read early; it sets no bound on what the read costs.
+            "lim": len(unanswered),
+            **usage_window_params(),
+        },
+        "ids",
+    )
+    return buffered | {str(r["mid"]) for r in rows}
+
+
 async def record_usage_for_keys(
     org: str,
     ns_keys: dict[str, list[str]],
@@ -586,3 +640,48 @@ async def usage_slice_totals(
         """,
         params=params,
     )
+
+
+# The reports read for one slice of ids. More than these raise, since one left out would
+# read as a memory nothing was reported of.
+_SIGNALS_MAX = 20_000  # not a setting: a scale bound
+
+
+async def session_signals(
+    org: str,
+    namespaces: Sequence[str],
+    memory_ids: Sequence[str],
+    runs: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[Signal]:
+    """What `runs` reported of `memory_ids` that still counts, each with its newest time.
+    From the events, not from the runs' rows, which never name a private note. Raises past
+    `_SIGNALS_MAX`."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT namespace AS ns, toString(memory_id) AS mid, event_type AS outcome,
+               max(credited_at) AS at
+        FROM loom.memory_usage_events
+        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
+          AND memory_id IN {{mids:Array(UUID)}} AND run_id IN {{runs:Array(String)}}
+          AND event_type IN {{outcomes:Array(String)}} AND {USAGE_WINDOW}
+        GROUP BY ns, mid, outcome
+        HAVING sum(event_count) > 0
+        LIMIT {{lim:UInt32}}
+        """,
+        {
+            "org": org,
+            "ns": list(namespaces),
+            "mids": sorted(set(memory_ids)),
+            "runs": list(runs),
+            "outcomes": list(OUTCOMES),
+            **usage_window_params(),
+        },
+        "mids",
+        ceiling=_SIGNALS_MAX,
+    )
+    return [
+        Signal(str(r["ns"]), str(r["mid"]), str(r["outcome"]), as_aware_utc(r["at"])) for r in rows
+    ]

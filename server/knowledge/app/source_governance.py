@@ -19,7 +19,9 @@ their chunks and vectors, are purged in the same pass; a held one is left as it 
 
 A recording source's store deletions are removed too: the candidates of an applied
 `store_check` change (what a done store check found Zoom deleted, confirmed by an admin),
-and while it follows the store those its follow-mode sweeps found (`_store_leg`).
+and while it follows the store those its follow-mode sweeps and sync turns found
+(`_store_leg`). Follow candidates over the absent share of the source's live copies are
+held, none removed, and counted (`_follow_held`).
 
 First, within a share of the pass, a source `knowledge.source.remove` retired in the
 last day has the links it still holds retracted under its turn lease (`_retired_links`):
@@ -69,6 +71,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import kinds, speaker_text
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
@@ -124,6 +127,7 @@ from server.llm import customer
 from server.memory.domain import lineage
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import metrics
+from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
@@ -203,6 +207,8 @@ class GovernResult:
     blocked: str = ""
     # A leg stopped with a full page left (run.left 0, the budget out, or the controls moved).
     more: bool = False
+    # The follow candidates the absent share holds (`_follow_held`); 0 when none is held.
+    store_held: int = 0
 
 
 @dataclass(slots=True)
@@ -524,6 +530,7 @@ async def govern_source(
         leg_done = False
     # 6. Counts and settle.
     counts = await source_controls.recount(src, controls, held)
+    counts["store_deleted_held"] = result.store_held
     settled = await _settle(src, read, own, leg_done and not result.more, now, result, swept)
     async with source_ops.sources_lease(src.org, src.namespace):
         await gov_store.update_state(
@@ -853,7 +860,9 @@ async def _rewrite_threads(
     (`_purge_owed`). A rewrite is stored past the gate, so each written one is judged as
     the sweep judges a stored copy: those a `passed` rule matches (a cut shorter than a
     length rule) are noted right after the page's writes, so a later page that fails
-    leaves them noted."""
+    leaves them noted. The holds are read by address beside the page's writes
+    (`legal_holds.held_documents`): a thread one covers then is neither owed nor written,
+    and holds that cannot be read end the visit before a write of the page."""
     docs = await speaker_documents.load_current(src.org, src.namespace, uris)
     tag = domain.source_tag(src.name)
     cuts: list[tuple[speaker_documents.LoadedDoc, speaker_text.Rewrite]] = []
@@ -880,6 +889,13 @@ async def _rewrite_threads(
             placeholder="",
         )
         cuts.append((d, r))
+    if cuts:
+        # Read here, beside the page's writes: the pass's own set was read at the start
+        # of the namespace, and a thread a hold covers now is left as it is.
+        kept = await legal_holds.held_documents(
+            src.org, src.namespace, [d.source_uri for d, _ in cuts]
+        )
+        cuts = [(d, r) for d, r in cuts if d.source_uri not in kept]
     # A write against the version read numbers the revision after it.
     owed = {d.source_uri: d.row.revision + 1 for d, _ in cuts}
     await _owe(src, add=owed)
@@ -981,25 +997,32 @@ def _except(owed: Mapping[str, int], uris: Collection[str]) -> dict[str, int]:
 async def _purge_below(src: KnowledgeSource, below: Mapping[str, int]) -> set[str]:
     """Every version of each address below its revision, its chunks and vectors at once
     (`vectors="now"`), `document_purge.MAX_ADDRESSES` to a call; the addresses not
-    purged. A failed call is noted on the pass, and the calls after it wait for the next
-    visit."""
+    purged. The holds are read by address before each call
+    (`legal_holds.held_documents`): an address one covers then keeps its versions and is
+    answered among those not purged. A failed call, or holds that cannot be read beside
+    it, is noted on the pass, and the calls after it wait for the next visit."""
     uris = sorted(below)
     left: set[str] = set()
     for i in range(0, len(uris), document_purge.MAX_ADDRESSES):
         part = uris[i : i + document_purge.MAX_ADDRESSES]
+        done: Collection[str] = ()
         try:
-            with governance_journal.not_journalled("knowledge.rewrite_purge"):
-                res = await document_purge.purge_documents(
-                    src.org,
-                    src.namespace,
-                    part,
-                    below_revision={u: below[u] for u in part},
-                    vectors="now",
-                )
-        except Exception as e:  # noqa: BLE001 — a failed purge keeps the rewrites; their addresses stay owed
+            # Read here, beside the delete: an address a hold covers now keeps its versions.
+            kept = await legal_holds.held_documents(src.org, src.namespace, part)
+            if free := [u for u in part if u not in kept]:
+                with governance_journal.not_journalled("knowledge.rewrite_purge"):
+                    res = await document_purge.purge_documents(
+                        src.org,
+                        src.namespace,
+                        free,
+                        below_revision={u: below[u] for u in free},
+                        vectors="now",
+                    )
+                done = res.done
+        except Exception as e:  # noqa: BLE001 — a failed purge, or holds unread beside it, keeps the rewrites; their addresses stay owed
             pass_context.note_failure(e, "source governance thread purge")
             return left | set(uris[i:])
-        left |= set(part).difference(res.done)
+        left |= set(part).difference(done)
     return left
 
 
@@ -1060,11 +1083,12 @@ async def _store_deletions(
     result: GovernResult,
 ) -> bool:
     """What Zoom deleted, while the source follows the store: the candidates of its applied
-    `store_check` changes and its own follow candidates. Off, nothing: an applied
-    `store_check` change turned it on, so off means it was turned off since, and the
-    settle step cancels them. A follow id in `unsettled` is a turn-off governance has not
-    settled yet: the settle step cancels it, again if the op's own cancel finished, before
-    this leg reads it again. Answers whether every id was drained."""
+    `store_check` changes and its own follow candidates, unless the absent share holds
+    those (`_follow_held`). Off, nothing: an applied `store_check` change turned it on, so
+    off means it was turned off since, and the settle step cancels them. A follow id in
+    `unsettled` is a turn-off governance has not settled yet: the settle step cancels it,
+    again if the op's own cancel finished, before this leg reads it again. Answers whether
+    every id was drained."""
     if not stored.controls.follow_store:
         return True
     state = read.states.get(src.name)
@@ -1075,8 +1099,31 @@ async def _store_deletions(
     )
     ids = _store_check_ids(changes, unsettled, result.applied)
     if (follow := follow_change_id(src.source_id)) not in unsettled:
-        ids.append(follow)
+        result.store_held = await _follow_held(src, follow)
+        if not result.store_held:
+            ids.append(follow)
     return not ids or await _store_leg(src, stored, held, run, ids, result)
+
+
+async def _follow_held(src: KnowledgeSource, follow: str) -> int:
+    """The follow candidates held, 0 when none is: all of them while they are more than
+    `knowledge_source_absent_share_max` of the source's live copies, as a listing that
+    lacks that many is held (`observations.absent_over_share`), since so many deletions
+    at once are more often a store's fault than a person's. They stay candidates: a pass
+    that finds them within the share removes them, and turning following off cancels
+    them. Two statements; the second only when there are candidates."""
+    pending = await document_removals.count_candidates(
+        src.org,
+        src.namespace,
+        cause="store_deleted",
+        change_id=follow,
+        source_name=src.name,
+    )
+    if not pending:
+        return 0
+    copies = await store.count_documents(src.org, src.namespace, domain.source_tag(src.name))
+    share = float(settings.knowledge_source_absent_share_max)
+    return pending if observations.absent_over_share(pending, copies=copies, share_max=share) else 0
 
 
 def _store_check_ids(

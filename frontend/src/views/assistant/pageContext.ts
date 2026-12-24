@@ -11,6 +11,7 @@ import { useStore, type View } from "../../lib/state";
 /** Each page as its title (or its tab, where one page has several) names it. */
 export const PAGE_NAMES: Record<View, string> = {
   memories: "Memories",
+  "clean-up": "Clean up",
   recall: "Recall",
   "copy-rules": "Copy rules",
   profile: "Profile",

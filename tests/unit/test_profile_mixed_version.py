@@ -1,8 +1,10 @@
 """Builds that run different profile kinds serve side by side: neither undoes what the
 other wrote. A defect these fail on: a derive with fewer contributors that tombstones the
-rows of the ones it lacks, or rewrites records it cannot bring current; an apply that
-drops the rows or profile keys of kinds it does not run; a profile key this build does
-not know stored half; and a body of one key that clears another."""
+rows of the ones it lacks (links or facet values), or rewrites records it cannot bring
+current; an apply that drops the rows or profile keys of kinds it does not run, moves
+the facet rules it reads past a later build's or takes a later build's rule id; a
+profile key this build does not know stored half; and a body of one key that clears
+another."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import pytest
 from pydantic import BaseModel, create_model
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceUpdateInput,
@@ -23,6 +26,7 @@ from server.knowledge.app.item_links_write import on_wave
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.store import source_rules
+from server.settings import settings
 from server.transport import arg_check
 from tests.unit.source_profile_world import AT, SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
@@ -59,12 +63,44 @@ async def test_n_minus_1_derive_over_n_rows_writes_zero_rows(
     assert links.since(mark) == []
 
 
+async def test_a_derive_without_the_facets_contributor_writes_no_facet_row(
+    links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    team = {
+        "id": "team",
+        "field": "team",
+        "type": "keyword",
+        "rule": {"kind": "field", "path": "t"},
+    }
+    p = SourceProfile.model_validate({"links": [FIXED_BY], "facets": [team]})
+    links.registered[(NS, "docs")] = SOURCE.source_id
+    links.profiles = [
+        {"namespace": NS, "source_name": "docs", "source_id": SOURCE.source_id}
+        | {"kind": k, "rule_id": i, "value": json.dumps(v)}
+        for k, i, v in profiles.encode(p, 1, extra={})
+    ]
+    row = doc("https://tracker.example.com/acme/41", content=f"see {CHANGE}/x")
+    row = row.model_copy(update={"metadata": json.dumps({"fixed_by": CHANGE, "t": "Billing"})})
+    await on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {"team": ["Billing"]}
+    without = tuple(c for c in item_links_write._CONTRIBUTORS if c.digest_class != "facets")
+    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", without)
+    assert not item_links_write.owns_facets()
+    mark = links.mark()
+    await on_wave([stored(row)])  # an item this build derived: nothing behind
+    assert links.since(mark) == []
+    edited = row.model_copy(update={"revision": 2, "content": f"see {CHANGE}/y"})
+    await on_wave([stored(edited)])  # a new revision is derived again, its facets left
+    assert "facets" not in links.since(mark)
+    assert links.live_facet_values(row.source_uri) == {"team": ["Billing"]}
+
+
 async def test_apply_keeps_rows_of_kinds_it_does_not_run(profile_world: ProfileWorld) -> None:
     profile_world.store(
-        SourceProfile.model_validate({"links": [FIXED_BY]}), 1, {"facets": [{"field": "x"}]}
+        SourceProfile.model_validate({"links": [FIXED_BY]}), 1, {"later": [{"field": "x"}]}
     )
     later = source_rules.profile_row(
-        SOURCE, "facet", "p_facet_a", {"id": "a"}, created_by="x", created_at=AT, version=1
+        SOURCE, "later", "p_later_a", {"id": "a"}, created_by="x", created_at=AT, version=1
     )
     profile_world.rows.append(later)
     answer = await source_profile.apply(
@@ -72,7 +108,7 @@ async def test_apply_keeps_rows_of_kinds_it_does_not_run(profile_world: ProfileW
     )
     assert answer.changed and answer.profile_version == 2
     values = profile_world.values()
-    assert values["p_profile"]["facets"] == [{"field": "x"}]
+    assert values["p_profile"]["later"] == [{"field": "x"}]
     assert values["p_profile"]["person_edges"] is True and values["p_profile"]["links"] == [
         FIXED_BY
         | {
@@ -83,16 +119,152 @@ async def test_apply_keeps_rows_of_kinds_it_does_not_run(profile_world: ProfileW
             "attributes": {},
         }
     ]
-    assert values["p_facet_a"] == {"id": "a"}
+    assert values["p_later_a"] == {"id": "a"}
+
+
+async def test_an_apply_numbers_its_facet_rules_around_a_later_builds(
+    profile_world: ProfileWorld,
+) -> None:
+    """A later build stored three rules of one field, the middle one of a kind this build
+    does not read. Fails when an apply numbers the two it reads from 0: the later build
+    would read the last before the middle one, and the field's fall-through would change
+    after an apply that never touched them."""
+    first, last, added = (
+        {"id": i, "field": "team", "type": "keyword", "rule": {"kind": "field", "path": i}}
+        for i in ("first", "last", "added")
+    )
+    middle = {"id": "middle", "field": "team", "type": "keyword", "rule": {"kind": "later"}}
+    profile_world.store(SourceProfile.model_validate({"facets": [first, last]}), 1)
+    for r in profile_world.rows:
+        if r["rule_id"] == "p_facet_last":
+            r["value"] = json.dumps({**last, "position": 2})
+    profile_world.rows.append(
+        source_rules.profile_row(
+            SOURCE,
+            "facet",
+            "p_facet_middle",
+            {**middle, "position": 1},
+            created_by="x",
+            created_at=AT,
+            version=1,
+        )
+    )
+
+    def read_order() -> list[str]:
+        values = profile_world.values()
+        facets = [v for k, v in values.items() if k.startswith("p_facet_")]
+        return [v["id"] for v in sorted(facets, key=lambda v: v["position"])]
+
+    assert read_order() == ["first", "middle", "last"]
+    await source_profile.apply(SOURCE, SourceProfile.model_validate({"person_edges": True}))
+    assert read_order() == ["first", "middle", "last"]
+    assert profile_world.values()["p_facet_middle"] == {**middle, "position": 1}
+    await source_profile.apply(
+        SOURCE, SourceProfile.model_validate({"facets": [first, last, added]})
+    )
+    assert read_order() == ["first", "middle", "last", "added"]
+
+
+async def test_an_apply_keeps_a_later_builds_rule_between_the_rules_around_it(
+    profile_world: ProfileWorld,
+) -> None:
+    """A later build stored three rules of one field, the middle one of a kind this build
+    does not read. Fails when an apply that removes the rule before it, or puts a new
+    rule first, numbers the rules it reads from the first free position: the later
+    build would read the last before the middle one, and the field's fall-through would
+    change though nothing moved them."""
+    first, last, zero = (
+        {"id": i, "field": "team", "type": "keyword", "rule": {"kind": "field", "path": i}}
+        for i in ("first", "last", "zero")
+    )
+    middle = {"id": "middle", "field": "team", "type": "keyword", "rule": {"kind": "later"}}
+
+    def stored(*rules: dict[str, Any]) -> None:
+        profile_world.rows.clear()
+        profile_world.store(SourceProfile.model_validate({"facets": list(rules)}), 1)
+        for r in profile_world.rows:  # the later build numbered all three
+            if r["rule_id"] == "p_facet_last":
+                r["value"] = json.dumps({**last, "position": 2})
+        profile_world.rows.append(
+            source_rules.profile_row(
+                SOURCE,
+                "facet",
+                "p_facet_middle",
+                {**middle, "position": 1},
+                created_by="x",
+                created_at=AT,
+                version=1,
+            )
+        )
+
+    def read_order() -> list[str]:
+        facets = [v for k, v in profile_world.values().items() if k.startswith("p_facet_")]
+        return [v["id"] for v in sorted(facets, key=lambda v: v["position"])]
+
+    stored(first, last)
+    await source_profile.apply(SOURCE, SourceProfile.model_validate({"facets": [last]}))
+    assert read_order() == ["middle", "last"]
+    assert profile_world.values()["p_facet_middle"] == {**middle, "position": 1}
+    stored(first, last)
+    await source_profile.apply(SOURCE, SourceProfile.model_validate({"facets": [first]}))
+    assert read_order() == ["first", "middle"]
+    stored(first, last)  # a rule put first takes the middle one's position, which moves
+    await source_profile.apply(
+        SOURCE, SourceProfile.model_validate({"facets": [zero, first, last]})
+    )
+    assert read_order() == ["zero", "first", "middle", "last"]
+    assert profile_world.values()["p_facet_middle"] == {**middle, "position": 2}
+
+
+async def test_an_apply_or_a_preview_refuses_a_later_builds_rule_id_and_counts_its_rules(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later build stored a rule of a kind this build does not read. Fails when a change
+    takes its id, so the apply writes this build's rule into its row or two rows of one
+    id, or holds more rules beside it than the setting allows, which the later build
+    then refuses to read."""
+    team = {
+        "id": "team",
+        "field": "team",
+        "type": "keyword",
+        "rule": {"kind": "field", "path": "t"},
+    }
+    later = {"id": "later", "field": "later", "type": "keyword", "rule": {"kind": "later"}}
+    profile_world.store(SourceProfile.model_validate({"facets": [team]}), 1)
+    profile_world.rows.append(
+        source_rules.profile_row(
+            SOURCE,
+            "facet",
+            "p_facet_later",
+            {**later, "position": 1},
+            created_by="x",
+            created_at=AT,
+            version=1,
+        )
+    )
+    taken = SourceProfile.model_validate({"facets": [{**team, "id": "later"}, team]})
+    for call in (source_profile.apply, source_profile.preview):
+        with pytest.raises(ValidationError) as e:
+            await call(SOURCE, taken)
+        refused = (e.value.extra["reason"], e.value.extra["field"])
+        assert refused == ("facet_id_unread", "profile.facets[0].id"), call
+    monkeypatch.setattr(settings, "knowledge_facet_rules_per_source_max", 2)
+    more = SourceProfile.model_validate({"facets": [team, {**team, "id": "more"}]})
+    for call in (source_profile.apply, source_profile.preview):
+        with pytest.raises(ValidationError) as e:
+            await call(SOURCE, more)
+        assert (e.value.extra["reason"], e.value.extra["limit"]) == ("facet_rules_max", 2), call
+    assert profile_world.inserts == []
+    assert profile_world.values()["p_facet_later"] == {**later, "position": 1}
 
 
 def test_unknown_profile_field_is_refused_with_nothing_written() -> None:
     with pytest.raises(PydanticValidationError) as e:
         KnowledgeSourceUpdateInput.model_validate(
-            {"org": "acme", "namespace": NS, "name": "tickets", "profile": {"facets": []}}
+            {"org": "acme", "namespace": NS, "name": "tickets", "profile": {"later": []}}
         )
     (error,) = e.value.errors()
-    assert (error["type"], error["loc"]) == ("extra_forbidden", ("profile", "facets"))
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ("profile", "later"))
 
 
 def _older(name: str, model: type[BaseModel], *dropped: str) -> Any:

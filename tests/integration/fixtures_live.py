@@ -176,7 +176,7 @@ async def fresh_item(
             transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
         ) as client:
             for op, body in (
-                ("namespace.register", {"owner_email": "owner@example.com"}),
+                ("namespace.register", {"owner_email": "test-suite"}),
                 (
                     "knowledge.source.add",
                     {

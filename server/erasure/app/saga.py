@@ -18,7 +18,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -67,9 +67,12 @@ from server.erasure.app.saga_steps import (
     _step_verify_residue,
     authority_steps,
     beside_holds,
+    census_contact_keys,
     census_spellings,
     erased_scope,
     mirrors_reached,
+    pin_person_hashes,
+    pinning_in,
     record_held_waits,
 )
 from server.erasure.domain import receipts
@@ -353,9 +356,11 @@ def _erasure_change(
 
 async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, actor: str) -> None:
     """Write the record of erasure `erasure_id` for a run outside its saga (`loom
-    reconcile` running or requeuing it), before that run's first write: the record
-    `begin_erasure` writes, under the same record id, so an outbox that holds it keeps
-    its one row. GovernanceOutboxUnavailable when it cannot be written."""
+    reconcile` running or requeuing it) or a run again of its abandoned saga under the
+    Postgres authority (`_run_steps`), before that run's first write: the erasure's
+    record under the record id `begin_erasure` used, with the scope value of the run's
+    input, so an outbox that holds it keeps its one row. GovernanceOutboxUnavailable when
+    it cannot be written."""
     await governance_journal.record(_erasure_change(input, erasure_id, actor))
 
 
@@ -706,11 +711,32 @@ async def _handed_off(run: _Run) -> ErasureRequestOutput:
     return _in_progress(run)
 
 
+# The steps with a Postgres side: the authority's own, the replay answers' (a cache with
+# a Postgres copy) and the attribution opt-out adder's (the registry row it rewrites is a
+# head), which a Postgres restore undoes, and a speaker saga's that write through the
+# memory and knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either
+# authority runs the two named here, and neither marks the ledger row. A run again of an
+# abandoned saga runs those its ledger row does not record (`_run_steps`); a reconcile
+# after a restore replays them or takes them off a checkpoint (`erasure.app.replay`).
+PG_STEPS = (
+    PG_ONLY_STEPS
+    | {"idempotency.delete", "namespaces.forget_optout_adder"}
+    | speaker_saga.SPEAKER_PG_STEPS
+)
+
+
 async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exception | None:
     """`run_saga`'s steps, and the census after a step that failed: what a hand-off stops.
     Returns the failure that stopped the steps, None when they all ran."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
+    if run.resumes_abandoned and pg.enabled():
+        # The erasure's record before this run's first write. Then the marks: a Postgres
+        # step commits its mark with its writes or after its last one, before a checkpoint
+        # names it, so one the ledger row does not record runs in this run, as do the two
+        # that mark nothing.
+        await record_erasure_again(input, erasure_id, row["actor"])
+        run.completed -= PG_STEPS - await erasure_pg_ledger.pg_steps(input.org, erasure_id)
     if pg.enabled():
         # A saga a process of the previous build registered has no Postgres ledger row,
         # and its Postgres steps would mark none (`steps_pg._mark_step`).
@@ -724,11 +750,13 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # Its row reads abandoned until a checkpoint: the fences would miss this run.
         await _checkpoint_running(row, run.completed)
     # The saga id names every mutation this run submits,
-    # so a resumed step finds its own pending mutation instead of adding one.
+    # so a resumed step finds its own pending mutation instead of adding one. A user
+    # saga's row pins the person hashes its entity step and census key.
     with (
         erasure_mutations.saga_scope(erasure_id),
         erasure_mutations.recorded_scope(run.requested_at),
         governance_journal.journalled_by("erasure.request"),
+        pinning_in(row) if input.scope_type == "user_id" else nullcontext(),
     ):
         try:
             if input.scope_type == "user_id":
@@ -1100,13 +1128,14 @@ async def _evidence_tail(
     """The census of a scope the evidence census counts: (counts, the stores unread, the
     mirrors reached), over the scope `erased_scope` expands, as the verify step counts."""
     spellings = await census_spellings(org, scope_type, scope_value)
+    contact_keys = await census_contact_keys(org, scope_type, scope_value)
     async with erased_scope(org, scope_type, scope_value) as scope:
         mirrors = 0
         if scope_type == "namespace":
             await _mark_mirrored(row, scope, completed)
             mirrors = mirrors_reached(scope)
         per_table, unread = await erasure_census.evidence_census(
-            org, scope_type, scope, spellings=spellings
+            org, scope_type, scope, spellings=spellings, contact_keys=contact_keys
         )
     return per_table, unread, mirrors
 
@@ -1230,6 +1259,10 @@ async def _saga_user_id(
                 step_name=name, step_fn=lambda: fn(*args), completed=completed, row=row, **kw
             )
         )
+
+    # Before any step: `personal.retire` unties the user's emails in the directory, and the
+    # entity step and every census key the person hashes pinned here.
+    await pin_person_hashes(org, user_id, row)
 
     # A user erasure mutates rows in every namespace of the org; the write
     # marks' views see inserts only. Mark the org as moved first so no

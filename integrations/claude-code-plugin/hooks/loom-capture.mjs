@@ -62,6 +62,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
+import { likelyUsedLib } from "../lib/recall-gate.mjs";
 import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
@@ -429,7 +430,7 @@ async function main() {
     }
   }
   // Codex starts this script itself after a tool call; under Claude Code loom-record
-  // does both of these.
+  // does all of these.
   const inCodex =
     resolvedEvent === "PostToolUse" &&
     hookClient() === "codex" &&
@@ -442,6 +443,7 @@ async function main() {
   if (inCodex && planeEnabled("memory") && promptRecallMode() === "topic") {
     (await import("../lib/session-paths.mjs")).notePaths(payload);
   }
+  if (inCodex) (await likelyUsedLib())?.noteAgentCall(payload);
 
   const token = resolveToken();
   const serverUrl = resolveServerUrl();

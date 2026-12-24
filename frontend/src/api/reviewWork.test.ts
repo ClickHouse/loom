@@ -89,6 +89,15 @@ describe("readReviewWork", () => {
     expect(reviewBadge(work, "writer")).toBe(1);
   });
 
+  // Fails if the badge leaves out the memories agents ask to change, which a writer decides.
+  it("counted for a writer: the changes agents ask for", async () => {
+    const fetchMock = answer({ kinds: [{ kind: "change_request", total: 2, settle_role: "writer" }] });
+    const work = await readReviewWork({ org: "acme", namespace: "team" });
+    expect(sent(fetchMock).flatMap((b) => b.kinds)).toContain("change_request");
+    expect(reviewBadge(work, "writer")).toBe(2);
+    expect(reviewBadge(work, "viewer")).toBe(0);
+  });
+
   // Fails if a call names more kinds than the server takes: it refuses the whole call, and
   // the badge and every tab count go with it. A replica a release behind holds the bound too.
   it("names no more kinds in one call than the server takes, and merges the calls' answers", async () => {

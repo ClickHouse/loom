@@ -21,7 +21,7 @@ from .historical import FrozenSource
 ROOT = Path(__file__).resolve().parents[4]
 LOCK = Path(__file__).with_name("suite.lock.json")
 NPM_LOCK = ROOT / "scripts/code-toolchains/package-lock.json"
-CONVERTER = ROOT / "sdk/python/loom/scip/scip_to_delta.py"
+CONVERTER = ROOT / "scripts/scip_harness/scip_to_delta.py"
 
 
 def _read(path):
@@ -127,7 +127,7 @@ def tool_pins(architecture: str) -> dict:
         compiler_recipe_sha256=_sha(Path(__file__).with_name("compiler.py")),
         converter_sha256=_sha(CONVERTER),
         uv_lock_sha256=_sha(ROOT / "uv.lock"),
-        protobuf_bindings_sha256=_sha(ROOT / "sdk/python/loom/scip/vendor/scip_pb2.py"),
+        protobuf_bindings_sha256=_sha(ROOT / "scripts/scip_harness/vendor/scip_pb2.py"),
         wire_schema_sha256=_sha(ROOT / "server/code/app/index/scip_delta.py"),
     )
 
@@ -346,7 +346,7 @@ def _build_images(output, archives, images, receipt, build_image):
 
 _VALIDATE = """import json,sys,importlib.metadata
 from pathlib import Path
-from loom.scip.scip_to_delta import _ensure_scip_pb2
+from scripts.scip_harness.scip_to_delta import _ensure_scip_pb2
 from server.code.app.index.scip_delta import ScipDelta
 p=json.load(sys.stdin);root=Path(p['project']);allowed=set((root/'allowed-paths.txt').read_text().splitlines())
 delta=json.loads((root/'delta.json').read_text());ScipDelta.model_validate(delta)

@@ -71,6 +71,7 @@ from loom.ops import (
     MemoryUpdateByIdOutput,
     MemoryUpdateOutput,
     MemoryVerifyOutput,
+    NamesReplaced,
     UpstreamFlag,
     UseGuidance,
 )
@@ -533,9 +534,14 @@ class MemorySearchHit:
     # True on a governed definition, served first because the query names its term or
     # an alias; the server sends the key only when set.
     governed: bool = field(default=False, kw_only=True)
-    # On a hit of `taken_up_results`: the recorded writer of the row the hit came
-    # from, "" when the row names none. None on every other hit.
+    # On a hit of `taken_up_results` or `private_results`: the recorded writer of the row
+    # the hit came from, "" when the row names none. None on every other hit.
     author: str | None = field(default=None, kw_only=True)
+    # True on a private note, which only its writer, the agents that use their token and
+    # their organisation's admins can read; `private_to` is the team's namespace it is
+    # about, "" on every other hit.
+    private: bool = field(default=False, kw_only=True)
+    private_to: str = field(default="", kw_only=True)
     # Date metadata from the row; empty when the row had no date dimension.
     temporal_anchor: str = ""
     # How precisely the source pinned temporal_anchor (0..1; 0 = unscored).
@@ -589,6 +595,10 @@ class MemorySearchHit:
     # row was written or last confirmed, and the newest such change; None otherwise.
     upstream_changed: bool | None = field(default=None, kw_only=True)
     upstream_change: UpstreamFlag | None = field(default=None, kw_only=True)
+    # What the memory names that a replaced or set-aside decision was about: the newest one,
+    # its `text` in one line, and how many more there are. Empty and 0 for none.
+    names_replaced: list[NamesReplaced] = field(default_factory=list, kw_only=True)
+    names_replaced_more: int = field(default=0, kw_only=True)
     # True when only a person may change the row: they pinned or verified it, and its
     # namespace's `memory_protection` is `people`.
     protected: bool = field(default=False, kw_only=True)
@@ -706,7 +716,7 @@ class MemorySearchResult(list[MemorySearchHit]):
       • ``degraded`` — what this read fell back on or left out (a provider, a
         store read or a gate), each ``source: effect (kind)``, such as
         ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
-      • ``next`` — inside a run, how to report the hits the agent relied on.
+      • ``next`` — inside a run, how to report the hits the agent used.
       • ``coverage`` — what the answer covers, on every search: the ``legs``
         searched, each with its state and reason (the memory leg is partly
         searched when a limit left readable namespaces unread), ``complete``,
@@ -720,6 +730,9 @@ class MemorySearchResult(list[MemorySearchHit]):
         hits of the namespaces the caller took up, highest similarity first,
         each with its ``namespace`` and ``author``. They are apart from the
         list itself, which holds the addressed namespace's hits. Empty otherwise.
+      • ``private_results`` — up to three of the caller's own private notes about
+        the addressed namespace, apart from the list itself. Empty for a caller
+        who has none.
       • ``namespaces_searched`` — the namespaces in the search's scope, the
         addressed one first.
       • ``namespaces_skipped`` — the caller's namespaces the search did not
@@ -737,6 +750,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         hits: list[MemorySearchHit],
         *,
         taken_up_results: tuple[MemorySearchHit, ...] = (),
+        private_results: tuple[MemorySearchHit, ...] = (),
         abstain: bool = False,
         abstain_reason: str = "",
         abstain_code: str = "",
@@ -754,6 +768,7 @@ class MemorySearchResult(list[MemorySearchHit]):
     ) -> None:
         super().__init__(hits)
         self.taken_up_results = taken_up_results
+        self.private_results = private_results
         self.coverage = coverage
         self.abstain = abstain
         self.abstain_reason = abstain_reason
@@ -894,6 +909,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
         upstream_change=r.get("upstream_change"),
+        names_replaced=r.get("names_replaced") or [],
+        names_replaced_more=int(r.get("names_replaced_more") or 0),
         protected=bool(r.get("protected") or False),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
@@ -903,6 +920,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         said_by=str(r.get("said_by") or ""),
         stage=str(r.get("stage") or ""),
         contradicted_by_user=str(r.get("contradicted_by_user") or ""),
+        private=bool(r.get("private") or False),
+        private_to=str(r.get("private_to") or ""),
         fact_scope=str(r.get("fact_scope") or "everywhere"),
         fact_branch=str(r.get("fact_branch") or ""),
         fact_scope_label=str(r.get("fact_scope_label") or ""),
@@ -940,6 +959,7 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         taken_up_results=tuple(
             _parse_search_hit(r) for r in (result.get("taken_up_results") or ())
         ),
+        private_results=tuple(_parse_search_hit(r) for r in (result.get("private_results") or ())),
         abstain=bool(result.get("abstain", False)),
         abstain_reason=str(result.get("abstain_reason") or ""),
         abstain_code=str(result.get("abstain_code") or ""),
@@ -968,7 +988,12 @@ class MemoryClient:
         self.schema: MemorySchemaClient = MemorySchemaClient(agent)
 
     def _set_coalescer(self) -> _SetCoalescer | None:
-        if not bool(getattr(self._agent, "coalesce_sets", False)):
+        # A client that requires labelled writes sends each set as `memory.set`, the op
+        # that labels it: `memory.bulk_set` stores its rows unlabelled.
+        transport = getattr(self._agent, "transport", None)
+        if not bool(getattr(self._agent, "coalesce_sets", False)) or getattr(
+            transport, "require_write_labels", False
+        ):
             return None
         if self._coalescer is None or self._coalescer._transport is not self._agent.transport:
             self._coalescer = _SetCoalescer(self._agent.transport)
@@ -1015,10 +1040,13 @@ class MemoryClient:
         agent_id: str | None,
         confidence: float,
         source_trace: str,
+        labels: list[str] | None = None,
         **options: Any,
     ) -> dict[str, Any]:
         """The `memory.set` / `memory.pin` body. An option rides only when set:
-        None, False and an empty string or list are unset; 0 is a value."""
+        None, False and an empty string or list are unset; 0 is a value.
+        `labels` rides whenever it is not None: `[]` declares content from
+        outside Loom."""
         payload = self._identity(user_id, session_id, run_id=run_id, agent_id=agent_id)
         payload.update(
             {
@@ -1037,6 +1065,8 @@ class MemoryClient:
             elif isinstance(v, (list, tuple)):
                 v = list(v)
             payload[name] = v
+        if labels is not None:
+            payload["labels"] = list(labels)
         return payload
 
     async def get(
@@ -1124,6 +1154,11 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
+        labels: list[str] | None = None,
+        derived_from_run: str = "",
+        stage: str | None = None,
+        only_for: str | None = None,
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1205,9 +1240,10 @@ class MemoryClient:
         written, with the closest registered verb in `suggest`). A note never
         means the write failed; nothing needs retrying.
 
-        `dry_run=True` runs the check and returns the verdict, peers and
-        `next` without writing anything — no row, no embedding, no audit
-        hash; `version` is 0 and `noop` is true.
+        `dry_run=True` runs the write's checks and returns the verdict, peers
+        and `next` without writing anything — no row, no embedding, no audit
+        hash; `version` is 0 and `noop` is true. A text the blacklist or an
+        earlier deletion refuses raises the `LoomError` (422) the write raises.
 
         `proposed=True` stores the fact as a proposal (`status: "proposed"`):
         not served by default, served to a read that passes `include_proposed`,
@@ -1220,6 +1256,30 @@ class MemoryClient:
         words>"}`: read the revision from `page.raw["results"][i]["revision"]`
         of `knowledge.search_page` or from `knowledge.get(source_uri)`. Such a
         set is sent alone, never coalesced.
+
+        `private=True` saves the memory for the person alone, in their own namespace, which
+        the answer names; it is shown to them beside this one. A server that cannot keep it
+        private saves nothing (`AuthInsufficient` with code `PRIVATE_UNAVAILABLE`, 403). One that
+        predates the field stores it where others read it: that raises `PrivateNotKept`,
+        which names where the text is.
+
+        `labels` names the namespaces the value came from beyond what the run
+        read, `[]` for content from outside Loom; `derived_from_run` names a
+        run whose reads it derives from. A bot's write that read nothing and
+        sends neither is stored with `label_checked: false`. A set with either
+        is sent alone, never coalesced; a server a release behind ignores them
+        and the SDK raises `NotAppliedError`.
+
+        `stage="undecided"` stores an idea nobody has settled ("maybe"): a search
+        serves it with that label and automatic recall leaves it out. None stores
+        it decided. `only_for` keeps a one-off ("for now") to the `"session"` the
+        call names or to its `"branch"` (tag it `branch:<name>`), under a key no
+        rule has; None applies a new memory everywhere, and the text of a scoped
+        memory said again keeps its scope (`memory.apply_everywhere` lifts it).
+        It never limits who can read the memory. A call that names no branch and
+        repository keeps it for the session, and one that names no session either
+        is refused (422, `SCOPE_UNKNOWN`). A set with `stage` or `only_for` is
+        sent and checked as one with `labels` is.
         """
         payload = self._set_payload(
             memory_key,
@@ -1246,6 +1306,11 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
+            labels=labels,
+            derived_from_run=derived_from_run,
+            stage=stage,
+            only_for=only_for,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1376,13 +1441,22 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
+        labels: list[str] | None = None,
+        derived_from_run: str = "",
+        stage: str | None = None,
+        only_for: str | None = None,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
-        instead of conflicting.
+        instead of conflicting. A pin decides, so `stage="undecided"` is refused.
 
         Returns the server response, as `set` does: a merged or no-op pin
-        says so in `conflict_verdict` / `noop` (its `version` is 0).
+        says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
+        `set`, a bot's pin that read nothing and sends neither `labels` nor
+        `derived_from_run` is refused 422 `derivation_required` once every
+        live replica records runs' reads; until then it is stored with
+        `label_checked: false`.
         """
         payload = self._set_payload(
             memory_key,
@@ -1409,6 +1483,11 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
+            labels=labels,
+            derived_from_run=derived_from_run,
+            stage=stage,
+            only_for=only_for,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
@@ -1864,6 +1943,7 @@ class MemoryClient:
         stated_dates_only: bool = False,
         cursor: str | None = None,
         include_per_item: bool | Literal["own"] | None = None,
+        private_to: str | None = None,
     ) -> MemoryListOutput:
         """List memory entries under this identity tuple.
 
@@ -1898,6 +1978,11 @@ class MemoryClient:
         whitelists the entry fields (`memory_key` always rides), e.g.
         `["memory_key", "value", "tags"]`.
 
+        The first page also carries `private_entries`, at most 50 of your own private
+        notes about the namespace, with `private_total` and `private_namespace`, when
+        you have any. An agent on `private_namespace` lists them all with
+        `private_to=<the team's namespace>`.
+
         Returns a dict with `entries` (list of metadata records, no values
         — call `get` for values) and `truncated` (bool, true if more exist
         beyond `limit`); `offset` skips that many rows, so a caller pages
@@ -1927,6 +2012,8 @@ class MemoryClient:
             payload["tags_every"] = True
         if fields:
             payload["fields"] = list(fields)
+        if private_to:
+            payload["private_to"] = private_to
         if include_per_item is not None:
             payload["include_per_item"] = include_per_item
         return cast(
@@ -2088,7 +2175,7 @@ class MemoryClient:
         approved_sha256: str | None = None,
         agent_id: str | None = None,
     ) -> MemoryPromoteOutput:
-        """Promote a private memory to this namespace's shared layer.
+        """Copy one of the namespace's own rows into its shared layer.
 
         Reversible within `reversible_for_days` (default 7) via demote.
         After the window, demote still works but requires admin role. A definition
@@ -2322,8 +2409,10 @@ class MemoryClient:
         key is listed when its newest version differs between the two: `kind` is
         `added`, `revised`, `retired`, `deleted` or `restored`, with
         `version_before` and `version_after`, `changed_at`, and the `actor`,
-        `source_class` and `source_trace` of the after version. No entry carries
-        a value: read the two texts with `get(key, version=...)`.
+        `source_class` and `source_trace` of the after version. The `actor` of a
+        `deleted` change is the writer of the removed version: the audit log
+        (`audit.list`) names who removed it. No entry carries a value: read the
+        two texts with `get(key, version=...)`.
 
         `agent`, `user_id` and `session_id` keep the list to one agent, user or
         session; left out, the list holds every one the token may read. `kinds`

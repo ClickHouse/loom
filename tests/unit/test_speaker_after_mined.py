@@ -1,8 +1,8 @@
-"""`speaker_saga.after_mined`: after a document's decisions are mined, a namespace with
-no suppression entry costs one keyed read, a document that is no meeting or chat never
-fails its mining over entries that cannot be read, and a held meeting's quoting decisions
-are written on its wait row before they are purged, and purged again by key from that row
-by each later pass until a purge confirms them."""
+"""`speaker_saga.after_mined`: after a document's decisions are mined, a namespace with no
+suppression entry costs one keyed read, a document that is no meeting, chat or page mapped
+by its blocks' authors never fails its mining over entries that cannot be read, and a held
+meeting's quoting decisions are written on its wait row before they are purged, and purged
+again by key from that row by each later pass until a purge confirms them."""
 
 from __future__ import annotations
 
@@ -74,11 +74,20 @@ async def test_unreadable_entries_never_fail_a_document_that_is_no_live_discussi
     assert reads.loads == []
 
 
-async def test_unreadable_entries_fail_a_meeting(
-    reads: Reads, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"ingested_format": "transcript"},
+        # A page whose map names its blocks' authors, though it is no meeting.
+        {"source_kind": "notion", "source_item_type": "other_document"},
+    ],
+    ids=["meeting", "page"],
+)
+async def test_unreadable_entries_fail_a_turn_mapped_document(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any]
 ) -> None:
     monkeypatch.setattr(speaker_entries, "active_entries", _unreadable)
-    reads.facts[URI] = _facts({"ingested_format": "transcript"})
+    reads.facts[URI] = _facts(metadata)
     with pytest.raises(speaker_saga.suppression.SuppressionUnreadable):
         await speaker_saga.after_mined("o", "eng", URI)
 
@@ -162,7 +171,7 @@ async def test_an_unheld_meeting_leaves_its_decisions_to_the_saga(
 
 
 def _cache_drop(monkeypatch: pytest.MonkeyPatch, first: Any = None) -> dict[str, Any]:
-    """Stand-ins for the three deletes of `_drop_answer_caches` and its write-mark bump:
+    """Stand-ins for the three deletes of `drop_answer_caches` and its write-mark bump:
     each records the removal path it runs inside and whether its writes are quorum writes.
     `first` runs inside the first delete."""
     from server.core import ch, governance_journal, namespace_write_marks
@@ -211,7 +220,7 @@ async def test_the_answer_cache_drop_deletes_inside_the_erasure_request_path(
     seen = _cache_drop(monkeypatch)
     monkeypatch.setattr(governance_journal, "journalled_by", journalled_by)
     monkeypatch.setattr(governance_journal, "record", record)
-    await speaker_saga._drop_answer_caches("org-a", ["team"])
+    await speaker_saga.drop_answer_caches("org-a", ["team"])
     path = (frozenset({governance_journal.ALL}), True)
     assert seen == {
         "llm_response_cache": path,
@@ -241,6 +250,6 @@ async def test_the_answer_cache_drops_delete_is_inside_its_removal_path(
         await client.execute("DELETE FROM loom.llm_response_cache WHERE org = {org:String}")
 
     seen = _cache_drop(monkeypatch, first=delete)
-    await speaker_saga._drop_answer_caches("org-a", ["team"])
+    await speaker_saga.drop_answer_caches("org-a", ["team"])
     assert "code_answers" in seen
     assert governance_journal.bypasses() == []

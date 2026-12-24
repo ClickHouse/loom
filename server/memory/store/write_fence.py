@@ -73,21 +73,23 @@ async def checked_write(
     writer = review_gate.writer()
     rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
     required = await suite_gate.read(rows, ch)
-    async with lease_writes.fenced_many(
-        sorted(names), gates=gates, slots=slots, ch=_lease_client(ch), wait_s=wait_s
-    ) as mark:
+    async with (
+        protection_gate.refusals(),
+        lease_writes.fenced_many(
+            sorted(names), gates=gates, slots=slots, ch=_lease_client(ch), wait_s=wait_s
+        ) as mark,
+    ):
         current = await memory_rows_by_identity_keys(
             list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
         )
-        with protection_gate.counting_refusals():
-            admit(
-                rows,
-                current,
-                writer=writer,
-                rules=rules.review,
-                protection=rules.protection,
-                suite=required,
-            )
+        admit(
+            rows,
+            current,
+            writer=writer,
+            rules=rules.review,
+            protection=rules.protection,
+            suite=required,
+        )
         if expected_heads is not None:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(

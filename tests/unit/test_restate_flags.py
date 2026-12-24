@@ -331,7 +331,7 @@ def test_a_probing_revision_names_no_peer() -> None:
     old = _row(S, "staging_deploy_day", OLD, status="conflicted", conflict_with=[R])
     assert memory_repo.build_revision_row(old, {"value": _stored(NEW)})["conflict_with"] == []
     for verdict in ("clear", "refines", "conflict"):
-        _, cols = update._status_columns(ConflictResult(verdict=verdict, peers=[]))
+        _, cols = update.status_columns(ConflictResult(verdict=verdict, peers=[]))
         assert cols["conflict_with"] == []
 
 

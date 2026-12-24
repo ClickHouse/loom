@@ -34,7 +34,7 @@ from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, TOO_MANY_BYTES_CODE, er
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
 from server.knowledge.api.models_grep import GrepLine, KnowledgeGrepInput, KnowledgeGrepOutput
-from server.knowledge.app import copy_freshness, document_rules, hidden_reads
+from server.knowledge.app import copy_freshness, document_rules, field_masking, hidden_reads
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.domain import grep_match
@@ -44,6 +44,7 @@ from server.knowledge.domain.list_order import PathBound
 from server.knowledge.domain.serving import serves_document
 from server.knowledge.store import document_grep, pg_documents
 from server.knowledge.store.document_grep import GrepKey, GrepRow
+from server.memory.app.read_receipts import note_document
 from server.observability.otel import traced
 
 GREP_SCAN_BYTES_MAX = 64 * 1024 * 1024  # not a setting: max_bytes_to_read of one statement
@@ -195,8 +196,10 @@ async def run_grep(req: GrepRequest) -> KnowledgeGrepOutput:
                 ("stopped_by", stopped_by),
             ):
                 span.set_attribute(name, value)
+    served = [_grep_line(f) for f in lines]
+    await field_masking.mask_grep_lines(req.org, served)
     return KnowledgeGrepOutput(
-        lines=[_grep_line(f) for f in lines],
+        lines=served,
         truncated=stop is not None,
         scanned_documents=page.scanned,
         next_cursor=None if stop is None else _cursor(req.scope, stop),
@@ -345,6 +348,7 @@ async def _scan_batch(
             texts = await served(
                 req.org, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
             )
+            _note_read(sub, texts)
         scan = partial(
             grep_match.scan_rows,
             iter_doc_texts(sub, texts, include_hidden=req.include_hidden),
@@ -360,6 +364,16 @@ async def _scan_batch(
         if part.stopped_by:
             break
     return result
+
+
+def _note_read(rows: Sequence[GrepRow], texts: dict[GrepKey, tuple[int, str]]) -> None:
+    """Note the revision of each hit row whose text was read at the revision its row names,
+    the text its lines are cut from (`_doc_text`): the receipt of a document a listed line
+    comes from names it."""
+    for row in rows:
+        text = texts.get(GrepKey(row.namespace, row.source_uri)) if row.hit else None
+        if text is not None and text[0] == row.revision:
+            note_document(row.namespace, row.source_uri, revision=row.revision)
 
 
 def _sub_batches(rows: Sequence[GrepRow]) -> Iterator[Sequence[GrepRow]]:

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-_PATH = Path(__file__).resolve().parents[2] / "sdk/python/loom/scip/scip_to_delta.py"
+_PATH = Path(__file__).resolve().parents[2] / "scripts/scip_harness/scip_to_delta.py"
 _SPEC = importlib.util.spec_from_file_location("scip_python_test_converter", _PATH)
 assert _SPEC and _SPEC.loader
 c = importlib.util.module_from_spec(_SPEC)

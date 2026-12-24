@@ -483,6 +483,33 @@ describe("HeaderSearch", () => {
     });
   });
 
+  it("lists the person's own private note with its badge, and opens it in its namespace", async () => {
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      results: [],
+      private_results: [
+        {
+          ...written,
+          namespace: "home",
+          memory_key: "coffee/mine",
+          content_excerpt: "oat milk",
+          distance: 0.2,
+          rank_score: 0.8,
+          confidence: 1,
+          similarity: 0.8,
+          private: true,
+        },
+      ],
+      embedding_model: "m",
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    await user.type(screen.getByRole("combobox", { name: "Search Loom" }), "coffee");
+    const option = await screen.findByRole("option", { name: /coffee\/mine/ });
+    expect(within(option).getByText("Private")).toBeInTheDocument();
+    await user.click(option);
+    expect(inspect).toHaveBeenCalledWith("coffee/mine", expect.objectContaining({ namespace: "home", exact: true }));
+  });
+
   it("labels chunk, shared and writer-less hits as previews", async () => {
     const full = { user_id: "u", session_id: "s", memory_type: "semantic" };
     catalog.hits = [

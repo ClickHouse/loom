@@ -48,6 +48,7 @@ from typing import Any, Literal
 from server.core.ch_statement_text import statement_shape
 from server.core.leases import LOCK_TABLE
 from server.erasure.store import steps_pg
+from server.knowledge.store.source_rules import TABLE as SOURCE_RULES
 
 # The releases cut since the last one before N, oldest first: append each release's
 # version once it is cut. A build above k + 1 of them is at N+k.
@@ -277,9 +278,7 @@ P_KEPT: tuple[Kept, ...] = (
         _VECTORS,
         sent_by="some_request",
     ),
-    *_kept(
-        _UPDATE, _seq("memory.app.update._update_conflict_check", "memory_embeddings"), _VECTORS
-    ),
+    *_kept(_UPDATE, _seq("memory.app.update.row_verdict", "memory_embeddings"), _VECTORS),
     # A request whose admission claims a delivery no lane has sent: the audit rows and
     # search documents an earlier attempt may have stored.
     *_kept(
@@ -430,13 +429,14 @@ P_KEPT: tuple[Kept, ...] = (
     *_kept(
         ("knowledge.reports.evidence",), _seq("tasks.app.run.run_exists", "agent_runs"), _CH_ROWS
     ),
-    # A write's link derivation, under its source's claim: the newest links, aliases and
-    # derivation records of the documents it derives, on every replica's writes.
+    # A write's link derivation, under its source's claim: the newest links, aliases, facet
+    # values and derivation records of the documents it derives, on every replica's writes.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
         [
             *_seq("knowledge.store.item_links.live_owned", "item_links"),
             *_seq("knowledge.store.item_links.live_aliases", "address_alias_owners"),
+            *_seq("knowledge.store.document_facets.live_facets", "document_facet_items"),
             *_seq("knowledge.store.item_links.derivation_records", "item_derivations"),
         ],
         _CH_ROWS,
@@ -496,6 +496,15 @@ P_KEPT: tuple[Kept, ...] = (
         ("knowledge.search", "knowledge.get"),
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
+    ),
+    # The org's field class declarations, which a process keeps until a profile apply
+    # moves their mark (`field_masking.org_classes`): the request that finds the copy cold
+    # sends the read.
+    *_kept(
+        ("knowledge.search", "knowledge.get"),
+        _seq("knowledge.store.field_classes.declarations", SOURCE_RULES.removeprefix("loom.")),
+        _CH_ROWS,
+        sent_by="some_request",
     ),
     # The archive dates and grades of the source cards of a search's hits, read per request.
     *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
@@ -602,6 +611,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "delegation_consents",
                 "document_drafts",
                 "entity_decisions",
+                "entity_pairs",
+                "entity_records",
                 "instance_transfer_orgs",
                 "knowledge_reports",
                 "knowledge_schema_checks",
@@ -647,6 +658,9 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_ledgers._delete_user_keys_with_older_owner",
                 "conversation_embeddings",
             ),
+            *_seq("erasure.store.steps_ledgers.scrub_entity_pairs_by_user", "entity_pairs"),
+            # the entity records the user's entity step finds them by, every version
+            *_seq("memory.app.entity_person_erasure.plan", "entity_records"),
             *_seq(
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),
@@ -677,6 +691,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_item_links.delete_links_by_user",
                 "item_link_ends",
                 "item_links",
+                "link_target_checks",
             ),
             *_seq(
                 "erasure.store.steps_item_links.delete_whole_keys",
@@ -720,6 +735,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "shared",
             ),
             *_seq("erasure.store.steps_memory.erase_blobs_by_user", "blob_uploads"),
+            # the namespaces whose coded copy of the document vectors holds the user's rows
+            *_seq("knowledge.store.vector_copy.erased_namespaces", "chunk_ivf"),
         ],
         _ERASE,
     ),
@@ -797,8 +814,9 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
-        "SELECT namespace, slot, value, detail, written_at FROM loom.memory_vector_state FINAL"
-        " WHERE org = 'o'",
+        "SELECT namespace, slot, value, detail, JSONExtractString(detail, 'model') AS model,"
+        " JSONExtractUInt(detail, 'total') AS total, written_at"
+        " FROM loom.memory_vector_state FINAL WHERE org = 'o'",
     )
 )
 

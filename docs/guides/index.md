@@ -36,6 +36,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   session file onto the conversation plane, then search it.
 - [Use Loom with Claude Code auto memory or Codex memories](use-loom-with-native-memory.md).
   Keep both, or import the notes into Loom and switch the client's memory off.
+- [Keep a hard constraint through context compaction](survive-context-compaction.md).
+  Save the sentence before the window is folded, and read it back from Loom on the next turn.
 - [Keep engineering docs in sync with code for coding agents](keep-docs-in-sync-with-code.md).
   Anchor Markdown docs to code symbols so commits flag stale sections automatically and
   agents see covering docs before editing.
@@ -62,6 +64,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Find who calls this across our repositories](find-callers-across-repositories.md).
   Group the repositories that call each other, then list the call sites of a route
   handler or a protobuf message in the others.
+- [Feed the compiler tier from your build host](feed-the-compiler-tier.md).
+  Build the SCIP index where the repository builds, and send it whole or as a delta.
 - [Draw a diagram of a change and paste it into a PR](diagram-a-change.md).
   Draw what a pull request or a diff touches, with its callers and callees, as Mermaid.
 - [Rename a symbol with a plan from the code index](rename-a-symbol.md).
@@ -81,6 +85,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Bring a document corpus from another search system](bring-a-document-corpus.md).
   Choose the path for each source, keep each document's link and date, search with the
   filters the other system had, and check the result before cut-over.
+- [Migrate an agent framework to Loom](migrate-agent-framework.md). Replace its read
+  tools with the `context` toolset, import its memory stores, publish its reports, and
+  write under labels, with the surface each step uses.
 - [Read Slack channels into a namespace](slack-channels.md). Create an internal app,
   invite it to named public channels, post the notice Loom writes, and add the source.
 - [Write links from a source's metadata](source-profiles.md). Turn metadata fields and

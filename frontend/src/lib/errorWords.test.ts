@@ -711,6 +711,16 @@ describe("errorLine", () => {
     expect(errorLine(new TypeError("Failed to fetch"))).toMatch(/may still have committed/);
   });
 
+  it("keeps the full message in a standalone alert and includes the request id once", () => {
+    const err = new ApiError({ status: 404, code: "SOURCE_NOT_FOUND", message: "no source s1", requestId: "req-9" });
+    expect(errorLine(err)).toBe("no source s1. Request id req-9.");
+    expect(errorLine(err, { bare: false })).toBe("Not found: no source s1. Request id req-9.");
+    const reported = new ApiError({ status: 500, code: "INTERNAL_ERROR", requestId: "req-9" });
+    const line = errorLine(reported, { bare: false });
+    expect(line).toBe(humanizeError(reported));
+    expect(line.match(/req-9/g)).toEqual(["req-9"]);
+  });
+
   it("closes the upgrade's line before the request id, with nothing between them", () => {
     expect(errorLine(rollout({ requestId: "req-r" }))).toBe(`${ROLLOUT_LINE} Request id req-r.`);
   });

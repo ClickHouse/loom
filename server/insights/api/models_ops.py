@@ -308,8 +308,13 @@ class OpsFailingSource(BaseModel):
     # The source's name, as `knowledge.source.list` lists it.
     name: str
     # How its last sync turn ended: `failed`, `rate_limited`, `credential_invalid` or
-    # `credential_revoked` (a Slack token refused as revoked for a day).
+    # `credential_revoked` (a Slack token refused as revoked for a day); or
+    # `archive_import_failed`, listed to the namespace's admins alone, for a source whose
+    # latest archive import failed within a week with nothing decided on it since.
     status: str
+    # The items its turns could not read, as the source names them (a github source's
+    # `owner/name` repositories that are `no_access`); [] for none or another kind.
+    no_access: list[str] = []
 
 
 class OpsNoticeWaiting(BaseModel):
@@ -339,9 +344,10 @@ class OpsIncidentSources(BaseModel):
     under "Source failures and the worker's health", says when the sync worker itself is
     listed."""
 
-    # Sources whose last turn failed; 0 unless `read` is `read`.
+    # Sources whose last turn failed, and those whose archive import failed in the
+    # namespaces the caller administers; 0 unless `read` is `read`.
     failing: int = 0
-    # At most 5 of them, the latest failure first.
+    # At most 5 of them: the sync failures, the latest first, then the import failures.
     sample: list[OpsFailingSource] = Field(default_factory=list)
     # Slack sources with a followed channel that has waited for its notice longer than
     # knowledge_source_pending_notice_incident_days; 0 unless `read` is `read`. A namespace

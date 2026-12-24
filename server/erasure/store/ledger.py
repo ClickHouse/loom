@@ -244,7 +244,7 @@ async def fetch_request_status(
         SELECT id, org, scope_type, scope_value, requester, status,
                current_step, failure_reason, requested_at, completed_at,
                residue_count, verified_at, residue, census, purge, mirror_marked,
-               storage_clear_at, reference, detail
+               storage_clear_at, reference, detail, steps_completed
         FROM loom.erasure_requests FINAL
         WHERE id = {id:UUID} AND """
         + LIVE_LEDGER
@@ -356,6 +356,7 @@ async def list_requests(
                e.completed_at AS completed_at,
                e.failure_reason AS failure_reason,
                length(e.steps_completed) AS steps_completed_count,
+               e.steps_completed AS steps_completed,
                coalesce(r.n, 0) AS reversals_count,
                e.residue_count AS residue_count, e.verified_at AS verified_at,
                e.mirror_marked AS mirror_marked, e.reference AS reference,
@@ -648,6 +649,20 @@ async def stopped_since(point: datetime, *, ch: _CHClient | None = None) -> list
             "abandoned": ABANDONED_REASON_PREFIX,
             "pending": REPLAY_PENDING_REASON,
         },
+    )
+    return [dict(r) for r in rows]
+
+
+async def abandoned_since(point: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """The erasures abandoned (out of attempts) since `point`, by `stopped_since`'s rule
+    for an abandoned row, from the point's whole second, oldest request first: those a
+    Postgres restore's reconcile lists for the operator to run again."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        _LEDGER_ROW + "WHERE status = 'failed' AND startsWith(failure_reason, {abandoned:String}) "
+        "AND last_checkpoint_at >= {point:DateTime} AND " + LIVE_LEDGER + " "
+        "ORDER BY requested_at, org, id",
+        params={"point": point.replace(microsecond=0), "abandoned": ABANDONED_REASON_PREFIX},
     )
     return [dict(r) for r in rows]
 

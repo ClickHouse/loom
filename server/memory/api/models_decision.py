@@ -4,7 +4,7 @@
 searchable memory row under the same key, and causal edges to what led to it.
 `decision.precedents` is semantic search over past decisions, optionally
 within a category. `decision.outcome` records what actually happened and credits
-the memories the deciding run relied on. `decision.review` is a person's
+the memories the deciding run used. `decision.review` is a person's
 confirmation, correction or mark of a decision, or its withdrawal;
 `decision.review_queue` lists the meeting and chat decisions that wait for one, and
 the decisions marked wrong. Handlers: server/memory/app/decision.py,
@@ -32,7 +32,7 @@ from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, CallerReview
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
@@ -43,23 +43,23 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     user_id: IdentityName = Field(default=SENTINEL)
     session_id: IdentityName = Field(default=SENTINEL)
     # The run this decision was made in (run.begin). Joins the decision to the
-    # ledger and lets decision.outcome credit the memories the run relied on.
+    # ledger and lets decision.outcome credit the memories the run used.
     run_id: str = Field(default=SENTINEL)
     # category + scenario identify the decision: re-deciding the same scenario
     # supersedes the earlier record (history keeps it).
-    category: str = Field(min_length=1, max_length=120)
+    category: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=120)
     # The situation that needed deciding; `decision.precedents` matches a query against
     # the decision's statement, which opens with the scenario.
-    scenario: str = Field(min_length=1, max_length=2000)
+    scenario: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=2000)
     # Why this outcome was chosen.
-    reasoning: str = Field(min_length=1, max_length=4000)
+    reasoning: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=4000)
     # What was decided.
-    outcome: str = Field(min_length=1, max_length=1000)
+    outcome: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=1000)
     # What was considered and not chosen — the field every "why not X"
     # question needs and most decision logs omit. The record keeps each one up to 300
     # characters, a longer one cut at a space (or between two CJK characters) and ending
     # in "…".
-    alternatives: list[str] = Field(default_factory=list, max_length=10)
+    alternatives: Annotated[list[str], LEDGER_WITHHELD] = Field(default_factory=list, max_length=10)
     # The decider's confidence, 0-1; 0 records none (the memory row and edges then
     # carry 1.0).
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -182,6 +182,9 @@ class DecisionRow(DecisionTrustOut):
     memory_key: str
     # The namespace the decision is recorded in.
     namespace: str = ""
+    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
     # The live row's id, content hash and version: feed memory.get_by_id without another
     # read. '' and 0 when the row was not read.
     memory_id: str = ""
@@ -196,7 +199,8 @@ class DecisionRow(DecisionTrustOut):
     outcome: Annotated[str, CONTENT] = ""
     alternatives: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float | None = None
-    decision_maker: str = ""
+    # Who decided, as the decision's writer named them: free text.
+    decision_maker: Annotated[str, CONTENT] = ""
     run_id: str = ""
     realized_outcome: Annotated[str, CONTENT] = ""
     success: bool | None = None
@@ -263,7 +267,7 @@ class DecisionOutcomeInput(PerItemInput, AudienceInput):
     # writer has no live decision row under the key.
     memory_key: str = Field(min_length=1)
     # What actually happened, stored on the decision record.
-    realized_outcome: str = Field(min_length=1, max_length=2000)
+    realized_outcome: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=2000)
     # None keeps the record's verdict; True/False sets it and credits (or marks) the
     # deciding run's memories.
     success: bool | None = None
@@ -318,13 +322,15 @@ class DecisionReviewInput(BaseModel):
     # ignored for withdraw.
     if_match_sha256: str = ""
     # correct only (refused with another action: fields): the fields you changed.
-    fields: CorrectFields | None = None
+    fields: Annotated[CorrectFields | None, LEDGER_WITHHELD] = None
     # reject only (refused with another action: reason): why it is wrong (at most 500
-    # characters), shown to writers of the namespace.
-    reason: str = Field(default="", max_length=MAX_REASON_CHARS)
+    # characters), shown to writers of the namespace. It and the note are kept with a
+    # review of a decision whose tier the call cannot tell, so the ledger row keeps only
+    # their lengths.
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_REASON_CHARS)
     # A note kept with the review (at most 500 characters), shown to writers of the
     # namespace.
-    note: str = Field(default="", max_length=MAX_NOTE_CHARS)
+    note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_NOTE_CHARS)
 
 
 class DecisionReviewOutput(BaseModel):
@@ -431,6 +437,9 @@ class QueueRow(DecisionTrustOut):
     namespace: str
     # The decision's key; sent as memory_key, it lists this decision alone.
     memory_key: str
+    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
     # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
     # are '', its check_flags and more_quotes are empty, its quote keeps who said it, when
     # and its link with text '' and no turns or spans, and the reviews naming the hash are

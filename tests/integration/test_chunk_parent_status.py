@@ -193,6 +193,36 @@ def test_a_packs_repositories_leave_out_the_chunks_of_the_others(ch_client):
     assert _read(ch_client, ns, repo_tags=(here,)) == everything - {"theirs"}
 
 
+def test_a_read_without_private_notes_leaves_their_chunks_out(ch_client):
+    """Fails when a passage of a long private note, a replaced or undecided one's included,
+    is a candidate of a pack's search, or when the key of a note loses the chunks of a
+    memory another reader holds under it."""
+    ns = "notes-" + uuid.uuid4().hex
+    note = ["private-to:payments"]
+    rows = [
+        ("memory", "active", ["topic"], "reader"),
+        ("note", "active", note, "reader"),
+        ("replaced-note", "superseded", note, "reader"),
+        ("proposed-note", "proposed", note, "reader"),
+        ("shared-key", "active", note, "reader"),
+        ("shared-key", "active", [], "other-reader"),
+        ("beside-a-replaced-memory", "active", note, "reader"),
+        ("beside-a-replaced-memory", "superseded", [], "other-reader"),
+        ("replaced-memory", "superseded", [], "reader"),
+    ]
+    for key, status, tags, user in rows:
+        _parent(ch_client, ns, key, status, user=user)
+        _searchable(ch_client, ns, key, status, tags, user=user)
+    everything = {key for key, *_ in rows}
+    for key in everything:  # as memory.set writes them: under a session of their own
+        _chunk(ch_client, ns, key, 0, session=f"memory.set:{key}")
+    _chunk(ch_client, ns, "no-extracted-parent", 8, content="session-only")
+    everything.add("session-only")
+    assert _read(ch_client, ns) == everything
+    kept = {"memory", "shared-key", "replaced-memory", "session-only"}
+    assert _read(ch_client, ns, private_tag="") == kept
+
+
 @pytest.mark.parametrize("user,session", [("", "session"), ("reader", ""), ("", "")])
 def test_explicit_blank_parent_identity_still_excludes_rejected_text(ch_client, user, session):
     ns = "blank-parent-" + uuid.uuid4().hex

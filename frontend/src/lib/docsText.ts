@@ -132,8 +132,8 @@ export const DOCS_TEXT = {
   "ui.channel.automatic": "Automatic",
   // The Library's filters and their empty views.
   "ui.filter.mine": "Assigned to me",
-  "ui.mine.empty": "Nothing here is assigned to you; set stewards with Stewardship…",
-  "ui.mine.stewardship": "Stewardship…",
+  "ui.mine.empty": "Nothing is assigned to you. Open Owners & review dates…",
+  "ui.mine.stewardship": "Owners & review dates…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   // A write an older server answered without applying a field it sent; `stored` when the
   // write stands without it.
@@ -321,6 +321,18 @@ export const DOCS_TEXT = {
   "ui.links.value": "Value",
   // After a text write: the frontmatter values not served as properties, each `key: why`.
   "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
+  // The Properties panel's Facets block, and where each value came from with Explain on.
+  "ui.facets.title": "Facets",
+  "ui.facets.field": "Field",
+  "ui.facets.values": "Values",
+  "ui.facets.explain": "Explain",
+  "ui.facets.explain_loading": "Reading where each value came from…",
+  "ui.facets.explain_retry": "Retry",
+  "ui.facets.explain_unserved": "This server does not explain facets yet.",
+  "ui.facets.from": "{rule} · {input}",
+  "ui.facets.entry": "map entry {n}",
+  "ui.facets.generation": "template {generation}",
+  "ui.facets.inputs": "from {inputs}",
   "ui.links.replaced_by": "Replaced by {title}",
   "ui.links.replaced_by_unreadable": "Replaced by a document you can't read",
   "ui.links.replaces": "Replaces…",
@@ -374,8 +386,39 @@ export const DOCS_TEXT = {
   "ui.item_links.depth_clamped": "Depth limited to {n} by this server.",
   "ui.item_links.empty_strong": "No strong links.",
   "ui.item_links.empty_all": "No links.",
+  "ui.item_links.empty_stored_strong": "No strong stored links.",
+  "ui.item_links.empty_stored_all": "No stored links.",
   "ui.item_links.missing": "This document is not available.",
   "ui.item_links.retry": "Retry",
+  // Include derived: the links the namespace's derived rules compute at read, listed apart.
+  "ui.item_links.derived.label": "Include derived",
+  "ui.item_links.derived.hint": "Links computed at read from this namespace's rules. Nothing is stored.",
+  "ui.item_links.derived.heading": "Derived",
+  "ui.item_links.derived.empty": "No derived links.",
+  "ui.item_links.derived.filtered":
+    "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
+  "ui.item_links.derived.via": "via",
+  "ui.item_links.derived.field": "derived links",
+  "ui.item_links.derived.relation_retired": "{rule} answers nothing: its relation {relation} was retired.",
+  "ui.item_links.derived.nodes": "{rule} stopped at the node limit.",
+  "ui.item_links.derived.seeds": "{rule} stopped where one step reached too many items.",
+  "ui.item_links.derived.hub": "{rule} did not walk through an item with too many links.",
+  "ui.item_links.derived.rules_capped": "{rule} was not walked: this read reached its limit on rules.",
+  "ui.item_links.derived.rule_unreadable": "{rule} is stored in a form this server cannot read.",
+  "ui.item_links.derived.rule_too_long": "{rule} was skipped: its path is longer than this server allows.",
+  // A reason this build has no words for, shown by its code after the line.
+  "ui.item_links.derived.warning": "{rule} answered fewer links than it could:",
+  // An agent's finding among the links, and Confirm, which makes it a person's decision.
+  "ui.item_links.finding.chip": "Agent finding",
+  "ui.item_links.finding.by": "by {agents}",
+  "ui.item_links.finding.decided": "Decided",
+  "ui.item_links.finding.confirmed_by": "confirmed by {people}",
+  "ui.item_links.finding.confirm": "Confirm",
+  "ui.item_links.finding.confirm_title": "Confirm this finding?",
+  "ui.item_links.finding.confirm_message":
+    'It becomes a decided link between {item} and the finding "{record}", recorded as your decision. It stays until the finding\'s record is erased.',
+  "ui.item_links.finding.changed": "The finding changed since it was shown. The links were read again.",
+  "ui.item_links.finding.not_served": "This server does not confirm findings yet. Try again after the upgrade.",
   // Library › Checks: the document check of the namespace shown.
   "ui.checks.button": "Checks",
   "ui.checks.title": "Document checks",
@@ -615,14 +658,23 @@ export const DOCS_TEXT = {
   "ui.structure.status.pending": "Pending",
   "ui.structure.status.retired": "Retired",
   "ui.structure.status.rejected": "Rejected",
+  "ui.structure.status.hidden": "Hidden",
   "ui.structure.find": "Find a term",
   "ui.structure.find_none": "No term matches {text}.",
   "ui.structure.filter": "Show",
   "ui.structure.filter.live": "Accepted and pending",
-  "ui.structure.filter.retired": "Retired and rejected",
-  "ui.structure.empty": "No term yet. Add a term, or use Draft from code to start from your code's domain types.",
-  "ui.structure.empty_viewer": "No term yet.",
-  "ui.structure.empty_retired": "No retired or rejected term.",
+  "ui.structure.filter.retired": "Retired, rejected and hidden",
+  // Origin filters rows by where a term comes from: the namespace's own or Loom's seed.
+  "ui.structure.origin": "Origin",
+  "ui.structure.origin.all": "All",
+  "ui.structure.origin.namespace": "Set in {namespace}",
+  "ui.structure.origin.seed": "From the seed",
+  // The first-run block, shown while the namespace sets nothing: every namespace lists the seed.
+  "ui.structure.empty": "{namespace} has no terms of its own yet.",
+  "ui.structure.empty_live": "No accepted or pending term.",
+  "ui.structure.empty_origin.namespace": "No term set in {namespace}.",
+  "ui.structure.empty_origin.seed": "No term from the seed.",
+  "ui.structure.empty_retired": "No retired, rejected or hidden term.",
   "ui.structure.terms": "{n} terms",
   "ui.structure.terms_one": "1 term",
   "ui.structure.terms_shown": "{shown} of {n} terms",
@@ -671,7 +723,10 @@ export const DOCS_TEXT = {
   "ui.structure.row_notes": "Usage notes:",
   "ui.structure.refs_hidden": "+{n} in repositories you cannot read",
   "ui.structure.relation_seed": "Seed",
-  "ui.structure.relation_namespace": "Namespace",
+  // A seed relation whose relation fields the namespace set: later seed changes skip it.
+  "ui.structure.seed_copy": "{namespace}'s copy",
+  "ui.structure.memory_facts_used": "Used for memory facts",
+  "ui.structure.memory_facts_unused": "Used for links. Not used for memory facts.",
   "ui.structure.relation_inverse_shown": "inverse {inverse}",
   "ui.structure.relation_updated": "updated",
   "ui.structure.relation_by": "by {creator}",
@@ -685,6 +740,20 @@ export const DOCS_TEXT = {
   "ui.structure.entity_match_keys": "match keys {keys}",
   "ui.structure.entity_contact": "contact",
   "ui.structure.entity_context": "context {context}",
+  // A decision relation's row, a namespace row of its name or of its inverse's that links
+  // no longer use, and a namespace relation that lists one of their spellings.
+  "ui.structure.relation_reserved": "Links under this name are written only by Loom, from decision lineage.",
+  "ui.structure.relation_shadowed":
+    "This namespace keeps its own copy of the {name} relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.",
+  "ui.structure.relation_spelling_shadowed":
+    "Links no longer use this relation: {name} now spells one of Loom's decision relations. Register it under another name, point source profiles and schemas at that name, then retire this one.",
+  "ui.structure.relation_alias_shadowed":
+    "Links read {spellings} as one of Loom's decision relations, not as this one. Edit this relation to give it another inverse or alias.",
+  "ui.structure.relation_drop_copy": "Drop this namespace's copy",
+  "ui.structure.relation_drop_copy_title": "Drop this namespace's copy of {name}?",
+  "ui.structure.relation_drop_copy_body":
+    "Links already ignore it. The copy's description and memory-facts use stay in this namespace.",
+  "ui.structure.relation_dropped_copy": "Dropped this namespace's copy of {name}",
   "ui.structure.title_add": "Add term",
   "ui.structure.title_edit": "{kind} {name}",
   "ui.structure.kind": "Kind",
@@ -777,10 +846,54 @@ export const DOCS_TEXT = {
   "ui.structure.relation_cardinality_one": "One",
   "ui.structure.relation_cardinality_many": "Many",
   "ui.structure.relation_seed_copy":
-    "Saving a change to the inverse, direction, authority, endpoint types, attributes or aliases makes a namespace copy of this seed relation. This namespace then uses the copy's fields, not later changes to the seed.",
+    "Saving a change to the inverse, direction, authority, endpoint types, attributes or aliases makes a copy for {namespace}; {namespace} then uses the copy's fields, not later changes to the seed.",
   "ui.structure.relation_follow_seed": "Follow the seed",
   "ui.structure.relation_follow_seed_confirm":
-    "The inverse, direction, authority, endpoint types, attributes and aliases set for {name} here are cleared, and the seed relation's fields apply again.",
+    "The inverse, direction, authority, endpoint types, attributes and aliases set for {name} here are cleared, and the seed relation's fields apply again. Memory-facts use does not change.",
+  // A seed term in the term dialog, and the live text beside Save from the line preview's
+  // `layer_effect`.
+  "ui.structure.seed_line": "From the seed; hide it in {namespace} from the row menu.",
+  "ui.structure.layer_follows": "Saves {namespace}'s own fields; {namespace} keeps following the seed.",
+  "ui.structure.layer_copies": "Makes a copy for {namespace}.",
+  // A new name that a seed term applying here already holds.
+  "ui.structure.taken_reason_inherited":
+    "Change the name, or hide {other} in {namespace} from its row menu if {namespace} does not use it.",
+  "ui.structure.taken_reason_reserved": "Change the name: {other} is one of Loom's decision relations.",
+  // What a row does with a seed term (`namespace.set_inherited_ontology`), and its toasts.
+  "ui.structure.inherited.follow": "Follow the seed",
+  "ui.structure.inherited.hide": "Hide in {namespace}",
+  "ui.structure.inherited.show": "Show again",
+  "ui.structure.inherited.use_for_memory_facts": "Use for memory facts",
+  "ui.structure.inherited.stop_using_for_memory_facts": "Stop using for memory facts",
+  "ui.structure.inherited.inherit_memory_facts": "Inherit memory-facts use",
+  "ui.structure.inherited_show_named": "Show {name} again",
+  "ui.structure.inherited_done.follow": "{name} follows the seed again in {namespace}.",
+  "ui.structure.inherited_done.hide": "{name} is hidden in {namespace}.",
+  "ui.structure.inherited_done.show": "{name} applies in {namespace} again.",
+  "ui.structure.inherited_done.show_pending": "{name} is pending in {namespace} again; accept it to use it.",
+  "ui.structure.inherited_done.use_for_memory_facts": "{name} is used for memory facts in {namespace}.",
+  "ui.structure.inherited_done.stop_using_for_memory_facts":
+    "{name} is no longer used for memory facts in {namespace}.",
+  "ui.structure.inherited_done.inherit_memory_facts": "{name} takes the seed's memory-facts use in {namespace} again.",
+  "ui.structure.inherited_done.copy": "{name} keeps its copy in {namespace} again.",
+  "ui.structure.inherited_unsupported":
+    "This server does not support hiding, showing or following inherited terms yet; try again after its upgrade.",
+  "ui.structure.memory_facts_unsupported":
+    "This server does not support choosing the relations memory facts use yet; try again after its upgrade.",
+  "ui.structure.memory_facts_title": "Use {name} for memory facts in {namespace}?",
+  "ui.structure.memory_facts_check_failed": "Could not check what using {name} changes. Nothing was saved.",
+  // The verbs facts store that the vocabulary does not hold (`namespace.ontology_verbs`).
+  "ui.structure.verbs.heading": "Verbs in facts but not in the vocabulary",
+  "ui.structure.verbs.loading": "Loading…",
+  "ui.structure.verbs.failed": "Could not read the verbs in facts.",
+  "ui.structure.verbs.retry": "Retry",
+  "ui.structure.verbs.row": "{stored}: {n} facts in {memories} memories",
+  "ui.structure.verbs.row_one": "{stored}: 1 fact in {memories} memories",
+  "ui.structure.verbs.add_named": "Add a term for {stored}",
+  "ui.structure.verbs.more": "More verbs are outside the vocabulary.",
+  "ui.structure.verbs.stored_as": "Facts store this verb as {stored}; write it as people say it.",
+  "ui.structure.verbs.stored_other":
+    "Stored as {form}, not {stored}; facts stored as {stored} would stay outside the vocabulary.",
   // A possibly stale term: its filter, row, "What changed" panel, confirmation and dialog notes.
   "ui.structure.empty_stale": "No possibly stale term.",
   "ui.structure.no_longer_stale": "{name} is no longer possibly stale.",

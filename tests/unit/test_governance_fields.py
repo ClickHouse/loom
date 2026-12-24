@@ -246,6 +246,17 @@ def test_a_role_change_has_its_direction(old: str, new: str, effect: str) -> Non
     assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
 
 
+def test_a_field_class_added_widens_and_one_removed_restricts() -> None:
+    before = _grant(field_classes=["contact"])
+    found = classify(
+        "loom.namespace_grants", before, _grant(field_classes=["contact", "customer_id"])
+    )
+    assert found.widening == {"field_classes": {"added": ["customer_id"]}}
+    assert not found.restrictive
+    found = classify("loom.namespace_grants", before, _grant(field_classes=[], version=2))
+    assert found.restrictive == {"field_classes": {"removed": ["contact"]}}
+
+
 def test_an_ordinary_field_records_nothing() -> None:
     found = classify("loom.namespace_grants", _grant(), _grant(granted_by="user:cy", version=9))
     assert not found.restrictive and not found.widening and not found.unclassified
@@ -708,8 +719,13 @@ def test_a_collection_move_compares_the_parents_reach(
         "loom.collections", {**row, "parent": ("team", old)}, {**row, "parent": ("lab", new)}
     )
     assert {e for e in ("restrictive", "widening") if getattr(found, e)} == effects
-    fragment = (found.restrictive or found.widening)["parent"]
-    assert fragment == {"old_parent": "team", "new_parent": "lab"}
+    moved = {"old_parent": "team", "new_parent": "lab"}
+    if effects == {"restrictive", "widening"}:
+        # Its detach restricts, and its attach under the new parent widens.
+        assert found.restrictive["parent"] == {**moved, "new_parent": ""}
+        assert found.widening["parent"] == moved
+    else:
+        assert (found.restrictive or found.widening)["parent"] == moved
 
 
 def test_a_presence_record_never_carries_the_value() -> None:
@@ -1053,6 +1069,75 @@ def test_a_group_change_splits_its_members_by_effect() -> None:
     )
     assert found.restrictive == {"members": {"removed": ["user:ada"]}}
     assert found.widening == {"members": {"added": ["user:cy"]}}
+
+
+def _membership(group: str, members: list[str], **kw: Any) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "namespace": "team-mirror",
+        "source_id": "s-1",
+        "group": group,
+        "name": "wiki",
+        "members": members,
+        "read_at": NOW,
+        "deleted": False,
+        "version": 1,
+        **kw,
+    }
+
+
+def test_a_groups_added_member_widens_and_a_removed_one_restricts() -> None:
+    found = classify(
+        "loom.knowledge_group_members",
+        _membership("eng@example.com", ["ana@example.com"]),
+        _membership("eng@example.com", ["bo@example.com"], version=2),
+    )
+    assert found.widening == {"members": {"added": ["bo@example.com"]}}
+    assert found.restrictive == {"members": {"removed": ["ana@example.com"]}}
+
+
+def test_the_over_cap_row_restricts_by_the_readers_it_adds() -> None:
+    """Fails when a source's over-cap row (`group` '') is classified as a group: a reader
+    it adds loses every group entry of the source, so the change restricts, and one it
+    drops is admitted by them again, which widens."""
+    everyone = _membership("", ["*"])
+    lifted = classify("loom.knowledge_group_members", everyone, _membership("", [], version=2))
+    assert lifted.widening == {"members": {"removed": ["*"]}} and not lifted.restrictive
+    capped = classify(
+        "loom.knowledge_group_members",
+        _membership("", []),
+        _membership("", ["ana@example.com"], version=2),
+    )
+    assert capped.restrictive == {"members": {"added": ["ana@example.com"]}}
+    assert not capped.widening
+    assert capped.filed_on == {"restrictive": "namespace"}
+
+
+def test_a_new_over_cap_row_restricts_with_its_readers_and_a_tombstone_widens() -> None:
+    created = classify("loom.knowledge_group_members", None, _membership("", ["*"]))
+    assert created.restrictive == {"row": {"set": True, "row": {"members": ["*"]}}}
+    assert not created.widening and not created.unclassified
+    tombstoned = classify(
+        "loom.knowledge_group_members",
+        _membership("", ["ana@example.com"]),
+        _membership("", [], deleted=True, version=2),
+    )
+    assert tombstoned.widening == {
+        "members": {"removed": ["ana@example.com"]},
+        "deleted": {"new": True},
+    }
+    assert not tombstoned.restrictive
+
+
+@pytest.mark.parametrize("kind", sorted(gf.ROW_KINDS))
+def test_a_row_kind_rules_every_governed_field_of_its_table(kind: tuple[str, str, str]) -> None:
+    """Fails when a row kind leaves out a governed field, which its rows would then never
+    record, or names a column the table does not govern, or keys its rows by no key
+    column."""
+    table, column, _ = kind
+    assert column in gf.TABLE_KEYS[table].names
+    governed = {field for t, field in gf.GOVERNED_FIELDS if t == table and field}
+    assert set(gf.ROW_KINDS[kind]) - {""} == governed
 
 
 @pytest.mark.parametrize(

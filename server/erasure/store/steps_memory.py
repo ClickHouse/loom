@@ -51,7 +51,14 @@ from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
 from server.core.vectors.index.state import fill_wait_sql
-from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, MEMORY_PRINCIPALS, RESOLVER, WRITER
+from server.erasure.domain.scopes import (
+    ERASED,
+    MEMORY_ACTS,
+    MEMORY_PRINCIPALS,
+    RESOLVER,
+    WRITER,
+    session_columns,
+)
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import memory_names
 from server.erasure.store import steps_held as held_steps
@@ -69,6 +76,8 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CHANGE_REQUEST_DECIDED,
+    CHANGE_REQUEST_PERSON,
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
     EVENT_AUDIENCE_USER,
@@ -108,6 +117,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.vector_copy import CopyRows
 from server.memory.domain import spelling_rollup_sql
+from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS_TABLE
 from server.memory.domain.code_link_keys import (
     IDENTITY,
     LINK_KEY,
@@ -121,6 +131,13 @@ from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.observability.event_args import (
+    IDENTIFIER_KEYS,
+    RESULT_PREFIX,
+    TEXT_KEYS,
+    UNPLACED_ROW_KEYS,
+    WITHHELD_KEY,
+)
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -225,39 +242,44 @@ async def delete_working_memory_by_user(
     )
 
 
-# The `args` entries a request row keeps that name the subject's own rows:
-# the identifier-class keys of event_args.IDENTIFIER_KEYS that address a
-# memory, a thread, a block or a handoff. With them `recall_cause`, text the
-# user's client declared: a command or the end of a path. The other identifier
-# keys (`pattern`, `path`, `name`, `status`, …) are operator- or
-# schema-authored names, not the subject's; the free-text keys are digests
-# already. `user_id` / `session_id` never reach `args` (IDENTITY_KEYS).
-ARGS_SCRUB_KEYS: tuple[str, ...] = (
-    "memory_key",
-    "memory_keys",
-    "memory_id",
-    "memory_ids",
-    "target_key",
-    "from_memory_key",
-    "to_memory_key",
-    "thread_id",
-    "block_key",
-    "handoff_id",
-    "message_id",
-    "record_id",
-    "entity",
-    "subject",
-    "recall_cause",
+# The keys of a ledger row's `args` whose entries an erasure rewrites: an identifier key
+# that `UNPLACED_ROW_KEYS` does not class as a measurement, a count, a flag, a mode or a
+# fixed word; a text key (a digest and a length); and the names of the last three of the
+# four sets below. Each stands under its own name and under the result prefix. The entry
+# under `source_id`, the first set, stays as written, whatever the call sent there: the
+# cost reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
+# `TEXT_KEYS` leaves this list, and an entry derived from an answer or the request's work,
+# or one the ledger adds itself, is kept unless one of the sets names it.
+_ARGS_KEPT = frozenset({"source_id"})
+# What the ledger writes itself: the digest of the call's arguments, the length of each
+# text it withheld, the first line of a failed call's message, and the cause its client
+# declared for a recall, a command or the end of a path.
+_ARGS_LEDGER = frozenset({"_sha256", WITHHELD_KEY, "error", "recall_cause"})
+# The entries derived from the request's work or from an answer that hold document
+# addresses or set names, and the hash an answer held of a stored text.
+_ARGS_WORK = frozenset({"marked_sections", "document_sections", "doc_sets", "content_sha256"})
+# The names `UNPLACED_ROW_KEYS` keeps that some op fills with a text, a key or names: the
+# digest of a text sent as an outcome, the key of a memory, a word its writer chose,
+# member names, the keys of proposals, a commit or the namespaces of a service, or the
+# agent of a scope (`tests/unit/test_ledger_scrub_args.py` holds the fields of every op
+# to this set).
+_ARGS_NAMED = frozenset(
+    {"outcome", "premise_conflict", "kind", "role", "removed", "proposed", "as_of", "scope"}
+)
+_ARGS_NAMES = (
+    (IDENTIFIER_KEYS - UNPLACED_ROW_KEYS) | TEXT_KEYS | _ARGS_LEDGER | _ARGS_WORK | _ARGS_NAMED
+) - _ARGS_KEPT
+ARGS_SCRUB_KEYS: tuple[str, ...] = tuple(
+    sorted(_ARGS_NAMES | {RESULT_PREFIX + name for name in _ARGS_NAMES})
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
-# What a row pointed at: the memory_key column (kept '' when it was '' so "no key"
-# stays distinguishable from "a scrubbed key"), and the identifier entries of the
-# args map rewritten in place — the map keeps its keys so `args['_sha256']` and the
-# op-mix classifier (`kind`, `scope`, …) still read; only the values that named the
-# subject's rows are gone.
+# What a row pointed at: the memory_key column and the listed entries of the args map,
+# rewritten in place. An empty one stays empty, so "none" stays distinguishable from
+# "rewritten". The map keeps its keys and every entry the list does not name.
 _EVENT_REFS_SCRUB = (
     f"memory_key = if(memory_key = '', '', '{ERASED}'), "
-    f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}), '{ERASED}', v)), args)"
+    f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "
+    f"'{ERASED}', v)), args)"
 )
 # One UPDATE: the identity column and what the row pointed at.
 EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
@@ -290,9 +312,9 @@ async def scrub_events_by_user(
     ch: _CHClient | None = None,
 ) -> int:
     """Replace user_id with '<erased>' on both physical event streams, and the
-    `memory_key` column and the identifier entries of `args` that named the
-    subject's rows; on an end user's own calls, the `subject` that
-    names them (`user:<user_id>`) too. A call another caller made and answered to them
+    `memory_key` column and the entries of `args` under the keys of `ARGS_SCRUB_KEYS`; on
+    an end user's own calls, the `subject` that names them (`user:<user_id>`) too. A call
+    another caller made and answered to them
     loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
     and what it pointed at, since what it read was read for them, and keeps its caller's
     `user_id` and `subject`. Preserves aggregate cost rollups; removes the identity and
@@ -736,6 +758,19 @@ async def delete_entity_records_by_namespace(
     `item_links.delete`'s."""
     return await delete_scoped(
         "loom.entity_records", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_entity_pairs_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every entity pair row of the namespace, every version: the suggestions the pass
+    wrote and the decisions its admins made on entity addresses."""
+    return await delete_scoped(
+        "loom.entity_pairs", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 
@@ -1729,6 +1764,53 @@ async def _delete_suggestion_versions(
                 ch=ch,
             )
     return n
+
+
+# Change requests: a row is one session's request, or one decision on them, so each version
+# of a row names the same memory and asker, and the rows go by predicate.
+async def delete_change_requests_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the requests on the user's memories and those the user made, then write
+    `<erased>` for the user where they decided a request on another's memory: the decision
+    stays, so what they rejected is not filed again. Returns rows reached."""
+    params = {"uid": user_id, "spellings": list(spellings)}
+    n = await delete_scoped(
+        CHANGE_REQUESTS_TABLE, org=org, scope_where=CHANGE_REQUEST_PERSON, params=params, ch=ch
+    )
+    where = f"org = {{org:String}} AND {CHANGE_REQUEST_DECIDED}"
+    return n + await count_then_mutate(
+        CHANGE_REQUESTS_TABLE,
+        count_where=where,
+        mutation=f"UPDATE decided_by = {_erased('decided_by')}",
+        mutation_where=where,
+        params={"org": org, **params},
+        final=False,
+        ch=ch,
+    )
+
+
+async def delete_change_requests_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete a namespace's change requests and decisions. Returns rows deleted."""
+    return await delete_scoped(
+        CHANGE_REQUESTS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_change_requests_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the requests on one session's memories and those the session made.
+    Returns rows deleted."""
+    return await delete_scoped(
+        CHANGE_REQUESTS_TABLE,
+        org=org,
+        scope_where=session_pred(*session_columns(CHANGE_REQUESTS_TABLE)),
+        params={"ns": namespace, "sid": session_id},
+        ch=ch,
+    )
 
 
 async def delete_memory_chunks_by_user(

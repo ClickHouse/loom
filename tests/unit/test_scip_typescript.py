@@ -10,9 +10,7 @@ from pathlib import Path
 
 import pytest
 
-_HARNESS = (
-    Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip" / "scip_to_delta.py"
-)
+_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_to_delta.py"
 spec = importlib.util.spec_from_file_location("scip_to_delta", _HARNESS)
 assert spec and spec.loader
 c = importlib.util.module_from_spec(spec)

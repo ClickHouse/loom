@@ -106,7 +106,7 @@ def parse_service_account(credential: str) -> ServiceAccount:
     """The service account a JSON key names; CredentialRefused when it is not one."""
     try:
         data = json.loads(credential)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise CredentialRefused("the credential is not a service account JSON key") from None
     if not isinstance(data, dict) or data.get("type") != "service_account":
         raise CredentialRefused("the credential is not a service account JSON key")

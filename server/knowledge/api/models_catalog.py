@@ -599,6 +599,20 @@ class LiveCardView(BaseModel):
     ad_hoc_sql: bool = False
 
 
+class CompositeCardView(BaseModel):
+    """What an approved composite read's card adds: its parameters, its parts and a call."""
+
+    # The approved version's digest.
+    digest: str
+    # The JSON Schema of a call's `params`.
+    params: dict[str, Any] = Field(default_factory=dict)
+    # A call of it: {"op": "<namespace>/composite/<name>", "params": {...}}, which
+    # live.query takes as one of its calls.
+    example: dict[str, Any] = Field(default_factory=dict)
+    # Its parts in order, each {"id", "kind"}.
+    parts: list[dict[str, str]] = Field(default_factory=list)
+
+
 class ModeMove(BaseModel):
     # The data set to move.
     data_set: str
@@ -629,7 +643,7 @@ class ModeAdvice(BaseModel):
 
 
 class CatalogCard(BaseModel):
-    # source, repository_set or registration.
+    # source, repository_set, registration or composite.
     type: CardType = "source"
     # The source's name, unique in its namespace.
     name: str
@@ -712,6 +726,8 @@ class CatalogCard(BaseModel):
     cost_30d: CostView | None = None
     # A live source's operations and schema cards; null for every other card.
     live: LiveCardView | None = None
+    # An approved composite read's parameters, parts and call; null for every other card.
+    composite: CompositeCardView | None = None
     # Advice to move a data set's mode, computed each day from its reads, live legs and
     # spend over a window; null when no move holds now or when `fields` leaves
     # `mode_advice` out.

@@ -299,6 +299,14 @@ def test_columns_behind_a_withdraw_disagree() -> None:
     assert not attestation_agrees(repeated, late, proj(late))
 
 
+def test_a_withdraw_of_another_texts_confirmation_keeps_the_time_of_a_repeat() -> None:
+    """Only who confirmed the current text can have repeated its attestation."""
+    earlier, own = rec("confirm", B, 1, sha=S2), rec("confirm", A, 2)
+    repeated = facts(verified_by=A, verified_sha256=S, verified_at=T0 + timedelta(seconds=5))
+    records = [earlier, own, withdraw(earlier, B, 6)]
+    assert attestation_agrees(repeated, records, proj(records))
+
+
 def test_no_agents_record_takes_back_the_time_of_a_persons_repeat() -> None:
     own = rec("confirm", A, 1)
     repeated = facts(verified_by=A, verified_sha256=S, verified_at=T0 + timedelta(seconds=5))

@@ -16,6 +16,8 @@ from server.cli._ch import connect_declared, disconnect, reads
 from server.core.ch_names import database, qualify, quote
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.core.object_store import ReplicaRule
     from server.embedding.embedder import SavedEmbedder
 
@@ -642,7 +644,7 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 # idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
 # the single coverage ready event, the bucket walk and user erasure of document originals,
 # and a knowledge delete's read after a restore (under the Postgres authority also the read
-# that drops a head ClickHouse no longer holds, an erasure's read of the document ids it
+# that confirms a head ClickHouse does not hold, an erasure's read of the document ids it
 # refuses afterwards and the originals sweep's ClickHouse read after its read of the
 # unpublished commits), a skill save's compare-and-set and per-namespace bounds, the archive
 # gate of a skill fetch (an archive another replica acknowledged stops the fetch serving),
@@ -659,6 +661,7 @@ _SEQUENTIAL_TABLES = (
     "blob_uploads",
     "documents",
     "skills",
+    "skill_reviews",
     "chunk_vector_state",
     "audit_log",
 )
@@ -1209,6 +1212,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "backups",
                     "restore_drill",
                     "vector_copy",
+                    "last_restore",
                 )
             ),
         ]
@@ -1232,7 +1236,37 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_backups_check(settings),
         _doctor_restore_drill_check(settings),
         _doctor_vector_copy_check(settings),
+        _doctor_last_restore_check(settings),
     ]
+
+
+def _doctor_last_restore_check(settings: Any) -> tuple[str, str, str]:
+    """The `last_restore` doctor line: the `restore_recovery_target` readiness check's
+    answer (`restore_state.verdict`) from the same rows, read over HTTP. WARN while the last
+    restore of either store missed its recovery target and no governance backup completed
+    after it, else PASS (also with no restore recorded)."""
+    from server.core import backup_points, deployment_config, restore_state
+
+    json_rows = " FORMAT JSONEachRow"
+
+    def stored(store: str) -> dict[str, Any] | None:
+        sql = deployment_config.READ_SQL + json_rows
+        rows = _doctor_ch_query(settings, sql, {"name": restore_state.row_name(store)})
+        return deployment_config.stored_object(rows[0]) if rows else None
+
+    def backed_up_after(at: datetime) -> bool:
+        after = at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        sql = backup_points.FIRST_COMPLETED_SQL + json_rows
+        rows = _doctor_ch_query(settings, sql, {"g": "governance", "after": after})
+        return bool(rows and int(rows[0]["n"]))
+
+    try:
+        rows = {store: stored(store) for store in restore_state.STORES}
+        later = {store: backed_up_after(at) for store, at in restore_state.missed(rows).items()}
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("last_restore", WARN, f"could not read the last restore: {e}")
+    ok, detail = restore_state.verdict(rows, later)
+    return ("last_restore", PASS if ok else WARN, detail)
 
 
 def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
@@ -1639,20 +1673,22 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
 
 def _read_failure(e: Exception, bound_s: float) -> str:
     """Why a diagnostic read failed, on one line: `<ExceptionType>: <message>` for an error
-    whose text ClickHouse, Loom's Postgres checks or the operating system writes; the type
-    and the code `error_summary` gives (a ClickHouse code, an HTTP status or a SQLSTATE)
-    alone for any other, whose text may quote a setting's value (a malformed LOOM_PG_DSN
-    quotes part of its password); the bound for a read that did not answer."""
+    whose text ClickHouse, Loom's Postgres or chDB checks or the operating system writes,
+    with SQL passwords and hashes redacted. Other errors may quote a setting's value,
+    so only their type and code from `error_summary` are shown. A read that did not
+    answer gives its time limit."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
+    from server.core.ch_errors import redact_sql_error
+    from server.core.chdb import ChdbUnavailable
     from server.core.error_summary import error_summary
     from server.core.pg import AuthorityMismatch, PostgresUnavailableError
 
     if isinstance(e, TimeoutError) and not str(e):
         return f"TimeoutError: no answer within {bound_s:g} s"
-    text = " ".join(str(e).split())
+    text = redact_sql_error(" ".join(str(e).split()))
     if text and isinstance(
-        e, (DatabaseError, AuthorityMismatch, PostgresUnavailableError, OSError)
+        e, (DatabaseError, AuthorityMismatch, PostgresUnavailableError, ChdbUnavailable, OSError)
     ):
         return f"{type(e).__name__}: {text}"
     return error_summary(e)

@@ -13,6 +13,7 @@ from server.memory.api.models_common import RecordTime, _Identity
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.memory_import import Note, Outcome, Reason
 from server.memory.domain.sensitivity import Sensitivity
+from server.operations.base import LEDGER_WITHHELD
 
 # The most entries one call takes; the bulk write conflict-checks every one of them,
 # whatever LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES caps a memory.bulk_set at.
@@ -84,8 +85,11 @@ class MemoryImportInput(_Identity):
 
     # The items to import, 1 to 200: each one's text, and optionally its tags, the time
     # the source first knew it, the time it stops being true, its source pointer, a
-    # category and a sensitivity tier.
-    entries: list[_MemoryImportEntry] = Field(..., min_length=1, max_length=MAX_IMPORT_ENTRIES)
+    # category and a sensitivity tier. They are written through `memory.bulk_set`, where an
+    # entry can keep a stored row's level, so the ledger row keeps only their length.
+    entries: Annotated[list[_MemoryImportEntry], LEDGER_WITHHELD] = Field(
+        ..., min_length=1, max_length=MAX_IMPORT_ENTRIES
+    )
     # Make every check and answer each entry's outcome; no memory, link or audit row is written.
     dry_run: bool = False
 

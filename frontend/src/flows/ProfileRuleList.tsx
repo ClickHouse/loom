@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
+import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { GatedItem } from "../components/ui/GatedItem";
 import { ListRow } from "../components/ui/ListRow";
@@ -35,7 +36,7 @@ function parsed(text: string, kind: ProfileRuleKind): ProfileRule | string {
   }
   if (!isRecord(value)) return "Not valid JSON: a rule is one JSON object";
   const rule = value as ProfileRule;
-  return kind.name(rule) ? rule : "A rule needs an id";
+  return kind.name(rule) ? rule : (kind.unnamed ?? "A rule needs an id");
 }
 
 export interface ProfileRuleListProps {
@@ -49,32 +50,72 @@ export interface ProfileRuleListProps {
   /** Set: "Add rule" opens a menu of "Inline rule", the template's dialog, and these,
    *  each added as it is. */
   presets?: readonly ProfileRulePreset[];
+  /** Set: the dialog offers these field classes for the rule's `field_class`, beside its
+   *  JSON, which names any other the deployment defines. */
+  fieldClasses?: readonly string[];
+}
+
+/** The Select's value for a rule with no field class: no class name, which starts with a
+ *  letter, spells it. */
+const NO_CLASS = "-";
+
+/** The field class a dialog's text names, or NO_CLASS. */
+function classOf(text: string): string {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (isRecord(value) && typeof value.field_class === "string" && value.field_class) return value.field_class;
+  } catch {
+    // The JSON field shows the parse error once Save is pressed.
+  }
+  return NO_CLASS;
 }
 
 /**
  * One rule key of a source's link profile: a row per rule (its name and the kind's summary)
  * with Edit and Remove in its menu, and "Add rule", which opens the kind's template or, with
- * presets, a menu of the template and the presets. Edit and Add open one dialog holding the
- * rule's JSON; Save puts the parsed rule in the list. A single kind's list holds one row.
+ * presets or the kind's templates, a menu of the templates and the presets. Edit and Add
+ * open one dialog holding the rule's JSON; Save puts the parsed rule in the list. A single
+ * kind's list holds one row.
  */
-export function ProfileRuleList({ kind, rules, onChange, refusals, disabled = false, presets }: ProfileRuleListProps) {
+export function ProfileRuleList({
+  kind,
+  rules,
+  onChange,
+  refusals,
+  disabled = false,
+  presets,
+  fieldClasses,
+}: ProfileRuleListProps) {
   const headingId = useId();
   const fieldId = useId();
   const [draft, setDraft] = useState<Draft | null>(null);
   const addLabel = `Add rule to ${kind.label}`;
-  const openTemplate = () => setDraft({ row: null, text: shown(kind.template), error: "" });
+  const openWith = (rule: ProfileRule) => setDraft({ row: null, text: shown(rule), error: "" });
+  const openTemplate = () => openWith(kind.template);
   const full = kind.single === true && rules.length > 0;
+  const menu = presets !== undefined || kind.templates !== undefined;
   const addButton = (
     <Button
       type="secondary"
       htmlType="button"
       disabled={disabled || full}
       aria-label={addLabel}
-      onClick={presets ? undefined : openTemplate}
+      onClick={menu ? undefined : openTemplate}
     >
       Add rule
     </Button>
   );
+  /** The dialog's rule with `field_class` set to `value`, or without one for NO_CLASS. */
+  const setClass = (value: string) => {
+    if (!draft) return;
+    const rule = parsed(draft.text, kind);
+    if (typeof rule === "string") {
+      setDraft({ ...draft, error: rule });
+      return;
+    }
+    const { field_class: _, ...rest } = rule;
+    setDraft({ ...draft, text: shown(value === NO_CLASS ? rest : { ...rest, field_class: value }), error: "" });
+  };
   const save = () => {
     if (!draft) return;
     const rule = parsed(draft.text, kind);
@@ -93,13 +134,21 @@ export function ProfileRuleList({ kind, rules, onChange, refusals, disabled = fa
         level={4}
         count={rules.length}
         actions={
-          presets && !disabled && !full ? (
+          menu && !disabled && !full ? (
             <Dropdown modal={false}>
               <MenuTrigger>{addButton}</MenuTrigger>
               {/* Radix names the menu after its trigger; the label names it instead. */}
               <Dropdown.Content align="end" aria-label={addLabel} aria-labelledby={undefined}>
-                <GatedItem onSelect={openTemplate}>Inline rule</GatedItem>
-                {presets.map((p) => (
+                {kind.templates ? (
+                  kind.templates.map((t) => (
+                    <GatedItem key={t.label} onSelect={() => openWith(t.rule)}>
+                      {t.label}
+                    </GatedItem>
+                  ))
+                ) : (
+                  <GatedItem onSelect={openTemplate}>Inline rule</GatedItem>
+                )}
+                {(presets ?? []).map((p) => (
                   <GatedItem key={p.label} onSelect={() => onChange([...rules, p.rule])}>
                     {p.label}
                   </GatedItem>
@@ -161,6 +210,26 @@ export function ProfileRuleList({ kind, rules, onChange, refusals, disabled = fa
             className="font-mono"
             {...fieldError(`${fieldId}-error`, draft.error)}
           />
+          {fieldClasses && (
+            <div className="mt-3 space-y-1">
+              <Select
+                triggerProps={{ "aria-label": "Field class" }}
+                value={classOf(draft.text)}
+                onSelect={setClass}
+                options={[
+                  { value: NO_CLASS, label: "No field class" },
+                  ...[...new Set([...fieldClasses, classOf(draft.text)])]
+                    .filter((c) => c !== NO_CLASS)
+                    .sort()
+                    .map((c) => ({ value: c, label: c })),
+                ]}
+              />
+              <p className="text-xs text-text-muted">
+                A reader whose grant does not list the class reads this field&apos;s values as masked; an admin reads
+                every class.
+              </p>
+            </div>
+          )}
           <ModalFooter>
             <Button type="secondary" htmlType="button" onClick={() => setDraft(null)}>
               Cancel

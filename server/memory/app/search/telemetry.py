@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app import after_write
+from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 
@@ -64,7 +64,7 @@ def _build_trace_row(
     entirely would make a privacy choice also a quality-blindness choice, which
     is what pushes operators into refusing the privacy setting.
     """
-    hits = list(getattr(output, "results", None) or [])
+    hits = private_notes.team_rows(getattr(output, "results", None) or (), input.namespace)
     try:
         from server.observability.genai import current_capture_level
 
@@ -171,7 +171,7 @@ def _build_query_node_row(
         return None
     from server.memory.domain.query_nodes import build_query_node_row
 
-    hits = list(getattr(output, "results", None) or [])
+    hits = private_notes.team_rows(getattr(output, "results", None) or (), input.namespace)
     return build_query_node_row(
         org=input.org,
         namespace=input.namespace,
@@ -185,7 +185,8 @@ def _build_query_node_row(
 
 
 def _schedule_exposure(input: MemorySearchInput, hits: list[Any]) -> None:
-    """Append the returned keys to the exposure ledger, labelled with the op the caller invoked
+    """Append the returned keys to the exposure ledger, those of the caller's private notes
+    in another namespace left out (`team_rows`), labelled with the op the caller invoked
     (memory.ask and context.pack route through this handler) and filed under the agent of
     that call where a transport's gate judged one, under the search's own otherwise
     (`record_exposure`). Fire-and-forget; never on the read path's critical section."""
@@ -193,7 +194,7 @@ def _schedule_exposure(input: MemorySearchInput, hits: list[Any]) -> None:
         from server.memory.app.exposure_ledger import keys_of, record_exposure
         from server.observability.genai import current_operation
 
-        keys, below = keys_of(hits)
+        keys, below = keys_of(private_notes.team_rows(hits, input.namespace))
         record_exposure(
             operation=current_operation() or "memory.search",
             org=input.org,

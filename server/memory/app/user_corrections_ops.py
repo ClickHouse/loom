@@ -53,7 +53,7 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.store import reads
 from server.memory.store import user_corrections as store
 from server.memory.store.rows import MemoryRow, version_time
-from server.observability import audit, degradations
+from server.observability import degradations
 from server.operations.base import Role
 from server.tasks.app.run import run_goals
 
@@ -306,12 +306,13 @@ async def handle_user_corrections_undecline(
 
 def undecline_audit_subject(input: UserCorrectionsUndeclineInput, response: Any) -> dict[str, Any]:
     """What an undecline's audit row records: an offer id as sent, and a subject, model
-    output from the user's session text, only as its digest, because `loom.audit_log`
-    outlives an erasure of the events."""
+    output from the user's session text, only as its length, because `loom.audit_log`
+    outlives an erasure of the events and any viewer of the namespace tests a guess of a
+    text this short against its hash."""
     named = (
         {"offer_id": input.subject}
         if re.fullmatch(OFFER_ID_PATTERN, input.subject)
-        else {"subject": audit.digest(input.subject)}
+        else {"subject": {"chars": len(input.subject)}}
     )
     return {**named, "undeclined": response.get("undeclined", 0)}
 

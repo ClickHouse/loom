@@ -14,9 +14,7 @@ import pytest
 
 from server.code.domain.extract.lang_go import go_scope
 
-_CONVERTER = (
-    Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip" / "scip_to_delta.py"
-)
+_CONVERTER = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_to_delta.py"
 
 
 @pytest.fixture(scope="module")
@@ -35,6 +33,8 @@ def test_go_symbols_take_the_fast_tiers_scope(conv, tmp_path: Path, monkeypatch)
         "// Code generated\npackage proto\n\ntype Block struct{}\n"
     )
     (tmp_path / "conn.go").write_text("package clickhouse\n\nfunc Open() {}\n")
+    (tmp_path / "root").mkdir()
+    (tmp_path / "root" / "conn.go").write_text("package clickhouse\n\nfunc Open() {}\n")
     mod = "github.com/ClickHouse/clickhouse-go/v2"
     (tmp_path / "go.mod").write_text(f"module {mod}\n")
     monkeypatch.setattr(conv, "_GO", conv._GoContext(tmp_path))
@@ -42,10 +42,14 @@ def test_go_symbols_take_the_fast_tiers_scope(conv, tmp_path: Path, monkeypatch)
     fn = f"scip-go gomod {mod} c37b `{mod}`/Open()."
     ext = "scip-go gomod database/sql 1.0 `database/sql`/Rows#Scan()."
     assert conv._parse_symbol(method)[0] == "lib.proto.proto::Block::Rows"
-    assert conv._parse_symbol(fn)[0] == "root.clickhouse::Open"
+    nested = f"scip-go gomod {mod} c37b `{mod}/root`/Open()."
+    assert conv._parse_symbol(fn)[0] == "/.clickhouse::Open"
+    # a top-level `root/` package is another scope than the top level's
+    assert conv._parse_symbol(nested)[0] == "root.clickhouse::Open"
     # the same names the fast tier writes for these files
     assert go_scope("lib/proto/block.go", "proto") == "lib.proto.proto"
-    assert go_scope("conn.go", "clickhouse") == "root.clickhouse"
+    assert go_scope("conn.go", "clickhouse") == "/.clickhouse"
+    assert go_scope("root/conn.go", "clickhouse") == "root.clickhouse"
     # a dependency's symbol keeps its own path: nothing of the repository's
     assert conv._parse_symbol(ext)[0] == "database/sql::Rows::Scan"
 
@@ -62,7 +66,7 @@ def test_without_a_checkout_the_paths_last_element_stands_in(conv, monkeypatch) 
     mod2 = "github.com/ClickHouse/clickhouse-go/v2"
     assert (
         conv._parse_symbol(f"scip-go gomod {mod2} v0 `{mod2}`/Open().")[0]
-        == "root.clickhouse_go::Open"
+        == "/.clickhouse_go::Open"
     )
     # an external test package's synthetic path folds onto the real directory
     assert conv._parse_symbol(f"scip-go gomod {mod} v0 `{mod}/cht_test`/TestXML().")[0] == (

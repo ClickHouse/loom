@@ -235,7 +235,9 @@ def valid_unicode(text: str) -> bool:
 
 def as_valid_unicode(text: str) -> str:
     """`text` with each lone surrogate (JSON can hold one; UTF-8 cannot) as `?`, so
-    `valid_unicode` holds of it."""
+    `valid_unicode` holds of it: the same object when it holds none."""
+    if text.isascii() or valid_unicode(text):
+        return text
     return text.encode("utf-8", "replace").decode("utf-8")
 
 

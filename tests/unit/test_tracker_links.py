@@ -540,9 +540,13 @@ class _Source:
     ) -> None:
         self.issues, self.cands, self.down, self.facts = issues, cands, set(down), facts or {}
         self.calls: list[tuple[str, Any]] = []
+        self.on_loom = False
 
     def repos(self):
         return [REPO]
+
+    async def reads_loom(self) -> bool:
+        return self.on_loom
 
     async def pr_token_stats(self, org, ns):
         self.calls.append(("vocab", None))
@@ -801,6 +805,36 @@ async def test_links_handler_serves_candidates_with_the_record_beside_them(links
         await h.handle_tracker_links(TrackerLinksInput(org=ORG, namespace=NS))
 
 
+@pytest.mark.asyncio
+async def test_a_binding_on_loom_s_store_has_no_computed_candidates(links_wired) -> None:
+    """The links worker computes no candidates over Loom's store: the stored list and its
+    stats are not read, the verdict is `not_computed`, and the record is still read."""
+    repo, holder = links_wired
+    repo.by_issue[7] = [_row(7, 9, rank=1, score=1.6, at=T0)]
+    repo.stats = {"issues": 1, "pairs": 1, "last_computed": T0}
+    holder["src"].on_loom = True
+    holder["src"].record = {7: [9]}
+    out = await h.handle_tracker_links(
+        TrackerLinksInput(org=ORG, namespace=NS, issue_number=7, include_record=True)
+    )
+    assert out.verdict == "not_computed" and out.items == [] and out.computed_at == ""
+    assert out.record == {"status": "served", "numbers": [9]}
+
+
+def test_no_worker_pass_covers_a_binding_on_loom_s_store(monkeypatch) -> None:
+    from server.tracker.workers import embed
+    from tests.unit import _tracker_loom as tl
+
+    tl.bind(monkeypatch, tl.loom_row())
+    try:
+        assert (tl.ORG, tl.NAMESPACE) not in wk.due_scope()
+        assert (tl.ORG, tl.NAMESPACE) not in embed.due_scope()
+    finally:
+        from server.tracker.app import registry_sources
+
+        registry_sources.reset_for_tests()
+
+
 def test_passes_floor_is_the_score_then_a_closing_keyword() -> None:
     closes = {"score": 2.5, "closes_mention": 2, "bm25_title": 1.0, "bm25_body": 1.0}
     text = {"score": 1.05, "closes_mention": 0, "bm25_title": 6.0, "bm25_body": 4.0}
@@ -923,6 +957,10 @@ class _TrackerSrc:
             for n in nums
         }
 
+    async def items_by_ref(self, org, ns, refs):
+        rows = await self.items_by_number(org, ns, [int(r.rpartition("#")[2]) for r in refs])
+        return {f"{REPO}#{n}": row for n, row in rows.items()}
+
     async def fix_prs_of_issue(self, org, ns, number):
         return list(self.fixes)
 
@@ -1040,10 +1078,12 @@ async def test_bisect_names_the_fix_candidate_and_scans_its_files_when_no_frame_
     assert out.paths == ["src/Storages/MergeTree/MergeTreeData.cpp"]
     assert out.fix_candidate["paths_used"] == out.paths and holder["src"].change_calls == [119348]
     assert holder["src"].scan["paths"] == out.paths and "fix_candidate" in out.model_dump()
-    # a caused_by edge: the graph names the culprit, no candidate is read
+    # a caused_by edge carries no provenance: it names no culprit, and the fix candidate
+    # is still read (the edge's number is an issue here, so it marks nothing either)
     holder["src"] = _TrackerSrc(
         edges=[
             {
+                "src_ref": f"{REPO}#115506",
                 "rel_type": "caused_by",
                 "direction": "out",
                 "dst_kind": "github_pr",
@@ -1054,8 +1094,9 @@ async def test_bisect_names_the_fix_candidate_and_scans_its_files_when_no_frame_
     out = await hbi.handle_code_bisect_candidates(
         CodeBisectCandidatesInput(org=ORG, namespace=CODE_NS, issue_number=115506, marks=False)
     )
-    assert out.named_by_graph == [100] and out.fix_candidate is None
-    assert "fix_candidate" not in out.model_dump()  # byte for byte the candidate-free payload
+    assert out.named_by_graph == [] and out.verdict != "graph_named"
+    assert out.fix_candidate is not None and out.fix_candidate["pr_number"] == 119348
+    assert all(c.get("named_by") != "caused_by_lead" for c in out.candidates)
 
 
 @pytest.mark.asyncio

@@ -100,7 +100,8 @@ The coding plugins offer the suggestions from a person's sessions, ended ones in
 and list them in the same "review Loom memories" flow as
 [capture review](../integrations/claude-code.md#suggestions), whether capture review is on
 or off. The dashboard lists them for every member on the Review queue's **Suggestions**
-tab, by workstream, then by memory, where a writer accepts or rejects them
+tab, under **Kinds and links Loom suggested**, by workstream, then by memory, where a
+writer accepts or rejects them
 ([the Review queue](../dashboard.md#the-review-queue)). Any client lists them with
 `memory.suggestions` and decides them with `memory.suggestion_decide`
 ([operations](../../reference/operations/memory.md)). `namespace.worklist` and

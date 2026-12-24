@@ -544,6 +544,26 @@ async def test_an_overtaken_writes_rows_are_dropped_inside_the_erasure_fence_pat
         await saga_steps.drop_chunk_vectors_without_index("o", "docs")
 
 
+@pytest.mark.parametrize("build", [vi.QUEUED, vi.CLUSTERING, vi.READY, vi.FAILED])
+async def test_an_ivf_namespace_loses_the_rows_a_write_left_from_its_graph(
+    install: Any, build: str
+) -> None:
+    """A namespace moved from `hnsw` to `ivf` (through a scan, once the build dropped the
+    graph and wrote `off`) holds no index, whatever its `ivf` build writes on the `build`
+    row: a write that still held the `hnsw` state put a row in the index table, and the
+    erasure's reset drops it at once. No other drop would ever come."""
+    clusters = _method("docs", vi.IVF)
+    ch = install(_CH([clusters, {**clusters, "slot": "build", "value": build}]))
+    ch.partitions = ["0af3"]
+
+    await chunk_writes.reset_after_erasure("o", "docs")
+
+    assert ch.writes() == ["ALTER"]
+    kind, sql, params, _ = next(c for c in ch.calls if c[0] == "execute")
+    assert sql.startswith("ALTER TABLE loom.chunk_vectors DROP PARTITION ID ")
+    assert params == {"partition_id": "0af3"}
+
+
 async def test_state_writes_and_an_erased_writes_state_read_are_sequentially_consistent(
     install: Any,
 ) -> None:

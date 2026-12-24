@@ -59,7 +59,7 @@ Search every plane of the caller's Loom content in one call.
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every leg, source and namespace; default `summary`. |
 | `snippet_chars` | `int \| None` | `None` | Cut each knowledge hit's text to at most this many characters (40 to 4,000) around the `contains` match, else the part holding the most query words, else its head; a cut hit carries `snippet_truncated` and a `next` that reads the whole… |
 | `recheck_permissions` | `int` | `0` | How many top per-item knowledge hits to recheck live at the source (0 to 50, capped by knowledge_search_recheck_max_items); default 0. |
-| `fields` | `list[str] \| None` | `None` | Only these hit fields, by name, in every section; each hit also keeps what addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`, `ref`, `next` and `source_class`. |
+| `fields` | `list[str] \| None` | `None` | Only these hit fields, by name, in every section; each hit also keeps what addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`, `ref`, `next` and `source_class`, and a knowledge hit its label… |
 | `format` | `Literal['objects', 'table']` | `'objects'` | table: each section's `results` as `columns`, `rows` (one array per hit, null where a hit lacks the field) and `constants` (the columns equal on every hit). |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How knowledge hits of archived sources and namespaces rank, as on knowledge.search: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them… |
 | `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as those of an earlier answer: a document hit's, a catalogue card hit's or a conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue hit's `next` reads. |
@@ -78,6 +78,9 @@ Search every plane of the caller's Loom content in one call.
 | `brute_force` | `bool` | `False` | Rank the documents by brute force even where a namespace's index is on: slower, highest recall. |
 | `rerank` | `str` | `''` | Reranker for the knowledge section's fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or an endpoint name in… |
 | `expand` | `ExpandRequest \| None` | `None` | What to add to each knowledge hit once the answer is ranked, which moves none: `links` adds the links of its document you may read under `linked`. |
+| `facets` | `dict[str, str \| int \| float \| bool \| list[str \| int \| float \| bool] \| FacetRange] \| None` | `None` | Only items whose facet matches: a value, a list of values (any), or {gte, lte}; every field must match. |
+| `facet_counts` | `list[str] \| None` | `None` | Facet fields to count over every readable item that passes the filters, not only the returned page. |
+| `facet_values` | `int \| None` | `None` | Values listed per counted field; default and ceiling knowledge_facet_count_max_values. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) does not:
@@ -118,6 +121,8 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | `namespaces_unread_count` | `int \| None` | How many names of the request's `namespaces` were not searched because the caller cannot read them or they do not exist, counted alike and never named. |
 | `tracker` | `dict[str, Any] \| None` | Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit names, or a scoped defect report's duplicate-check verdict even with no matches; absent for empty general search or an unavailable, failed or timed-out leg. |
 | `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits and live-source rows; absent unless the optional live section answered. |
+| `searched` | `str` | When no section holds a hit, one sentence that says where the memory and knowledge sections looked: the namespaces, the caller's private notes if they can have any, and what they did not search in time; absent when neither ran. |
+| `facet_counts` | `dict[str, FacetFieldCounts] \| None` | With `facet_counts`: the knowledge section's counts, as knowledge.search answers them, a field whose class your access does not include counted under `masked`; absent otherwise, or when the counts could not be read or ran past the… |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |
 | `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown, expired or parked for another caller, with no hits: run the search again. |
 | `set_changed` | `bool \| None` | On a later page of a search ordered by date: true when a document it lists was written, or its scope (namespaces, sources) changed, since the first page was read, so the pages may miss or repeat a document; false when neither. |

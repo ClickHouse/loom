@@ -33,6 +33,8 @@ A verified alias ties its person only while that person has an active account wi
 verified email and no other account holds the address (`admitted`): a person deactivated
 since admits by no alias, and an account that came to hold the address after the proof (a
 sign-in at a mailbox the identity provider gave someone else) is never read as the person.
+With `include_inactive` a deactivated account ties its aliases too, which keys a departed
+person and admits nothing.
 A removal reaches the alias whatever the state of its person's account (`remove`).
 """
 
@@ -124,7 +126,9 @@ class AliasClaim:
 
 def alias_id(org: str, person: str, address: str) -> str:
     """The id of the alias row of (org, person, address): a hash of its key, so no row
-    stores it and an id names no other org's or person's row."""
+    stores it and an id names no other org's or person's row. Unkeyed, so a reader who
+    knows the org and the person computes it from a guessed address: no audit row holds
+    it, and the ledger row of `person.alias_confirm` leaves it out (`LEDGER_HIDDEN`)."""
     key = json.dumps([org, person.lower(), address.lower()])
     return hashlib.sha256(key.encode()).hexdigest()[:32]
 
@@ -168,13 +172,14 @@ async def own(org: str, persons: Collection[str], *, ch: Any = None) -> list[Ali
 
 
 async def admitted(
-    org: str, pairs: Collection[tuple[str, str]], ch: Any
+    org: str, pairs: Collection[tuple[str, str]], ch: Any, *, include_inactive: bool = False
 ) -> dict[tuple[str, str], str]:
     """The (person, address) pairs of verified aliases, of `pairs`, that tie their person,
     each with the person's login handle as the account stores it: those whose person has an
-    active account with a verified email, and whose address no other account holds
-    (`_holders`). One decision statement on the store `own` reads, on `ch` under
-    ClickHouse-only, none for no pairs; raises when it cannot be read."""
+    active account (any account with `include_inactive`) with a verified email, and whose
+    address no other account holds (`_holders`). One decision statement on the store `own`
+    reads, on `ch` under ClickHouse-only, none for no pairs; raises when it cannot be
+    read."""
     if not pairs:
         return {}
     addresses = sorted({address for _, address in pairs})
@@ -184,16 +189,16 @@ async def admitted(
     else:
         with decision_reads():
             accounts = await _accounts_in_clickhouse(ch, org, addresses, persons)
-    active = {
+    eligible = {
         str(a["owner_email"]).lower(): str(a["owner_email"])
         for a in accounts
-        if a["active"] and a["verified"]
+        if (a["active"] or include_inactive) and a["verified"]
     }
     holders = _holders(accounts, addresses)
     return {
-        (person, address): active[person.lower()]
+        (person, address): eligible[person.lower()]
         for person, address in pairs
-        if person.lower() in active and holders.get(address, set()) <= {person.lower()}
+        if person.lower() in eligible and holders.get(address, set()) <= {person.lower()}
     }
 
 

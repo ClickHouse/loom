@@ -75,7 +75,7 @@ async def test_a_trashed_page_reads_gone_and_asks_its_sync(
             transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
         ) as client:
             for op, body in (
-                ("namespace.register", {"owner_email": "owner@example.com"}),
+                ("namespace.register", {"owner_email": "test-suite"}),
                 (
                     "knowledge.source.add",
                     {

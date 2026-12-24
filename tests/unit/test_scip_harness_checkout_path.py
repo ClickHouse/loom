@@ -14,7 +14,6 @@ from pathlib import Path
 from tests.unit.git_repo import git
 
 _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
-_SCIP = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip"
 
 _FAKE_SCIP = """#!/usr/bin/env bash
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
@@ -72,7 +71,7 @@ def test_the_converter_refuses_a_source_root_that_names_nothing(tmp_path: Path) 
     out = subprocess.run(
         [
             sys.executable,
-            str(_SCIP / "scip_to_delta.py"),
+            str(_HARNESS / "scip_to_delta.py"),
             "--index",
             str(tmp_path / "none.scip"),
             "--commit",

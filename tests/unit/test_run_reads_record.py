@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from collections.abc import Iterator
 from datetime import datetime
 from types import SimpleNamespace
@@ -16,13 +17,17 @@ import pytest
 from server.auth import machines
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
+from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts, ShadowSets
 from server.core import ch, request_work
+from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeTooLargeError
 from server.core.request_work import Served
 from server.identity.app import account_admin
+from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app import read_receipts, run_reads
-from server.observability import run_context
+from server.memory.store.rows import MemoryRow
+from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -95,14 +100,34 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: FACTS.get(n, NamespaceLabelFacts()) for n in names}
 
+    async def removal_holders(org: str, targets: Any) -> set[tuple[str, int]]:
+        return {h for t in targets for h in SUMMARY.get(t, ())}
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(SETS.get(s, ())) for s in shadows}
+
     monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
+    monkeypatch.setattr(run_reads.namespace_labels, "removal_holders", removal_holders)
+    monkeypatch.setattr(run_reads.namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(
+        run_reads.metrics, "count_run_reads_label_fallback", lambda kind: FALLBACKS.append(kind)
+    )
     FACTS.clear()
+    SUMMARY.clear()
+    SETS.clear()
+    FALLBACKS.clear()
     yield client
     run_reads._seen.clear()
     run_reads._families.clear()
 
 
 FACTS: dict[str, NamespaceLabelFacts] = {}
+# Each target's removal summary, `(namespace, incarnation)` of each entry.
+SUMMARY: dict[str, set[tuple[str, int]]] = {}
+# Each shadow's label sets, `(label_set_id, entries)`.
+SETS: dict[str, tuple[tuple[int, tuple[str, ...]], ...]] = {}
+# The fallbacks a record counted, by kind.
+FALLBACKS: list[str] = []
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, at: bool | None) -> None:
@@ -303,7 +328,9 @@ async def test_a_person_whose_marker_fails_too_is_refused(
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
     served: list[int] = []
-    monkeypatch.setattr(run_reads.metrics, "count_run_reads_incomplete", lambda: served.append(1))
+    monkeypatch.setattr(
+        run_reads.metrics, "count_run_reads_incomplete", lambda **_: served.append(1)
+    )
     store.fail_records = store.fail_markers = True
     with pytest.raises(RunLabelUnavailableError) as refused:
         await _record(_person(), _served("a"))
@@ -346,6 +373,25 @@ async def test_reads_of_sends_the_markers_read_without_sequential_consistency(
     }
     assert sequential["loom.run_reads marker"] in (None, 0)
     assert all(v == 1 for k, v in sequential.items() if not k.endswith("marker"))
+
+
+async def test_a_label_reads_one_statement_for_each_level_of_the_chain(store: _CH) -> None:
+    def row(key: str, kind: str, namespace: str) -> dict[str, Any]:
+        return {
+            "run_key": key,
+            "kind": kind,
+            "namespace": namespace,
+            "incarnation": 0,
+            "audience": "",
+        }
+
+    store.levels["run:r2"] = [row("run:r2", "read", "b"), row("run:r2", "parent", "run:r1")]
+    store.levels["run:r1"] = [row("run:r1", "read", "a")]
+    got = await run_reads.label_reads(ORG, "run:r2")
+    assert got.entries == frozenset({"a#0", "b#0"}) and got.chain == ("run:r2", "run:r1")
+    # No begin row and no marker read: the label takes the reads alone.
+    assert len(store.reads) == 2 and got.begin is None
+    assert all("kind = 'begin'" not in sql and "DISTINCT" not in sql for sql, _ in store.reads)
 
 
 async def test_a_marker_written_before_a_restart_reads_back_incomplete(
@@ -1112,6 +1158,88 @@ async def test_a_write_whose_record_fails_is_served_once_and_its_run_marked(
     assert written == ["k1", "k2"] and said == [] and len(store.inserts) == 1
 
 
+# The run instruments `_init_run_instruments` sets, restored after a test that makes its own.
+_RUN_INSTRUMENTS = (
+    "_run_progress_parts",
+    "_run_active_rows",
+    "_run_intent_overlaps",
+    "_run_links_resolved",
+    "_code_why_verdicts",
+    "_question_events",
+    "_run_label_refusals",
+    "_run_reads_incomplete",
+    "_run_reads_recorded",
+)
+
+
+def _incomplete(memory: Any) -> dict[tuple[str, str], int]:
+    """(reason, outcome) -> value of each `loom.run.reads_incomplete` point, zeros included;
+    empty before any point."""
+    data = memory.get_metrics_data()
+    return {
+        (str(p.attributes["reason"]), str(p.attributes["outcome"])): p.value
+        for rm in (data.resource_metrics if data is not None else ())
+        for sm in rm.scope_metrics
+        for metric in sm.metrics
+        if metric.name == "loom.run.reads_incomplete"
+        for p in metric.data.data_points
+    }
+
+
+@pytest.mark.usefixtures("transport")
+async def test_each_call_served_after_its_record_failed_is_counted_by_cause_and_outcome(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write whose marker fails too is served with its run's record short of its reads
+    and no marker saying so: only `outcome="unmarked"` shows it, a series that starts at
+    zero, so a process's first such write moves increase(). A read refused for want of a
+    marker is a refusal, not counted here."""
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    memory = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[memory])
+    for name in _RUN_INSTRUMENTS:
+        monkeypatch.setattr(metrics, name, None)
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    op = _writer([])
+    body = SimpleNamespace(org=ORG, namespace="team", key="k")
+    try:
+        metrics._init_run_instruments(provider.get_meter("test"))
+        causes = ("store_unavailable", "label_state", "served_unknown", "answer_too_large")
+        zeros = {(c, o): 0 for c in causes for o in ("marked", "unmarked")}
+        assert _incomplete(memory) == zeros
+        await _record(_person(), _served("a", unknown=True))
+        store.fail_records = True
+        await _handled(op, _bot(), body)
+        store.fail_markers = True
+        await _handled(op, _bot(), body)
+        await _handled(op, _person(), body)
+        with pytest.raises(RunLabelUnavailableError):
+            await _record(_person(), _served("a"))
+        assert _incomplete(memory) == {
+            **zeros,
+            ("served_unknown", "marked"): 1,
+            ("store_unavailable", "marked"): 1,
+            ("store_unavailable", "unmarked"): 2,
+        }
+    finally:
+        provider.shutdown()
+
+
+def test_a_line_dropped_where_diagnostics_are_not_public_keeps_no_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Under private work, or later in a request a mirror marked, the line is dropped: a
+    key kept then would silence the next public call's line for a minute."""
+    monkeypatch.setattr(run_reads, "_logged", {})
+    caplog.set_level(logging.WARNING, logger=run_reads.log.name)
+    with private_work():
+        run_reads._log_once("unmarked:store_unavailable", "written %s", "privately")
+    run_reads._log_once("unmarked:store_unavailable", "written %s", "publicly")
+    assert [r.getMessage() for r in caplog.records] == ["written publicly"]
+
+
 @pytest.mark.usefixtures("transport")
 async def test_an_audited_read_is_refused_and_a_write_served_with_its_run_marked(
     store: _CH, monkeypatch: pytest.MonkeyPatch
@@ -1261,3 +1389,265 @@ async def test_a_replayed_answer_is_recorded_under_the_resend_s_run_and_token(
     with pytest.raises(RunLabelUnavailableError) as refused:
         await resend("jti-3")
     assert refused.value.extra["cause"] == "store_unavailable"
+
+
+# --- the label columns of the rows served ------------------------------------------------
+
+
+def _noted(
+    *rows: tuple[str, int | None, list[str] | None], admitted: Any = None, capped: Any = None
+) -> Served:
+    with request_work.collect_served() as served:
+        request_work.note_admitted(admitted or {}, capped or {})
+        for namespace, set_id, removed in rows:
+            request_work.note_served_row(namespace, label_set_id=set_id, reach_removed=removed)
+    return served
+
+
+def _recorded(store: _CH) -> list[tuple[str, int]]:
+    return sorted((r["namespace"], r["incarnation"]) for r in store.rows())
+
+
+async def test_a_shadow_row_records_every_entry_of_its_set_a_person_entry_included(
+    store: _CH,
+) -> None:
+    person = "user:ana@example.com/notes"
+    SETS["team~derived"] = ((41, ("r1#2", person)),)
+    await _record(_bot(), _noted(("team~derived", 41, [])))
+    assert _recorded(store) == [("r1", 2), ("team", 0), (person, 0)]
+    assert FALLBACKS == []
+
+
+async def test_a_row_records_the_namespace_of_each_removal_it_carries(store: _CH) -> None:
+    await _record(_bot(), _noted(("team", 0, ["e1#4:everyone", "k#0:default_label"])))
+    assert _recorded(store) == [("e1", 4), ("k", 0), ("team", 0)]
+
+
+async def test_a_set_this_process_has_not_seen_is_read_again_and_a_missing_one_refuses(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dropped: list[str] = []
+    monkeypatch.setattr(
+        run_reads.namespace_labels, "drop_shadow_sets", lambda org, s: dropped.append(s)
+    )
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _record(_bot(), _noted(("team~derived", 41, [])))
+    assert refused.value.extra["cause"] == "label_state"
+    assert dropped == ["team~derived"]
+
+
+async def test_a_shadow_row_without_its_set_records_every_set_the_request_reads_there(
+    store: _CH,
+) -> None:
+    SETS["team~derived"] = ((41, ("r1#0",)), (42, ("r2#0",)), (43, ("r3#0",)))
+    served = _noted(("team~derived", None, None), admitted={"team~derived": (41, 42)})
+    await _record(_bot(), served)
+    assert _recorded(store) == [("r1", 0), ("r2", 0), ("team", 0)]
+    assert FALLBACKS == ["shadow"]
+
+
+async def test_a_reply_whose_handler_noted_no_row_records_each_admitted_shadows_sets(
+    store: _CH,
+) -> None:
+    # A read that serves a shadow's rows without noting them (the gate's namespace alone
+    # would be recorded) records every set its scope admitted there, never fewer.
+    listed = OPERATIONS_BY_NAME["memory.list"]
+    SETS["team~derived"] = ((41, ("r1#0",)), (42, ("r2#3",)), (43, ("r9#0",)))
+    await _record(_bot(), _noted(admitted={"team~derived": (41, 42)}), op=listed)
+    assert _recorded(store) == [("r1", 0), ("r2", 3), ("team", 0)]
+    assert FALLBACKS == ["shadow"]
+    store.inserts.clear()
+    run_reads._seen.clear()
+    FALLBACKS.clear()
+    # A handler that noted its rows records what they carry alone.
+    noted = _noted(("team", 0, []), admitted={"team~derived": (41, 42)})
+    await _record(_bot(), noted, op=listed)
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+async def test_a_reply_whose_answer_holds_no_row_records_no_shadows_sets(store: _CH) -> None:
+    # A keyed read that found nothing and a search with no hit served no row of the shadow
+    # their label scopes admitted: each records the namespace it read alone.
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    admitted = {"team~derived": (41,)}
+    miss = MemoryGetOutput(found=False)
+    await _record(
+        _bot(), _noted(admitted=admitted), op=OPERATIONS_BY_NAME["memory.get"], answer=miss
+    )
+    hitless = MemorySearchOutput(results=[], embedding_model="m")
+    await _record(_bot(), _noted(admitted=admitted), answer=hitless)
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+    # A hit its handler did not note may be the shadow's: every set read there is recorded.
+    hit = MemorySearchOutput.model_construct(results=[SimpleNamespace()])
+    await _record(_bot(), _noted(admitted=admitted), answer=hit)
+    assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
+
+
+async def test_a_get_miss_that_names_the_user_of_a_shadow_row_records_its_set(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A memory.get that finds no row of the caller's user tells which user holds the key.
+    The hint is read from that row, so a shadow row's set is recorded as a served row's,
+    though the answer serves no row."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    held = {**_MEMORY_ROW, "user_id": "ana", "label_set_id": 41, "reach_removed": []}
+
+    async def get_by_key(*_: Any, **__: Any) -> MemoryRow:
+        return MemoryRow.model_validate(held)
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(handlers, "request_scope", lambda: None)
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    caller = memory_repo.Identity(org=ORG, namespace="team", agent="a")
+    with request_work.collect_served() as served:
+        miss = await handlers._get_miss(caller, "k")
+    assert not miss.found and "'ana'" in miss.next
+    await _record(_bot(), served, op=OPERATIONS_BY_NAME["memory.get"], answer=miss)
+    assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == []
+
+
+async def test_a_row_of_a_capped_shadow_records_every_entry_its_statement_could_admit(
+    store: _CH,
+) -> None:
+    # The loader read the set 41 alone; the statement judged the shadow's sets in SQL, so a
+    # row it served carries a set made of what the request holds there.
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    capped = {"team~derived": {"r1#0", "r2#5"}}
+    served = _noted(("team~derived", None, None), admitted={"team~derived": (41,)}, capped=capped)
+    await _record(_bot(), served)
+    assert _recorded(store) == [("r1", 0), ("r2", 5), ("team", 0)]
+    assert FALLBACKS == ["shadow"]
+    store.inserts.clear()
+    run_reads._seen.clear()
+    FALLBACKS.clear()
+    # A row whose set the loader did not read records those entries, and is not refused.
+    await _record(_bot(), _noted(("team~derived", 77, []), capped=capped))
+    assert _recorded(store) == [("r1", 0), ("r2", 5), ("team", 0)] and FALLBACKS == []
+
+
+async def test_a_target_row_without_its_removals_records_its_summary(store: _CH) -> None:
+    SUMMARY["team"] = {("e1", 0), ("k", 3)}
+    await _record(_bot(), _noted(("team", None, None)))
+    assert _recorded(store) == [("e1", 0), ("k", 3), ("team", 0)]
+    assert FALLBACKS == ["target"]
+    store.inserts.clear()
+    run_reads._seen.clear()
+    FALLBACKS.clear()
+    await _record(_bot(), _noted(("team", 0, [])))  # its columns read: no fallback
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+def test_a_model_row_records_only_the_label_columns_its_read_selected() -> None:
+    selected = MemoryRow.model_validate(
+        {**_MEMORY_ROW, "label_set_id": 41, "reach_removed": ["e1#0:everyone"]}
+    )
+    with request_work.collect_served() as served:
+        read_receipts.note_row(selected)
+        read_receipts.note_row(MemoryRow.model_validate(_MEMORY_ROW))
+    assert served.label_sets == {("team~derived", 41)} and served.removals == {"e1#0"}
+    # The row given no label columns falls back on what any row of its shadow carries.
+    assert served.fallback_shadows == {"team~derived"} and served.fallback_targets == set()
+
+
+_MEMORY_ROW: dict[str, Any] = {
+    "memory_id": "m1",
+    "org": "acme",
+    "namespace": "team~derived",
+    "agent": "a",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "k",
+    "memory_type": "semantic",
+    "value": "v",
+    "confidence": 1.0,
+    "version": 1,
+    "pinned": False,
+    "created_at": datetime(2026, 1, 1),
+    "expires_at": None,
+}
+
+
+async def test_a_history_page_notes_each_listed_versions_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.memory.api.models_temporal import MemoryHistoryInput
+    from server.memory.app import curation
+    from server.memory.app.past_time import HistoryGuard
+    from server.memory.app.search import pg_validation
+    from server.memory.store import history
+
+    def version(v: int, namespace: str, set_id: int, removed: list[str]) -> Any:
+        row = {"memory_id": "m1", "version": v, "value": "v", "agent": "a", "confidence": 1.0}
+        row |= {"source_trace": "", "created_at": datetime(2026, 1, 2)}
+        row |= {"namespace": namespace, "label_set_id": set_id, "reach_removed": removed}
+        return history.HistoryVersion.from_row(row)
+
+    async def listed(*_: Any, **__: Any) -> list[Any]:
+        return [version(2, "team~derived", 41, []), version(1, "team", 0, ["e1#4:everyone"])]
+
+    async def no_guard(*_: Any) -> HistoryGuard:
+        return HistoryGuard("k", frozenset(), {}, frozenset())
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return None
+
+    import server.memory.store as memory_repo
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg_validation, "admit", nothing)
+    monkeypatch.setattr(memory_repo, "list_history", listed)
+    monkeypatch.setattr(curation, "history_guard", no_guard)
+    monkeypatch.setattr(curation, "_audit_high_history", nothing)
+    with request_work.collect_served() as served:
+        await curation.handle_memory_history(
+            MemoryHistoryInput(org=ORG, namespace="team", agent="a", memory_key="k")
+        )
+    assert served.label_sets == {("team~derived", 41)} and served.removals == {"e1#4"}
+    assert served.fallback_shadows == set() and served.fallback_targets == set()
+
+
+async def test_a_timeline_notes_each_served_rows_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_temporal import MemoryTimelineInput
+    from server.memory.app import curation
+
+    async def rows(**_: Any) -> list[dict[str, Any]]:
+        base = {
+            "memory_type": "semantic",
+            "content_excerpt": "x",
+            "created_at": datetime(2026, 1, 1),
+        }
+        return [
+            {
+                **base,
+                "memory_key": "k1",
+                "namespace": "team~derived",
+                "label_set_id": 41,
+                "reach_removed": [],
+                "total_matching": 2,
+            },
+            {
+                **base,
+                "memory_key": "k2",
+                "namespace": "team",
+                "label_set_id": 0,
+                "reach_removed": ["e1#4:everyone"],
+                "total_matching": 2,
+            },
+        ]
+
+    async def no_trust(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(curation, "fetch_timeline", rows)
+    monkeypatch.setattr(curation, "apply_head_trust", no_trust)
+    with request_work.collect_served() as served:
+        await curation.handle_memory_timeline(
+            MemoryTimelineInput(org=ORG, namespace="team", agent="a", tags=["ops"])
+        )
+    assert served.label_sets == {("team~derived", 41)} and served.removals == {"e1#4"}
+    assert served.namespaces == {"team"} and served.fallback_targets == set()

@@ -5,6 +5,7 @@ the answer says what the edits changed."""
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,6 +13,8 @@ import pytest
 
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.index import pr_overlay as po
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.treesitter import parse_cpp
 from server.code.domain.index.overlay_merge import Definition, definition_changes
 from server.code.store.index import collapse_outline_rows
 from server.code.store.index.symbol_rank import _prefer_scip
@@ -170,6 +173,19 @@ def test_the_body_and_the_lines_come_from_the_sent_text(repo: _Repo) -> None:
     assert out["overlay"] is True and out["overlay_head_sha"].startswith("working:")
     assert _changes(out) == [("moved", UTIL, 5, 8, STORE)]
     assert out["overlay_changes_known"] is True
+
+
+def test_the_body_in_a_sent_notebook_is_that_of_its_code_cells(repo: _Repo) -> None:
+    """The lines of a notebook's definitions are those of its cells, not of the JSON sent."""
+    cell = ["%matplotlib inline\n", "def clean(rows):\n", '    return rows or "none"']
+    cells = [
+        {"cell_type": "markdown", "source": ["# Clean"]},
+        {"cell_type": "code", "source": cell},
+    ]
+    book = "pkg/clean.ipynb"
+    out = _symbol("clean", working_files={book: json.dumps({"cells": cells}, indent=1)})
+    assert _found(out) == [("pkg.clean.__notebook__::clean", book, 3, 4)]
+    assert out["definitions"][0]["body"] == 'def clean(rows):\n    return rows or "none"'
 
 
 def test_a_changed_signature_keeps_the_ids_of_the_index(
@@ -573,6 +589,19 @@ def test_a_large_edited_class_lists_its_sent_members(repo: _Repo) -> None:
     assert whole["definitions"][0]["body"] == f"class Box:\n{methods}".rstrip("\n")
 
 
+def test_the_skeleton_of_a_sent_class_is_the_one_the_index_keeps(repo: _Repo) -> None:
+    """The plugin compares the two answers for what an edit changed."""
+    methods = "".join(
+        f"    int m{i}()\n    {{\n" + "        work();\n" * 40 + "    }\n" for i in range(6)
+    )
+    text = f"/// Holds things.\nclass Box\n{{\npublic:\n{methods}}};\n"
+    [d] = _symbol("Box", token_budget=900, working_files={CPP: text})["definitions"]
+    chunks = chunk_file(parse_cpp(CPP, text.encode()))
+    [kept] = [c.content for c in chunks if c.kind == "class_skeleton"]
+    assert kept.startswith("/// Holds things.\nclass Box\n")
+    assert (d["granularity"], d["body"]) == ("skeleton", kept)
+
+
 def test_a_dependency_is_asked_without_the_sent_files(
     monkeypatch: pytest.MonkeyPatch, repo: _Repo
 ) -> None:
@@ -654,6 +683,34 @@ def test_a_lead_without_its_callers_leaves_the_changes_unknown(
 
 
 # ---- an outline ----------------------------------------------------------------
+
+
+def test_a_definition_hands_the_sent_files_whose_registrations_it_could_not_read_to_the_lookup(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when code.symbol stops handing the sent tree's unread files to the
+    registration lookup, which notes them (`overlay_registrations_unread`): the index's
+    registrations of such a file answer for a text the request replaced, and nothing in
+    `degraded` says so."""
+    from server.code.app.registrations import SeedRegistrations
+    from server.code.app.symbol import symbol
+
+    def fails(pf: Any, path: str) -> list[Any]:
+        raise RecursionError
+
+    handed: list[list[str]] = []
+
+    async def lookup(*a: Any, unread: Any = (), **kw: Any) -> SeedRegistrations:
+        handed.append(sorted(unread))
+        return SeedRegistrations()
+
+    monkeypatch.setattr(symbol, "seed_registrations", lookup)
+    _symbol("store", working_files={UTIL: UTIL_WAS + "\n"})
+    monkeypatch.setattr(po, "registrations", fails)
+    # another text: a sent file's parse is kept by its content
+    _symbol("store", working_files={UTIL: UTIL_WAS + "\n\n"})
+    _symbol("store")
+    assert handed == [[], [UTIL], []]
 
 
 def _outline(**kw: Any) -> dict[str, Any]:

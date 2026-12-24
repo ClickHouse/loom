@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.app import consolidate
 from server.memory.domain import fact_scope
@@ -17,8 +18,7 @@ from server.memory.domain.entity_sentinels import (
     PARSE_FAILED_SENTINEL,
     SENTINEL_ENTITIES,
 )
-from server.memory.domain.memory_types import DEFINITION, JUDGED_ALONE_TYPES
-from server.memory.domain.record_kinds import NON_DECISION_KINDS
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.store.rows import MemoryRow
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, ddl, run
 
@@ -69,9 +69,8 @@ def _candidates(
         ddl("memory_records"),
         *(statement for row in rows for statement in row),
     ]
-    params = {
+    params: dict[str, Any] = {
         "org": "o",
-        "ns": "n",
         "agent": "a",
         "uid": "-",
         "limit": 10,
@@ -83,7 +82,17 @@ def _candidates(
         "ids": list(ids),
         "keys": list(keys),
     }
-    return run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
+    sql = label_scope.fill(
+        consolidate._CONSOLIDATION_CANDIDATES_SQL, label_scope.every_row("n"), params
+    )
+    return run(setup, sql, params)
+
+
+def test_the_candidate_read_runs_only_once_its_places_are_filled() -> None:
+    """Fails when clickhouse-local runs the template as written. ClickHouse then reports a
+    syntax error past the bare place, which names no cause."""
+    with pytest.raises(AssertionError, match=r"/\*label:m\*/ is not filled"):
+        run([], consolidate._CONSOLIDATION_CANDIDATES_SQL, {})
 
 
 def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
@@ -256,16 +265,24 @@ def _record(key: str, status: str = "active") -> list[str]:
 
 
 def test_consolidation_never_merges_kind_rows() -> None:
-    """A requirement, hypothesis or experiment row near a fact, under one identity. Fails
-    when the read answers a kind row: a merge would take its text and leave it live, or
-    retire it with its status and its record."""
-    assert sorted(JUDGED_ALONE_TYPES) == sorted(NON_DECISION_KINDS | {DEFINITION})
+    """A row of each type judged alone (a definition, requirement, hypothesis or
+    experiment) near a fact, under one identity. Fails when the read answers one: a merge
+    would take its text and leave it live, or retire it with its status and its record."""
     kinds = [
         _row(f"k_{kind}", 100, _ONES, ["bowie"], memory_type=kind)
-        for kind in sorted(NON_DECISION_KINDS)
+        for kind in sorted(JUDGED_ALONE_TYPES)
     ]
     rows = _candidates(*kinds, _row("fact", 200, _ONES, ["bowie"]))
     assert [r["memory_key"] for r in rows] == ["fact"]
+
+
+def test_a_private_note_is_never_merged() -> None:
+    """Fails when a note is answered: a merge would carry the tag that names its team onto
+    the summary of memories that are no note, or of another team's."""
+    note = _row("note", 100, _ONES, ["pg"], tags=_tags(["private-to:payments"]))
+    rows = _candidates(note, _row("fact", 200, _ONES, ["pg"]))
+    assert [r["memory_key"] for r in rows] == ["fact"]
+    assert consolidate._held_since(_head(tags=["private-to:payments"]), "sha")
 
 
 def test_a_captured_decision_without_kind_state_still_consolidates() -> None:

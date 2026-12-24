@@ -16,11 +16,14 @@ the ClickHouse index every one of the 125 sites named `find` was Python), a
 site written `Scope::name` must name the seed's scope, and a site `edges`
 already holds at the same path:line is not a candidate. In a file whose sent text replaces
 its index rows (`PrOverlay.replaced`) the sites are the ones declined in that text.
+
+The sites through a registration (`registrations.py`) join the same block.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from server.code.api.models_symbol import (
@@ -197,22 +200,28 @@ async def caller_candidates(
     virtual: bool,
     overlay: PrOverlay | None,
     min_confidence: float = 0.0,
+    linked: Sequence[dict[str, Any]] = (),
 ) -> CodeCandidateSitesWire:
-    """Declined sites named like a seed that MAY call it. One keyed read on
-    the callee-name key; language, written-scope and already-an-edge
-    filters in Python. Fails open to an empty block with a note."""
+    """Declined sites named like a seed that MAY call it, and the `linked` ones, which call
+    through a registration of it. One keyed read on the callee-name key; language,
+    written-scope and already-an-edge filters in Python. Fails open to the `linked` sites
+    with a note."""
     names = bare_names(seeds)
+    edge_sites = {(str(e.path), int(e.line)) for e in edges}
+    sites = [s for s in linked if (s["path"], s["line"]) not in edge_sites]
+    linked_places = {(s["path"], s["line"]) for s in sites}
     try:
         rows = await repo.live_call_misses_for_names(org, ns, names, limit=CANDIDATE_READ_CAP)
     except Exception as e:  # noqa: BLE001 — a disclosure never fails the answer
         degradations.partial("code_index", "candidate_sites_unread", e)
         logger.debug("candidate-site read skipped: %s", e)
         return _block(
-            [],
+            sites,
             max_nodes=max_nodes,
             read_capped=False,
             key_of=_caller_key,
-            note="candidate read failed; none listed",
+            note="candidate read failed; no declined site listed",
+            min_confidence=min_confidence,
         )
     read_capped = len(rows) >= CANDIDATE_READ_CAP
     if overlay is not None:
@@ -220,9 +229,7 @@ async def caller_candidates(
         rows += [_sent_row(p, m) for p, ms in overlay.misses.items() for m in ms if m.name in names]
     langs = _seed_langs(seeds)
     qualified = _seed_qualified(seeds)
-    edge_sites = {(str(e.path), int(e.line)) for e in edges}
     dropped_lang = dropped_scope = dropped_edge = 0
-    sites: list[dict[str, Any]] = []
     for r in rows:
         path = str(r.get("path") or "")
         if langs and lang_for_path(path) not in langs:
@@ -232,9 +239,12 @@ async def caller_candidates(
         if not _written_scope_matches(call_text, qualified):
             dropped_scope += 1
             continue
-        if (path, int(r.get("line") or 0)) in edge_sites:
+        place = (path, int(r.get("line") or 0))
+        if place in edge_sites:
             dropped_edge += 1
             continue
+        if place in linked_places:
+            continue  # the same call: it is listed once
         sites.append(
             _site(
                 r,
@@ -259,7 +269,7 @@ async def caller_candidates(
 
 def _caller_key(s: dict[str, Any]) -> tuple[str, str]:
     text = str(s.get("callee_text") or "")
-    if "::" in text:
+    if "::" in text and s["disposition"] != "registration":
         return ("receiver_scope", text.rsplit("::", 1)[0])
     return ("file", str(s["path"]))
 
@@ -277,11 +287,12 @@ async def callee_candidates(
     max_nodes: int,
     overlay: PrOverlay | None,
     min_confidence: float = 0.0,
+    linked: Sequence[dict[str, Any]] = (),
 ) -> CodeCandidateSitesWire:
-    """The seed's own declined call sites: what it MAY call. Read per seed
-    path through the by_path projection, kept to the seed's line span (or
-    its symbol id where the span is unknown). The seed's span is the index's, so in a file
-    `overlay` replaces the site's caller is matched by name."""
+    """The seed's own declined call sites, what it MAY call, and the `linked` ones, which
+    call what a registration holds. Read per seed path through the by_path projection, kept
+    to the seed's line span (or its symbol id where the span is unknown). The seed's span is
+    the index's, so in a file `overlay` replaces the site's caller is matched by name."""
     sites: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()
     paths = list(dict.fromkeys(str(s.get("path") or "") for s in seeds if s.get("path")))[:3]
@@ -320,7 +331,7 @@ async def callee_candidates(
     if failed:
         note += "; a per-path read failed, the list is partial"
     return _block(
-        sites,
+        [*sites, *linked],
         max_nodes=max_nodes,
         read_capped=False,
         key_of=_callee_key,

@@ -20,6 +20,7 @@ from server.code.app.source import (
     CodeSource,
     readable_code,
     resolve_code_source,
+    single_user_org,
     unbound_connection,
 )
 from server.code.app.symbol.not_found import SymbolNotFoundError, near_names
@@ -115,17 +116,21 @@ async def bind_source(
     op: Operation, arguments: dict[str, Any], auth: AuthInfo | None, named: str
 ) -> CodeSource | None:
     """The source of a code read whose caller named `named` ("" for none), with the
-    namespace it reads left in `arguments` for the gate. The code scope has filled that
-    argument by now, whether or not the caller is told of the repository it names. None
-    where the call goes on as it is: another kind of call, one the gate refuses whatever
-    it names (an org the caller may not act in, a grants-only bot), so that no answer
-    confirms a name, and a registry that is not read yet. The audience is known only once
-    the arguments are validated, so a call that names one, or whose token does, gets no
-    `only_readable`: its refusal names what the audience reads too."""
-    if not reads_a_repository(op, arguments):
+    namespace it reads left in `arguments` for the gate, and with it the org a call with no
+    token acts in where nothing names one (`single_user_org`): no tool lists an `org` for
+    its client to send. The code scope has filled both by now, whether or not the caller is
+    told of the repository it names. None where the call goes on as it is: another kind of
+    call, one the gate refuses whatever it names (an org the caller may not act in, a
+    grants-only bot), so that no answer confirms a name, and a registry that is not read
+    yet. The audience is known only once the arguments are validated, so a call that names
+    one, or whose token does, gets no `only_readable`: its refusal names what the audience
+    reads too."""
+    if not reads_a_repository(op, arguments) or registry_unread():
         return None
     org = gates.org_for_op(op.name, arguments.get("org"), auth)
-    if not org or registry_unread():
+    if not org and auth is None and (org := single_user_org()):
+        arguments["org"] = org
+    if not org:
         return None
     if auth is not None and (not may_act_in_org(auth, org) or bot_flags.refuses_op(auth, op)):
         return None
@@ -222,9 +227,10 @@ async def connection_binding(auth: AuthInfo, *, for_audience: bool) -> tuple[str
     return "refused", UNBOUND.format(repos=listed(repos))
 
 
-def bind_remedy(org: str, readable: Sequence[str] | None) -> str:
+def bind_remedy(org: str, readable: Sequence[str]) -> str:
     """What a client that names no repository is told to do about a code call that names no
-    namespace: name one of `readable`, and bind the client, with the first as the example."""
+    namespace: name one of `readable`, one for each repository, and bind the client, with
+    the first as the example."""
     remedy = name_a_namespace(readable, shown=REPOS_NAMED)
     return f"{remedy}. {BIND.format(org=org, namespace=readable[0])}" if readable else remedy
 

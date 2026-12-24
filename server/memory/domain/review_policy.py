@@ -53,6 +53,13 @@ REVIEW_REQUIRED = (
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
     "person make the change."
 )
+# The refusal of a write derived from other namespaces that would be held for review: it
+# is stored apart from the namespace, where none of its reviewers may read it.
+HELD_APART = (
+    "This write is derived from namespaces the reviewers of this namespace may not read, so "
+    "it cannot be held as a proposal for them: send it without proposed, into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
 
@@ -340,6 +347,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.cross_promote",
             "memory.dedup_resolve",
             "memory.move",
+            "memory.move_to_team",
             "memory.resolve_orphan_duplicates",
             "memory.restore",
             "memory.update",
@@ -428,6 +436,12 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         PERSON_ONLY,
+        ("memory.change_request_decide",),
+        "accepts an agent's text for a pinned or protected memory: taken only on a person's "
+        "own call, whose revision it is, and judged again at its commit",
+    ),
+    Route(
+        PERSON_ONLY,
         ("knowledge.corrections.apply", "memory.proposal_decide"),
         "accepts a proposal or a correction plan: taken only from a signed-in person, but for "
         "a session memory its writer keeps where the namespace is its own, which the rule "
@@ -465,6 +479,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "credentials.list",
             "curator.status",
             "delegation.admin_consent.list",
+            "entity.suggestions",
             "erasure.speaker_preview",
             "erasure.suppressions_list",
             "grants.list_invites",
@@ -514,10 +529,14 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory_schema.approve",
             "memory_schema.propose",
             "memory_schema.register",
+            "knowledge.composite.approve",
+            "knowledge.composite.remove",
+            "knowledge.composite.set",
             "knowledge.draft_decide",
             "skill.decide",
             "skill.delete",
             "skill.fork",
+            "skill.review",
             "skill.save",
         ),
     ),
@@ -529,6 +548,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
             "memory.copy_rule.run",
+            "memory.suggest_change",
         ),
     ),
     (
@@ -618,6 +638,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.legal_hold.place",
             "knowledge.legal_hold.release",
             "knowledge.legal_hold.update",
+            "knowledge.links.audit",
+            "knowledge.links.confirm",
             "knowledge.move",
             "knowledge.query_history.add",
             "knowledge.query_history.remove",
@@ -644,6 +666,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
             "knowledge.source.worker_approve",
@@ -682,6 +705,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "namespace.register",
             "namespace.register_category",
             "namespace.register_ontology",
+            "namespace.set_inherited_ontology",
             "namespace.snapshot",
             "ops.projection_failures.resolve",
             "ops.projection_failures.retry",

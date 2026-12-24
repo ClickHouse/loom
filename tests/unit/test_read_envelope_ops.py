@@ -15,6 +15,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from server.core import past_time, read_envelope
+from server.core.ifc import ItemMeta
 from server.core.read_envelope import Applied, AudienceEcho, Coverage, Cut, Envelope, NextCall
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
@@ -30,6 +31,7 @@ ENVELOPE_OPS = (
     "context.pack",
     "conversation.search",
     "skill.list",
+    "knowledge.composite.list",
 )
 # The envelope's fields and a content read's audience echo, checked on the top level of an
 # answer.
@@ -45,6 +47,14 @@ ENVELOPE_TYPES: dict[str, Any] = {
 }
 # A hit's own continuation, checked one level into each list of models.
 HIT_TYPES: dict[str, Any] = {"next": NextCall}
+# The information-flow label every document hit and fetch carries
+# (docs/reference/read-envelope.md#evidence-fields), `meta` served as `_meta`.
+LABEL_TYPES: dict[str, Any] = {
+    "source_class": str,
+    "audience_label": str,
+    "machine_authored": bool,
+    "meta": ItemMeta,
+}
 # Names that repeat an envelope meaning on the top level of an answer. A top-level
 # `next` would repeat `cut.next`, the reply's one continuation.
 DUPLICATE_NAMES = frozenset(
@@ -90,6 +100,9 @@ LEGACY: dict[tuple[str, str], str] = {
     ("memory.search", "next"): "stable; a continuation hint in words",
     ("memory.search", "results[].next"): "stable; a continuation hint in words on each hit",
     ("memory.search", "taken_up_results[].next"): (
+        "stable; a continuation hint in words on each hit"
+    ),
+    ("memory.search", "private_results[].next"): (
         "stable; a continuation hint in words on each hit"
     ),
     ("memory.for_file", "namespaces_skipped"): (
@@ -170,6 +183,18 @@ def test_every_answer_the_transport_cuts_types_the_cut_as_the_envelope() -> None
         if name in ("truncated", "cut") and _bare(info.annotation) != ENVELOPE_TYPES[name]
     }
     assert wrong == {}
+
+
+def test_a_document_hit_and_a_fetch_carry_the_label_fields() -> None:
+    """Fails when a `knowledge.search` hit or a `knowledge.get` answer loses a label field
+    the read envelope documents, types it otherwise, or serves `meta` by another name."""
+    search = OPERATIONS_BY_NAME["knowledge.search"].output_model
+    (hit,) = _hit_models(search.model_fields["results"].annotation)
+    fetch = OPERATIONS_BY_NAME["knowledge.get"].output_model
+    for model in (hit, fetch):
+        fields = model.model_fields
+        assert {k: _bare(fields[k].annotation) for k in LABEL_TYPES} == LABEL_TYPES, model
+        assert fields["meta"].alias == "_meta", model
 
 
 def test_every_legacy_reason_starts_with_the_op_maturity() -> None:

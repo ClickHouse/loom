@@ -39,6 +39,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.api.models_links import ExpandRequest
 from server.knowledge.app import item_links_read, knowledge_search, links_expand
 from server.knowledge.app.item_links_read import disjoint
+from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import handler
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -115,18 +116,20 @@ KnowledgeReads = Sequence[str] | Exception | None
 
 
 async def _plan(
-    _input: SearchInput,
+    request: SearchInput,
     *,
     parked: Any = None,
     served: Any = None,
     knowledge: KnowledgeReads = ("pub",),
 ) -> Any:
-    """A search.query plan of what is held now, by relevance, with no named set of
-    namespaces, whose knowledge section reads `knowledge`."""
+    """A search.query plan of `request` for what is held now, by relevance, with no named
+    set of namespaces, whose knowledge section reads `knowledge`."""
     scope: Any = knowledge
     if knowledge is not None and not isinstance(knowledge, Exception):
         scope = SimpleNamespace(namespaces=list(knowledge))
     return SimpleNamespace(
+        input=request,
+        namespace=request.namespace,
         view="full",
         order="relevance",
         instants=None,
@@ -339,6 +342,26 @@ async def test_relations_select_the_links_a_hit_carries(
 
     expand = {"links": {"relations": ["fixes"]}}
     [hit] = (await _knowledge(monkeypatch, [_hit(P)], expand=expand))["results"]
+
+    assert _others(hit) == [Q]
+
+
+async def test_rows_stored_under_a_rules_name_are_not_expanded(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A relation tombstoned before its name became a rule keeps the links stored under it.
+    world.doc(Q)
+    world.doc(R)
+    world.link(P, P, Q, relation="fixes")
+    world.link(P, P, R, relation="owned_by")
+    owned_by = to_json(DerivedRule("owned_by", (Step("fixes", "out"),)))
+    ix = relations.index([relations.RelationDef("owned_by", derived=owned_by)])
+
+    async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
+        return ix
+
+    monkeypatch.setattr(links_expand, "load_relations", load_relations)
+    [hit] = (await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND))["results"]
 
     assert _others(hit) == [Q]
 

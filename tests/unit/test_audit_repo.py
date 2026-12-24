@@ -66,6 +66,26 @@ async def test_fixed_string_row_hashes_read_back_as_hex_text() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resolver_filter_only_reads_judgements_of_the_requested_memories() -> None:
+    from server.insights.store.audit import list_page
+
+    ch = StubCH()
+    await list_page(
+        "org",
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": "team"},
+        resolver_memory_ids=["a", "b"],
+        limit=2,
+        ch=ch,
+    )
+    ((sql, params),) = ch.query_all_calls
+    assert "namespace = {ns:String}" in sql
+    assert "event_type = 'memory.conflict_resolver'" in sql
+    assert "JSONExtractString(subject, 'memory_id') IN {resolver_ids:Array(String)}" in sql
+    assert params["resolver_ids"] == ["a", "b"]
+
+
+@pytest.mark.asyncio
 async def test_list_page_scopes_filters_and_keysets_below_the_cursor() -> None:
     from server.insights.store.audit import list_page
 

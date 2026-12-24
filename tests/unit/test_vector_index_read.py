@@ -532,6 +532,7 @@ _FILTERS: dict[str, Any] = {
     "dated": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
     "created": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
     "source_homes": (("team", "source:wiki"),),
+    "kind_keys": ("ticket:eng-12",),
     "uri_prefixes": ["doc://a"],
     "session_ids": ["s-1"],
     "source_classes": ["asserted"],
@@ -1740,6 +1741,51 @@ async def test_the_copy_read_carries_the_requests_label_term(
     await _search(_q(namespaces=("kb",)), plain)
     sql, _params, _ = plain.of("clustered")
     assert "reach_removed" not in sql and "label_set_id" not in sql
+
+
+async def test_a_readable_shadow_beside_a_copy_is_scanned_and_ranked_once(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace read through its copy beside its readable shadow: the copy's statement
+    names no shadow, so the shadow's chunk comes from the scan of the shadow alone, once,
+    and the target's from the copy. A copy statement that named the shadow would rank
+    the chunk twice and serve fewer distinct chunks."""
+    from server.core import label_scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={"kb~derived": (7,)})
+
+    class _Shadowed(_CH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            if "FROM loom.chunk_ivf" in sql:
+                # a copy row of every name the statement binds, as a stray shadow row would
+                self.calls.append(("clustered", sql, params, kw.get("settings")))
+                named = {v for v in params.values() if isinstance(v, str)} | set(params["nss"])
+                return [r for r in self.clustered if r["namespace"] in named][: params["c"]]
+            return await super().query_all(sql, params, **kw)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    _hold()
+    _hold_copied("kb")
+    ch = _Shadowed(
+        clustered=[
+            _candidate("doc://k", 0.1, namespace="kb"),
+            _candidate("doc://d", 0.15, namespace="kb~derived"),
+        ],
+        scan=[_scanned("doc://d", 0.15, namespace="kb~derived")],
+    )
+
+    hits, report = await _search(_q(namespaces=("kb",)), ch)
+
+    assert [(h.namespace, h.source_uri) for h in hits] == [
+        ("kb", "doc://k"),
+        ("kb~derived", "doc://d"),
+    ]
+    sql, params, _ = ch.of("clustered")
+    assert "label_set_id" not in sql and "kb~derived" not in params.values()
+    sql, params, _ = ch.of("scan")
+    assert "kb~derived" in params.values() and "label_set_id IN" in sql
+    assert report.ranked == {"kb": vi.BRUTE_FORCE}
 
 
 async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_copy(

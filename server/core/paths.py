@@ -24,8 +24,6 @@ ROUTER_MIGRATIONS_DIR = SHIPPED_ROOT / "schemas" / "router_migrations"
 SCHEMA_SQL = SHIPPED_ROOT / "schemas" / "schema.sql"
 FRONTEND_DIST = SHIPPED_ROOT / "frontend" / "dist"
 SCIP_HARNESS_DIR = SHIPPED_ROOT / "scripts" / "scip_harness"
-# The SCIP converter the harness runs, shipped in the Python SDK as `loom.scip`.
-SCIP_CONVERTER_DIR = SHIPPED_ROOT / "sdk" / "python" / "loom" / "scip"
 AGENT_GUIDE_DIR = SHIPPED_ROOT / "skills" / "loom"
 # The probes `code.calibrate` scores (server/code/app/admin.py).
 CODE_CALIBRATION_PROBES = SHIPPED_ROOT / "bench" / "fixtures" / "code_calibration_probes.jsonl"

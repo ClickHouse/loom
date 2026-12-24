@@ -9,11 +9,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-_SCIP = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip"
+_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
 
 
 def _load(name: str):
-    spec = importlib.util.spec_from_file_location(f"{name}_under_test", _SCIP / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"{name}_under_test", _HARNESS / f"{name}.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -73,7 +73,7 @@ def test_the_converter_maps_packages_through_the_shared_list(tmp_path: Path) -> 
 
 def _proc(root: Path, *flags: str, timeout: float | None = None):
     return subprocess.run(
-        [sys.executable, str(_SCIP / "scip_ts_paths.py"), str(root), *flags],
+        [sys.executable, str(_HARNESS / "scip_ts_paths.py"), str(root), *flags],
         capture_output=True,
         text=True,
         check=True,

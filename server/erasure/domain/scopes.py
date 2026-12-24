@@ -81,20 +81,45 @@ SPEAKER_ERASURE_MIGRATION = 261
 # The migration whose build keys a speaker erasure by the person's upstream ids, writes
 # their hashes into the keep-out entry, strips the code plane's change-history rows
 # (`speaker.code_rows`), rewrites the copies a mirror line includes and purges the copies of
-# a passage its source removed since the preview. A confirmation that needs any of these
-# waits until every live replica runs it: an older build parses no such scope, refuses such
-# a passage as stale, and has no such step. tests/unit/test_speaker_prepare_refusals.py
+# a passage its source removed since the preview: an older build parses no such scope,
+# refuses such a passage as stale, and has no such step. SCOPE_VERSIONS_MIGRATION, which
+# every confirmation waits for, implies it. tests/unit/test_speaker_prepare_refusals.py
 # ties it to the file. Not a setting.
 PERSON_SOURCES_MIGRATION = 327
 
 # The migration whose build reads an included mirror by every stored version of its
 # documents, not their heads alone, and purges the versions below a head that no longer
-# holds the person. A confirmation that includes a mirror waits until every live replica
-# runs it, and the stored scope then holds `mirror_versions`, which an older build's
-# parser refuses: such a build would run the saga with those versions left and its census
-# blind to them. tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a
-# setting.
+# holds the person. A scope that includes a mirror holds `mirror_versions`, which an older
+# build's parser refuses: such a build would run the saga with those versions left and its
+# census blind to them. SCOPE_VERSIONS_MIGRATION implies it.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 MIRROR_VERSIONS_MIGRATION = 371
+
+# The migration whose build reads the versions below the heads of the scope's namespaces:
+# `speaker.decisions` judges a decision by the person's turns in the map of the revision
+# its edge cites, not by the head alone, and past the documents the preview listed the
+# saga reads every document any stored version of which names the person by email, Slack
+# id or upstream id, purging the versions below a head that no longer does. Every
+# confirmation waits until every live replica runs it, and every stored scope holds
+# `scope_versions`, which an older build's parser refuses: such a build would leave those
+# decisions and versions, and its census would count neither.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
+SCOPE_VERSIONS_MIGRATION = 380
+
+# The migration whose build lists and selects the person's turns that carry no label, and
+# a participant entry of theirs with no name and no turn, under `(unnamed)`
+# (`speaker_match.UNNAMED`). A confirmation whose preview record selects that label waits
+# until every live replica runs it, in place of SCOPE_VERSIONS_MIGRATION, which it implies:
+# an older build's saga selects no such turn or entry, so it would leave them and its
+# census would not count them.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
+UNNAMED_LABEL_MIGRATION = 392
+
+# The comment-only migration of the first build whose speaker saga runs `speaker.derived`:
+# a confirmation whose preview record holds a derived document, memory or shadow row is
+# accepted only once every live replica runs it, so no older build resumes the saga without
+# the step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
+PERSON_DERIVED_MIGRATION = 399
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
@@ -121,6 +146,7 @@ SESSION_TABLES: dict[str, str] = {
     "loom.memory_suggestion_jobs": "session_id",
     "loom.memory_suggestions": "session_id",
     "loom.memory_suggestion_rejections": "session_id",
+    "loom.memory_change_requests": "session_id",
     "loom.run_state": "session_id",
     "loom.run_checks": "session_id",
     "loom.run_intents": "session_id",
@@ -130,7 +156,17 @@ SESSION_TABLES: dict[str, str] = {
 # The column that names a session's namespace where `namespace` names another: a run's
 # reads hold the namespace read there, and the namespace the request named as its own.
 SESSION_NAMESPACE_COLUMNS: dict[str, str] = {"loom.run_reads": "session_namespace"}
+# The second session a row of a table above names, by the same rule: a request's asker,
+# where `session_id` is the memory's.
+_SECOND_SESSION: dict[str, str] = {"loom.memory_change_requests": "asked_session"}
 _SESSION_KEYS = frozenset({"namespace", "session_id"})
+
+
+def session_columns(table: str) -> tuple[str, ...]:
+    """The columns that name a session in `table`, any of which puts a row in its erasure;
+    () for a table no session saga empties."""
+    named = (SESSION_TABLES.get(table), _SECOND_SESSION.get(table))
+    return tuple(column for column in named if column is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,9 +297,9 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     may (a caller narrows those by writer); an unreadable list or unknown scope does too.
     A session scope never does: it deletes one session's raw turns, which only memory
     intake waits for (`may_cover_intake`). Nor does a speaker scope: it touches only
-    discussion documents and extractor decisions, whose readers ask
-    `may_cover_documents`; answering True would stop every memory feature of its
-    namespaces while it runs."""
+    discussion documents, extractor decisions and the person's entity rows and mention
+    links, whose readers ask `may_cover_documents` and `may_cover_links`; answering True
+    would stop every memory feature of its namespaces while it runs."""
     if scope_type in ("session", "speaker"):
         return False
     return names_namespace(scope_type, scope_value, namespace) is not False
@@ -278,6 +314,19 @@ def may_cover_documents(scope_type: str, scope_value: str, namespace: str) -> bo
         return may_cover(scope_type, scope_value, namespace)
     try:
         return speaker_fence_of(scope_value).covers(namespace)
+    except ValueError:
+        return True
+
+
+def may_cover_links(scope_type: str, scope_value: str, namespace: str) -> bool:
+    """Whether an erasure of this scope may reach the mention links of `namespace` and
+    their target checks: a speaker scope those its entity step reaches
+    (`SpeakerFence.reaches_entities`; every namespace when its value cannot be read), any
+    other scope as `may_cover`. What the link target check pass asks."""
+    if scope_type != "speaker":
+        return may_cover(scope_type, scope_value, namespace)
+    try:
+        return speaker_fence_of(scope_value).reaches_entities(namespace)
     except ValueError:
         return True
 
@@ -427,6 +476,10 @@ IGNORED_REQUEST_KEYS = frozenset({"preview_turns"})
 # by every stored version (MIRROR_VERSIONS_MIGRATION), and a build before it refuses the
 # scope whole, as its parser refuses any key it does not know.
 _MIRROR_VERSIONS = "mirror_versions"
+# Stored in every scope, always `true`: the saga reads the versions below the heads of the
+# scope's namespaces (SCOPE_VERSIONS_MIGRATION), and a build before it refuses the scope
+# whole.
+_SCOPE_VERSIONS = "scope_versions"
 _STORED_KEYS = _REQUEST_KEYS | {
     "v",
     "title_tokens",
@@ -435,11 +488,11 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "preview_sha256",
     "report",
     _MIRROR_VERSIONS,
+    _SCOPE_VERSIONS,
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 # The person's upstream ids, `<kind>:<id>` as the source writes the id (a code-host
-# login): beside the other identifiers, and stored only when there are any, so a scope
-# without them reads on a build before PERSON_SOURCES_MIGRATION.
+# login): beside the other identifiers, and stored only when there are any.
 _UPSTREAM_IDS = "upstream_ids"
 # What a confirmation does with the copies a mirror line names.
 MirrorChoice = Literal["include", "leave"]
@@ -489,12 +542,6 @@ class SpeakerScope:
     def included_mirrors(self) -> tuple[str, ...]:
         """The mirrors whose copies of the person's items the erasure rewrites, by name."""
         return tuple(sorted(m for m, choice in self.mirrors.items() if choice == "include"))
-
-    @property
-    def needs_person_sources(self) -> bool:
-        """Whether its stored form holds the person's upstream ids or a mirror line, which
-        only a build at PERSON_SOURCES_MIGRATION reads."""
-        return bool(self.upstream_ids or self.mirrors)
 
 
 def _strings(value: object, what: str) -> tuple[str, ...]:
@@ -738,8 +785,9 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     preview = parsed.get("preview_sha256", "")
     if preview and not (isinstance(preview, str) and _HASH.match(preview)):
         raise ValueError("speaker scope_value: preview_sha256 is a 64-hex hash")
-    if parsed.get(_MIRROR_VERSIONS, True) is not True:
-        raise ValueError(f"speaker scope_value: {_MIRROR_VERSIONS} is true when stored")
+    for key in (_MIRROR_VERSIONS, _SCOPE_VERSIONS):
+        if parsed.get(key, True) is not True:
+            raise ValueError(f"speaker scope_value: {key} is true when stored")
     return SpeakerScope(
         namespaces=namespaces,
         emails=emails,
@@ -761,6 +809,21 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class IdentifiedHashes:
+    """The hashes of the upstream ids a speaker preview found by the person's stored
+    identity, as its record holds them: each chat member id's `slack_id` hash and each
+    other upstream id's `uid` hash (`<kind>:<id>`). A confirmation adds them to the
+    request's, so its stored scope matches those participants whatever the request
+    names."""
+
+    slack_ids: frozenset[str] = frozenset()
+    uids: frozenset[str] = frozenset()
+
+
+_NONE_IDENTIFIED = IdentifiedHashes()
+
+
 def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
     """A request's identifiers as its stored form holds them: each kind's `person_hash`
     values, sorted and distinct."""
@@ -780,13 +843,18 @@ def hash_speaker_scope(
     narrowed: Mapping[str, Mapping[str, Sequence[str]]],
     decisions_reach: DecisionReach,
     report: tuple[str, str] = ("", ""),
+    identified: IdentifiedHashes = _NONE_IDENTIFIED,
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
-    `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
-    Sorted keys, compact: the text the ledger and every fence reader hold. The upstream
-    ids and the mirror choices are stored only when there are any, and `mirror_versions`
-    only when a mirror is included."""
+    `person_hash`, the title token hashes added; `narrowed` holds name hashes already, and
+    `identified` the hashes of the upstream ids the preview found by the person's stored
+    identity, each added to the request's of its kind. Sorted keys, compact: the text the
+    ledger and every fence reader hold. The upstream ids and the mirror choices are stored
+    only when there are any, `mirror_versions` only when a mirror is included, and
+    `scope_versions` always."""
     identifiers = hashed_identifiers(org, scope)
+    for kind, found in (("slack_user_ids", identified.slack_ids), (_UPSTREAM_IDS, identified.uids)):
+        identifiers[kind] = sorted({*identifiers[kind], *found})
     if not identifiers[_UPSTREAM_IDS]:
         del identifiers[_UPSTREAM_IDS]
     stored: dict[str, Any] = {
@@ -810,6 +878,7 @@ def hash_speaker_scope(
         "decisions_reach": decisions_reach,
         "preview_sha256": preview_sha256,
         "report": {"namespace": report[0], "report_id": report[1]},
+        _SCOPE_VERSIONS: True,
     }
     if scope.mirrors:
         stored["mirrors"] = dict(scope.mirrors)
@@ -870,6 +939,12 @@ class SpeakerFence:
         """Whether the saga rewrites documents of `namespace`, or purges its decisions in
         a namespace-scoped reach."""
         return namespace in self.namespaces or namespace in self.mirrors
+
+    def reaches_entities(self, namespace: str) -> bool:
+        """Whether the saga erases the person's entity rows and mention links in
+        `namespace`: every namespace under an org-wide confirmation, its own otherwise
+        (`speaker_saga.entity_reach`)."""
+        return self.decisions_reach == "org" or namespace in self.namespaces
 
 
 def speaker_fence_of(scope_value: str) -> SpeakerFence:

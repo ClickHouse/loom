@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from loom import Agent
 from loom.errors import LoomError
+from loom.tools import _RECALL_MARK_FIELDS, LOOM_TOOL_SPECS
 
 from server.memory.api.models_crud import MemorySetOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import guidance_for_row
+
+SDK = Path(__file__).resolve().parents[2] / "sdk"
+# What loom_recall answers for a search answer, which every SDK with the tool is held to.
+RECALL_VECTORS: list[dict[str, Any]] = json.loads(
+    (SDK / "testdata/recall_vectors.json").read_text(encoding="utf-8")
+)["vectors"]
 
 
 def _agent(reply: dict[str, Any]) -> tuple[Agent, list[dict[str, Any]]]:
@@ -201,6 +209,31 @@ async def test_recall_preserves_abstention_even_when_a_weak_hit_is_served() -> N
         await agent.close()
 
 
+@pytest.mark.parametrize("vector", RECALL_VECTORS, ids=lambda v: str(v["name"]))
+async def test_recall_answers_as_the_shared_vector_says(vector: dict[str, Any]) -> None:
+    agent, _ = _agent(vector["answer"])
+    try:
+        tools = agent.tools(max_result_chars=vector["max_result_chars"])
+        text = await tools.execute("loom_recall", {"query": "retries"})
+        assert len(text) <= vector["max_result_chars"]
+        assert json.loads(text) == vector["result"]
+    finally:
+        await agent.close()
+
+
+def test_recall_reads_the_fields_the_server_sends() -> None:
+    assert set(_RECALL_MARK_FIELDS) <= set(_MemorySearchHit.model_fields)
+    assert {"searched", "private_results"} <= set(MemorySearchOutput.model_fields)
+
+
+def test_the_sdks_describe_recall_in_the_same_words() -> None:
+    (python,) = [s["description"] for s in LOOM_TOOL_SPECS if s["name"] == "loom_recall"]
+    rust_specs = json.loads((SDK / "rust/src/tool_specs.json").read_text(encoding="utf-8"))
+    assert python in [s["description"] for s in rust_specs]
+    typescript = (SDK / "typescript/src/tools.ts").read_text(encoding="utf-8")
+    assert json.dumps(python, ensure_ascii=False) in typescript
+
+
 @pytest.mark.parametrize("with_governed", [True, False])
 async def test_recall_distinguishes_governed_authority_from_ordinary_risk(
     with_governed: bool,
@@ -295,6 +328,19 @@ async def test_memory_set_sends_explicit_file_references_including_clear(files: 
         assert calls[0]["files"] == files
         assert calls[0]["tags"] == ["repo:0123456789"]
         assert calls[0]["namespace"] == "support"
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize("op", ["set", "pin"])
+async def test_a_save_sends_its_stage_and_scope_only_when_given(op: str) -> None:
+    agent, calls = _agent(MemorySetOutput(version=3).model_dump())
+    try:
+        save = getattr(agent.memory, op)
+        await save("retries", "Cap the retries at 2", stage="decided", only_for="branch")
+        await save("retries", "Cap the retries at 2")
+        assert (calls[0]["stage"], calls[0]["only_for"]) == ("decided", "branch")
+        assert not {"stage", "only_for"} & set(calls[1])
     finally:
         await agent.close()
 

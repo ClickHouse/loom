@@ -4,7 +4,9 @@ an unconfirmed one as a lead and name where the person confirms it: the decision
 the default window need not hold it. `namespace.register_ontology` names the vocabulary
 fields an entry takes, `facts.traverse` says what a closure walks and what it does not,
 `namespace.confirm_ontology` says what a confirmation records, and
-`namespace.try_ontology` what it shows."""
+`namespace.try_ontology` what it shows. `memory.delete`, `memory.clear` and `memory.apply`
+say the value they remove stays refused, and `memory.restore` that it reverses no delete,
+with its `if_superseded_by` kept on the compact profile."""
 
 from __future__ import annotations
 
@@ -12,9 +14,10 @@ import asyncio
 
 import pytest
 
-from server.transport import mcp_tools
+from server.transport import mcp_op, mcp_tools
 from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
+    ATOMIC_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
     TOOL_DESCRIPTIONS,
     UNCONFIRMED_LEADS,
@@ -102,4 +105,47 @@ def test_confirm_ontology_says_it_records_the_commits_read() -> None:
     assert TOOL_DESCRIPTIONS["namespace.confirm_ontology"] == (
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
         "commits you read (admin)."
+    )
+
+
+def test_no_text_says_a_delete_can_be_undone() -> None:
+    # Fails when a text an agent reads before it deletes promises a restore: memory.delete,
+    # memory.clear and a delete through memory.apply refuse the value they remove
+    # (docs/architecture/memory-consent.md).
+    for text in (TOOL_DESCRIPTIONS["memory.delete"], ATOMIC_TOOL_DESCRIPTIONS["memory.delete"]):
+        assert "its value stays refused" in text
+        assert "14-day" not in text and "recover" not in text and "undo exists" not in text
+    assert TOOL_DESCRIPTIONS["memory.delete"].startswith(
+        "WHAT: Tombstone a memory by key (no undo: its value stays refused)."
+    )
+    clear = TOOL_DESCRIPTIONS["memory.clear"]
+    assert "with no undo: each value stays refused." in clear
+    # A cleared value cannot be saved again, so a clear is no reset.
+    assert "reset" not in clear
+    # No listing holds memory.apply: an agent reads its first sentence, in loom_op's help.
+    help_row = next(
+        row for row in mcp_op.catalog("memory.apply")["ops"] if row["op"] == "memory.apply"
+    )
+    assert help_row["purpose"].endswith("a delete has no undo: each value stays refused.")
+    restore = TOOL_DESCRIPTIONS["memory.restore"]
+    assert "A delete or a clear is not undone: its value stays refused." in restore
+    assert "Undo a delete" not in restore
+    # A conflict drop and a duplicate resolve are a person's, and both restore.
+    assert "automatic tombstone" not in restore
+    # MCP does not serve memory.delete_version, whose field this is.
+    assert "withdraw_version" not in restore
+
+
+def test_the_compact_listing_keeps_the_refusal_and_the_restore_precondition() -> None:
+    # Fails when the compact profile cuts what an agent needs before the call: that a
+    # clear's values stay refused, that a restore undoes no delete, and `if_superseded_by`.
+    tools = {
+        t["name"]: t["description"]
+        for t in asyncio.run(mcp_tools._tools_descriptor(schema_profile="compact", toolset="all"))
+    }
+    assert "each value stays refused" in tools["loom_memory_clear"]
+    restore = tools["loom_memory_restore"]
+    assert "its value stays refused" in restore
+    assert restore.endswith(
+        "`if_superseded_by` restores only a row still retired behind that memory."
     )

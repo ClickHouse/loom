@@ -576,6 +576,19 @@ async def test_a_rejudge_keeps_the_marks_of_rows_it_has_not_reached(
     assert _held() == {"kafka", "redis"} and len(reads) == 2
 
 
+async def test_the_cap_counts_only_replacements_that_dropped_a_name(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a newer replacement that dropped no name takes a place under
+    `REPLACEMENTS_MAX`, leaving out an older one that did."""
+    team.write("decisions/queue", "Queues run on Pulsar.")
+    team.write("decisions/queue", "Queues run on Pulsar with three partitions.")
+    monkeypatch.setattr(names_replaced, "REPLACEMENTS_MAX", 1)
+    assert await _named() == [("REDIS_URL", "Redis")]
+    held = names_replaced._LISTS.get(KEY)
+    assert held is not None and len(held.rows) == 2 and _held() == {"redis"}
+
+
 async def test_a_slow_confirmation_marks_nothing_and_says_so(
     team: Team, monkeypatch: pytest.MonkeyPatch, degraded: list
 ) -> None:
@@ -631,6 +644,37 @@ async def test_a_late_first_list_marks_nothing_and_answers_the_next_read(
     await build
     team.delay = 0.0
     assert await _named() == [("REDIS_URL", "Redis")]
+
+
+async def test_a_first_list_still_being_built_marks_by_what_it_holds_and_says_so(
+    team: Team, monkeypatch: pytest.MonkeyPatch, degraded: list
+) -> None:
+    """Fails when a memory is read as naming nothing replaced before every decision was
+    judged."""
+    team.write("decisions/queue", "Queues run on Kafka.")
+    team.write("decisions/queue", "Queues run on Pulsar.")
+    monkeypatch.setattr(names_replaced, "BUILD_SLICE", 1)
+    reached, go = asyncio.Event(), asyncio.Event()
+    replacements = names_replaced._replacements
+
+    async def second_waits(*asked: Any) -> Any:
+        if _held() != {""}:
+            reached.set()
+            await go.wait()
+        return await replacements(*asked)
+
+    monkeypatch.setattr(names_replaced, "_replacements", second_waits)
+    assert names_replaced.prepare(*KEY) is None
+    await reached.wait()
+    text = "Set REDIS_URL and KAFKA_URL."
+    assert await _named(text) == [("KAFKA_URL", "Kafka")]
+    assert degraded == [(OP, names_replaced.UNREAD)]
+    go.set()
+    build = names_replaced._BUILDING.running(KEY)
+    assert build is not None
+    await build
+    assert await _named(text) == [("KAFKA_URL", "Kafka"), ("REDIS_URL", "Redis")]
+    assert len(degraded) == 1
 
 
 async def test_a_memory_shows_its_three_newest_marks_and_counts_the_rest(team: Team) -> None:

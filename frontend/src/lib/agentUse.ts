@@ -3,7 +3,7 @@
 // step's time after the session's start. Pure; only the tab's lazy chunk imports it.
 import type { BadgeState } from "@clickhouse/click-ui/Badge";
 import type { CodeRepoSummary } from "../api/code";
-import type { AgentUseRow, McpUse, Outcomes, Ratio, ReasonCount } from "../api/agentUse";
+import type { AgentSessionRow, AgentUseRow, McpUse, Outcomes, Ratio, ReasonCount } from "../api/agentUse";
 import {
   CLIENT_ORDER,
   DECISION_STATE,
@@ -40,6 +40,9 @@ export interface AgentUseSum {
   mcp: McpUse;
   new_ops: Record<string, number>;
 }
+
+/** Whether a listed session has a code step: one that used only memory names no code namespace. */
+export const usedCode = (session: AgentSessionRow): boolean => session.namespaces.length > 0;
 
 const COUNTS = ["checked", "eligible", "answered", "ran_locally", "no_full_answer", "observed", "sessions"] as const;
 const RATIOS = ["answered_of_eligible", "answered_of_checked", "re_ran_or_worked_around"] as const;

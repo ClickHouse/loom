@@ -63,6 +63,13 @@ revision's contract as `revision_contract` and its link pattern, and keeps the c
 and the counts. A revision with no `conformance` block claims no word, and its report
 says so.
 
+A backend that reads users and groups (`sync_binding.ReadsIdentities`) asks for identity
+turns too. Such a turn reads the source's users and groups through the backend's
+identity reader, one step of the turn's share an upstream page, and sends them with
+`put_identities` in pages of the op's bounds, the last with `done`; a document turn
+never calls an identity reader. A turn whose backend runs no identity reader for the
+source ends at once with `no_identity_reader`.
+
 A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
 document it built through another profile, or none, is not uploaded, and neither is one
 whose record the profile could not be applied to: each counts `profile_refused`. Every
@@ -91,10 +98,21 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 from . import field_profile
 from .budget import Pacer, Step
 from .conformance import harness
-from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
-from .sync_binding import SyncBackend, SyncBinding
+from .loom_client import (
+    DOCUMENT_AND_IDENTITY_TURNS,
+    ClaimLost,
+    LoomError,
+    LoomOps,
+    OpsUnavailable,
+    RateLimited,
+)
+from .sync_binding import ReadsIdentities, SyncBackend, SyncBinding
 from .sync_types import (
     FollowsMoves,
+    IdentityGroup,
+    IdentityPage,
+    IdentityReader,
+    IdentityUser,
     Listed,
     Page,
     Profiled,
@@ -112,6 +130,10 @@ log = logging.getLogger(__name__)
 
 # The turn stops reading this long before its claim ends, so its last commit lands.
 COMMIT_RESERVE_S = 30
+# An identity turn stops reading this long before its claim ends: its last put may also
+# retire the groups the turn did not send, then count the source's readers past the
+# per-reader group cap, a count the server stops at 60 s.
+IDENTITY_RESERVE_S = COMMIT_RESERVE_S + 65
 # How long a caller waits before the next claim when the server gave no hint.
 POLL_INTERVAL_S = 300
 # Observations one commit carries at most: the commit op's bound.
@@ -192,6 +214,19 @@ _TURN_ERRORS = frozenset(
 _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
 # A put longer than the server, or a limiter in front of it, takes in one request.
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
+# A claim answer's `turn_kind` for a turn that reads a source's users and groups.
+IDENTITIES = "identities"
+# What one put_identities carries at most: the op's bounds.
+USERS_PER_PUT = 1000
+GROUPS_PER_PUT = 500
+MEMBERS_PER_PUT = 50_000
+# The members one group may carry; a larger group is sent incomplete, with none.
+MEMBERS_PER_GROUP = 20_000
+# The longest id, name and email a put takes; a user or group past it is left out, a
+# name past it is cut, and an email past it is no email.
+_ID_MAX, _NAME_MAX, _EMAIL_MAX, _GROUP_ID_MAX = 256, 256, 320, 320
+# The error an identity turn ends on when the worker runs no identity reader.
+NO_IDENTITY_READER = "no_identity_reader"
 
 # When the line about a server without the turn ops was last logged, on `now`'s clock.
 _unavailable_logged_at: float | None = None
@@ -393,6 +428,33 @@ def _proves_permissions(report: Mapping[str, Any]) -> bool:
     )
 
 
+def _features(claimed: dict[str, Any]) -> frozenset[str]:
+    """What the server serves of the turn protocol: the claim answer's one list, which an
+    older server leaves out."""
+    answered = claimed.get("server_features")
+    return frozenset(
+        one for one in (answered if isinstance(answered, list) else []) if isinstance(one, str)
+    )
+
+
+def _binding_of(loom: LoomOps, source: dict[str, Any]) -> SyncBinding:
+    """The binding a claim's `source` names."""
+    items = _read(source, "items", list)
+    return SyncBinding(
+        org=loom.org,
+        namespace=_read(source, "namespace", str),
+        name=_read(source, "name", str),
+        source_id=_read(source, "source_id", str),
+        reader=_read(source, "reader", str),
+        profile_digest=_read(source, "profile_digest", str),
+        ref=_read(source, "ref", str),
+        generation=_read(source, "generation", int),
+        selection=_read(source, "selection", str),
+        changed_since=_read(source, "changed_since", bool),
+        items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
+    )
+
+
 def _epoch(text: str) -> float | None:
     """`text`, an ISO 8601 time with an offset, in seconds since the epoch; None for
     any other text."""
@@ -420,8 +482,12 @@ async def run_turn(
     `sleep` waits on it for the turn's upstream share, renewed at points `rand` draws.
     `wall` reads seconds since the epoch, which a stored list's age is measured on."""
     global _unavailable_logged_at
+    reads_identities = isinstance(backend, ReadsIdentities)
     try:
-        claimed = await loom.claim(readers, digests)
+        if reads_identities:
+            claimed = await loom.claim(readers, digests, DOCUMENT_AND_IDENTITY_TURNS)
+        else:
+            claimed = await loom.claim(readers, digests)
     except OpsUnavailable:
         at = now()
         if _unavailable_logged_at is None or at - _unavailable_logged_at >= _CLAIM_LOG_EVERY_S:
@@ -447,6 +513,11 @@ async def run_turn(
                 if isinstance(waiting, dict)
             ],
         )
+    if claimed.get("turn_kind") == IDENTITIES:
+        if not isinstance(backend, ReadsIdentities):
+            return TurnReport("stopped")  # never offered to a claim that did not ask
+        pacer = Pacer(now=now, sleep=sleep, rand=rand)
+        return await _identity_turn(loom, backend, claimed, now, pacer)
     try:
         pacer = Pacer(now=now, sleep=sleep, rand=rand)
         turn = _Turn(loom, backend, claimed, limits, now, pacer, wall=wall)
@@ -472,7 +543,82 @@ async def run_turn(
     return report
 
 
-class _Turn:
+class _Paced:
+    """What both kinds of turn share: the claim, the turn's share of the upstream budget,
+    its deadline, and the exchanges that carry and renew the share."""
+
+    _loom: LoomOps
+    _binding: SyncBinding
+    _claim: str
+    _deadline: float
+    pacer: Pacer
+
+    def _scope(self) -> dict[str, Any]:
+        binding = self._binding
+        return {"namespace": binding.namespace, "name": binding.name, "claim": self._claim}
+
+    async def _exchange(
+        self,
+        send: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+        arguments: dict[str, Any],
+        *,
+        renewal: bool = True,
+        answers: bool = False,
+    ) -> dict[str, Any]:
+        """Send one op with the budget's fields: the renewal when one is due and
+        `renewal` allows it, and with `answers` the rate-limit answers queued, which
+        `commit`, `put`, `put_identities` and `renew` take. A document put carries none:
+        its arguments were measured against the channel's bound without them, and the
+        only answer a turn queues, the rate limit that ends it, rides on the last commit.
+        An op that is not answered queues its answers again; the share an answer carries
+        is taken."""
+        pacer = self.pacer
+        fields = pacer.fields(renewal=renewal and pacer.renewal_due(), answers=answers)
+        try:
+            answer = await send({**arguments, **fields})
+        except LoomError:
+            pacer.unsent(fields)
+            raise
+        pacer.take(answer)
+        return answer
+
+    async def _step(self) -> None:
+        """Wait until the turn's share allows one more reader step, renewing it as it
+        asks; `_Spent` at the turn's deadline."""
+        while True:
+            match await self.pacer.step(self._deadline):
+                case Step.GO:
+                    return
+                case Step.SPENT:
+                    raise _Spent
+                case Step.RENEW:
+                    await self._renew_due()
+
+    async def _renew_due(self) -> None:
+        """Renew the share the pacer asks to renew."""
+        await self._renew()
+
+    async def _renew(self) -> None:
+        """Renew the share through `renew`. A build without the op, and a rate limit of
+        the server's, answer no share: the pacer holds for one share's length, or for
+        the wait asked, and renews again. The answers it carried are queued again."""
+        pacer = self.pacer
+        fields = pacer.fields(renewal=True)
+        try:
+            answer = await self._loom.renew({**self._scope(), **fields})
+        except (OpsUnavailable, RateLimited) as e:
+            pacer.unsent(fields)
+            wait = e.retry_after_s if isinstance(e, RateLimited) else 0
+            pacer.hold(wait or pacer.lease_s)
+            return
+        except LoomError:
+            pacer.unsent(fields)
+            raise
+        if not pacer.take(answer):
+            pacer.hold(pacer.lease_s)
+
+
+class _Turn(_Paced):
     """One claimed turn: the claim, the source it binds and what was done so far."""
 
     def __init__(
@@ -487,23 +633,10 @@ class _Turn:
         wall: Callable[[], float],
     ) -> None:
         source = _read(claimed, "source", dict)
-        items = _read(source, "items", list)
         self._loom, self._backend, self._limits, self._now = loom, backend, limits, now
         self._wall = wall
-        self._claim: str = _read(claimed, "claim", str)
-        self._binding = SyncBinding(
-            org=loom.org,
-            namespace=_read(source, "namespace", str),
-            name=_read(source, "name", str),
-            source_id=_read(source, "source_id", str),
-            reader=_read(source, "reader", str),
-            profile_digest=_read(source, "profile_digest", str),
-            ref=_read(source, "ref", str),
-            generation=_read(source, "generation", int),
-            selection=_read(source, "selection", str),
-            changed_since=_read(source, "changed_since", bool),
-            items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
-        )
+        self._claim = _read(claimed, "claim", str)
+        self._binding = _binding_of(loom, source)
         # The source as a log line names it: its namespace and name, never an item.
         self.source = f"{self._binding.namespace}/{self._binding.name}"
         self._full: bool = _read(source, "full", bool)
@@ -552,10 +685,7 @@ class _Turn:
         self._unlocated: list[tuple[str, str]] = []
         # What the server serves of the turn protocol: the claim answer's one list,
         # which an older server leaves out.
-        answered = claimed.get("server_features")
-        features = frozenset(
-            one for one in (answered if isinstance(answered, list) else []) if isinstance(one, str)
-        )
+        features = _features(claimed)
         # Whether the server stores a put's access list, and whether this source's copies
         # are read by their lists (an older server names no `access`).
         self._lists = ACCESS_LISTS in features
@@ -684,9 +814,12 @@ class _Turn:
                     )
                     self._qualification = report.wire()
                 return
+            # Imported here: watermark imports this module.
+            from .conformance.watermark import STEPS
+
             deadline = min(self._deadline, self._now() + harness.QUALIFY_BUDGET_S)
             result = await harness.qualify(
-                live.subject(subject), stage="live", deadline=deadline, now=_utc_now
+                live.subject(subject), stage="live", deadline=deadline, now=_utc_now, steps=STEPS
             )
         except Exception as e:  # noqa: BLE001 — a failing harness must not cost the source its sync; the report says so
             log.warning("source qualification failed: %s", type(e).__name__)
@@ -745,65 +878,6 @@ class _Turn:
             log.warning("source access probe not stored: source=%r status=%s", self.source, status)
         if status in _PROBE_PUT_AGAIN:
             self._qualification = None
-
-    def _scope(self) -> dict[str, Any]:
-        binding = self._binding
-        return {"namespace": binding.namespace, "name": binding.name, "claim": self._claim}
-
-    async def _exchange(
-        self,
-        send: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
-        arguments: dict[str, Any],
-        *,
-        renewal: bool = True,
-        answers: bool = False,
-    ) -> dict[str, Any]:
-        """Send one op with the budget's fields: the renewal when one is due and
-        `renewal` allows it, and with `answers` the rate-limit answers queued, which
-        `commit`, `put` and `renew` take. A put carries none: its arguments were measured
-        against the channel's bound without them, and the only answer a turn queues, the
-        rate limit that ends it, rides on the last commit. An op that is not answered
-        queues its answers again; the share an answer carries is taken."""
-        pacer = self.pacer
-        fields = pacer.fields(renewal=renewal and pacer.renewal_due(), answers=answers)
-        try:
-            answer = await send({**arguments, **fields})
-        except LoomError:
-            pacer.unsent(fields)
-            raise
-        pacer.take(answer)
-        return answer
-
-    async def _step(self) -> None:
-        """Wait until the turn's share allows one more reader step, renewing it as it
-        asks; `_Spent` at the turn's deadline."""
-        while True:
-            match await self.pacer.step(self._deadline):
-                case Step.GO:
-                    return
-                case Step.SPENT:
-                    raise _Spent
-                case Step.RENEW:
-                    await self._renew()
-
-    async def _renew(self) -> None:
-        """Renew the share through `renew`. A build without the op, and a rate limit of
-        the server's, answer no share: the pacer holds for one share's length, or for
-        the wait asked, and renews again. The answers it carried are queued again."""
-        pacer = self.pacer
-        fields = pacer.fields(renewal=True)
-        try:
-            answer = await self._loom.renew({**self._scope(), **fields})
-        except (OpsUnavailable, RateLimited) as e:
-            pacer.unsent(fields)
-            wait = e.retry_after_s if isinstance(e, RateLimited) else 0
-            pacer.hold(wait or pacer.lease_s)
-            return
-        except LoomError:
-            pacer.unsent(fields)
-            raise
-        if not pacer.take(answer):
-            pacer.hold(pacer.lease_s)
 
     async def _commit(
         self,
@@ -1286,3 +1360,160 @@ def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> di
             "checked_at": access.checked_at,
         }
     return arguments
+
+
+async def _identity_turn(
+    loom: LoomOps,
+    backend: ReadsIdentities,
+    claimed: dict[str, Any],
+    now: Callable[[], float],
+    pacer: Pacer,
+) -> TurnReport:
+    try:
+        turn = _IdentityTurn(loom, backend, claimed, now, pacer)
+    except LoomError:
+        return TurnReport("stopped")
+    report = await turn.run()
+    log.info(
+        "identity turn: source=%r outcome=%s error=%s counts=%s",
+        turn.source,
+        report.outcome,
+        report.error,
+        report.counts,
+    )
+    return report
+
+
+def _user(user: IdentityUser) -> dict[str, Any] | None:
+    """`user` as a put carries it; None for one whose id the op does not take."""
+    if not user.id or len(user.id) > _ID_MAX:
+        return None
+    email = user.email if len(user.email) <= _EMAIL_MAX else ""
+    return {
+        "id": user.id,
+        "name": user.name[:_NAME_MAX],
+        "email": email,
+        "email_verified": bool(email) and user.email_verified,
+    }
+
+
+def _group(group: IdentityGroup) -> dict[str, Any] | None:
+    """`group` as a put carries it, sent incomplete with no member when it has more than
+    one group holds; None for one whose id the op does not take. A member longer than
+    an email is left out: it is no reader's address."""
+    if not group.id or len(group.id) > _GROUP_ID_MAX:
+        return None
+    members = [one for one in group.members if len(one) <= _EMAIL_MAX]
+    whole = group.complete and len(members) <= MEMBERS_PER_GROUP
+    return {"id": group.id, "members": members if whole else [], "complete": whole}
+
+
+class _IdentityTurn(_Paced):
+    """One claimed identity turn: the source's users and groups read page by page, each
+    upstream page a step of the turn's share, and sent in puts of at most the op's
+    bounds, the last with `done`."""
+
+    def __init__(
+        self,
+        loom: LoomOps,
+        backend: ReadsIdentities,
+        claimed: dict[str, Any],
+        now: Callable[[], float],
+        pacer: Pacer,
+    ) -> None:
+        source = _read(claimed, "source", dict)
+        self._loom, self._backend, self._now = loom, backend, now
+        self._claim = _read(claimed, "claim", str)
+        self._binding = _binding_of(loom, source)
+        self.source = f"{self._binding.namespace}/{self._binding.name}"
+        self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - IDENTITY_RESERVE_S
+        self._seq = 0
+        self._users: list[dict[str, Any]] = []
+        self._groups: list[dict[str, Any]] = []
+        self._members = 0
+        self._counts = {"users": 0, "groups": 0}
+        self.pacer = pacer
+        pacer.take(claimed, features=_features(claimed))
+
+    async def run(self) -> TurnReport:
+        complete, error = False, ""
+        try:
+            reader = await self._backend.identity_reader(self._binding)
+            if reader is None:
+                error = NO_IDENTITY_READER
+            else:
+                async for page in self._pages(reader):
+                    await self._add(page)
+                complete = True
+        except ClaimLost:
+            return TurnReport("lost", counts=dict(self._counts))
+        except OpsUnavailable:
+            return TurnReport("stopped", counts=dict(self._counts))
+        except (_Spent, RateLimited):
+            error = "rate_limited"
+        except ReaderError as e:
+            error = e.code if e.code in _TURN_ERRORS else "protocol"
+            if e.observation is not None:
+                self.pacer.report(e.observation)
+        except LoomError:
+            error = "internal"
+        try:
+            await self._put(done=True, complete=complete and not error, error=error)
+        except ClaimLost:
+            return TurnReport("lost", counts=dict(self._counts))
+        except LoomError:
+            return TurnReport("stopped", counts=dict(self._counts))
+        return TurnReport("done", error=error, counts=dict(self._counts))
+
+    async def _pages(self, reader: IdentityReader) -> AsyncIterator[IdentityPage]:
+        """The reader's pages, each read once the turn's share allows one more step."""
+        pages = reader.identities(deadline=self._deadline)
+        while True:
+            await self._step()
+            try:
+                page = await anext(pages)
+            except StopAsyncIteration:
+                return
+            yield page
+
+    async def _renew_due(self) -> None:
+        """A renewal due while pages are held rides their put."""
+        if self._users or self._groups:
+            await self._put()
+        else:
+            await self._renew()
+
+    async def _add(self, page: IdentityPage) -> None:
+        """Hold the page's users and groups, sending what is held first whenever one more
+        would pass a put's bounds."""
+        for user in page.users:
+            if (sent := _user(user)) is None:
+                continue
+            if len(self._users) >= USERS_PER_PUT:
+                await self._put()
+            self._users.append(sent)
+        for group in page.groups:
+            if (held := _group(group)) is None:
+                continue
+            members = len(held["members"])
+            if len(self._groups) >= GROUPS_PER_PUT or self._members + members > MEMBERS_PER_PUT:
+                await self._put()
+            self._groups.append(held)
+            self._members += members
+
+    async def _put(self, *, done: bool = False, complete: bool = False, error: str = "") -> None:
+        """Send what is held as the turn's next page."""
+        self._seq += 1
+        arguments = {
+            **self._scope(),
+            "seq": self._seq,
+            "users": self._users,
+            "groups": self._groups,
+            "done": done,
+            "complete": complete,
+            "error": error,
+        }
+        await self._exchange(self._loom.put_identities, arguments, answers=True)
+        self._counts["users"] += len(self._users)
+        self._counts["groups"] += len(self._groups)
+        self._users, self._groups, self._members = [], [], 0

@@ -1009,10 +1009,9 @@ async def test_unreadable_policy_leaves_an_observe_session_undistilled(
     """Through the worker: the session's facts and its events are held, the
     model is never called, and no source is marked DONE, so the session is
     distilled once the policy is read."""
-    from types import SimpleNamespace
-
     import server.memory.store as memory_repo
     from server.llm import customer
+    from server.memory.store import MemoryRow
     from server.memory.workers import observe_extract as ox
 
     done: list[Any] = []
@@ -1032,7 +1031,7 @@ async def test_unreadable_policy_leaves_an_observe_session_undistilled(
     monkeypatch.setattr(memory_repo, "insert_memory_versions", insert)
     session = {"org": "acme", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "s"}
     observations = [
-        SimpleNamespace(
+        MemoryRow.model_construct(
             memory_key=f"o{i}",
             value={"kind": "command_run", "tool_name": "Bash", "narrative": f"output: step {i}"},
             sensitivity="",

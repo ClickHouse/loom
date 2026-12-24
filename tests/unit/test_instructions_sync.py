@@ -15,12 +15,13 @@ import pytest
 
 from server.core.errors import ValidationError
 from server.memory.api.models_instructions import InstructionMarker, InstructionsSyncInput
-from server.memory.api.ops_instructions import _sync_audit_subject, memory_instructions_sync
+from server.memory.api.ops_instructions import memory_instructions_sync
 from server.memory.app import instruction_hide, instructions
 from server.memory.domain.instruction_lines import NIL_ID, id12, marker_for
 from server.memory.store.instructions import Located, LocateTooBroad, MemoryRef, RefRow
 from server.observability import degradations
 from server.operations.base import Role
+from server.transport import arg_check, post_rows
 from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
@@ -855,13 +856,22 @@ def test_a_repo_that_is_a_path_on_the_machine_is_refused() -> None:
         assert "srv" not in str(e.value) and "acme" not in str(e.value)
 
 
-def test_audit_subject_compact() -> None:
+def test_the_audit_row_counts_what_the_call_wrote_from_the_answer_the_transport_passes() -> None:
+    """Fails when the subject the transport writes for a sync is not built from the answer
+    as both transports pass it, its JSON dump (`arg_check.served`): a builder that reads
+    the handler's model raises there, and the row stores `{}`. The row holds counts, never
+    the markers or the remote URL."""
     url = "https://user:secret@github.com/owner/app.git"
     body = InstructionsSyncInput(
         org=ORG, repo=url, commit=C1, committed_at=T1, markers=[marker(1)], declined=[marker(2)]
     )
-    out = instructions.InstructionsSyncOutput(applied=True, present=1, declined=1)
-    subject = _sync_audit_subject(body, out)
+    # The answer's counts differ from the input's lists: the list counts come from the
+    # input, `rows` from the answer.
+    out = instructions.InstructionsSyncOutput(
+        applied=True, present=3, declined=2, kept=4, undeclined=1
+    )
+    _, answer = arg_check.served(out)
+    subject = post_rows._audit_subject(memory_instructions_sync, body, answer)
     assert subject == {
         "repo": instructions.normalise_repo(url),
         "commit": C1,
@@ -870,7 +880,7 @@ def test_audit_subject_compact() -> None:
         "kept": 0,
         "undeclined": 0,
         "applied": True,
-        "rows": 2,
+        "rows": 10,
     }
     assert "secret" not in str(subject) and "loom:" not in str(subject)
 

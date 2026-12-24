@@ -834,10 +834,10 @@ async def test_update_write_scope_from_revised_tags(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(conflicts, "check_on_commit", check)
     row = _memory("k", SESSION)
     for tags in (None, ["lineage:abc"], ["scope:branch", f"repo:{REPO}", "branch:feat/x"]):
-        await update._update_conflict_check(
-            NS(org="o", tags=tags),
+        await update.row_verdict(
             row,
             serialized_value='"v"',
+            tags=update._revised_tags(NS(tags=tags), row),
             embedding=[0.1],
             cfg_task=asyncio.ensure_future(cfg()),
             op="memory.update_by_id",

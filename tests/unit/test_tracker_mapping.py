@@ -163,6 +163,19 @@ def test_identifiers_are_checked_and_literals_quoted() -> None:
         m.render({"cast": ["title", "Array(String)); DROP"]}, cols)
 
 
+@pytest.mark.parametrize("name", ["title\n", "acme\n"])
+def test_a_name_with_a_final_newline_is_refused(name: str) -> None:
+    # `$` alone matches before a final newline; the name would land between backticks with it.
+    with pytest.raises(m.MappingError, match="is not a column name"):
+        m.quote_ident(name)
+    with pytest.raises(m.MappingError, match="is not a table name"):
+        m.TableMap(source=name).ref("tracker")
+    with pytest.raises(m.MappingError, match="is not a table name"):
+        m.TableMap(source=f"acme.{name}").ref("tracker")
+    with pytest.raises(m.MappingError, match="is not a column name"):
+        m.TableMap(source="issues").ref(name)
+
+
 # ---- rendering a mapped table ------------------------------------------------------
 
 

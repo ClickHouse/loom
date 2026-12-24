@@ -1,12 +1,13 @@
 """Where `memory_refusal/` stripes are still taken, as a census.
 
 Under the Postgres authority no send takes them: a delivery's send runs under its delivery
-lease, a content send (evidence, chunks, a user correction, a search document no delivery
-owes) commits a content delivery row (`server/core/content_deliveries.py`), and
-`fence_slots` raises there, since the erasure's refusal step drains no fence. Each place
-that still takes them is listed here with when it takes them, so a new one fails until it
-is listed: a call of `fence_slots`, `forget_fence` or `erasure_fence`, or of
-`refusals.publication` with neither `delivered=True` nor `content=True`.
+lease, a content send (evidence, chunks, a user correction, a change request, a search
+document no delivery owes) commits a content delivery row
+(`server/core/content_deliveries.py`), and `fence_slots` raises there, since the erasure's
+refusal step drains no fence. Each place that still takes them is listed here with when it
+takes them, so a new one fails until it is listed: a call of `fence_slots`, `forget_fence`
+or `erasure_fence`, or of `refusals.publication` with neither `delivered=True` nor
+`content=True`.
 """
 
 from __future__ import annotations

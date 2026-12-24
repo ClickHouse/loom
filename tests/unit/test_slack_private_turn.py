@@ -284,7 +284,7 @@ def _spend_after_one_channel(world: _World, monkeypatch: pytest.MonkeyPatch) -> 
             return bool(_requests(world, "conversations.members"))
 
     def _phase(self: Any, share_left: float) -> Any:
-        if share_left == source_sync_slack.MEMBERS_SHARE_LEFT:
+        if share_left == source_sync_mirror.MEMBERS_SHARE_LEFT:
             return _Spent()
         return real(self, share_left)
 
@@ -451,7 +451,7 @@ def test_the_stored_lists_are_compared_a_batch_at_a_time(
 ) -> None:
     """Fails when a turn reads every copy's list from the storage authority in one
     statement, however many copies the source holds."""
-    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 2)
+    monkeypatch.setattr(source_sync_mirror, "LISTS_READ_BATCH", 2)
     _added(world, MEMBERS)
     src = _stored(world)
     stored = [

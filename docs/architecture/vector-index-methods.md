@@ -1,0 +1,190 @@
+# Vector index methods
+
+A vector search method is chosen per vector class and scope: the class is the kind of
+vectors (`documents`, `memory`, ...), the scope a part of one namespace's vectors of that
+class. This page covers the classes, the methods each serves, the state rows that hold a
+choice, the status `knowledge.vector_search_status` answers, and what
+`knowledge.vector_search_set` checks, weighs and writes. The code is
+`server/core/vectors/index/` (classes, methods and the budget) and
+`server/knowledge/app/vector_search_option.py` (the two ops). How a graph is stored, built
+and searched is in [ClickHouse](clickhouse.md#vector-storage); the operator's view is
+[document vector search](../features/document-vector-search.md).
+
+## Vector classes
+
+Every vector column belongs to one vector class, the unit a vector search method is
+chosen for, or is excluded with the reason no method applies to it
+(`server/core/vectors/index/classes.py`; `tests/unit/test_vector_classes.py` fails on a
+float-array column of `schemas/schema.sql` the map does not name, the state of an
+aggregate function included):
+
+| Class           | Columns                                                                                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `documents`     | `chunks.embedding`, `chunk_ivf.embedding` (its coded copy)                                                                                                                     |
+| `memory`        | `memory_embeddings.embedding` and `.memory_key_embedding`, `memory_chunks.embedding`                                                                                           |
+| `code`          | `code_chunks.embedding` (and the table of each `LOOM_CODE_VECTOR_TABLES` label), `code_chunks_prefix.embedding`, `code_summaries.embedding`, `code_answers.question_embedding` |
+| `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
+| `entities`      | `entity_vectors.entity_embedding`, `entity_summaries.summary_embedding`                                                                                                        |
+| `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
+| `other`         | `categories.embedding`, `query_nodes.embedding`, `events.embedding`                                                                                                            |
+
+Excluded: the graph tables `chunk_vectors` and `memory_vectors` (copies of a class's
+column), `embedding_cache` (provider embeddings kept by text, which no search ranks), and
+lists of scores or confidences that are not vectors (`search_trace_log.returned_scores`,
+`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
+
+## Methods
+
+| Method        | Reads                                                                                   | Served for     |
+| ------------- | --------------------------------------------------------------------------------------- | -------------- |
+| `exact`       | every vector at full precision                                                          | every class    |
+| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class    |
+| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | documents only |
+| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only |
+
+A request may also name `brute_force`, the class's scan: `codes_first`, or `exact` for a
+class whose tables carry no codec. A set answers the method it resolved to in `applied`
+(`field` `method`, `requested` `brute_force`, `served` the scan). `default` clears a
+scope's override: its row then holds the word `default`, and the scope follows the class
+default, a later change of it included. A method a class does not serve is refused
+(`method_unavailable`).
+
+Each class has a default method, the live platform setting
+`LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`: `hnsw` for documents and `codes_first` for every
+other class, which reads a table whose column carries no codec (`code_chunks_prefix`,
+`query_nodes`, `events`, or every table of an install without the codec) exactly. A
+setting admits only the methods its class serves. A default is reported: no build begins
+for a scope whose row does not name `hnsw` or `ivf`, and such a scope is read by its
+class's scan. The memory default sets the method of a write's conflict check candidate
+read in a namespace with no `method` row. Only a platform admin changes a default
+(`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that names the
+setting as a platform setting, and so is one who asks to change the memory budget, the
+org share or any other deployment setting.
+
+## Scopes and their state rows
+
+A scope is `''`, the whole namespace, for every class, and `agent:<agent>`, one agent's
+conversations, for `conversations`; the set refuses any other (`invalid_scope`). A
+class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
+Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
+documents in the first and of memory in the second keeps the bare names the builds write
+(`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other class or scope is
+`<kind>/<class>/<scope>`, and a kind a class holds once is `<kind>/<class>`. A scope can
+hold `/` (a branch name), so a name is looked up whole; the status, which lists a
+namespace's scopes, cuts one only after its kind and class, which hold none. The
+`vector_class` column (default `documents`) lets a read filter one class.
+
+`methods.method_for` resolves a scope's method from those rows: a scope with no row of
+its own takes the namespace-wide row, a stored `default` is the class default with no
+such fallback, a stored `brute_force` is the class's scan, and a method this release does
+not serve for the class, or a word it does not know, is served as the scan. `hnsw` serves
+once its `build` row is `ready`, `ivf` serves as one cluster until its `generation` row
+names a generation, and an unreadable state serves the scan. A writer of a
+slot of another class or scope, or of a method other than `hnsw` and `brute_force`,
+waits until every live process runs the migration that adds `vector_class`
+(`METHOD_SLOTS_MIGRATION`, [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
+
+## The status
+
+`knowledge.vector_search_status` (a namespace viewer) answers one block per class, in the
+order of the table above, each with its `default`, `exact_tables` (the tables a
+`codes_first` default reads exactly), the embedding model and width its search embeds
+with, `vector_copy` (the documents class's coded copy, [the coded
+copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A class lists
+its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
+the `(org, namespace)` key prefix) or a `method` or `build` row of it; the
+whole-namespace scope comes first. While the existence read fails, every class lists
+its scopes. A call that names a class in `vector_class` answers that class alone, with
+its scopes whatever the namespace holds. Beside the classes it answers
+`can_change_defaults` (the caller is a platform admin) and, for a namespace admin,
+`org_budget`: the loaded bytes of the org's graphs over its share of the memory budget
+(`memory_share`, null with the budget at `0`). An `ivf` router is not counted there, nor
+in the budget a change is weighed against.
+
+A scope answers `configured` (its method, or the class default) and `source` (`default`,
+`override` or `upgrade`), `serving` (what a search reads now) and `phase` (`ready`,
+`queued`, `building`, `verifying`, `held`, `failed`, `backfilling`, `clustering`,
+`warming` or `below_minimum`), with `progress` a whole percent where something is under
+way. Where `serving` is not `configured`, `reason` is one word and `detail` one sentence,
+which name methods in words (`compressed scan`, `HNSW`), never by id. Then its figures:
+`recall`, `rows`, `indexed_rows`, `dead_share`, `parts`, `partitions`, `memory_bytes`
+with `memory_counted_by`, `storage_bytes`, `budget_limit`, `built_at`, `verified_at`, and
+for clusters `clusters`, `generation`, `fresh_rows`, `recentre_due` and the `ivf` block
+(the cap on the clusters, probes, codes multiplier, strict recall, and the band of the
+coded copy). `refused` holds, for an admin, the sentence each method would be refused
+with now (`ivf` also while the namespace's state cannot be read), and `warnings` the
+facts worth reading in one sentence each.
+
+A viewer's status keeps, on every scope, the method, phase, source, reason, detail,
+progress, recall and warnings, and on documents' whole-namespace scope also its rows,
+indexed rows, dead share, loaded and stored bytes and its clusters with their `ivf`
+block, which the namespace's readers count already. Every other field is at its empty
+value, the band of the coded copy included: a field added to the model is hidden from a
+viewer until the redaction names it (`rules.VIEWER_FIELDS`). An agent scope reads as
+`agent#1`, `agent#2`, ..., numbered in the order of a keyed hash of the agent id, so no
+viewer reads an agent id or orders them. A caller whose admin check could not be
+verified reads the viewer's status.
+
+## Setting a method
+
+`knowledge.vector_search_set` (a namespace admin) takes `vector_class` (default
+`documents`), `scope` (default `''`), `method` and `dry_run`. It refuses, in this order,
+and writes nothing on a refusal:
+
+| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                                                       |
+| ------ | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                                                                                                        |
+| 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                                                        |
+| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read, or a chunk retention applies; for `ivf` also, the namespace's graph is still in place (below) |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                                                    |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need (a write only)                                                                                                                                                                                                                                                                                                      |
+
+A budget sentence names the setting and the change's own need, never another org's
+graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
+answers the status of the asked class alone and `dry_run`, what the change would cost:
+the partitions and parts it adds and the parts the index table would then hold of
+`vector_index_part_budget`, the loaded and stored bytes, the build, rebuild and cold-load
+times, the dead-row rebuild cadence (the plane's rule: a graph is built again once a
+share of its rows is dead, for documents also once a dead row is 7 days old, at the
+scope's rate of rows written in the last 7 days), the search time of the nearest
+benchmark row where one is published, the org's share of its allowance and, for a
+platform admin alone, the deployment's share of the budget, the clusters of an `ivf`
+build, and `warnings`, each with the setting that bounds it. A share past 80% of its
+bound warns; a graph below `knowledge_vector_index_min_chunks` warns and is not refused.
+
+A write runs `methods.plan`, which reads the scope's rows now with sequential
+consistency, so a row another replica wrote a moment ago is in them, then
+`methods.switch`:
+
+1. When the method changes, a failed build is asked again, or the row newly names `hnsw`
+   or `ivf`, it writes the scope's `build` row `queued` with the method and what serves
+   meanwhile. A build reads the `method` row as written, so this row comes first: no pass
+   finds the new method beside a `ready` row an earlier build left, which vouches for
+   none of the rows written while the method was another. A graph of the documents
+   whole-namespace scope writes a `reset` before it: a pass that read the graph `ready`
+   before the change may still write `ready` over the queued row, and that row then
+   names an older reset, so the next pass builds again ([the
+   stamp](clickhouse.md#vector-storage)).
+2. When the stored value changes, it writes the `method` row: the method, or `default`.
+
+Setting the method a scope holds writes nothing and answers `changed: false`. The
+process drops its cached state of the org once a write was attempted, a failed one
+included, and the answer is the status after the call, read with sequential
+consistency. A cleared override is never refused and weighs nothing: no build reads the
+word `default` as a graph or clusters yet. Where the class default is `hnsw` or `ivf`,
+such a scope is read by a scan of its vectors and a graph it held is dropped, while its
+status names the class default as `configured` with phase `queued`; its dry run states
+the scan's costs with the warning `default_not_built`, and its status the reason of that
+name and the scan as `serving`, with no `built_at`, `verified_at`, `recall`,
+`generation` or `clusters` from a graph or clusters the state rows describe, which no
+search reads.
+
+The graph of the documents whole-namespace scope lives in that scope's partitions of
+`chunk_vectors`, which the index build drops when the method row turns to a scan or
+`default` (it writes the `build` row `off`). An `ivf` build owns the same `build` row and
+drops nothing, so a set refuses `ivf` while a graph may be in place
+(`domain.graph_in_place`: a `method` row other than `ivf` and a `build` row that is not
+`off`). A namespace moves from `hnsw` to `ivf` through a scan, once the build has
+dropped the graph. No `ivf` namespace then holds index rows, and an erasure's reset
+after a write that raced it drops the namespace's partitions at once
+(`domain.drop_to_come` is false for `ivf`).

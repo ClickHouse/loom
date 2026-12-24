@@ -79,7 +79,8 @@ A ClickHouse statement still running at its `deadline` is killed
 is closed only after: closed first, a statement that stopped on the close would leave
 nothing to kill, and the kill's answer would prove nothing. The kill goes to the leg's
 pinned host, then, unless that answer lists the statement, to every replica host at once,
-since the connection may have reached any of them; each is bounded by `request_deadline`.
+since the connection may have reached any of them; each is bounded by `request_deadline`,
+and a host whose pin is refused gets none.
 A kill draws nothing from the budget. `cancel_confirmed` in the leg's stats is true when a
 kill's answer listed the statement or the target ended it at its own time limit. A runner
 the broker cuts at `request_deadline` closes its response at once and leaves the kill
@@ -409,28 +410,50 @@ is the one rule, asked before any credential is used. It reads the request's bou
 ([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
 handle (`aliases.canonical_subject`), the spelling a connected account's owner is stored
 under, so an email spelling of the owner is the owner. A person's own sign-in session is
-the one token `reader_identity.signed_in_subject` names, the line
-`connected_accounts.own_subject` holds for a connected account's other readers: a token
-with no sign-in session, one a person minted, one reading as its creator (such as an
-assistant's answer token), a bot's and one reading as another user are not. It is wider
-than `sessions.is_primary_session`, which an act only the person may take requires, such
-as connecting an account: it admits a third-party client's sign-in session and a token
-made from a session (`parents`), as connected search does, so such a client runs
-`connected` legs as the owner and `obo` legs with no bot.
+the one token `reader_identity.signed_in_subject` names. With their personal agent token
+that carries `live_accounts` (below), and that token's assistant answer token, which
+keeps the claim, it is the only reader `connected_accounts.reading_subject` admits to a
+connected account: any other token with no sign-in session, one reading as its creator
+without the claim (such as a sign-in session's assistant answer token), a bot's and one
+reading as another user are not. The session is wider than
+`sessions.is_primary_session`, which an act only the person may take requires, such as
+connecting an account: it admits a third-party client's sign-in session and a token made
+from a session (`parents`), as connected search does, so such a client runs `connected`
+legs as the owner and `obo` legs with no bot.
 
-| Mode              | Runs for                                                                             | Skipped otherwise                                                                                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `service`, `none` | every caller the reach admits                                                        |                                                                                                                                                                                                          |
-| `connected`       | the account owner's own sign-in session, with no bot                                 | `owner` for any other request that carries a person: another person, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
-| `obo`             | a person's own sign-in session, with no bot, and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                       |
+A person's own agent reads their accounts too. The personal agent token they mint for it
+("My coding agent", `POST /v1/me/personal_tokens.create`) carries the signed
+`live_accounts` claim unless they turned it off at mint, and
+`reader_identity.live_accounts_subject` names its creator: a token that reads as its
+creator (`reads_as_creator`), made from another token, of one org, with an issue time, and
+no delegation token. `ReachView.live_creator` holds that creator's login handle, and the
+rule runs the token's `connected` legs as the owner and its `obo` legs as the person with
+the token as the bot (the bot `agents.bot_of` names it by, the hop grant's `bot`).
+Missing means false: a personal token minted with the option off or by a server that
+does not sign the claim, a Standard token, a token a personal token delegated and a token
+that carries the claim without `reads_as_creator` name nobody, so the rule skips them. The
+claim reads the same accounts the session does, through
+`connected_accounts.reading_subject`, which checks the creator's standing and the token's
+own lineage as `own_subject` checks a session's; connecting an account, adding a
+connected source, changing its items, probing or retiring one stay with `own_subject`.
+
+| Mode              | Runs for                                                                                                                                                                       | Skipped otherwise                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service`, `none` | every caller the reach admits                                                                                                                                                  |                                                                                                                                                                                                                                                 |
+| `connected`       | the account owner's own sign-in session, and the owner's personal agent token that carries `live_accounts`, with no bot either way                                             | `owner` for any other request that carries a person: another person, another person's personal agent token, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
+| `obo`             | a person's own sign-in session, with no bot; a person's personal agent token that carries `live_accounts`, with that token as the bot; and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                                                              |
 
 A delegation lets a bot read what a person reads in Loom; it never drives the person's
 connected account, which only an `obo` leg reads for a bot, under a grant the upstream can
 check. A request under a narrowed audience skips both modes with `audience` before the
-rule runs, and a request with no reach bound skips both with `identity`. `owner` and
-`identity` narrow: the leg is listed, not selected, and the answer stays complete. The
-bound request reads each login handle once (`reach.login_handle`), so its
-connected-account check and the broker share one directory read. A person whose login
+rule runs, and a request with no reach bound skips both with `identity`. A personal agent
+token reads as no person of its own (`reach.person_of`), so every audience narrows it,
+one naming its creator included. A revoked token is refused at the gate; a creator who is
+disabled, deprovisioned or revoked, and a connected account that was disconnected or
+replaced, refuse the leg as they refuse the session's. `owner` and `identity` narrow: the
+leg is listed, not selected, and the answer stays complete. The bound request reads each
+login handle once (`reach.login_handle`), so its connected-account check and the broker
+share one directory read. A person whose login
 handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
 it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
 
@@ -634,21 +657,22 @@ checkout expires, is no client error and still fails the read: `read_item.read_o
 answers `credential` or `deadline`, which the fresh read answers as `unavailable` or
 `deadline`. The live plane imports the readers inside its functions.
 
-- **Who may read.** The caller's role on the source's namespace is read first, so a
-  namespace the caller may not read says nothing of its sources (`not_permitted`); a
-  [reach](#reach) that cannot be read answers `unavailable`, whatever its org. A
-  `shared` source reads under its own credential, as a `service` leg. A `connected`
-  source reads only for its owner, under the owner's own account. Before the leg starts,
-  `fresh._refusal` answers `not_permitted` to a read other than in the owner's own
-  sign-in session (`connected_accounts.own_subject`): anyone else's, one with no person,
-  and the owner's through a token with no live session of its own (a minted, service,
-  password sign-in or acting-for token, or an expired one). An owner whose standing the
-  directory, account, SCIM or revocation evidence no longer holds reads `not_permitted`
-  there too. Around the call, `connected_accounts.resolve` and the checkout it hands
-  the reader check the session, the owner's standing and the caller's role again,
-  before and after the upstream call. `read_item.read_once` answers a refusal there
-  `credential`, which the fresh read answers `unavailable`: a token that expires, or an
-  owner who loses standing, between `fresh._refusal` and the last recheck reads
+- **Who may read.** The caller's role on the source's namespace is read before the
+  registry is read, so a namespace the caller may not read says nothing of its sources
+  (`not_permitted`); a [reach](#reach) that cannot be read answers `unavailable`, whatever
+  its org. A `shared` source reads under its own credential, as a `service` leg. A
+  `connected` source reads only for its owner, under the owner's own account. Before the
+  leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
+  own sign-in session or under their personal agent token with `live_accounts`
+  (`connected_accounts.reading_subject`): anyone else's, one with no person, and the
+  owner's through any other token with no live session of its own (a minted, service,
+  password sign-in or acting-for token, or an expired one). An owner whose
+  standing the directory, account, SCIM or revocation evidence no longer holds reads
+  `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
+  checkout it hands the reader check the session, the owner's standing and the caller's
+  role again, before and after the upstream call. `read_item.read_once` answers a refusal
+  there `credential`, which the fresh read answers `unavailable`: a token that expires, or
+  an owner who loses standing, between `fresh._refusal` and the last recheck reads
   `unavailable`. Any other credential mode, a kind with no reader, an address its reader
   does not bind, a mirrored copy of an earlier source of the same name, and a `shared`
   source's mirrored copy of a kind whose reader reads no access list (every kind but
@@ -678,9 +702,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   `excluded`, paused or not.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
-  verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A bot reading on
-  its own token passes as the principals the source's `reads_as` mapping names for its
+  verified identity, the list's owner and the source's group evidence within the
+  source's bound (`source_access.membership_bound_s`: an assigned source's
+  `permission_lag_bound_s` while its identity stream is on, and none while it is off;
+  another source's `knowledge_source_acl_stale_seconds`), as a mirror read admits a
+  copy: a group admits no caller the source's over-cap row names, and nobody while that
+  row is `*` ([identity stream](access-lists.md#identity-stream)). A bot reading on its
+  own token passes as the principals the source's `reads_as` mapping names for its
   labels, as a mirror read admits it
   ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
   identity passes only a list open to anyone. A connected source's list also
@@ -820,12 +848,20 @@ and stores nothing when a check fails:
    the host, never the address. It asks the outbound host check with the source's org,
    which lists the hosts of the org's sources whose spec is approved too
    ([approved live hosts](security.md#approved-live-hosts)).
-2. **TLS.** Plain HTTP only to a loopback address.
+2. **TLS.** Plain HTTP only to loopback addresses. The checklist and the golden check
+   judge every address of the host and of each replica host, and `registrations.pin`
+   judges every address of a host again at each later connection, since the host may
+   resolve elsewhere than it did when the checklist ran. A call pins the registration's
+   own host: while it resolves off loopback, the call reads
+   `unavailable: registration_refused` and nothing is sent. A replica host that resolves
+   off loopback gets no kill. Either fails item 2 at the golden check and at the next
+   re-check.
 3. **Login.** One statement on a client pinned to the vetted address, sending no
    `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
-   it. The driver's exception type and ClickHouse's code pick one of three fixed
-   sentences; the driver's text, which can name the login and the address, is never
-   logged or answered.
+   it. The client follows no redirect: one fails the statement, and nothing is sent to
+   the address it names. The driver's exception type and ClickHouse's code pick one of
+   three fixed sentences; the driver's text, which can name the login and the address,
+   is never logged or answered.
 4. **Read only** (items 4 to 10, `server/live/app/checklist.py`), on the login's
    connection: `readonly` and `allow_ddl`, the pinned limits, the grants, the
    quota, the settings every statement sends, and a read of each object. A setting is
@@ -932,7 +968,7 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
 - **Golden check.** Each operation, bound to its golden parameters, is prepared in one
   read-only transaction on one connection; the attributes the server describes must
   equal the declared columns, one row is fetched, and the transaction rolls back. The
-  connection follows a call's rule: a plain one to an address that is not loopback fails
+  connection follows a call's rule: a plain one of a host that resolves off loopback fails
   the TLS item, and a deadline met after the login fails the golden item as `timeout`.
 
 ### Specs and approval
@@ -956,8 +992,9 @@ its golden item does not stand, after a move to another target.
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
 registration's limits as they are now, and runs the golden check (item 12,
-`checklist.check_spec`) before it takes the namespace's claim. The check first vets the
-host and every replica host as item 1 does (a refusal fails item 1); then each operation's
+`checklist.check_spec`) before it takes the namespace's claim. The check first runs items
+1 and 2 again on the host and every replica host (`checklist.reach`; a refusal fails its
+item); then each operation's
 statement, bound to its golden parameters, runs as `SELECT * FROM (<statement>) LIMIT 0` on
 one connection to the pinned host, `limits.max_in_flight` at once, each statement bounded at
 10 s and the check at 60 s (`APPROVE_CHECK_S`, below the op's 90 s client timeout), with
@@ -965,8 +1002,9 @@ the `log_comment` `{"loom_check": 12, "op": "<id>"}`. The header it answers must
 declared columns. A failure names the operation and a fixed class, `columns_mismatch` with
 the first column that differs or the class of the target's error code
 (`outcomes.upstream_class`), never the target's text. A connection the check cannot make
-fails the item of its cause instead: the host (1) for a refused pin, the login (3) for a
-stored credential that cannot be opened or a failed login. A pass activates the spec's
+fails the item of its cause instead: the host (1), TLS (2) for a plain connection of a
+host that resolves off loopback, and the login (3) for a stored credential that cannot be
+opened or a failed login. A pass activates the spec's
 rows, retires the prior active spec's, clears `pending_spec`, raises `generation`,
 merges the golden item into the stored items and lists the source's hosts for the org's
 live calls, so while `outbound_hosts_implicit` is true the outbound host check admits
@@ -1227,13 +1265,16 @@ range that leaves out its start, and answers a too-wide range's `rewrite` with `
 `schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
 more audit subject field. Whom a leg runs as adds no stored shape: a build before it runs a
 connected leg for any caller with a person behind it, signs no grant and serves no engine
-that takes `obo`. Ad hoc SQL adds no column: an earlier build refuses a call with
-`source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
-keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build. A `live.source.list` whose `fields` names a column an earlier build does
-not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
-with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
-list again with every column, which that build answers without the column.
+that takes `obo`. A personal agent token's `live_accounts` claim adds none either: a build
+that does not read it runs neither mode for the token, and a token minted there carries
+none ([rolling upgrades](rolling-upgrades.md), rule 781).
+Ad hoc SQL adds no column: an earlier build refuses a call with `source` and `sql` with
+422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and keeps the stored switch
+on its re-add, so turn a source's switch on once every replica runs this build. A
+`live.source.list` whose `fields` names a column an earlier build does not serve, such as
+a namespace admin's `breaker`, `rate` or `pending`, is refused there with 422 naming it
+in `unknown_fields`; the dashboard's Health → Sources then reads the list again with
+every column, which that build answers without the column.
 A Postgres registration adds no column: an earlier build refuses `engine: postgres` at
 add with 422, its check pass leaves the row alone, and a call to the source reads
 `unavailable: registration_refused`, as for any engine a build does not serve, so add a

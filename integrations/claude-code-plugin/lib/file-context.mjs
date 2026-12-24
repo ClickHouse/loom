@@ -536,7 +536,8 @@ function memoryPart(res) {
  * inject ("" when Loom knows nothing about the file) and the rows it prints,
  * each {id, line, binding} (recordId, the row's line in `rendered`, and
  * whether the server marks it a team row, a decision or a constraint; none
- * from a server that does not list them), then the documents fields as the
+ * from a server that does not list them) and `private: true` for a private
+ * note of the person's own, then the documents fields as the
  * server names them (lib/doc-context.mjs prints them): empty from a server
  * without them. null when the server gave no usable answer — this hook never
  * errors. `post` is postBoundedResult, injectable for tests; `ends`, when given,
@@ -562,12 +563,15 @@ export async function lookupFileContext({
   if (!res) return null;
   const rendered = memoryPart(res);
   const printed = rendered && Array.isArray(res.printed) ? res.printed : [];
+  const notes = rowsOf(res.hits).filter((hit) => hit.private);
+  const isPrivate = (row) => notes.some((n) => n.namespace === row.namespace && n.memory_key === row.memory_key);
   const rows = printed
     .filter((row) => row && typeof row.line === "string" && row.line && row.memory_key)
     .map((row) => ({
       id: recordId(String(row.namespace || ""), String(row.memory_key)),
       line: row.line,
       binding: row.binding === true,
+      ...(isPrivate(row) && { private: true }),
     }));
   return {
     rendered,

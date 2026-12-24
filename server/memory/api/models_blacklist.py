@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 PatternType = Literal["substring", "regex"]
@@ -25,14 +25,14 @@ class BlacklistAddInput(BaseModel):
     # The text to refuse: as a substring in any case (in a stored value its ASCII letters,
     # in plain text every letter), or as a regex of at most 256 characters, as written
     # (`(?i)` ignores case).
-    pattern: str = Field(..., min_length=1, max_length=4096)
+    pattern: Annotated[str, LEDGER_WITHHELD] = Field(..., min_length=1, max_length=4096)
     # `substring` (plain text) or `regex` (RE2, on writes and in the sweep; bounded at add).
     pattern_type: PatternType = "substring"
     # Reach: `namespace` (this one), `org` (every namespace; needs org admin) or
     # `global` (every tenant; needs platform admin); MCP serves `namespace` only.
     scope: Scope = Field("namespace", json_schema_extra=MCP_HIDDEN)
     # Why the pattern exists; stored and listed.
-    reason: str = ""
+    reason: Annotated[str, LEDGER_WITHHELD] = ""
     # Author recorded only when the call has no authenticated principal to stamp.
     created_by: str = ""
     # Also tombstone the live rows the pattern already matches: inside this org, and

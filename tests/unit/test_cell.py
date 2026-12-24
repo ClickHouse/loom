@@ -424,7 +424,7 @@ def test_the_heartbeat_reports_the_cell_and_a_gated_process_is_not_serving(
     participant = UUID(int=7)
     monkeypatch.setattr(provider_process, "process_identity", lambda: participant)
     monkeypatch.setattr(instances.readiness, "draining", lambda: False)
-    monkeypatch.setattr(instances.deployment_config, "drift", lambda: [])
+    monkeypatch.setattr(instances.deployment_config, "drifted", lambda: False)
     monkeypatch.setattr(settings, "serves_traffic", True)
     _cell_settings(monkeypatch)
     _view(monkeypatch)

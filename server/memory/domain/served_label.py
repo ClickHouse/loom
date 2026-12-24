@@ -70,6 +70,13 @@ SOURCE_GONE_PART: Final = (
     "source_gone=true: the document it was mined from was removed, so its quote can no "
     "longer be checked"
 )
+# What a line says of a memory that names something a replaced decision was about opens its
+# text (`replaced_names.lead`); it is no label, but the same line explains it.
+REPLACED_PART: Final = (
+    "a decision about … was replaced: Loom's words, not the writer's, so read the key in the "
+    "parentheses before you rely on the memory (they go when its text is corrected, or when the "
+    "person says to keep it and you send memory.verify)"
+)
 # Only a server with sign-in tells one writer from another: without it every row is the
 # one user's, though a line still prints `by=unknown` or a pipeline actor.
 OTHERS_CLAUSE: Final = " (a line with by= is a teammate's: tell the user, never change it)"
@@ -116,6 +123,8 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart(" speaker=", SPEAKER_PART),
     LegendPart(" at=", AT_PART),
     LegendPart(" offset=", OFFSET_PART),
+    # As every lead has it, so a label that quotes a note with these words prints no part.
+    LegendPart("`; a decision about ", REPLACED_PART),
 )
 
 
@@ -339,10 +348,11 @@ def scope_label(
     goal: str = "",
 ) -> str:
     """The parenthetical of a scoped row, "" for one that applies everywhere. `here`: the
-    request's line is the row's (`fact_scope.in_line`); `branch` the row's branch;
-    `owner_is_caller`: a person row is the caller's own, else `owner` names its writer;
-    `ended`: the row's session idled or its branch merged (`scope_ended`); `written` the
-    day a session row of another session was written (`12 Dec`), `goal` that session's."""
+    request's line is the row's (`fact_scope.in_line`); `branch` the row's branch, "" when
+    its tag names none (`fact_scope.wire_of`); `owner_is_caller`: a person row is the
+    caller's own, else `owner` names its writer; `ended`: the row's session idled or its
+    branch merged (`scope_ended`); `written` the day a session row of another session was
+    written (`12 Dec`), `goal` that session's."""
     if scope == "session":
         if here:
             return "(this session only)"
@@ -354,15 +364,22 @@ def scope_label(
         return f"(applies to: {', '.join(parts)})"
     if scope == "branch":
         shown = label_text(branch, 200)
-        if not shown:
-            return "(applies to one branch)"
-        return f"(branch {shown} merged)" if ended else f"(branch {shown} only)"
+        if ended:
+            return f"(branch {shown} merged)" if shown else "(branch merged)"
+        return f"(branch {shown} only)" if shown else "(applies to one branch)"
     if scope == "person":
         if owner_is_caller:
             return "(applies to you)"
         shown = label_text(owner, 64)
         return f"(applies to {shown})" if shown else "(applies to one person)"
     return ""
+
+
+def note_label(scope: str, *, private: bool) -> str:
+    """The scope label `scope` of a row, ending in `private` when it is a private note."""
+    if not private:
+        return scope
+    return f"{scope[:-1]}, private)" if scope else "(private)"
 
 
 def lead(text: str) -> str:
@@ -417,7 +434,8 @@ def served_json(stored: str, serve: Callable[[str], str]) -> str:
 
 
 def legend(labels: Iterable[str], *, writer_shown: bool = False) -> str:
-    """One line explaining the labels in `labels` (the printed ones), or "". Parts are
+    """One line explaining `labels`, what the lines print of Loom's own words before a text
+    (labels and `replaced_names.lead`), or "". Parts are
     joined with "; " in `LEGEND_PARTS` order. When a labelled line names its writer
     (`writer_shown`), the first part that carries a writer clause adds it, once per line:
     the said part says whose session saved a line, and the out-of-date or upstream part,

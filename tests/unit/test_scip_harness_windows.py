@@ -35,16 +35,7 @@ _TIERS = {
 
 
 def _pb():
-    spec = importlib.util.spec_from_file_location(
-        "scip_pb2",
-        Path(__file__).resolve().parents[2]
-        / "sdk"
-        / "python"
-        / "loom"
-        / "scip"
-        / "vendor"
-        / "scip_pb2.py",
-    )
+    spec = importlib.util.spec_from_file_location("scip_pb2", _HARNESS / "vendor" / "scip_pb2.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules.setdefault("scip_pb2", mod)

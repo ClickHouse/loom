@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from server.core.vectors.private_first import private_first_passes
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search
 from server.knowledge.app.search import ChunkHit
+from server.knowledge.app.source_ranking import RankedHit
 from server.operations.base import Role
 from server.settings import settings
 from server.transport import mcp_call, mcp_tools
@@ -213,6 +215,39 @@ def test_knowledge_reads_an_addressed_public_namespace_in_the_first_pass(
     search = KnowledgeSearchInput(org=ORG, namespace="team", query="q", namespace_scope="all_mine")
     asyncio.run(knowledge_search._search_private_first(search, ["team", "home", "wiki"], _search))
     assert read == [["team", "home"]], "one statement for the first pass; the public one not needed"
+
+
+@pytest.mark.parametrize(
+    ("distance", "read"), [(0.2, ["team", "home"]), (0.9, ["team", "wiki", "home"])]
+)
+async def test_a_search_of_mirrored_copies_lists_the_namespaces_of_the_passes_it_serves(
+    monkeypatch: pytest.MonkeyPatch, distance: float, read: list[str]
+) -> None:
+    """It reads every pass, but a close hit of the first leaves the public ones' hits out:
+    fails when a namespace whose hits were left out is listed as one that held none."""
+
+    async def _visibility(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {"home": "private", "team": "public", "wiki": "public"}
+
+    async def _search(namespaces: list[str]) -> list[tuple[str, list[ChunkHit]]]:
+        return []
+
+    def hit(ns: str, distance: float) -> list[RankedHit]:
+        return [RankedHit(ChunkHit(ns, f"{ns}.md", 0, "", [], distance=distance))]
+
+    async def finish() -> list[list[RankedHit]]:
+        return passes
+
+    monkeypatch.setattr(nv, "visibility_map", _visibility)
+    passes = [hit("team", distance), hit("wiki", 0.3)]
+    checked: Any = SimpleNamespace(
+        finish=finish, ordinary=lambda: passes, restrict_proofs=lambda _: None
+    )
+    asked = KnowledgeSearchInput(org=ORG, namespace="team", query="q", namespace_scope="all_mine")
+    final, ordinary, _ = await knowledge_search._search_marked(
+        asked, ["team", "home", "wiki"], _search, checked, knowledge_search._Dropped()
+    )
+    assert [ns for ns, _ in final] == [ns for ns, _ in ordinary] == read
 
 
 def test_the_loom_search_text_names_the_unread_namespaces() -> None:

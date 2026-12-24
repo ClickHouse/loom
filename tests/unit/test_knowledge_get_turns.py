@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,7 @@ from server.knowledge.app import (
     fetch_items,
     fresh_reads,
     item_links_read,
+    links_derived,
     source_access,
 )
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
@@ -90,7 +92,11 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["sequential"].append(sequential_reads_active())
         if state["fail"] is not None:
             raise state["fail"]
-        return {k: state["maps"][k] for k in keys if k in state["maps"]}
+        found = {k: state["maps"][k] for k in keys if k in state["maps"]}
+        if with_turns:
+            return found
+        # A read of the header columns alone, as the store's: no turn, no low-confidence span.
+        return {k: replace(tm, turns=(), low_confidence=()) for k, tm in found.items()}
 
     async def row_reach(org: str, ns: str, role: Any) -> bool | None:
         return state["admin"]
@@ -125,6 +131,27 @@ def test_turns_come_200_a_page_until_the_last(stored: dict[str, Any]) -> None:
     assert d.time_precision == "turn" and d.recording_files == 1
     # Read as the row is: a replica with the row but not yet its map would read `section`.
     assert stored["sequential"] == [True, True, True]
+
+
+def test_a_read_of_the_turns_places_each_turn_a_program_wrote(stored: dict[str, Any]) -> None:
+    """Fails when a turn of a participant stored non-human, or one stored as a bot's, is
+    left out, when a person's is placed, or when a later page of turns leaves out one of
+    an earlier page: the text served does not follow the pages of turns, and an answer's
+    `machine_authored` reads the places (`TurnMap.author_of`). A read without the turns
+    reads no author and places none."""
+    turns = list(_map(450).turns)
+    turns[1] = replace(turns[1], speaker="Notes app", speaker_ref=1)
+    turns[2] = replace(turns[2], author_kind="bot")
+    app = Participant("Notes app", "", "", non_human=True)
+    people = (Participant("Ana Ruiz", "ana@acme.com", ""), app)
+    stored["maps"][("team", "zoom://m/1", 2)] = replace(
+        _map(450), participants=people, turns=tuple(turns)
+    )
+    placed = tuple((t.char_start, t.char_end) for t in turns[1:3])
+    first = _discussion(_row())
+    assert first._machine_spans == placed
+    assert _discussion(_row(), cursor=first.next_turns_cursor)._machine_spans == placed
+    assert _discussion(_row(), include_turns=False)._machine_spans == ()
 
 
 def test_without_include_turns_no_turn_is_read(stored: dict[str, Any]) -> None:
@@ -225,6 +252,7 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
         fresh_reads.FRESH_SHAPE,
         item_links_read.LINKS_SHAPE,
         item_links_read.WALK_SHAPE,
+        links_derived.DERIVED_SHAPE,
     }
     assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == priced
     plan = SimpleNamespace(marked=False)

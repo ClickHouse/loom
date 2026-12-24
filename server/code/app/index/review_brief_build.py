@@ -11,14 +11,15 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.api.models_common import _WorkingTreeOut
 from server.code.app.index.pr_overlay import (
     HEAD_MOVED,
     NO_GIT_MIRROR,
+    WORKING_FIELDS,
     brief_note,
     note_may_change,
 )
 from server.code.app.index.review_brief import (
+    CALLER,
     DRIFTED,
     EMPTY,
     FAILED,
@@ -289,7 +290,7 @@ def _overlay_keys(inp: BriefInputs, impact: dict[str, Any] | None) -> dict[str, 
             note = "; ".join(n for n in (note, f"{HEAD_MOVED}: {head[:12]}") if n)
     if note:
         out["overlay_note"] = note
-    return out | {k: impact[k] for k in _WorkingTreeOut.model_fields if k in impact}
+    return out | {k: impact[k] for k in WORKING_FIELDS if k in impact}
 
 
 def _cut(sec: dict[str, Any], cause: str, left: int) -> None:
@@ -1536,6 +1537,9 @@ async def _tracker_section(
     except Exception as e:  # noqa: BLE001 — the section reports its failure; the brief still serves
         degradations.partial("code.review_brief", "tracker_failed", e)
         return failed_section("tracker", e)
+    if status == CALLER:
+        # this caller's rows: served to it, and its read marked the brief unkeepable
+        status = SERVED if rows else EMPTY
     if status != SERVED:
         return section(
             status,
@@ -1658,7 +1662,7 @@ def mark_held_back(payload: dict[str, Any]) -> list[str]:
     if failed := failed_reads(payload.get("sections") or {}):
         why.append(f"failed reads {failed}")
     if not degradations.keepable():
-        why.append("a read fell back")
+        why.append("a read fell back or answers this call alone")
     if (payload.get("provenance") or {}).get("tracker") == FAILED:
         why.append("tracker failed")
     if note_may_change(str(payload.get("overlay_note") or "")):

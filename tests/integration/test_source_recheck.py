@@ -94,7 +94,7 @@ async def test_a_copy_past_its_sources_recheck_age_is_served_once_the_source_adm
                 await call(
                     admin,
                     "namespace.register",
-                    {"org": org, "namespace": namespace, "owner_email": "owner@example.com"},
+                    {"org": org, "namespace": namespace, "owner_email": "test-suite"},
                 )
                 # The sync's own copy, which the source's live reader reads again.
                 copy = await _mirrored_copy.install(

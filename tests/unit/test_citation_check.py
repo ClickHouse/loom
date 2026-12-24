@@ -901,7 +901,7 @@ def _postgres(
     monkeypatch: pytest.MonkeyPatch, heads: dict[tuple[str, str], Any]
 ) -> list[tuple[str, str]]:
     """The Postgres authority, holding `heads` by `(namespace, key)`. Returns the reads
-    and head deletes it was sent, in order."""
+    it was sent, in order."""
     from server.core import pg
     from server.knowledge.store import pg_documents
 
@@ -928,13 +928,9 @@ def _postgres(
         calls.append(("heads", namespace))
         return {uri: heads[(namespace, uri)] for uri in uris if (namespace, uri) in heads}
 
-    async def drop_unbacked(org: str, namespace: str, uri: str, version: int) -> None:
-        calls.append((f"drop {uri}@{version}", namespace))
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "head_revisions", head_revisions)
     monkeypatch.setattr(pg_documents, "heads", read_heads)
-    monkeypatch.setattr(pg_documents, "drop_unbacked", drop_unbacked)
     return calls
 
 
@@ -944,9 +940,9 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
     """Under the Postgres authority each of the two reads also reads the heads: a
     readable namespace costs two ClickHouse and two Postgres statements, none of them
     sequential. A published head ClickHouse does not show costs the text read one more
-    ClickHouse read with sequential consistency, and the delete of that head when that
-    read does not find it either: what `get_many_by_uris` does for every reader. A
-    source with no head costs each read one more sequential ClickHouse read."""
+    ClickHouse read with sequential consistency and no Postgres statement more: what
+    `get_many_by_uris` does for every reader. A source with no head costs each read one
+    more sequential ClickHouse read."""
     from server.knowledge.store import pg_documents
 
     namespaces = [NS, "a", "b", "c"]
@@ -972,7 +968,7 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
     assert await _check(_cite("one"), _cite("two")) == [FOUND] * 2
     assert len(ch.statements(HEADS_SQL)) == 1 and len(ch.statements(TEXT_SQL)) == 2
     assert ch.statements(TEXT_SQL)[1].params["uris"] == ["one"]
-    assert postgres == [("head_revisions", NS), ("heads", NS), ("drop one@999", NS)]
+    assert postgres == [("head_revisions", NS), ("heads", NS)]
     assert docs.sequential == [False, False, True]
 
     # No document has a head, as before the authority mover copies them: the worst case.
@@ -990,7 +986,7 @@ async def test_under_postgres_a_source_with_no_head_is_confirmed_sequentially(
     docs: Documents, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Postgres holds no head of a source with no row left (a commit taken back by
-    `drop_version`, a head `drop_unbacked` deleted), of an erased one, of one written
+    `drop_version`), of an erased one, of one written
     before the namespace had heads, or of a key it cannot store. A replica behind may
     still show such a source live, so a live answer read without sequential consistency
     is read again with it: a source since taken back or erased is missing, never

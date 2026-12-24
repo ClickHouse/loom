@@ -592,7 +592,9 @@ async def delete_run_reads_by_session(
     return await delete_scoped(
         RUN_READS_TABLE,
         org=org,
-        scope_where=session_pred("session_id", SESSION_NAMESPACE_COLUMNS[RUN_READS_TABLE]),
+        scope_where=session_pred(
+            "session_id", namespace_column=SESSION_NAMESPACE_COLUMNS[RUN_READS_TABLE]
+        ),
         params={"ns": namespace, "sid": session_id},
         ch=ch,
     )
@@ -1504,12 +1506,69 @@ async def scrub_entity_decisions_by_user(
     )
 
 
+_PAIRS = "loom.entity_pairs"
+_PAIR_PRINCIPAL = f"({LABEL_ACTOR} OR {DECISION_REVOKER})"
+# The user's entity pair rows, each newest version once more with the user replaced as the
+# principal that wrote or revoked it and their words emptied. The flags are worked out in
+# the inner query: a REPLACE named `actor` would shadow the column for the other
+# expressions.
+ENTITY_PAIRS_SCRUB = (
+    f"INSERT INTO {_PAIRS} SELECT * EXCEPT (_a, _r) REPLACE ("
+    f"if(_a, '{ERASED}', actor) AS actor, if(_a, '', reason) AS reason, "
+    f"if(_r, '{ERASED}', revoked_by) AS revoked_by, "
+    "if(_r, '', revoke_reason) AS revoke_reason, "
+    "toUInt64(toUnixTimestamp64Nano(now64(9))) AS version) "
+    f"FROM (SELECT *, {LABEL_ACTOR} AS _a, {DECISION_REVOKER} AS _r FROM {_PAIRS} FINAL "
+    f"WHERE org = {{org:String}} AND {_PAIR_PRINCIPAL})"
+)
+
+
+async def scrub_entity_pairs_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The entity pair rows the user wrote or revoked under any of their spellings, in
+    every namespace of the org: each newest version written again with the user replaced
+    and their words emptied, then every older version naming them deleted. A decision
+    stays in force or revoked as it was. BackendUnavailableError when the rewrite wrote
+    other than the rows it read, so the step fails and runs again."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "label_actors": label_actors(spellings)}
+    where = f"org = {{org:String}} AND {_PAIR_PRINCIPAL}"
+    with sequential_reads():
+        now = await ch.query_one("SELECT toUInt64(toUnixTimestamp64Nano(now64(9))) AS v")
+        if now is None:  # a SELECT with no FROM answers one row
+            raise BackendUnavailableError("the server clock read answered no row; retry erasure")
+        read = await ch.query_one(f"SELECT count() AS n FROM {_PAIRS} FINAL WHERE {where}", params)
+        expected = int(read["n"]) if read else 0
+        # No deduplication token: a retry after a cut attempt selects other rows, and a
+        # token would drop its first blocks.
+        written = await ch.execute(ENTITY_PAIRS_SCRUB, params, dedup=False) if expected else 0
+    if written != expected:
+        raise BackendUnavailableError(
+            f"the entity pair scrub wrote {written} of {expected} rows; retry erasure"
+        )
+    older = f"{where} AND version < {{cut:UInt64}}"
+    await erasure_mutations.count_then_mutate(
+        _PAIRS,
+        count_where=older,
+        mutation="DELETE",
+        mutation_where=older,
+        params={**params, "cut": int(now["v"])},
+        final=False,
+        ch=ch,
+    )
+    return expected
+
+
 async def delete_skills_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every act on every skill of the namespace: the text of each revision, and the
     notes and names its writers and reviewers left."""
-    return await delete_scoped(
+    reviews = await delete_scoped(
+        "loom.skill_reviews", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+    return reviews + await delete_scoped(
         "loom.skills", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from tests.unit.test_scip_to_delta_cli import _CONVERTER, _add_doc, _fn, _pb
 
-_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
+_HARNESS = _CONVERTER.parent
 _LIB = _HARNESS / "lib.sh"
 _TS_PROJECTS = _HARNESS / "scip_ts_projects.py"
 _MERGE = _HARNESS / "scip_merge_indexes.py"

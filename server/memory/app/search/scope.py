@@ -21,6 +21,7 @@ from server.core.shielded import to_its_end
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX, MemorySearchInput
 from server.memory.app import identity as identity_app
 from server.memory.app.identity import EntityIdentity
+from server.memory.app.private_notes import PrivateReach
 from server.memory.app.search.query_plan import _enrichment_parser_gate_active
 from server.memory.domain.graph_quality import names_only
 from server.memory.domain.search_types import Overlay
@@ -56,6 +57,9 @@ class _SearchRun:
     # Which namespaces the caller took up (`taken_up.launch_take_up_read`); None when the
     # request gets no taken-up hit.
     taken_up_namespaces_task: asyncio.Task[list[str]] | None = None
+    # Where the caller's private notes are (`private.launch_reach`); None when the request
+    # gets none.
+    private_reach_task: asyncio.Task[PrivateReach | None] | None = None
     # Scope, filled before the embed (parser-gate prelaunch) or after it.
     namespaces: list[str] = field(default_factory=list)
     # Whether `namespaces` is a priority order (a scoped token's), and the
@@ -114,6 +118,7 @@ class _SearchRun:
                 self.calibration_task,
                 self.fanout_task,
                 self.taken_up_namespaces_task,
+                self.private_reach_task,
                 self.identity_task,
                 self.term_task,
                 *self.side_tasks,
@@ -145,12 +150,12 @@ class _SearchRun:
 
 def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
     """Phase 4: launch the config-plane reads (rerank config, calibration,
-    fan-out namespaces, taken-up namespaces) as tasks so they overlap the
+    fan-out namespaces, taken-up namespaces, private notes) as tasks so they overlap the
     plan/LLM/embed phases, and note whether the token's namespace order is
     authoritative."""
     from server.memory.app.embedder_calibration import resolve_calibration
     from server.memory.app.rerank import get_namespace_rerank_config
-    from server.memory.app.search import taken_up
+    from server.memory.app.search import private, taken_up
 
     # Config-plane reads depend only on request identity, so they run
     # concurrently with the plan/LLM/embed stages and are awaited at first use.
@@ -174,6 +179,7 @@ def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
         calibration_task=_calibration_task,
         fanout_task=_fanout_task,
         taken_up_namespaces_task=taken_up.launch_take_up_read(input),
+        private_reach_task=private.launch_reach(input),
     )
 
 

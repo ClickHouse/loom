@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,14 +23,17 @@ from server.identity.domain.read_scope import (
     ReadFilters,
     bind_request_read_filters,
 )
-from server.memory.app import code_plane_reads
+from server.memory.app import after_write, code_plane_reads
+from server.memory.app.read_receipts import records_receipts
 from server.memory.domain.code_change import (
     DependencyChange,
     dependency_fields,
     without_dependencies,
 )
+from server.memory.domain.read_receipts import MEMORY
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
+from tests.unit import receipt_fakes
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
@@ -320,6 +324,22 @@ async def test_symbol_lessons_are_whole_until_an_opt_in_budget_fits_them(monkeyp
     assert [row["memory_key"] for row in fitted] == ["short"]
 
 
+@pytest.mark.asyncio
+async def test_a_symbol_lesson_names_the_class_of_a_copied_memory_alone(monkeypatch) -> None:
+    """A lesson of a memory copied from outside Loom carries the memory's class, which
+    fences its text over MCP; a written memory's lesson names none."""
+    excerpts = [
+        dict(_excerpt("m1", "copied"), source_class="imported"),
+        dict(_excerpt("m2", "written"), source_class="asserted"),
+    ]
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    rows = await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
+    assert {r["memory_key"]: r.get("source_class") for r in rows} == {
+        "copied": "imported",
+        "written": None,
+    }
+
+
 def _names_changed_code(lesson: dict[str, Any]) -> dict[str, Any]:
     change = DependencyChange(path="src/b.py", symbol="src.b::f", changed_since="c" * 40)
     return lesson | dependency_fields([change], 0)
@@ -367,6 +387,34 @@ async def test_a_capped_lesson_of_two_members_names_all_that_changed_or_nothing(
     alone = sum(code_plane_reads.lesson_tokens(without_dependencies(row)) for row in whole)
     for cap in range(alone, total, 5):
         assert named(await served(cap)) == []
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_a_symbol_lessons_rows_are_receipted_at_their_version_with_no_hash(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """A code answer's lesson is receipted at the version this read noted. The statement
+    selects no redaction time, so no hash is noted: a redacted row's stored hash is the
+    removed text's."""
+    excerpts = [_excerpt("m1", "first") | {"version": 4}, _excerpt("m2", "second")]
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+
+    @records_receipts()
+    async def read(_input: Any) -> list[dict[str, Any]]:
+        return await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
+
+    served = await read(receipt_fakes.INPUT)
+    await after_write.drain()
+    assert {row["memory_key"] for row in served} == {"first", "second"}
+    assert sorted(receipt_fakes.receipts_of(written)) == [
+        receipt_fakes.receipt(MEMORY, "agent-a", "first", 4),
+        receipt_fakes.receipt(MEMORY, "agent-a", "second", 0),
+    ]
 
 
 @pytest.mark.asyncio

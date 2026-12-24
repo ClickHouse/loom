@@ -2,7 +2,12 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhoAmI } from "../../api";
-import type { SpeakerPreview, SpeakerPreviewDocument, SpeakerPreviewNamespace } from "../../api/speakerErasure";
+import type {
+  SpeakerDerivedRow,
+  SpeakerPreview,
+  SpeakerPreviewDocument,
+  SpeakerPreviewNamespace,
+} from "../../api/speakerErasure";
 import { useStore } from "../../lib/state";
 import { ApiError } from "../../lib/errors";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
@@ -16,6 +21,7 @@ import {
   groupsOf,
   listed,
   mirrorLine,
+  namingLabel,
   narrowedSelection,
   selectionOf,
 } from "./SpeakerErasure";
@@ -277,11 +283,16 @@ describe("SpeakerErasure", () => {
     // Every cause is named, and the way past each that previewing again at once does not change.
     expect(
       screen.getByText(
-        /ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found/,
+        /ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its accounts hold one of the emails \(a shared address\), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs or other accounts found/,
       ),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Documents waiting for delivery land in a moment: preview again then\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /holds more IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs, accounts or names/,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/without the email, which leaves out what matches only by the email/)).toBeInTheDocument();
     expect(screen.getByText("No match by these identifiers in the documents Loom could check.")).toBeInTheDocument();
@@ -556,7 +567,7 @@ describe("SpeakerErasure", () => {
     await preview();
     expect(
       await screen.findByText(
-        "slack U07: stored beside the email; shown as Ana Ruiz. In 6 namespaces: eng, ops, sales, support, web and 1 more.",
+        "slack U07: found from the email (stored beside it, or in the participant's stored identity); shown as Ana Ruiz. In 6 namespaces: eng, ops, sales, support, web and 1 more.",
       ),
     ).toBeInTheDocument();
     expect(screen.getAllByRole("checkbox", { name: "U07 is not this person's: leave it out" })).toHaveLength(1);
@@ -636,7 +647,11 @@ describe("SpeakerErasure", () => {
       expect.any(AbortSignal),
     );
     expect(await screen.findByText("github octo-ana: given.")).toBeInTheDocument();
-    expect(screen.getByText(/^slack U07: stored beside the email\. No display name in the turns/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /^slack U07: found from the email \(stored beside it, or in the participant's stored identity\)\. No display name in the turns/,
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByText("Found in 1 issue: 3 turns.")).toBeInTheDocument();
     expect(screen.getByText("Forms a text may name this person by: octo-ana, @octo-ana")).toBeInTheDocument();
     expect(screen.getByText("eng · acme/app · 3 change-history rows by this person's login (1 listed)")).toBeVisible();
@@ -1169,5 +1184,104 @@ describe("SpeakerErasure", () => {
       ).toBeInTheDocument();
       expect(screen.queryByText(/10,000/)).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("derived rows", () => {
+  const LINE = "A derived record is judged against the person's words in the items it records as its sources.";
+
+  function row(over: Partial<SpeakerDerivedRow> = {}): SpeakerDerivedRow {
+    return {
+      kind: "document",
+      namespace: "wiki",
+      key: "wiki://acme/notes",
+      memory_id: "",
+      basis: "quotes",
+      path: "derived_from zoom://a",
+      summary: "Planning notes",
+      ...over,
+    };
+  }
+
+  function derived(more = 0): SpeakerPreview {
+    return {
+      ...answer(
+        block({
+          documents: [doc("zoom://a")],
+          derived_rows: [
+            row(),
+            row({ kind: "memory", key: "notes/owner", memory_id: "m-1", basis: "names", summary: "Owner: Ana Ruiz" }),
+          ],
+          derived_more: more,
+          derived_outside_scope: 2,
+        }),
+      ),
+      derived_line: LINE,
+    };
+  }
+
+  it("lists each kind with its basis and path, the counts outside reach and the fixed line", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(derived());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText("1 derived document built from this person's items")).toBeInTheDocument();
+    expect(
+      screen.getByText("Planning notes · wiki/wiki://acme/notes · Quotes · derived_from zoom://a"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Owner: Ana Ruiz · wiki/notes/owner · Names · derived_from zoom://a")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "2 derived records that quote or name this person are in namespaces this erasure does not reach: only an org admin's erasure can change them.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+  });
+
+  it("counts the derived records in reach it does not list", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(derived(3));
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(
+      await screen.findByText(
+        "3 other derived records quote or name this person and are not listed: past the 500 of each kind, or where you cannot read them; an erasure judges them too.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("counts the derived records an erasure removes, the naming ones only with the option", () => {
+    const quoting = confirmSummary(derived(), {
+      keepTitles: [],
+      includeNamingDecisions: false,
+      retitleLater: false,
+      leaveMirrors: [],
+    });
+    expect(quoting).toContain("1 derived record built from this person's items is erased with every version.");
+    expect(quoting).toContain(
+      "2 derived records that quote or name this person are in namespaces this erasure does not reach and stay; an org admin's erasure reaches them.",
+    );
+    expect(quoting.at(-1)).toBe(LINE);
+    const naming = confirmSummary(derived(), {
+      keepTitles: [],
+      includeNamingDecisions: true,
+      retitleLater: false,
+      leaveMirrors: [],
+    });
+    expect(naming).toContain("2 derived records built from this person's items are erased with every version.");
+    // The rows it does not list are judged too, so the count is a bound.
+    const more = confirmSummary(derived(3), {
+      keepTitles: [],
+      includeNamingDecisions: false,
+      retitleLater: false,
+      leaveMirrors: [],
+    });
+    expect(more).toContain("Up to 4 derived records built from this person's items are erased with every version.");
+  });
+
+  it("offers the naming option for derived records as for decisions", () => {
+    expect(namingLabel(2, 0)).toBe("Also delete the 2 decisions that name this person without quoting them");
+    expect(namingLabel(0, 1)).toBe("Also delete the 1 derived record that names this person without quoting them");
+    expect(namingLabel(1, 3)).toBe(
+      "Also delete the 1 decision and 3 derived records that name this person without quoting them",
+    );
   });
 });

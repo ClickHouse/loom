@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
@@ -33,6 +33,11 @@ SCREEN_MIGRATION = 306
 # replica runs it, since an older build's purge deletes it
 # (schemas/migrations/312_held_decisions_gate.sql).
 HELD_DECISIONS_MIGRATION = 312
+# The first build whose `github` turn feeds each listed issue to the gate: retention above 0
+# on a `github` source is written only once every live replica runs it, since an older
+# build reads such a controls row as unreadable and blocks the source's turns
+# (schemas/migrations/376_github_retention_gate.sql).
+GITHUB_RETENTION_MIGRATION = 376
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
@@ -43,10 +48,13 @@ SCOPES = ("discussions", "all")
 AUTHORED_KINDS = frozenset({"slack"})
 DISCUSSION_TYPES = frozenset({"meeting_transcript", "slack_thread", "slack_channel_day"})
 ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a discussion
-NO_TRANSCRIPTS = frozenset({"notion", "linear"})  # retention there names `all` explicitly
-FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack"})  # retire on evidence anyway
+NO_TRANSCRIPTS = frozenset({"notion", "linear", "github"})  # retention names `all` there
+# The kinds that retire on evidence anyway.
+FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack", "github"})
 # The kinds whose turn feeds every listed item to the gate before its fetch.
-RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"})
+RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack", "github"})
+# The kinds whose retention above 0 waits for the fleet, and the migration it waits for.
+RETENTION_GATES: Final[Mapping[str, int]] = {"github": GITHUB_RETENTION_MIGRATION}
 # The kinds whose turn applies `optout_reaction`.
 REACTION_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
@@ -174,7 +182,7 @@ def defaults(kind: str, source_id: str) -> Controls:
 
 class StoredControls(NamedTuple):
     controls: Controls
-    raw_scope: str  # '' when no call sent a scope: notion and linear need an explicit `all`
+    raw_scope: str  # '' when no call sent a scope: NO_TRANSCRIPTS kinds need an explicit `all`
     version: int = 0  # the row's version; 0 with no row of the live source id
 
 
@@ -241,25 +249,6 @@ def store_kind_refused(kind: str, field: str) -> BadConfigError:
         )
     return BadConfigError(
         f"{field} applies to Zoom recording sources only.", reason="store_check_kind"
-    )
-
-
-def reads_people(config: Mapping[str, Any]) -> bool:
-    """Whether a recording config, as sent or as stored, reads people's meetings rather
-    than the meeting ids it lists."""
-    return bool(config.get("scope", "ids") != "ids")
-
-
-def store_scope_refused(config: Mapping[str, Any], field: str) -> BadConfigError | None:
-    """`follow_store` or `start_store_check` on a recording source whose config reads
-    people's meetings: the store check lists the meetings a source names by id, so it
-    would find none of them. None for a source that lists meeting ids."""
-    if not reads_people(config):
-        return None
-    return BadConfigError(
-        f"{field} applies to a recording source that lists meeting ids, not to one that "
-        "reads people's meetings.",
-        reason="store_check_scope",
     )
 
 
@@ -571,7 +560,14 @@ def new_pass_id() -> str:
 # ---------------------------------------------------------------------------------------
 
 GOVERNANCE_KEY_PREFIX = "knowledge_source_governance:"
-COUNT_KEYS = ("retention_pending", "retention_pending_held", "retention_unknown_time")
+# The governance row's counts: the retention counts every recount writes, and the follow
+# candidates the store leg holds, which only a governance pass writes.
+COUNT_KEYS = (
+    "retention_pending",
+    "retention_pending_held",
+    "retention_unknown_time",
+    "store_deleted_held",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -580,7 +576,7 @@ class StateDelta:
 
     add_unsettled: tuple[str, ...] = ()
     drop_unsettled: tuple[str, ...] = ()
-    counts: Mapping[str, int] | None = None  # replaces `counts` when given
+    counts: Mapping[str, int] | None = None  # each given count replaces the stored one
     pass_at: datetime | None = None
     more: bool | None = None
     blocked: tuple[str, ...] | None = None  # governance's finding, replaced when given
@@ -653,7 +649,9 @@ def apply_state_delta(
     )
     out = {k: v for k, v in own.items() if k not in ("v", "unsettled")}
     if delta.counts is not None:
-        out["counts"] = {k: int(v) for k, v in delta.counts.items()}
+        stored_counts = out.get("counts")
+        kept = stored_counts if isinstance(stored_counts, dict) else {}
+        out["counts"] = {**kept, **{k: int(v) for k, v in delta.counts.items()}}
     if delta.pass_at is not None:
         out["pass_at"] = utc_instant(delta.pass_at).isoformat()
     if delta.more is not None:

@@ -102,6 +102,23 @@ function runs(part) {
   return { program, sub: script && `run ${script}` };
 }
 
+/** What each part of `command` runs, `{ program, sub }`, in their order. */
+export const commandsRun = (command) =>
+  listParts(commandsAlone(command))
+    .map(({ part }) => runs(part))
+    .filter(Boolean);
+
+// A program that takes a subcommand, named in prose, and the words after it: `make test` of
+// "run make test, then push".
+const NAMED = new RegExp(
+  String.raw`(?<![\w./@-])(${[...SUBCOMMANDS, "git"].join("|")})(?=((?: (?:[\w@%+=:/~$-]|\.(?=\w))+){1,8}))`,
+  "g",
+);
+
+/** The commands that `text` names, in its prose or its code, as commandsRun answers them. */
+export const commandsNamed = (text) =>
+  [...text.matchAll(NAMED)].map(([, program, rest]) => runs(program + rest)).filter(Boolean);
+
 /** Whether `line` names the program and the last word of its subcommand. */
 const tells = (line, { program, sub }) => {
   const named = line.split(/[^\w.-]+/);

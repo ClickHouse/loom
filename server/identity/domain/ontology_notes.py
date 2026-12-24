@@ -41,8 +41,8 @@ NoteReason = Literal[
     "endpoint_type",
 ]
 
-# not a setting: how far a suggestion may be from the spelling, in edits of its key; a term
-# more edits away is another word, not a misspelling of it
+# not a setting: how far a suggestion may be from the spelling, in edits of its key; a
+# spelling more edits from a term is another word, not a misspelling of it
 SUGGEST_EDITS_MAX: Final = 2
 # How many accepted types a `type_unregistered` text names.
 TYPES_NAMED: Final = 3

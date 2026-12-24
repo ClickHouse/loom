@@ -9,9 +9,9 @@
 //   {t, e: "silent", w: why}            a prompt that got no memory (SILENT_WORDS)
 //   {t, e: "start"}                     the session began, in a client that names each subagent
 //   {t, e: "subagent"}                  a subagent started, whether or not it got memory
-import { planeEnabled, promptContextOn, redactSecrets } from "./loom-client.mjs";
+import { agentMode, envSwitch, planeEnabled, promptContextOn, redactSecrets, resolveToken } from "./loom-client.mjs";
 import { recallArm } from "./recall-labels.mjs";
-import { sessionRunId } from "./run-hook.mjs";
+import { runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { appendLog, readLog } from "./session-log.mjs";
 import { noRecallNow, offView } from "./session-switches.mjs";
 
@@ -69,6 +69,19 @@ function silence({ env, payload, kind, view, now }) {
 export function mayRecall({ env = process.env, payload, kind, view = offView(payload, { env }), now = Date.now() }) {
   const why = silence({ env, payload, kind, view, now });
   return { ok: !why, why };
+}
+
+/** lib/likely-used.mjs, where the memories the session likely used are noted for the run's
+ *  close to report; null with LOOM_LIKELY_USED=off, and where the mode, the ledger's switch
+ *  or a missing credential leaves no memory or no run. */
+export async function likelyUsedLib() {
+  const on =
+    envSwitch("LOOM_LIKELY_USED", true) &&
+    planeEnabled("memory") &&
+    planeEnabled("ledger") &&
+    runLedgerEnabled() &&
+    (agentMode() || resolveToken());
+  return on ? import("./likely-used.mjs") : null;
 }
 
 /** Whether the server answered a hook's requests, `results` being postBoundedResult's: true

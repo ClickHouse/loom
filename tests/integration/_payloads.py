@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.memory.api.models_session_brief import SessionBriefGetInput
 
 # Response fields that echo the request's own query text; not a leak.
 _ECHO_KEYS = {
@@ -251,6 +252,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     if model is KnowledgeGetInput:
         # knowledge.get needs `source_uri` or `items`: read tenant A's canary document.
         hints["source_uri"] = seed.document_uri or "canary"
+    if model is SessionBriefGetInput:
+        # Without a key, a session or a project it is refused: read tenant A's canary brief.
+        hints["brief_key"] = seed.brief_key
     if "identifiers" in model.model_fields:
         # erasure.speaker_preview: one person, by email, in the namespace probed.
         hints["namespaces"] = [namespace]

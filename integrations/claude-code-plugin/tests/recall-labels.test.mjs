@@ -16,6 +16,11 @@ test("the holdout is the share of sessions it names, and a larger share keeps a 
   assert.deepEqual([heldOut("0", ids).length, heldOut("100", ids).length], [0, ids.length]);
 });
 
+test("the same session keeps its place at the holdout boundary", () => {
+  assert.equal(recallArm(share("30.96"), "session-1"), "on");
+  assert.equal(recallArm(share("30.97"), "session-1"), "holdout");
+});
+
 test("a share outside 0 to 100 is the nearest one, and no number is none", () => {
   for (const [value, expected] of [
     [undefined, 0],

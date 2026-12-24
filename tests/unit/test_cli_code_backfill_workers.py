@@ -940,6 +940,44 @@ def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
     assert count == workers
 
 
+@pytest.mark.parametrize(
+    ("flag", "setting", "asked"),
+    [
+        (4, 0, "4"),  # the flag
+        (None, 3, "3"),  # the setting
+        (None, 0, ""),  # sized from the host: 8 on a server
+        (1, 0, ""),
+    ],
+)
+def test_under_chdb_the_run_starts_no_worker_and_says_so_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flag: int | None,
+    setting: int,
+    asked: str,
+) -> None:
+    """The run holds chDB's data directory from its connect, and the engine refuses it to
+    any other process: a worker would end the run, its refusal naming another process."""
+    import argparse
+
+    from server.cli.code_backfill import _worker_count
+    from server.settings import settings
+
+    _host(monkeypatch, cpus=32, free_gib=60)
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "code_backfill_workers", setting)
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    embedder = SimpleNamespace(model_name="local:bge-small")
+    args = argparse.Namespace(workers=flag)
+    assert _worker_count(args, 50_000, embedder, edge_pass=True, reused=True) == 1
+    out, err = capsys.readouterr()
+    said = (
+        f"workers: 1, not {asked}: LOOM_STORAGE=chdb runs in one process, which alone opens "
+        "its directory\n"
+    )
+    assert not out and err == (said if asked else "")
+
+
 def test_the_command_names_no_worker_count_by_default() -> None:
     import argparse
 

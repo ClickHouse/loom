@@ -45,6 +45,7 @@ search = Operation(
         # `next`: the reply names one.
         replaced_by_next=("knowledge.cut",),
         shed=shed_hit_links,
+        spare=("memory.private_results",),
     ),
 )
 

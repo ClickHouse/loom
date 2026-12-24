@@ -66,6 +66,8 @@ _SKIP = {
     # come back from it, and the test server has no GitHub to ask
     "code.repo.remote_branches",
 }
+# They span every namespace of a session, a restricted code namespace included.
+_SESSION_READS = {"session.receipt", "session.list"}
 _CORE = {
     "code.search",
     "code.grep",
@@ -287,7 +289,11 @@ def tokens(seed: _Seed, mint_test_token) -> dict[str, str]:
 def _read_ops() -> list[Any]:
     from server.operations.registry import ALL_OPERATIONS
 
-    return [op for op in ALL_OPERATIONS if op.name.startswith("code.") and op.name not in _SKIP]
+    return [
+        op
+        for op in ALL_OPERATIONS
+        if (op.name.startswith("code.") and op.name not in _SKIP) or op.name in _SESSION_READS
+    ]
 
 
 def _hints(seed: _Seed) -> dict[str, Any]:

@@ -99,7 +99,8 @@ async def test_the_worklist_reads_leave_a_withheld_native_source_out(local: Kept
 @needs_clickhouse
 async def test_the_held_column_and_the_tags_read_agree_with_the_term(local: KeptCH) -> None:
     params: dict[str, Any] = {"org": ORG}
-    held, _ = TAGGED.held_sql(params)
+    # the held term alone: no copy here is stale, and no audience cuts a namespace
+    held, _stale, _audience = TAGGED.held_sql(params)
     rows = await local.query_all(
         f"SELECT namespace, source_uri, {held} AS held FROM loom.documents"
         " WHERE org = {org:String} ORDER BY namespace, source_uri",

@@ -8,7 +8,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
 import { REVIEWS_UNREAD_LINE } from "./DecisionTrust";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, SelectedMemory } from "./MemoryInspector";
 
 // The drawer's lifecycle actions write through the row's own identity, and each is
 // offered only to a role the server lets call it.
@@ -157,6 +157,23 @@ describe("MemoryInspector lifecycle actions", () => {
       });
     },
   );
+
+  it.each(["m-live", "m-reused"])("checks the selected memory ID when the same writer returns %s", async (memoryId) => {
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, memory_id: memoryId });
+    useStore.getState().inspect("coffee_pref", {
+      namespace: row.namespace,
+      agent: row.agent,
+      userId: row.user_id,
+      sessionId: row.session_id,
+      memoryId: "m-live",
+      exact: true,
+    });
+    const { unmount } = render(<SelectedMemory identity={identity} memoryKey="coffee_pref" />);
+    expect(await screen.findByText(memoryId === "m-live" ? "oat milk, no sugar" : /Memory not found/)).toBeVisible();
+    expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", expect.anything());
+    unmount();
+    useStore.getState().inspect(null);
+  });
 
   it("shows the selected row when the lookup returns its writer", async () => {
     vi.mocked(api.getMemory).mockResolvedValue(LIVE);
@@ -333,10 +350,18 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(vi.mocked(api.setMemory).mock.calls[1][0]).toEqual(row);
   });
 
+  // Fails when the confirm promises a restore: memory.delete refuses the text it removes.
   it("deletes the row it shows, and says so when nothing was deleted", async () => {
     await open("writer");
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(api.deleteMemory).toHaveBeenCalledWith(row, "coffee_pref"));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Delete coffee_pref?",
+        message:
+          "Deleting it refuses its text for good: it cannot be restored, and a later memory for the same user in this namespace that contains this text is not saved. To correct a wrong value, edit it instead.",
+      }),
+    );
     cleanup();
 
     vi.mocked(api.deleteMemory).mockResolvedValueOnce({ tombstoned: false, version: 0 });

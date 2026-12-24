@@ -76,6 +76,18 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     started = time.monotonic()
     start_stage_wall()  # every code_span below reports into it
     org, ns = resolve_code_identity(input.org, input.namespace)
+    out = await _single_search(input, org, ns, started)
+    # The namespace the answer was read from, which the caller's input does not name for a
+    # repository group left with one member: its read receipts are that one's.
+    out._served_namespace = ns
+    return out
+
+
+async def _single_search(
+    input: CodeSearchInput, org: str, ns: str, started: float
+) -> CodeSearchOutput:
+    """The single-namespace search of `ns`, which `input` names or a repository group
+    narrowed it to."""
     repo = CodeRepo()
     budget = code_deadline.start(resolve_deadline_ms(input.deadline_ms), started=started)
 

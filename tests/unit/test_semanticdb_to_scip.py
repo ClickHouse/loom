@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 
 _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
-_SCIP = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip"
 
 
 def _converter():
@@ -129,7 +128,7 @@ def _semanticdb():
 
 
 def _scip():
-    spec = importlib.util.spec_from_file_location("scip_pb2", _SCIP / "vendor" / "scip_pb2.py")
+    spec = importlib.util.spec_from_file_location("scip_pb2", _HARNESS / "vendor" / "scip_pb2.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules.setdefault("scip_pb2", mod)
@@ -322,7 +321,7 @@ def test_a_scala_document_without_occurrences_retires_its_file_in_the_delta(tmp_
     out.write_bytes(index.SerializeToString())
 
     spec = importlib.util.spec_from_file_location(
-        "semanticdb_test_delta_converter", _SCIP / "scip_to_delta.py"
+        "semanticdb_test_delta_converter", _HARNESS / "scip_to_delta.py"
     )
     assert spec is not None and spec.loader is not None
     delta_converter = importlib.util.module_from_spec(spec)

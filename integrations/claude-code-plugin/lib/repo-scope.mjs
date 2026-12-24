@@ -827,7 +827,8 @@ export async function lookupIndexedRepo(root, opts = {}) {
 
 /** The lookup's requests, and its cache write. `timeoutMs` bounds the
  *  requests; `boundMs`, the whole lookup's bound (unset, the requests'), is
- *  what an unresolved entry keeps. */
+ *  what an unresolved entry keeps, cut to the time left until `until` (epoch
+ *  ms, when the caller's `post` gives up) as the first request is sent. */
 async function askIndexedRepo(
   root,
   remotes,
@@ -841,6 +842,7 @@ async function askIndexedRepo(
     post = postBounded,
     timeoutMs = undefined,
     boundMs = undefined,
+    until = Infinity,
     cache = true,
   } = {},
 ) {
@@ -863,6 +865,8 @@ async function askIndexedRepo(
     // minted for its creator's own subject has one set of rows, as `code.repos` reads it.
     const { sub, creator } = decodeTokenClaims(bearer);
     const delegated = Boolean(creator) && creator !== sub;
+    // Read here, after the git calls above have used up some of it.
+    const had = Math.min(boundMs ?? budget, until - Date.now());
     let repos = await post("code.repos", { consumer, repos: full }, { token: bearer, serverUrl, timeoutMs: budget });
     let match = candidateLookupOutcome(repos, remotes, branch, delegated, localDefaults);
     if (!match.hit && !match.unresolved && full.length < slugs.length && full.length) {
@@ -875,7 +879,7 @@ async function askIndexedRepo(
       // `by` names the hook whose lookup went unanswered: the prompt hook asks
       // again after one a session made as it started. `boundMs` is how long
       // it had: a hook with a longer bound asks again (`standsFor`).
-      entry = { ts: now(), indexed: false, unresolved: true, by: consumer, boundMs: boundMs ?? budget };
+      entry = { ts: now(), indexed: false, unresolved: true, by: consumer, boundMs: had };
     } else if (match.hit) {
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       const status = await post(

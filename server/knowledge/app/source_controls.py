@@ -22,10 +22,9 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 from server.auth import authz, machines
-from server.auth.context import current_auth
 from server.core import ch, ch_params
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -68,6 +67,7 @@ from server.knowledge.domain.source_controls import (
     PENDING_DELAY,
     PREVIEW_TTL,
     RETENTION_CAUSES,
+    RETENTION_GATES,
     RETENTION_KINDS,
     RETENTION_UNREADABLE,
     SOURCE_CONTROLS_MIGRATION,
@@ -93,11 +93,9 @@ from server.knowledge.domain.source_controls import (
     merge,
     merge_blocked,
     not_governable,
-    reads_people,
     restored_sentence,
     shortened,
     store_kind_refused,
-    store_scope_refused,
     utc_instant,
 )
 from server.knowledge.domain.sources import KnowledgeSource
@@ -138,10 +136,14 @@ T = TypeVar("T")
 # ======================================================================================
 
 
-async def require_controls_fleet() -> None:
+async def require_controls_fleet(kind: str = "", retention_days: int = 0) -> None:
     """A write of source controls is refused until every live replica runs the controls
-    migration: a build before it would fetch an item past a retention it does not read."""
+    migration: a build before it would fetch an item past a retention it does not read.
+    One of a retention above 0 on a `kind` of `RETENTION_GATES` waits for that kind's
+    migration too: an older build reads the row as unreadable."""
     await machines.require_fleet(ch.get_client(), SOURCE_CONTROLS_MIGRATION)
+    if retention_days and (at := RETENTION_GATES.get(kind)):
+        await machines.require_fleet(ch.get_client(), at)
 
 
 def require_governable(src: KnowledgeSource) -> None:
@@ -521,6 +523,8 @@ class GovernanceView:
     rules: list[RuleOut] | None = None  # namespace admins only
     follow_store: bool = False  # off when unreadable
     store_check: StoreCheck | None = None  # a recording source's, for an admin only
+    # The follow candidates governance holds over the absent share, while it follows.
+    store_deleted_held: int = 0
     secret_policy: str = ""  # '' for the deployment default, and when unreadable
     secret_allow_pattern_count: int = 0
     exclude_authors: list[str] | None = None  # a chat source's, for an admin only
@@ -686,6 +690,7 @@ def _view(
         counts_of(state.detail) if state and state.source_id == src.source_id else counts_of({})
     )
     held = counts["retention_pending_held"]
+    follows = src.kind == "recording" and controls.follow_store
     return GovernanceView(
         unreadable=controls_unreadable or changes_unreadable,
         controls_unreadable=controls_unreadable,
@@ -699,8 +704,9 @@ def _view(
         pending_changes=pending,
         recording_links=src.kind == "recording" and controls.recording_links,
         optout_reaction=controls.optout_reaction,
-        follow_store=src.kind == "recording" and controls.follow_store,
+        follow_store=follows,
         store_check=check_view,
+        store_deleted_held=counts["store_deleted_held"] if follows else 0,
         secret_policy=controls.secret_policy,
         secret_allow_pattern_count=len(controls.secret_allow_patterns),
         exclude_authors=(
@@ -712,19 +718,6 @@ def _view(
 async def is_admin(org: str, namespace: str) -> bool:
     """One admin check per response; None counts as not admin."""
     return await authz.row_reach(org, namespace, Role.ADMIN) is True
-
-
-# How much of a tracker source's private teams a caller is shown; a chat source's
-# channels follow `source_items_view`.
-PrivateView = Literal["full", "names", "none"]
-
-
-async def private_view(src: KnowledgeSource) -> PrivateView:
-    """How much of `src`'s private teams the caller is shown: `full` for a platform
-    admin, `names` for an administrator of its namespace, `none` for anyone else."""
-    if authz.is_platform_admin(current_auth()):
-        return "full"
-    return "names" if await is_admin(src.org, src.namespace) else "none"
 
 
 # ======================================================================================
@@ -751,7 +744,7 @@ async def handle_knowledge_source_set_retention(
     if not state.changes_readable:
         raise _change_unreadable(state)
     if not input.dry_run:
-        await require_controls_fleet()
+        await require_controls_fleet(src.kind, input.retention_days or 0)
     stored = state.stored or StoredControls(defaults(src.kind, src.source_id), "")
     before = stored.controls
     after = merge(src.kind, stored, _request(input))
@@ -832,13 +825,10 @@ def _request(input: KnowledgeSourceSetRetentionInput) -> RetentionRequest:
 
 
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:
-    """`follow_store` on a kind other than `recording`, turned on for a recording source
-    that reads people's meetings, or beside a retention field: follow-the-store is a
-    retention setting, saved in a change of its own."""
+    """`follow_store` on a kind other than `recording`, or beside a retention field:
+    follow-the-store is a retention setting, saved in a change of its own."""
     if input.follow_store is not None and src.kind != "recording":
         raise store_kind_refused(src.kind, "follow_store")
-    if input.follow_store and (refused := store_scope_refused(src.config, "follow_store")):
-        raise refused
     if input.follow_store is not None and (
         input.retention_days is not None or input.retention_scope
     ):
@@ -865,35 +855,6 @@ def _pending_check(state: SourceState) -> Change | None:
 
 def _follows(state: SourceState) -> bool:
     return state.stored is not None and state.stored.controls.follow_store
-
-
-async def require_unfollowed(src: KnowledgeSource, config: Mapping[str, Any]) -> None:
-    """Refuse moving `src` to a `config` that reads people's meetings while it follows the
-    store, or while a `store_check` change that turns following on is pending: the store
-    check asks about the meetings a source names by id (`store_scope_refused`). Controls or
-    changes that cannot be read refuse as well. An update runs it before its probe and
-    again under its sources lease, where `_follow_on` reads the config again: of a move to
-    people and following turned on, the one that lands second refuses."""
-    if not reads_people(config):
-        return
-    state = await read_state(src)
-    if state.stored is None:
-        raise PreconditionFailedError(
-            "Loom couldn't read this source's controls: save its retention again with "
-            "knowledge.source.set_retention, then change its config.",
-            reason=RETENTION_UNREADABLE,
-        )
-    if not state.changes_readable:
-        raise _change_unreadable(state)
-    if (waiting := _pending_check(state)) is not None:
-        raise _change_pending(waiting)
-    if _follows(state):
-        raise BadConfigError(
-            "This source deletes the transcripts Zoom deletes, which a source that reads "
-            "people's meetings does not: turn follow_store off with "
-            "knowledge.source.set_retention, then change its config.",
-            reason="follow_store_on",
-        )
 
 
 def _start_refusal(state: SourceState) -> Exception | None:
@@ -929,8 +890,6 @@ async def _start_store_check(
     require_retention_governable(src)
     if src.kind != "recording":
         raise store_kind_refused(src.kind, "start_store_check")
-    if refused := store_scope_refused(src.config, "start_store_check"):
-        raise refused
     if not settings.knowledge_source_sync_enabled:
         raise BadConfigError(_SYNC_OFF, reason="sync_off")
     await require_controls_fleet()
@@ -1068,10 +1027,6 @@ async def _follow_on(
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, src.name)
-        # An update that moved the source to people's meetings since it was read
-        # (`require_unfollowed`, run under this lease too).
-        if refused := store_scope_refused(again.config, "follow_store"):
-            raise refused
         fresh = await read_state(again)
         now_check = await store_check.read_check(again)
         moved = (
@@ -1162,7 +1117,8 @@ async def _follow_off(
         fresh = await read_state(again)
         moved = fresh.fingerprint() != state.fingerprint()
         if not moved:
-            await _add_unsettled(src, ids)
+            # Off, nothing is held: the held count goes with the candidates it counted.
+            await _add_unsettled(src, ids, counts={"store_deleted_held": 0})
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
     if moved:
@@ -1393,10 +1349,12 @@ async def _after_controls_change(
         log.warning("knowledge.source.set_retention: %s: counts not written: %s", src.name, e)
 
 
-async def _add_unsettled(src: KnowledgeSource, ids: Sequence[str]) -> None:
+async def _add_unsettled(
+    src: KnowledgeSource, ids: Sequence[str], *, counts: Mapping[str, int] | None = None
+) -> None:
     """Under the caller's lease: ids whose candidates governance cancels if this call's
-    own cancel does not finish. A concurrent pass keeps them (it drops only what it
-    settled)."""
+    own cancel does not finish, with any `counts` the same write replaces. A concurrent
+    pass keeps them (it drops only what it settled)."""
     if isinstance(ids, str):
         raise TypeError("_add_unsettled takes a sequence of change ids, not one id")
     await gov_store.update_state(
@@ -1404,7 +1362,7 @@ async def _add_unsettled(src: KnowledgeSource, ids: Sequence[str]) -> None:
         src.namespace,
         src.name,
         source_id=src.source_id,
-        delta=StateDelta(add_unsettled=tuple(ids)),
+        delta=StateDelta(add_unsettled=tuple(ids), counts=counts),
     )
 
 

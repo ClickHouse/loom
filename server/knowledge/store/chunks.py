@@ -472,10 +472,18 @@ async def count_active_for_doc(
     namespace: str,
     source_uri: str,
     *,
+    label_set_id: int | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Count non-superseded chunks for one document."""
+    """Count non-superseded chunks for one document; with `label_set_id`, only the chunks
+    of that label set (a shadow's address holds the document of whichever set wrote it
+    last)."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "uri": source_uri}
+    of_set = ""
+    if label_set_id is not None:
+        of_set = " AND label_set_id = {lsid:UInt64}"
+        params["lsid"] = label_set_id
     row = await ch.query_one(
         """
         SELECT count() AS n
@@ -485,9 +493,10 @@ async def count_active_for_doc(
           AND source_uri = {uri:String}
           AND """
         + _LIVE_SQL
+        + of_set
         + """
         """,
-        params={"org": org, "ns": namespace, "uri": source_uri},
+        params=params,
     )
     return int(row["n"]) if row else 0
 
@@ -923,23 +932,54 @@ async def live_versions_by_uri(
 ) -> dict[str, set[int]]:
     """The versions of each source that hold live chunks under `embedding_model`, in one
     query; a source with none is absent."""
+    found = await _of_live_chunks(
+        "groupUniqArray(doc_version)", org, namespace, source_uris, embedding_model, ch
+    )
+    return {uri: {int(v) for v in versions} for uri, versions in found.items()}
+
+
+async def live_keys_by_uri(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    embedding_model: str,
+    ch: _CHClient | None = None,
+) -> dict[str, frozenset[str]]:
+    """The exact keys each source's live chunks under `embedding_model` hold, in one
+    query that reads keys and no text; a source with no live chunk is absent."""
+    found = await _of_live_chunks(
+        "groupUniqArrayArray(keys)", org, namespace, source_uris, embedding_model, ch
+    )
+    return {uri: frozenset(str(k) for k in keys) for uri, keys in found.items()}
+
+
+async def _of_live_chunks(
+    aggregate: str,
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    embedding_model: str,
+    ch: _CHClient | None,
+) -> dict[str, list[Any]]:
+    """`aggregate`, a constant of this module's callers, over each source's live chunks
+    under `embedding_model`, in one query; a source with none is absent."""
     if not source_uris:
         return {}
-    ch = ch or _default_client()
-    rows = await ch.query_all(
-        "SELECT source_uri, groupUniqArray(doc_version) AS versions FROM loom.chunks"
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri, {aggregate} AS found FROM loom.chunks"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)} AND embedding_model = {em:String}"
         f" AND {_LIVE_OF_MODEL_SQL} GROUP BY source_uri LIMIT {{n:UInt32}}",
         params={
             "org": org,
             "ns": namespace,
-            "uris": source_uris,
+            "uris": list(source_uris),
             "em": embedding_model,
             "n": len(source_uris),
         },
     )
-    return {str(r["source_uri"]): {int(v) for v in r["versions"]} for r in rows}
+    return {str(r["source_uri"]): list(r["found"]) for r in rows}
 
 
 async def live_inputs(

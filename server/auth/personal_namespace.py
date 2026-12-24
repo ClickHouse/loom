@@ -24,7 +24,8 @@ from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
 from server.core import pg, pg_grants, pg_registry
 from server.core.errors import GrantBusyError
-from server.core.naming import is_sso_namespace_name, slugify
+from server.core.naming import SSO_NAMESPACE_PREFIX, is_sso_namespace_name, slugify
+from server.core.principals import PERSONAL_PREFIX
 from server.core.ttl_cache import TtlCache
 
 log = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ CLAIM_TTL_S = 30
 
 # The prefix of the namespace Loom provisions for a person.
 PROVISIONED_NAMESPACE_PREFIX = "personal-"
+# What the name of a person's own place starts with, for a statement to read few other rows:
+# `is_own_namespace` decides.
+OWN_PREFIXES: Final = (PROVISIONED_NAMESPACE_PREFIX, SSO_NAMESPACE_PREFIX, PERSONAL_PREFIX)
 
 
 def is_own_namespace(namespace: str) -> bool:

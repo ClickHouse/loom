@@ -1182,11 +1182,16 @@ async def test_a_joined_answer_names_a_namespace_once(world: _World) -> None:
 # --- chaos: each fails when the search raises or `results` change -------------------
 
 
+@pytest.mark.parametrize(
+    "error",
+    ["the read of t2 failed", "Code: 10. Not found column org: in block k String(size = 0)"],
+)
 async def test_one_failing_namespace_is_dropped_and_reported(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, error: str
 ) -> None:
     """Fails when one namespace's failed read fails the search, takes the other
-    namespaces' hits with it, or is not named in `degraded`."""
+    namespaces' hits with it, or is not named in `degraded`. The error a home leg fails
+    open on is a failed read here too."""
     import server.memory.app.retrieval as retrieval
 
     for ns in ("t1", "t2", "t3"):
@@ -1196,7 +1201,7 @@ async def test_one_failing_namespace_is_dropped_and_reported(
 
     async def _failing(q: Any, *, ch: Any = None) -> list[SearchHit]:
         if q.namespace == "t2":
-            raise RuntimeError("the read of t2 failed")
+            raise RuntimeError(error)
         return await answer(q, ch=ch)
 
     monkeypatch.setattr(retrieval, "vector_search", _failing)
@@ -1204,6 +1209,7 @@ async def test_one_failing_namespace_is_dropped_and_reported(
     assert _home(out) == _home(this)
     assert _keys(out) == [("t1", "t1-key"), ("t3", "t3-key")]
     assert out.namespaces_searched == [HOME, "t1", "t3"]
+    assert out._looked.failed == ["t2"]
     assert out.namespaces_skipped == []
     assert out.retrieval_work["taken_up_namespaces"] == 2
     assert "memory.search: taken_up_namespace_dropped (t2)" in degradations.current()
@@ -1265,6 +1271,7 @@ async def test_a_failed_row_read_answers_none_and_degrades(
     """Fails when a failed or slow row read fails the search or still answers a hit:
     without its row a hit's sensitivity is not known."""
     world.namespace("t1", ("a", 0.9))
+    world.namespace("t2")
     this = await _search("this")
 
     async def _unread(keys: Any) -> dict:
@@ -1274,7 +1281,10 @@ async def test_a_failed_row_read_answers_none_and_degrades(
     out = await _search()
     assert _home(out) == _home(this)
     assert out.taken_up_results == []
-    assert out.namespaces_searched == [HOME, "t1"]
+    assert out.namespaces_searched == [HOME, "t1", "t2"]
+    # `t1` matched, and `t2` holds no match
+    assert out._looked.read(out.namespaces_searched) == [HOME, "t2"]
+    assert out._looked.failed == ["t1"]
     noted = "memory.search: taken_up_rows_unread"
     assert any(n.startswith(noted) for n in degradations.current())
 

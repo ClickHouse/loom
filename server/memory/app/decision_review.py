@@ -1373,17 +1373,16 @@ async def _answer(
 
 
 def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[str, Any]:
-    """What a review's audit row records: ids, hashes, the action and whether the caller
-    took part, and whether a withdraw reopened the decision, as a namespace admin; never
-    the reason, the note or a field's text, which `loom.audit_log` would keep past an
-    erasure."""
+    """What a review's audit row records: ids, the action and whether the caller took
+    part, and whether a withdraw reopened the decision, as a namespace admin; never the
+    reason, the note or a field's text, which `loom.audit_log` would keep past an erasure,
+    nor the decision's hashes before and after, which any viewer of the namespace could
+    test a guess of a `high` decision's text against (the review row keeps them)."""
     subject = {
         "memory_id": str(out["memory_id"]),
         "action": inp.action,
         "via": _REVIEW,
         "participant": bool(out["participant"]),
-        "sha256_before": str(out["sha256_before"]),
-        "sha256_after": str(out["content_sha256"]),
         "review_id": str(out["review_id"]),
         "changed": bool(out["changed"]),
     }

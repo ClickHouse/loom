@@ -265,6 +265,31 @@ class SessionActivity:
     mcp_calls: int
 
 
+# A place in the session list's order: the last activity, then the session id.
+type Position = tuple[datetime, str]
+
+
+def position(session: SessionActivity) -> Position:
+    return session.last_ts, session.session_id
+
+
+def merge_sessions(
+    code: Sequence[SessionActivity],
+    memory: Sequence[SessionActivity],
+    read_to: Position | None,
+    limit: int,
+) -> tuple[list[SessionActivity], Position | None]:
+    """One page of the sessions with code rows and those with none, latest activity first,
+    and the position the next page goes on from; None at the end. `read_to` is where the
+    reading of `memory` stopped short: the sessions of `code` past it wait for the next page,
+    which may find one that comes before them."""
+    rows = sorted((*code, *memory), key=position, reverse=True)
+    if read_to is not None:
+        rows = [row for row in rows if position(row) >= read_to]
+    page = rows[:limit]
+    return page, position(page[-1]) if len(rows) > limit else read_to
+
+
 def is_checked(decision: str, reason: str) -> bool:
     """Every decision counts as a checked call but a tool follow: a call of the Loom tool
     an answer named, which feeds outcomes and is no read the hook checked."""

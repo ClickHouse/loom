@@ -116,7 +116,7 @@ run_module() {
   # The converter reads each package's clause from the tree so a
   # monorepo module's symbols are spelled the way the fast tier spells them
   local args=(--index "$work/index.scip" --commit "$HEAD_SHA" --producer scip-go
-    --path-prefix "$prefix" --source-root "$CHECKOUT")
+    --path-prefix "$prefix" --source-root "$CHECKOUT" --source-root-is-checkout)
   [[ "${EXCLUDE_GENERATED:-1}" == "1" ]] && args+=(--exclude-generated)
   local window=0
   if [[ "$BASE" == "--full" || -z "$BASE" ]]; then
@@ -150,5 +150,5 @@ run_module() {
   echo "done $(dir_token "$dir")"
 }
 export -f run_module dir_token git_paths window_files convert_delta
-export CHECKOUT SCIP_GO PYTHON HARNESS_DIR SCIP_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
+export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
 printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}

@@ -128,6 +128,7 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.chain": ("memory.chain", _KEY),
     "memory.changes": ("memory.changes", {**_IDENT, "since": "2020-01-01T00:00:00Z"}),
     "memory.list": ("memory.list", _IDENT),
+    "memory.dedup_list": ("memory.dedup_list", {"org": "o", "namespace": "n"}),
     "memory.definitions.disputes": ("memory.definitions.disputes", _IDENT),
     # The shared heads hold the definitions it lists and the copy it traces.
     "memory.definitions.list": ("memory.definitions.list", {"org": "o", "namespace": "n"}),
@@ -236,6 +237,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.source.worker.commit",
         {"org": "o", "namespace": "n", "name": "src", "claim": "c", "seq": 1},
     ),
+    # The status reads the source it names from the registry, Postgres's under its
+    # authority, before its label counts.
+    "knowledge.links.audit": (
+        "knowledge.links.audit",
+        {"org": "o", "namespace": "n", "source": "src", "extractor": "e1"},
+    ),
     # The namespace's index state is Postgres's under its authority: each op reads it
     # first, and a set writes its method there.
     "knowledge.vector_search_set": (
@@ -274,6 +281,10 @@ _DOCUMENTS_DROPPED = (
 EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
+            # A namespace's composite reads are rows of `loom.knowledge_composites`.
+            "knowledge.composite.list",
+            "knowledge.composite.remove",
+            "knowledge.composite.set",
             "knowledge.corrections.get",
             "knowledge.corrections.list",
             "knowledge.dedup_resolve",
@@ -339,7 +350,6 @@ EXEMPT: dict[str, str] = {
             "memory.agents_list",
             "memory.aggregate",
             "memory.backlinks",
-            "memory.dedup_list",
             "memory.export_evidence",
             "memory.exposure_summary",
             "memory.health",
@@ -371,6 +381,9 @@ EXEMPT: dict[str, str] = {
             "memory.outcome_run",
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
+            # It reads the heads of the memories its rows name, and the test's ClickHouse
+            # holds no such row.
+            "memory.change_requests",
             # Its ids name suggestions, which the test's ClickHouse does not hold.
             "memory.suggestion_decide",
             "memory.sweep_expired",
@@ -396,12 +409,15 @@ EXEMPT: dict[str, str] = {
             "knowledge.suites.publish",
             # Its kinds gate reads the test's ClickHouse, which holds no live replica.
             "memory.set_aside",
+            "memory.suggest_change",
         ),
         _ROLLOUT,
     ),
     **dict.fromkeys(
         (
+            "knowledge.composite.approve",
             "knowledge.draft_decide",
+            "knowledge.links.confirm",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",
@@ -415,6 +431,8 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.worker_register",
             "knowledge.source.worker_resources",
             "knowledge.source.worker_unlink",
+            "memory.change_request_decide",
+            "memory.move_to_team",
             "memory.proposal_decide",
         ),
         _SIGNED_IN,

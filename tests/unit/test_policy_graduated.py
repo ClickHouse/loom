@@ -208,7 +208,9 @@ def test_project_result_keeps_identifiers_with_prefix_and_no_text():
         results: list[dict] = [{"a": 1}]
 
     out = project_result(Out())
-    assert out == {"out_content_sha256": "abc", "out_memory_id": "m-1", "out_version": "42"}
+    # An answer's hash of a stored text is kept for `skill.get` alone.
+    assert out == {"out_memory_id": "m-1", "out_version": "42"}
+    assert project_result(Out(), op_name="skill.get")["out_content_sha256"] == "abc"
     assert project_result(None) == {} and project_result("x") == {}
     # request args and result args coexist in one map without clashing
     merged = project_args({"memory_key": "k", "value": "v"}, None)

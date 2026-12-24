@@ -137,8 +137,8 @@ SCIP schema
 -----------
 
 Files:
-  sdk/python/loom/scip/vendor/scip.proto
-  sdk/python/loom/scip/vendor/scip_pb2.py
+  scripts/scip_harness/vendor/scip.proto
+  scripts/scip_harness/vendor/scip_pb2.py
 Project: scip-code/scip, https://github.com/scip-code/scip
 Version: v0.10.0, commit 1c2b6db7e560d5233c944f36e4ac1377cc6963fc
 License: Apache License 2.0

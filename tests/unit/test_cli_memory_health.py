@@ -151,21 +151,21 @@ def _report(**more: Any) -> dict[str, Any]:
 
 REPORT = [
     "team: 1204 live memories, window 30 days",
-    "  recalled             812 (67%)",
+    "  served               812 (67%)",
     "  used                 240",
     "  harmed               3",
-    "  silent               392 (33%)  not recalled in 30 days",
-    "  silent whole window  210 (17%)  older than 30 days and not recalled in them",
+    "  silent               392 (33%)  not served in 30 days",
+    "  silent whole window  210 (17%)  older than 30 days and not served in them",
     "  expiring in 7 days   12",
     "  conflicted           5",
     "  out of date          3  (--out-of-date lists them)",
     "  saved outside Loom   25% of the coding agents' saves, over 12 sessions",
     "by type",
-    "  semantic    900 live, 700 recalled",
-    "  procedural  304 live, 112 recalled",
-    "most recalled",
-    "  deploy/window  semantic  recalled 120, used 30, harmed 1, last 2029-12-01T10:00:00",
-    "  oncall  procedural  recalled 80, used 0, harmed 0, last -",
+    "  semantic    900 live, 700 served",
+    "  procedural  304 live, 112 served",
+    "most recall credit",
+    "  deploy/window  semantic  recall credit 120, used 30, harmed 1, last 2029-12-01T10:00:00",
+    "  oncall  procedural  recall credit 80, used 0, harmed 0, last -",
 ]
 
 
@@ -343,7 +343,7 @@ def test_health_sends_the_namespace_and_only_what_was_given(
     ]
 
 
-def test_health_prints_the_counts_the_types_and_the_most_recalled_keys(
+def test_health_prints_the_counts_the_types_and_the_most_recall_credit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     wire = _wired(monkeypatch, tmp_path, _Server(health=_report()))
@@ -356,7 +356,9 @@ def test_health_prints_the_counts_the_types_and_the_most_recalled_keys(
     wire.replies[HEALTH_OP] = broken
     code, out, _ = _run(capsys, "health")
     assert code == 0
-    assert out.split("\n")[-2] == "  on\\ncall  procedural  recalled 80, used 0, harmed 0, last -"
+    assert (
+        out.split("\n")[-2] == "  on\\ncall  procedural  recall credit 80, used 0, harmed 0, last -"
+    )
 
 
 def test_health_of_an_empty_namespace_prints_zeros_and_no_section(
@@ -371,11 +373,11 @@ def test_health_of_an_empty_namespace_prints_zeros_and_no_section(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "team: 0 live memories, window 30 days",
-        "  recalled             0 (0%)",
+        "  served               0 (0%)",
         "  used                 0",
         "  harmed               0",
-        "  silent               0 (0%)  not recalled in 30 days",
-        "  silent whole window  0 (0%)  older than 30 days and not recalled in them",
+        "  silent               0 (0%)  not served in 30 days",
+        "  silent whole window  0 (0%)  older than 30 days and not served in them",
         "  expiring in 7 days   0",
         "",
     ]
@@ -384,7 +386,7 @@ def test_health_of_an_empty_namespace_prints_zeros_and_no_section(
     code, out, _ = _run(capsys, "health")
     assert code == 0
     assert out.split("\n")[0] == "team: 1 live memory, window 1 day"
-    assert "  silent               0 (0%)  not recalled in 1 day" in out.split("\n")
+    assert "  silent               0 (0%)  not served in 1 day" in out.split("\n")
 
 
 def test_health_leaves_out_what_the_server_did_not_report(

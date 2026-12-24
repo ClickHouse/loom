@@ -9,7 +9,7 @@ from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.instruction_hide import count_stated, drop_stated
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, private
 from server.memory.app.search.anchor_pool import _enforce_agent_scope
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.digest_descent import (
@@ -106,7 +106,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         ctx.all_hits = await date_window.enforce_date_window(
             ctx.all_hits, ctx.input, ctx.actual_work
         )
-    # No anchor row of another agent's private scope either.
+    # No anchor row another agent wrote either.
     ctx.all_hits = _enforce_agent_scope(ctx.all_hits, ctx.input, ctx.actual_work)
     if getattr(ctx.input, "reviewed_only", False):
         # On the whole pool, so the window is cut from rows another person reviewed.
@@ -287,6 +287,7 @@ async def _assemble_final_hits(
     from server.memory.app.search_pages import split_tail as _split_tail
 
     ctx.candidates_total, ctx.page_tail = _split_tail(ctx.all_hits, final_hits)
+    ctx.candidate_notes = private.notes_among(ctx.all_hits, input.namespace)
     record_page(ctx)
 
 

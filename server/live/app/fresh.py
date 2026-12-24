@@ -5,12 +5,17 @@ none was read (`FreshUnavailable`).
 `item_of` names the copy a document row is (`FreshItem`), or None for a row no reader
 can re-read. `verify` reads it:
 
-- the caller's role on the source's namespace is checked first, so a namespace the caller
-  may not read says nothing of its sources;
+- the caller's role on the source's namespace is checked before the registry is read, so
+  a namespace the caller may not read says nothing of its sources and reads
+  `not_permitted`;
 - a shared source reads under its own credential, a connected one only for its owner,
-  under the owner's own account; any other source, a kind with no reader, an address its
-  reader does not bind, a copy of an earlier source of the same name and a shared
-  source's mirrored copy of a kind whose reader reads no access list read `no_binding`;
+  under the owner's own account: a connected source whose owner no longer has standing,
+  or one read other than in its owner's own sign-in session or under their personal
+  agent token signed with `live_accounts` (`connected_accounts.reading_subject`), reads
+  `not_permitted`;
+- a source neither shared nor connected, a kind with no reader, an address its reader
+  does not bind, a copy of an earlier source of the same name and a shared source's
+  mirrored copy of a kind whose reader reads no access list read `no_binding`;
 - a mirrored copy and a copy of a connected source read as one person, so a read for an
   audience other than the caller or the person it reads as (`LiveReach.narrowed`)
   answers them `not_permitted`;
@@ -209,8 +214,9 @@ async def verify(
 async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | None:
     """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
     kind, a copy written under another registration or access, or a credential that is
-    neither shared nor connected; `not_permitted` for a connected source whose owner's
-    standing no longer holds, or one read other than in its owner's own sign-in session."""
+    neither shared nor connected; `not_permitted` for a connected source whose owner no
+    longer has standing, or one read other than in its owner's own sign-in session or
+    under their personal agent token signed with `live_accounts`."""
     from server.knowledge.app import connected_accounts
 
     if (
@@ -224,7 +230,7 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
         return FreshUnavailable(reason="no_binding")
     if src.credential_mode == "connected":
         try:
-            _, subject = await connected_accounts.own_subject(current_auth())
+            _, subject = await connected_accounts.reading_subject(current_auth())
         except (AuthInsufficientError, ValidationError):
             return FreshUnavailable(reason="not_permitted")
         if subject != src.owner_subject:
@@ -311,7 +317,7 @@ async def _reread(
     (res,) = await broker.run([leg], deadline, reach)
     if res.state != "searched" or not box:
         return _done(item, _unavailable(res))
-    return _done(item, _fresh(item, box[0]), src=src)
+    return _done(item, await _fresh(item, src, box[0]), src=src)
 
 
 def _failure(got: ReadUnavailable) -> LegFailure:
@@ -359,6 +365,7 @@ async def _admitted(
         src.source_id,
         access,
         reader=reach.reader,
+        bound_s=source_access.membership_bound_s(src),
         bot=reach.bot,
         reads_as=src.reads_as,
     )
@@ -377,9 +384,13 @@ def _unavailable(res: LegResult) -> FreshUnavailable:
     return FreshUnavailable(reason="unavailable")
 
 
-def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
+async def _fresh(item: FreshItem, src: KnowledgeSource, read: ItemRead) -> Fresh | FreshUnavailable:
     """The answer of a reader that read `read`, a mirrored copy's as the caller may see
-    it (`_admitted`)."""
+    it (`_admitted`). With no revision to compare, the text is compared as the sync
+    stores it: without the boilerplate the source's profile strips
+    (`source_profile.strip_text`, its rules held a minute)."""
+    from server.knowledge.app import source_profile
+
     if read.state == "unknown":
         return FreshUnavailable(reason="unavailable")
     if read.state == "no_access":
@@ -389,7 +400,8 @@ def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
     elif read.revision and item.stored_revision:
         changed = read.revision != item.stored_revision
     elif read.text is not None and item.stored_sha256:
-        changed = sha256_text(read.text) != item.stored_sha256
+        stored = await source_profile.strip_text(src, read.text, cached=True)
+        changed = sha256_text(stored) != item.stored_sha256
     else:
         changed = False
     return Fresh(

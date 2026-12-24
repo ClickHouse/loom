@@ -41,7 +41,15 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple, Protocol
@@ -215,6 +223,17 @@ class Pending:
             "body": json.loads(row["body"]),
         }
         return cls(str(row["record_id"]), committed_at, record)
+
+
+def first_of_each(items: Iterable[Pending]) -> list[Pending]:
+    """Each record id's first item, in order: what each store's `append` keeps of a batch.
+    A batch can hold several outbox rows of one id, and the rows of an erasure receipt
+    carry different bodies. The Postgres outbox keeps an id's first row (`ON CONFLICT
+    (org, record_id) DO NOTHING`), and the saga's receipt counts on that first body."""
+    first: dict[str, Pending] = {}
+    for p in items:
+        first.setdefault(p.record_id, p)
+    return list(first.values())
 
 
 def control(kind: str, record_id: str, committed_at: datetime, body: Mapping[str, Any]) -> Pending:
@@ -904,9 +923,7 @@ class BucketStore:
         )
         self._last_absent.difference_update(p.record_id for p in items)
         held = await self._held(unknown) if unknown else set()
-        pending = [
-            p for p in dict((p.record_id, p) for p in items).values() if p.record_id not in held
-        ]
+        pending = [p for p in first_of_each(items) if p.record_id not in held]
         done: list[Pending] = []
         refused = 0
         while pending:
@@ -1349,7 +1366,7 @@ class PostgresStore:
         self, items: Sequence[Pending], *, kids: Sequence[str] | None = None
     ) -> Appended:
         self._writable()
-        unique = list(dict((p.record_id, p) for p in items).values())
+        unique = first_of_each(items)
         if not unique:
             return Appended(await self.head())
         month = _now().strftime("%Y-%m")

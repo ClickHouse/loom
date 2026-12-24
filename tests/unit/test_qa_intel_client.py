@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 import server.tracker.store.source.qa_intel as qi
-from server.core import shielded
+from server.core import remote_ch, shielded
 from server.settings import settings
 from server.tracker.app import registry_sources
 from server.tracker.domain import sources
@@ -116,13 +116,11 @@ async def test_client_is_read_only_and_bounded(monkeypatch) -> None:
     monkeypatch.setattr(settings, "tracker_live_timeout_s", 1.5)
     captured = {}
 
-    async def _fake_get_async_client(**kw):
+    async def _fake_driver_client(**kw):
         captured.update(kw)
         return object()
 
-    import clickhouse_connect
-
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _fake_get_async_client)
+    monkeypatch.setattr(remote_ch, "driver_client", _fake_driver_client)
     await qi._get_client(qi.CREDENTIAL)
     # readonly=2: the remoteSecure-backed views refuse readonly=1
     assert captured["settings"] == {"readonly": 2, "max_execution_time": 1.5}
@@ -179,9 +177,7 @@ def built(monkeypatch) -> list[_Built]:
         clients.append(_Built(**kw))
         return clients[-1]
 
-    import clickhouse_connect
-
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", build)
+    monkeypatch.setattr(remote_ch, "driver_client", build)
     return clients
 
 

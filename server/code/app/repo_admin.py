@@ -124,7 +124,7 @@ from server.core.naming import (
 )
 from server.core.principals import EVERYONE, GROUP
 from server.memory.app.provenance import writer_actor
-from server.observability import degradations
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -341,15 +341,17 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
     """The last check before the remote job: a branch's row and its answer would copy
     the remote of the entry it is added from as written, so it is one the registry can
     hold: a path, a `file` URL with no authority (`require_local_file_url`), or a remote
-    `parse_remote` takes, as `code.repo.add` asks of the one it stores. The refusal
-    names the entry, of which this call named no URL, says what its admin does and shows
-    nothing of the URL or of the parse's words: for the operator's entry, whom to ask;
+    `parse_remote` takes, as `code.repo.add` asks of the one it stores, written with no
+    character that does not print, at its ends either. The refusal names the entry, of
+    which this call named no URL, says what its admin does and shows nothing of the URL
+    or of the parse's words: for the operator's entry, whom to ask;
     for a row of the registry (`of_registry`), which the operator does not hold, to add
     it again where an add takes the repository back. A removal erases the row's
     namespace, so the sentence states that condition first, and for a repository no add
     takes (one whose path holds a square bracket) it names an entry of the operator's
     over a path on the server. The user info of a `file` URL, which can be a credential,
-    has its own sentence; no entry is read or stored with a network URL that holds one."""
+    has its own sentence; no entry is read or stored with an `https` or `ssh` URL
+    `parse_remote` refuses for one."""
     from server.code.app.index.gitrepo import is_local_remote
 
     file_url = git_remote.startswith("file://")
@@ -358,6 +360,10 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
             require_local_file_url(git_remote)
         elif not is_local_remote(git_remote):
             parse_remote(git_remote)
+            # A branch's row copies the text as the entry holds it, and the parse reads
+            # it without the white space at its ends.
+            if not git_remote.isprintable():
+                raise ValueError
     except ValueError as refused:
         if file_url and isinstance(refused, CredentialInUrl):
             raise ValidationError(
@@ -3157,7 +3163,8 @@ def repo_set_access_audit_subject(input: CodeRepoSetAccessInput, response: Any) 
     lists to the caller; each reader of the row is named only those it lists to that
     reader, `caller_audit_subject`), whether a branch stopped taking its trunk's readers,
     and a preview's count."""
-    subject = input.model_dump(mode="json")
+    # The preview's hash as its length alone, as `audit.input_subject` keeps one.
+    subject: dict[str, Any] = audit.hashes_as_lengths(input.model_dump(mode="json"))
     subject["applied_to"] = list(
         request_work.audit_notes().get("applied_to", response["applied_to"])
     )

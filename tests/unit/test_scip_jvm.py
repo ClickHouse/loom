@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-_PATH = Path(__file__).resolve().parents[2] / "sdk/python/loom/scip/scip_to_delta.py"
+_PATH = Path(__file__).resolve().parents[2] / "scripts/scip_harness/scip_to_delta.py"
 _SPEC = importlib.util.spec_from_file_location("scip_jvm_test_converter", _PATH)
 assert _SPEC and _SPEC.loader
 c = importlib.util.module_from_spec(_SPEC)
@@ -516,7 +516,7 @@ _SBT = "scip maven sbt/. 0 "
             "example/Util$package.helper().",
             "src.main.scala.example.Util::helper",
         ),
-        ("Build.scala", "Build.x().", "root.Build::Build.x"),
+        ("Build.scala", "Build.x().", "/.Build::Build.x"),
         # Java keeps its undotted root-level scope, as the fast tier's Java lane has it
         ("App.java", "App#main().", "App::App.main"),
     ],
@@ -524,7 +524,7 @@ _SBT = "scip maven sbt/. 0 "
 )
 def test_scala_names(tmp_path: Path, rel: str, descriptor: str, name: str) -> None:
     """A Scala definition is named as the fast tier's Scala lane names it: the document's
-    `dotted_scope` (`root.` before an undotted one), then the chain joined by `.`."""
+    `dotted_scope` (`/.` before an undotted one), then the chain joined by `.`."""
     (entry,) = _converted(tmp_path, _document(rel, [_occ(_SBT + descriptor, 0, 0, 1, 1)]))
     assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [(name, descriptor)]
 
@@ -1022,10 +1022,11 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     """A JVM document whose source the root does not hold carries no fallback call
     edge, so a conversion that read any says so once on stderr, with their count and
     the root. The root may exist and hold none of them: one module's index converted
-    with `--path-prefix core` against the repository checkout reads
-    `<checkout>/src/...`, not `<checkout>/core/src/...`. No readable root (`''`, an
-    index whose project_root the host does not hold) warns the same way. The module
-    directory, named or as the index's project_root, holds them: edges, no warning."""
+    with `--path-prefix core` against the repository checkout without checkout mode
+    reads `<checkout>/src/...`, not `<checkout>/core/src/...`, whereas checkout mode
+    reads `<checkout>/core/src/...`. No readable root (`''`, an index whose project_root
+    the host does not hold) warns the same way. The module directory, named or as the
+    index's project_root, holds them: edges, no warning."""
     rels = {name: f"src/main/java/example/{name}.java" for name in ("Main", "Other")}
     checkout = tmp_path / "checkout"
     module = checkout / "core"
@@ -1040,13 +1041,24 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
         ]
         documents.append(_document(rel, occs))
 
-    def converted(project_root: Path, root: str | None) -> tuple[int, list[str]]:
+    def converted(
+        project_root: Path, root: str | None, *, source_root_is_checkout: bool = False
+    ) -> tuple[int, list[str]]:
         index = pb.Index()
         index.metadata.project_root = project_root.as_uri()
         index.documents.extend(documents)
         path = tmp_path / "index.scip"
         path.write_bytes(index.SerializeToString())
-        delta = c.convert(str(path), None, [], "c" * 40, "", source_root=root, path_prefix="core")
+        delta = c.convert(
+            str(path),
+            None,
+            [],
+            "c" * 40,
+            "",
+            source_root=root,
+            source_root_is_checkout=source_root_is_checkout,
+            path_prefix="core",
+        )
         err = capsys.readouterr().err.splitlines()
         return sum(len(f["edges"]) for f in delta["files"]), [
             line for line in err if c.NO_SOURCE_WARNING in line
@@ -1060,6 +1072,7 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     ):
         edges, (warning,) = converted(project_root, root)
         assert edges == 0 and f": 2 with no source under {where} (" in warning
+    assert converted(elsewhere, str(checkout), source_root_is_checkout=True) == (2, [])
     assert converted(elsewhere, str(module)) == (2, [])
     assert converted(module, None) == (2, [])
 
@@ -1420,8 +1433,8 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
 @pytest.mark.parametrize(
     ("rel", "descriptor", "want"),
     [
-        ("Main.kt", "MainKt#main().", "root.Main::main"),
-        ("Main.kt", "main().", "root.Main::main"),
+        ("Main.kt", "MainKt#main().", "/.Main::main"),
+        ("Main.kt", "main().", "/.Main::main"),
         # kotlinc's facade name: the first character upper-cased, each but a letter or
         # digit as `_`, and `_` before a leading digit
         (
@@ -1434,9 +1447,9 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
             "com/acme/Build_utilsKt#helper().",
             "app.src.main.kotlin.com.acme.build-utils::helper",
         ),
-        ("1util.kt", "_1utilKt#helper().", "root.1util::helper"),
+        ("1util.kt", "_1utilKt#helper().", "/.1util::helper"),
         # kotlinc upper-cases any first letter
-        ("über.kt", "ÜberKt#helper().", "root.über::helper"),
+        ("über.kt", "ÜberKt#helper().", "/.über::helper"),
         # the limits: names the fast tier spells otherwise, kept as the descriptor has them
         (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
         (
@@ -1517,11 +1530,16 @@ def test_a_java_companion_or_facade_named_class_keeps_its_name():
     assert c._parse_jvm_chain("com/acme/UtilKt#helper().") == ("UtilKt.helper", "function")
 
 
-def test_a_root_level_scala_file_takes_the_root_scope():
-    """Scala's lane spells an undotted scope with `root.` in front, as Kotlin's does;
-    Java's keeps it bare."""
-    assert c._jvm_scope("Build.scala") == "root.Build"
-    assert c._jvm_scope("Main.kt") == "root.Main"
+def test_a_root_level_scala_file_takes_the_top_level_scope():
+    """Scala's lane spells an undotted scope with the top level's name `/` and a `.` in
+    front, as Kotlin's does, and as the fast tier's `dotted_scope` does, so the two tiers'
+    rows of a top-level file fold; Java's keeps it bare."""
+    from server.code.domain.extract.lane_units import dotted_scope
+
+    for rel in ("Build.scala", "Main.kt", "root/Main.kt"):
+        assert c._jvm_scope(rel) == dotted_scope(rel)
+    assert c._jvm_scope("Build.scala") == "/.Build"
+    assert c._jvm_scope("Main.kt") == "/.Main"
     assert c._jvm_scope("App.java") == "App"
     assert c._jvm_scope("Main.kt", "mod") == "mod.Main"
 

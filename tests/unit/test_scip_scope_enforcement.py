@@ -158,7 +158,7 @@ def test_converter_drops_generated_documents(tmp_path) -> None:
 
     spec = importlib.util.spec_from_file_location(
         "scip_to_delta",
-        Path(__file__).resolve().parents[2] / "sdk/python/loom/scip/scip_to_delta.py",
+        Path(__file__).resolve().parents[2] / "scripts/scip_harness/scip_to_delta.py",
     )
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader is not None

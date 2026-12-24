@@ -14,6 +14,7 @@ from server.code.api.models_common import _safe_path
 from server.code.app.common import repo_relative
 from server.code.app.index import symbol_forms
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
+from server.code.domain.index.overlay_merge import without_template_arguments
 from server.code.domain.symbol_body import complete_source_span
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
@@ -249,10 +250,6 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [finished.get(id(row)) or dict(row) for row in rows]
 
 
-# One template argument list with no list inside it; `<=>` names an operator.
-_TEMPLATE_ARGUMENTS = re.compile(r"<(?!=>)[^<>]*>")
-
-
 def definition_key(row: dict[str, Any]) -> str:
     """The qualified name both tiers spell alike: anonymous namespaces, the file's own
     path and template argument lists dropped (the compiler tier scopes a file-local name
@@ -263,10 +260,7 @@ def definition_key(row: dict[str, Any]) -> str:
     name = "::".join(
         part for part in segments if not symbol_forms.is_anonymous(part) and part != path
     )
-    dropped = 1
-    while dropped:  # innermost first: `A<B<int>>` takes two passes
-        name, dropped = _TEMPLATE_ARGUMENTS.subn("", name)
-    return name
+    return without_template_arguments(name)
 
 
 def _twin(parser: dict[str, Any], compiler: dict[str, Any]) -> dict[str, Any]:
@@ -501,5 +495,8 @@ def walk_ids(row: dict[str, Any]) -> list[str]:
 # A repository path, with the brackets, parentheses and `@` that route and package
 # directories use (`pages/[id]/index.ts`, `(admin)/`, `@scope/`).
 _PATH = r"(?P<path>[\w./+@()\[\]-]+\.[A-Za-z0-9]+)"
-_FILE_SYMBOL = re.compile(rf"^{_PATH}:(?P<name>[A-Za-z_~].*)$")
+# A name starts with a letter, `_`, `~` (a destructor) or `/`, the top level's name: HCL's
+# top-level module (`main.tf:/::var.region`), a top-level file's scope in a lane that
+# scopes by file (`app.rb:/.app::run`) and a top-level Go package (`main.go:/.main::Run`).
+_FILE_SYMBOL = re.compile(rf"^{_PATH}:(?P<name>[A-Za-z_~/].*)$")
 _FILE_LINE = re.compile(rf"^{_PATH}:(?P<line>\d+)$")

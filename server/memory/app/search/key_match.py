@@ -16,6 +16,7 @@ from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.context import SearchContext
+from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.search.scoring import _anchor_rank_score, rows_per_key
 from server.memory.app.search.sql import (
@@ -273,7 +274,7 @@ async def _key_match_rows(
             "min_strength": float(_settings_km.memory_search_key_match_min_strength),
         }
         label = await label_scope.scope(input.org, [ns])
-        where = _key_match_where(input, params, label)
+        where = _key_match_where(leg_input(input, ns), params, label)
         names = label_scope.key_sql(label, params, alias="")
         # Key parts are stemmed in ClickHouse with the same Snowball the
         # query side used, so "worktree_path" meets "worktree path". Each

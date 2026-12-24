@@ -17,8 +17,8 @@ or a caller with no role on the namespace; an erasure after which an erased row 
 returned, a centroid is left or the clusters are not trained again; and a status with no `ivf` block, or
 one that does not say why the copy is read whole.
 
-`knowledge.vector_search_set` does not write `ivf`, so the test writes the method row
-through the state module. The clustered case sets the scan threshold and the rows a
+The test writes the method row `knowledge.vector_search_set` writes for `ivf` through
+the state module. The clustered case sets the scan threshold and the rows a
 cluster aims for at their least, in this process for the build's turns and on the
 server for its reads, and seeds ten thousand chunks: ten topics, each of words of its
 own, so each topic's chunks are one another's nearest.
@@ -87,6 +87,13 @@ _USER_COPY_ROWS = (
 )
 
 
+def _whole(status: dict[str, Any]) -> dict[str, Any]:
+    """The documents class's whole-namespace scope in a status answer."""
+    [docs] = [c for c in status["classes"] if c["vector_class"] == "documents"]
+    [scope] = [s for s in docs["scopes"] if s["scope"] == ""]
+    return scope
+
+
 def _documents() -> list[dict[str, str]]:
     return [
         {"source_uri": f"doc://{s}/{p.replace(' ', '-')}", "content": f"{s} {s} at the {p}"}
@@ -137,11 +144,11 @@ async def test_an_ivf_namespace_below_the_threshold_reads_its_whole_copy(
     assert chunks and [{**r, "cid": 0, "set_id": 0} for r in chunks] == copied
 
     status = await op("knowledge.vector_search_status")
-    # `method` is what the set op chose, which writes no `ivf`; the block holds the method
-    assert status["method"] == "brute_force", status
-    block = status["ivf"]
-    assert (block["generation"], block["clusters"], block["phase"]) == (0, None, vi.READY), block
-    assert "vector_method_threshold_documents" in block["detail"], block
+    scope = _whole(status)
+    assert (scope["configured"], scope["serving"], scope["ivf"] is None) == (vi.IVF, vi.IVF, False)
+    assert (scope["generation"], scope["clusters"], scope["phase"]) == (0, None, vi.READY), scope
+    assert scope["reason"] == "one_cluster", scope
+    assert "vector_method_threshold_documents" in scope["detail"], scope
 
     for query in QUERIES:
 
@@ -270,9 +277,10 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
     # every row moved out of the fresh tier into one of ten clusters
     assert (spread["fresh"], spread["n"], spread["clusters"]) == (0, total, TOPICS), spread
 
-    block = (await op("knowledge.vector_search_status"))["ivf"]
-    assert (block["generation"], block["clusters"], block["phase"]) == (1, TOPICS, vi.READY)
-    assert block["checked_recall"] >= vi.RECALL_FLOOR_METHOD, block
+    scope = _whole(await op("knowledge.vector_search_status"))
+    assert (scope["generation"], scope["clusters"], scope["phase"]) == (1, TOPICS, vi.READY)
+    assert scope["recall"] >= vi.RECALL_FLOOR_METHOD, scope
+    block = scope["ivf"]
     assert block["probes"] >= settings.vector_ivf_probes and block["codes_multiplier"] >= 50
 
     async with _server_setting(control_plane_url, "vector_method_threshold_documents", SCAN_ROWS):
@@ -331,11 +339,11 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
             left = await ch.query_one(_USER_COPY_ROWS, {**params, "uid": ERASED_USER})
             assert int(left["n"]) == 0
             assert await ch.query_all(_GENERATIONS, params) == []
-        assert (await op("knowledge.vector_search_status"))["ivf"]["generation"] == 0
+        assert _whole(await op("knowledge.vector_search_status"))["generation"] == 0
         async with _in_process.stores() as ch:
             await _vector_index.ivf_until_ready(org, NS)
             assert [r["generation"] for r in await ch.query_all(_GENERATIONS, params)] == [2]
-        assert (await op("knowledge.vector_search_status"))["ivf"]["generation"] == 2
+        assert _whole(await op("knowledge.vector_search_status"))["generation"] == 2
 
         gone = {e["source_uri"] for e in erased}
         for entry in erased[:5]:

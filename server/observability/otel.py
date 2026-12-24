@@ -818,6 +818,19 @@ def set_search_attributes(
         pass
 
 
+def set_session_attributes(*, results: int, truncated: bool = False) -> None:
+    """Put the size of a session read's answer (`session.receipt`, `session.list`) on the
+    active span. Counts alone: a memory key or a recall's cause can name a file."""
+    try:
+        from opentelemetry import trace
+
+        span = trace.get_current_span()
+        span.set_attribute("loom.session.results", results)
+        span.set_attribute("loom.session.truncated", truncated)
+    except Exception:  # noqa: BLE001 — span attrs must never fail a read
+        pass
+
+
 __all__ = [
     "init_otel",
     "init_request_instruments",
@@ -825,6 +838,7 @@ __all__ = [
     "langfuse_processor_status",
     "set_loom_attributes",
     "set_search_attributes",
+    "set_session_attributes",
     "shutdown",
     "traced",
     "worker_pass_span",

@@ -26,8 +26,6 @@ SHIPPED = (
     "schemas/schema.sql",
     "frontend/dist",
     "scripts/scip_harness",
-    # the converter the harness runs, in the Python SDK
-    "sdk/python/loom/scip",
     "skills/loom",
     "bench/fixtures/code_calibration_probes.jsonl",
     # the code hook on its own, for a client that runs no Loom plugin

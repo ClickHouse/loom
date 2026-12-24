@@ -19,7 +19,8 @@ from server.observability import cost_accumulator
 from server.tasks.domain.session_runs import PASS_AGENT, is_pass_run_id
 from tests.integration._resources import unique_org
 
-OWNER = "owner@example.com"
+# The org admin's subject: the owner every namespace of a case is registered with.
+OWNER = "tick-admin"
 
 
 class _Org:
@@ -29,7 +30,7 @@ class _Org:
         self.client = client
         self.org = unique_org("curator-tick")
         self.token = mint_test_token(
-            org=self.org, namespaces=["*"], roles=["org_admin", "admin"], subject="tick-admin"
+            org=self.org, namespaces=["*"], roles=["org_admin", "admin"], subject=OWNER
         )
         # Reads the deployment's settings, which an org's admin does not.
         self.operator = mint_test_token(org="*", roles=["platform_admin"], subject="tick-operator")

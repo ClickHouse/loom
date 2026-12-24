@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { LONG_CALL_MS, clearAgentMemories, listMemories } from "../api";
 import { useIdentity } from "../lib/state";
+import { DELETED_STAY_REFUSED } from "../lib/deletedMemories";
 import { humanizeError } from "../lib/errorWords";
 import { knownUpstreamEdges } from "../lib/sharedReads";
 import { COUNT_KEYS, forgetAdds } from "../lib/upstream";
@@ -65,8 +66,8 @@ export function ForgetMemoriesDialog({ agent, onClose }: { agent: string; onClos
         <div className="space-y-4">
           <p className="text-sm text-text-muted leading-relaxed">
             Deletes every memory the agent <span className="font-mono text-text">{agent}</span> holds in{" "}
-            <span className="font-mono text-text">{identity.namespace}</span>. Locked memories stay. Deleted memories
-            can be restored for 14 days from Memories → Recently deleted.
+            <span className="font-mono text-text">{identity.namespace}</span>. Locked memories stay.{" "}
+            {DELETED_STAY_REFUSED}
           </p>
           {resting && <p className="text-sm">{forgetAdds(resting.n, resting.atLeast)}</p>}
           <TextField id="forget-confirm" label={`Type ${agent} to confirm`} value={typed} onChange={setTyped} />

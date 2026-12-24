@@ -387,7 +387,7 @@ Box::Box(int) {}
 
 _SPEC = importlib.util.spec_from_file_location(
     "scip_to_delta_ctor_remainder",
-    Path(__file__).resolve().parents[2] / "sdk/python/loom/scip/scip_to_delta.py",
+    Path(__file__).resolve().parents[2] / "scripts/scip_harness/scip_to_delta.py",
 )
 scip_to_delta = importlib.util.module_from_spec(_SPEC)
 assert _SPEC.loader is not None

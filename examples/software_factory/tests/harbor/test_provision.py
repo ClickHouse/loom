@@ -499,7 +499,7 @@ class ProvisioningContracts(unittest.TestCase):
             "server/public.py",
             "sdk/python/loom/__init__.py",
             "schemas/schema.sql",
-            "sdk/python/loom/scip/scip_to_delta.py",
+            "scripts/scip_harness/scip_to_delta.py",
         ]
         extras = [
             "Dockerfile",

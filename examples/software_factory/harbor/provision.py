@@ -1263,7 +1263,7 @@ class Provisioner:
                 {
                     "org": group["org"],
                     "namespace": namespace,
-                    "owner_email": "sa:setup-" + group["namespace"],
+                    "owner_email": "sa:register-" + group["namespace"],
                     "kind": "code" if namespace == group["namespace"] else "memory",
                     "visibility": "private",
                     "join_policy": "closed",

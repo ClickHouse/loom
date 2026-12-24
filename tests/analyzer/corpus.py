@@ -130,7 +130,7 @@ class Rendered:
     combo: dict[str, Any]
     sql: str
     params: dict[str, Any]
-    kind: str  # query_all | query_one | execute | command
+    kind: str  # query_all | query_one | execute | command | raw_bytes
 
 
 @dataclasses.dataclass
@@ -200,6 +200,17 @@ class RecordingCH:
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:
         self.calls.append(("command", sql, dict(params or {})))
+
+    async def raw_bytes(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: dict[str, Any] | None = None,
+    ) -> bytes:
+        # An empty response: a RowBinary reader reads it as no row.
+        self.calls.append(("raw_bytes", sql, dict(params or {})))
+        return b""
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
         self.inserts.append((table, len(rows)))

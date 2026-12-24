@@ -117,7 +117,7 @@ before relying on the deployment for team work.
    false. Follow [check a lesson after a code edit](memory-linked-to-code.md#check-a-lesson-after-a-code-edit).
    Treat the agent's reported completion separately from review and CI results.
 6. **Record the outcome.** Correct an outdated claim at the same memory key. Record which
-   memories each run relied on and close the run once, following the [run and procedure reporting rules](autonomous-agents.md#check-one-agent-task).
+   memories each run used and close the run once, following the [run and procedure reporting rules](autonomous-agents.md#check-one-agent-task).
    Keep failed checks and unresolved questions with the handoff.
 
 The [Python software-factory reference](https://github.com/ClickHouse/loom/tree/main/sdk/python/examples#software_factory_memorypy)

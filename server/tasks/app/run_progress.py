@@ -346,30 +346,26 @@ def _identity(row: RunLedgerRow) -> RunStateRow:
 
 
 class CheckDraft(NamedTuple):
-    """One check id of a call before its texts meet the namespace's blacklist: the
-    position of its last copy in the call's `checks`, that copy, its texts cleaned and its
-    `ran_at` clamped."""
+    """One check id of a call: the position of its last copy in the call's `checks`, that
+    copy and its `ran_at` clamped."""
 
     position: int
     check: CheckIn
-    name: str
-    command: str
-    summary: str
     ran_at: datetime
 
 
 def check_drafts(run_id: str, checks: Sequence[CheckIn], now: datetime) -> dict[str, CheckDraft]:
-    """The call's checks by id, the last copy of an id standing, their texts cleaned and
-    `ran_at` clamped (`check_ran_at`). An id the client sent none for is derived from the
-    cleaned name and command, so it never hashes a credential span `clean` masks, and not
-    from the blacklist's verdict, which a pattern added before a resend would change."""
+    """The call's checks by id, the last copy of an id standing, `ran_at` clamped
+    (`check_ran_at`). An id the client sent none for is derived from the cleaned name and
+    command, so it never hashes a credential span `clean` masks, and not from what is stored
+    of them, which a blacklist pattern or a private note added before a resend would
+    change."""
     drafts: dict[str, CheckDraft] = {}
     for i, c in enumerate(checks):
         name, command = clean(c.name, CHECK_NAME_CHARS), clean(c.command, CHECK_TEXT_CHARS)
         ran_at = check_ran_at(c.ran_at, now)
-        drafts[c.check_id or derived_check_id(run_id, name, command, ran_at)] = CheckDraft(
-            i, c, name, command, clean(c.summary, CHECK_TEXT_CHARS), ran_at
-        )
+        check_id = c.check_id or derived_check_id(run_id, name, command, ran_at)
+        drafts[check_id] = CheckDraft(i, c, ran_at)
     return drafts
 
 
@@ -394,21 +390,25 @@ async def check_rows(
     """The rows the admitted `drafts` store for the run `run`, with the run's identity
     tuple and the writer as `actor`; and each command or summary a blacklist pattern of
     the run's namespace matches, stored empty and named as
-    `"checks[<i>].<field>: blacklisted"`."""
+    `"checks[<i>].<field>: blacklisted"`. A check is summed up by its name, so one whose
+    name repeats a private note of the caller's is named by its id, and joins no other."""
     if not drafts:
         return [], []
     org, ns = str(run["org"]), str(run["namespace"])
-    blocked = await run_text.blacklisted(
-        org, ns, [t for d in drafts.values() for t in (d.command, d.summary)]
+    texts, skipped = await run_text.masked(
+        org,
+        ns,
+        {
+            f"checks[{d.position}].{f}": (getattr(d.check, f), CHECK_TEXT_CHARS)
+            for d in drafts.values()
+            for f in ("command", "summary")
+        },
     )
+    names = await run_text.unechoed(org, ns, [d.check.name for d in drafts.values()])
     version, actor = time.time_ns(), label_actor()
     rows: list[RunCheckRow] = []
-    skipped: list[str] = []
-    for check_id, d in drafts.items():
-        c, texts = d.check, {"command": d.command, "summary": d.summary}
-        skipped += [
-            f"checks[{d.position}].{f}: blacklisted" for f, t in texts.items() if t in blocked
-        ]
+    for (check_id, d), name in zip(drafts.items(), names, strict=True):
+        c, at = d.check, f"checks[{d.position}]"
         rows.append(
             {
                 "org": org,
@@ -420,10 +420,10 @@ async def check_rows(
                 "check_id": check_id,
                 "actor": actor,
                 "source_class": source_class_for(default=CHECK_SOURCE_CLASS[c.source]),
-                "name": d.name,
-                "command": "" if d.command in blocked else d.command,
+                "name": clean(name, CHECK_NAME_CHARS) or f"check {check_id}",
+                "command": texts[f"{at}.command"],
                 "result": c.result,
-                "summary": "" if d.summary in blocked else d.summary,
+                "summary": texts[f"{at}.summary"],
                 "requirement": c.requirement,
                 "source": c.source,
                 "subagent": clean(c.subagent, SUBAGENT_CHARS),
@@ -491,22 +491,22 @@ async def record_links(
     if not ref.repo_id:
         parts = (["commits"] if commits else []) + (["pr_number"] if pr_number is not None else [])
         return 0, [f"{p}: {NO_REPOSITORY}" for p in parts]
-    subjects = [clean(c.subject, SUBJECT_CHARS) for c in commits]
-    blocked = await run_text.blacklisted(org, ns, subjects)
+    subjects, skipped = await run_text.masked(
+        org,
+        ns,
+        {f"commits[{i}].subject": (c.subject, SUBJECT_CHARS) for i, c in enumerate(commits)},
+    )
     now = naive_utc_now_ms()
     refs = [
         CommitRef(
             sha=c.sha.lower(),
             branch=clean(c.branch, BRANCH_CHARS),
-            subject="" if subject in blocked else subject,
+            subject=subject,
             committed_at=commit_time(c.committed_at, now),
         )
-        for c, subject in zip(commits, subjects, strict=True)
+        for c, subject in zip(commits, subjects.values(), strict=True)
     ]
-    recorded = await run_links.record(ref, refs, pr_number)
-    return recorded, [
-        f"commits[{i}].subject: blacklisted" for i, t in enumerate(subjects) if t in blocked
-    ]
+    return await run_links.record(ref, refs, pr_number), skipped
 
 
 async def _link_ref(

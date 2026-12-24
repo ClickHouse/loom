@@ -122,8 +122,8 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
  *  prompt's context off leaves the answer as it is), the `prompt_context`,
  *  `prompt_recall`, `error_recall`, `no_recall_agents`, `native_memory`,
- *  `capture_review`, `local_first` and `pr_decisions` options as written, and
- *  whether Claude Code ran the hook as its plugin's.
+ *  `capture_review`, `local_first`, `pr_decisions` and `working_tree` options as
+ *  written, and whether Claude Code ran the hook as its plugin's.
  *  A session whose Claude entry is not in use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
@@ -152,6 +152,7 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     review: String(env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || ""),
     localFirst: String(env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || ""),
     prDecisions: String(env.CLAUDE_PLUGIN_OPTION_PR_DECISIONS || ""),
+    workingTree: String(env.CLAUDE_PLUGIN_OPTION_WORKING_TREE || ""),
   });
 }
 
@@ -230,6 +231,11 @@ export function installLocalFirst({ tmp } = {}) {
 /** The saved `pr_decisions` option, "" when no session saved one. */
 export function installPrDecisions({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).prDecisions || "");
+}
+
+/** The saved `working_tree` option, "" when no session saved one. */
+export function installWorkingTree({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).workingTree || "");
 }
 
 /** Whether the coding plugins offer a PR's decisions block after `gh pr

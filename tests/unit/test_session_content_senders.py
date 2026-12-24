@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -92,6 +93,19 @@ def test_shipped_automatic_senders_have_an_admission_class_or_reviewed_exception
         or entry.get("category") not in categories
     )
     assert not bad, f"Entries in the JSON's sites without a reason or a category in {categories}"
+
+
+def test_edited_files_go_only_to_ops_that_take_them_as_session_content():
+    note = (ROOT / "integrations/claude-code-plugin/lib/code-note.mjs").read_text()
+    declared = re.search(r"SENT_OPS = new Set\(\[(.*?)\]\)", note, re.DOTALL)
+    assert declared
+    ops = [OPERATIONS_BY_NAME[name] for name in re.findall(r'"(.+?)"', declared[1])]
+    assert ops
+    fields = {"working_files", "working_deleted"}
+    assert [op.name for op in ops if not fields <= op.input_model.model_fields.keys()] == []
+    assert [
+        op.name for op in ops if not (op.session_content or fields <= op.session_content_fields)
+    ] == []
 
 
 def test_independent_delivery_roots_are_present_in_the_actual_census():

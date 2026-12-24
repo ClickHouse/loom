@@ -18,12 +18,13 @@ An add of follow and propose items alone needs none, since nothing of a followed
 offered channel is read before its notice is confirmed, and an offered one is read once
 a person adds the app; Loom never joins a channel. `add --private-channels
 members|namespace` reads private channels on a restricted namespace, and `namespace`
-access needs `--audience-attested`; both are set when the source is added. A field an
-older server did not apply ends the command with 1. `add --retention-days` and
-`--retention-scope` set the retention a source starts with, `add --rule-json` the
-exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
-read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
-retention` and `loom sources rules` change them later.
+access needs `--audience-attested`; both are set when the source is added, as is a
+`linear` source's `--private-teams-attested`, which its `private_teams` access `namespace`
+(`--kind-option`) needs. A field an older server did not apply ends the command with 1.
+`add --retention-days` and `--retention-scope` set the retention a source starts with,
+`add --rule-json` the exclusion rules, and `--follow-store` makes a recording source
+delete what Zoom deleted, read back with `knowledge.source.inspect` after the add; the SDK
+CLI's `loom sources retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
@@ -38,7 +39,9 @@ copies withheld for a stale access list and documents not stored without one. `a
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
-the command prints the preview and the command that confirms it, and exits 2. `exclude`
+the command prints the preview and the command that confirms it, and exits 2.
+`--identity-stream` turns on the identity turns that read the source's users and groups,
+and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
 again. A pause, a resume, a refresh and a removal of a worker source, and the pause of a
@@ -199,6 +202,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         metavar="SECONDS",
         help="With --access mirrored: seconds a copy's access list is trusted after the worker "
         "read it; left out, the deployment's default",
+    )
+    p_assign.add_argument(
+        "--identity-stream",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Whether the worker also reads the source's users and groups, in identity turns "
+        "of their own: users become entity records of --identity-kind, and with --access "
+        "mirrored a group entry admits the group's members. Left out: off for a new source, "
+        "and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
+        "--identity-kind",
+        default=None,
+        metavar="KIND",
+        help="The entity kind the source's users are recorded as, one the namespace defines. "
+        "Left out: person for a new source, and an assigned source keeps its own",
     )
     p_assign.add_argument(
         "--preview-sha256",
@@ -364,7 +383,7 @@ def _register_add(ssub: Any) -> None:
         "--retention-scope",
         choices=("discussions", "all"),
         help="What retention reaches: meeting transcripts and Slack items, or every document "
-        "(notion and linear need all); default the kind's",
+        "(notion, linear and github need all); default the kind's",
     )
     p_add.add_argument(
         "--rule-json",
@@ -392,6 +411,7 @@ def _register_add(ssub: Any) -> None:
     )
     _attesting(p_add)
     _private_channels(p_add)
+    _private_teams(p_add)
     _kind_option(p_add)
     _rating(p_add)
     p_add.set_defaults(func=_cmd_add)
@@ -417,25 +437,42 @@ def _private_channels(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _private_teams(p: argparse.ArgumentParser) -> None:
+    # On add only: a source's access is set when it is added.
+    p.add_argument(
+        "--private-teams-attested",
+        action="store_true",
+        default=False,
+        help="linear: attest that every reader of the namespace may read the issues of the "
+        'private teams the source reads, which --kind-option private_teams:=\'{"access": '
+        '"namespace"}\' needs; only a person gives it',
+    )
+
+
 def _private_options(args: argparse.Namespace) -> dict[str, Any]:
-    """The `kind_options` the private-channel and private-repository flags give."""
+    """The `kind_options` the private-channel, private-team and private-repository flags
+    give."""
     out: dict[str, Any] = {}
     if access := getattr(args, "private_channels", None):
         out["private_channels"] = {"access": access}
     if getattr(args, "audience_attested", False):
         out["audience_attested"] = True
+    if getattr(args, "private_teams_attested", False):
+        out["private_teams_attested"] = True
     if getattr(args, "private_repositories_attested", None):
         out["private_repositories_attested"] = True
     return out
 
 
 def _private_flags(args: argparse.Namespace) -> list[str]:
-    """The run's private-channel and private-repository flags, for a command that runs it
-    again."""
+    """The run's private-channel, private-team and private-repository flags, for a command
+    that runs it again."""
     access = getattr(args, "private_channels", None)
     flags = option("--private-channels", access) if access else []
     if getattr(args, "audience_attested", False):
         flags.append("--audience-attested")
+    if getattr(args, "private_teams_attested", False):
+        flags.append("--private-teams-attested")
     if getattr(args, "private_repositories_attested", None):
         flags.append("--private-repositories-attested")
     return flags
@@ -512,7 +549,8 @@ _UPDATE_HELP = (
     "followed channels or change its backfill window, change its file kinds or turn its "
     "decision mining on or off, the added items probed with the stored credential; pause or "
     "resume a source's sync; set a source's card; declare its upstream rate; set the age past "
-    "which its copies are rechecked live; or preview and apply a change of its link profile "
+    "which its copies are rechecked live; preview and apply a change of its link profile; or "
+    "cancel and resume the backfill an apply starts "
     "(knowledge.source.update)."
 )
 
@@ -590,6 +628,13 @@ def _register_update(ssub: Any) -> None:
         "withholds it when the source gives no answer; 0 turns it off. Given alone.",
     )
     _profiling(p_update)
+    p_update.add_argument(
+        "--derivation",
+        choices=("cancel", "resume"),
+        default=None,
+        help="cancel stops the profile backfill; resume restarts it after a cancel (not "
+        "--resume, which resumes a paused source). A namespace admin's, given alone.",
+    )
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -885,6 +930,15 @@ def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> 
         default=[],
         help=f'An item to {verb} as JSON, such as {{"type": "folder", "id": "..."}}; repeatable',
     )
+    if not prefix:
+        p.add_argument(
+            "--exclude-data-source",
+            action="append",
+            default=[],
+            metavar="ID_OR_LINK",
+            help="notion, beside a workspace item: a data source whose rows are not read, by "
+            "its id or a link to it (an exclude_data_source item); repeatable",
+        )
 
 
 def _kind_option(p: argparse.ArgumentParser) -> None:
@@ -1282,14 +1336,17 @@ def _included(
 
 
 def _all_items(args: argparse.Namespace, prefix: str = "") -> list[dict[str, Any]] | None:
-    """The `--{prefix}item-json` and `--{prefix}item` items, in that order, or None with
-    the reason printed."""
+    """The `--{prefix}item-json`, `--{prefix}item` and, unprefixed, `--exclude-data-source`
+    items, in that order, or None with the reason printed."""
     attr = prefix.replace("-", "_")
     given = _item_objects(getattr(args, f"{attr}item_json"), f"--{prefix}item-json")
     if given is None:
         return None
     typed = _typed_items(getattr(args, f"{attr}item"), f"--{prefix}item")
-    return None if typed is None else given + typed
+    if typed is None:
+        return None
+    excluded = [] if prefix else getattr(args, "exclude_data_source", None) or []
+    return given + typed + [{"type": "exclude_data_source", "id": v} for v in excluded]
 
 
 def _option_form(annotation: Any) -> str:
@@ -1834,6 +1891,53 @@ def _extractor_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+# What a cancelled re-derivation stops, and what goes on.
+_DERIVATION_CANCELLED = "the backfill stops; items the sync reads again still re-derive"
+
+
+def _derivation_line(name: str, derivation: Mapping[str, Any]) -> str:
+    """A source's re-derivation in words, '' while it is current: its state and profile
+    version, its counts when the answer holds them, and what a cancel stops."""
+
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    state = str(derivation.get("state") or "current")
+    if state == "current":
+        return ""
+    done, total = count(derivation.get("done")), count(derivation.get("total"))
+    progress = f"{done:,} / {total:,}" if total else ""
+    if state == "cancelled":
+        at = f" at {progress}" if progress else ""
+        return _one_line(f"{name}: derivation cancelled{at}: {_DERIVATION_CANCELLED}")
+    found = derivation.get("unprocessed")
+    unprocessed = {
+        str(k): n
+        for k, v in (found if isinstance(found, dict) else {}).items()
+        if (n := count(v)) > 0
+    }
+    parts = [f"{state} v{count(derivation.get('profile_version'))}"]
+    if progress:
+        parts.append(progress)
+    if unprocessed:
+        parts.append(f"unprocessed: {_counted(unprocessed)}")
+    return _one_line(f"{name}: derivation {', '.join(parts)}")
+
+
+def _derivation_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose re-derivation is not current: its line
+    (`_derivation_line`). An answer without the field, an older server's, names none."""
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        found = source.get("derivation")
+        if not isinstance(found, dict):
+            return []
+        line = _derivation_line(str(source.get("name") or ""), found)
+        return [line] if line else []
+
+    return _source_lines(out, lines_of)
+
+
 def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose worker reported its reader's options: each option
     that is set, a nested one as its first value with the rest in parentheses. An
@@ -2030,6 +2134,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _access_lines(out.get("sources") or [])
             + _link_lines(out)
             + _extractor_lines(out)
+            + _derivation_lines(out)
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
@@ -2131,7 +2236,8 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     """An add's items as its body sends them: a recording source's meetings or config in
     `config`, another kind's links and item objects; None, with the reason printed, for
     items the kind does not take."""
-    if args.kind.strip().lower() == "recording":
+    kind = args.kind.strip().lower()
+    if kind == "recording":
         return _recording_items(args)
     if args.participants_notified:
         print("--participants-notified: recording only", file=sys.stderr)
@@ -2139,13 +2245,15 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     if args.meeting_id or args.recording_links or args.config is not None:
         print(_MEETING_ID_ALONE, file=sys.stderr)
         return None
-    if not args.link and not args.item_json and not args.item:
+    excluded = getattr(args, "exclude_data_source", None)
+    if not args.link and not args.item_json and not args.item and not excluded:
         print("give --link, --item or --item-json", file=sys.stderr)
         return None
     items = _all_items(args)
     if items is None:
         return None
-    items, include = _included(items, args.include)
+    # A tracker source's data sets go into its items; another kind's include is the call's.
+    items, include = _included(items, args.include) if kind == "linear" else (items, args.include)
     return {
         **({"items": items} if items else {}),
         **({"links": args.link} if args.link else {}),
@@ -2156,7 +2264,7 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
 def _recording_items(args: argparse.Namespace) -> dict[str, Any] | None:
     """A recording add's `config`: its meeting ids, or the `--config` file's object, with
     the statement `--participants-notified` makes; None with the reason printed."""
-    if args.link or args.item_json or args.item:
+    if args.link or args.item_json or args.item or getattr(args, "exclude_data_source", None):
         print(_RECORDING_ITEMS, file=sys.stderr)
         return None
     if args.backfill_days is not None:
@@ -2419,6 +2527,8 @@ def _item_flags(args: argparse.Namespace, prefix: str = "") -> list[str]:
         flags += [f"--{prefix}item-json", item]
     for item in getattr(args, f"{attr}item", None) or []:
         flags += [f"--{prefix}item", item]
+    for value in [] if prefix else getattr(args, "exclude_data_source", None) or []:
+        flags += ["--exclude-data-source", value]
     return flags
 
 
@@ -2728,9 +2838,12 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--max-documents", args.max_documents),
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
+        ("--identity-kind", args.identity_kind),
     ):
         if given is not None:
             words += option(flag, str(given))
+    if args.identity_stream is not None:
+        words.append("--identity-stream" if args.identity_stream else "--no-identity-stream")
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -2803,11 +2916,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     }
     if args.max_documents is not None:
         body["max_documents"] = args.max_documents
-    # Sent only when given: a re-sent assignment keeps the source's access and bound.
-    if args.access is not None:
-        body["access"] = args.access
-    if args.permission_lag_bound_s is not None:
-        body["permission_lag_bound_s"] = args.permission_lag_bound_s
+    # Sent only when given: a re-sent assignment keeps the source's access, bound and
+    # identity options.
+    for field in ("access", "permission_lag_bound_s", "identity_stream", "identity_kind"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -2902,6 +3015,7 @@ _UPDATE_CHANGES = (
     "link",
     "item",
     "item_json",
+    "exclude_data_source",
     "remove_link",
     "remove_item",
     "remove_item_json",
@@ -3175,6 +3289,8 @@ def _recheck_update(args: argparse.Namespace) -> int:
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
+    if args.derivation is not None:
+        return _derivation_update(args)
     if args.profile_file is not None or args.dry_run or args.apply or args.json:
         return _profile_update(args)
     if _card_asked(args):
@@ -3357,6 +3473,16 @@ def _profile_object(path: str) -> dict[str, Any] | None:
     return dict(found) if found is not None else None
 
 
+def _other_changes(args: argparse.Namespace) -> list[str]:
+    """The update flags given that change a source's settings, card or pause: none goes
+    with a profile change or a cancel or resume of its backfill."""
+    other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
+    other += [d for d in _CARD_OPTIONS if getattr(args, d) not in (None, [], False)]
+    if args.paused is not None:
+        other.append("pause" if args.paused else "resume")
+    return other
+
+
 def _profile_update(args: argparse.Namespace) -> int:
     """`update --profile-file`: a body of the name, the profile and, unless `--apply`,
     `dry_run`, so a writer previews what a namespace admin applies. Refused before any
@@ -3366,11 +3492,7 @@ def _profile_update(args: argparse.Namespace) -> int:
         flag = "--dry-run" if args.dry_run else "--apply" if args.apply else "--json"
         print(f"{flag} goes with --profile-file", file=sys.stderr)
         return 2
-    other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
-    other += [d for d in _CARD_OPTIONS if getattr(args, d) not in (None, [], False)]
-    if args.paused is not None:
-        other.append("pause" if args.paused else "resume")
-    if other:
+    if other := _other_changes(args):
         print(
             "--profile-file is changed on its own: run it without "
             + ", ".join("--" + d.replace("_", "-") for d in other),
@@ -3388,6 +3510,39 @@ def _profile_update(args: argparse.Namespace) -> int:
         args, "knowledge.source.update", body, show=shown, refused=_profile_unserved, whole=True
     )
     return 1 if code == 0 and shown.missed else code
+
+
+def _derivation_update(args: argparse.Namespace) -> int:
+    """`update --derivation cancel|resume`: a body of the name and the action alone, and
+    one line for the answer. Refused before any call (exit 2) beside any flag that
+    changes something else; a server that does not read `derivation` names it in
+    `ignored_args`, which prints the not-applied line (exit 1)."""
+    other = _other_changes(args)
+    if args.profile_file is not None:
+        other.append("profile_file")
+    other += [d for d in ("dry_run", "apply", "json") if getattr(args, d)]
+    if other:
+        print(
+            "--derivation is given alone: run it without "
+            + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    body = {"name": args.name, "derivation": args.derivation}
+    missed: list[str] = []
+
+    def show(out: dict[str, Any]) -> None:
+        missed.extend(unapplied(out, ["derivation"]))
+        if missed:
+            print(not_applied_line(missed, THEN_RETRY), file=sys.stderr)
+            return
+        found = out.get("derivation")
+        name = _one_line(str(out.get("name") or args.name))
+        line = _derivation_line(name, found) if isinstance(found, dict) else ""
+        print(line or f"{name}: derivation current", flush=True)
+
+    code = _call(args, "knowledge.source.update", body, show=show, whole=True)
+    return 1 if code == 0 and missed else code
 
 
 def _profile_unserved(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
@@ -3437,11 +3592,53 @@ def _key_line(key: Mapping[str, Any]) -> str:
     return _one_line(f"    key {key.get('kind')}:{key.get('value')} {_span(key)}")
 
 
+def _strip_line(strip: Mapping[str, Any]) -> str:
+    """One passage a previewed strip rule removes from an item's stored text, as
+    `start-end` characters of it."""
+    return _one_line(
+        f"    strip {strip.get('rule')} {strip.get('start')}-{strip.get('end')} "
+        f"{strip.get('excerpt')!r}"
+    )
+
+
+def _block_line(block: Mapping[str, Any]) -> str:
+    """One machine block a previewed block rule reads, with its author and whether it
+    counts."""
+    state = str(block.get("reason") or block.get("state"))
+    if block.get("state") == "valid" and not block.get("trusted"):
+        state = "untrusted"
+    return _one_line(f"    block {block.get('block')} by {block.get('author') or '?'}: {state}")
+
+
+def _facet_line(facet: Mapping[str, Any]) -> str:
+    sign = {"added": "+", "removed": "-"}.get(str(facet.get("change")), " ")
+    return _one_line(
+        f"    {sign} facet {facet.get('field')}={facet.get('value')}  ({facet.get('rule_id')})"
+    )
+
+
+def _dropped_lines(dropped: Mapping[str, Any]) -> list[str]:
+    """An item's drops in a preview: the link and extractor reasons on one line, then a
+    line per facet rule and reason (`facet:<rule_id>:<reason>`)."""
+    from server.knowledge.domain.facets import COUNT_PREFIX
+
+    plain = {k: n for k, n in dropped.items() if not k.startswith(COUNT_PREFIX)}
+    lines = [f"    dropped: {_counted(plain)}"] if plain else []
+    for key, n in sorted(dropped.items()):
+        if key.startswith(COUNT_PREFIX):
+            rule, _, reason = key.removeprefix(COUNT_PREFIX).partition(":")
+            lines.append(_one_line(f"    dropped {rule}: {reason} {n}"))
+    return lines
+
+
 def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     """A profile preview in words: how many items it read, the rule changes, the totals,
-    then each listed item with its added (+), rewritten (~) and removed (-) links, what
-    it dropped, its reference extractors' matches (*) and the exact keys its chunks
-    would get (key)."""
+    then each listed item with its added (+), rewritten (~) and removed (-) links, its
+    facet values (+ added, - removed, unchanged), what it dropped, its reference
+    extractors' matches (*), the exact keys its chunks would get (key), the passages its
+    strip rules remove (strip), its machine blocks (block) and whether only a fetch makes
+    it whole, then the stored items the apply's backfill would re-derive, where the
+    answer counts any."""
     sampled = int(preview.get("sampled") or 0)
     lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
     for key, changes in sorted((preview.get("rules") or {}).items()):
@@ -3456,9 +3653,11 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
         lines += [_link_line("+", link) for link in item.get("added") or ()]
         lines += [_link_line("~", link) for link in item.get("changed") or ()]
         lines += [_link_line("-", link) for link in item.get("removed") or ()]
-        for word in ("refused", "invalid", "dropped"):
+        lines += [_facet_line(facet) for facet in item.get("facets") or ()]
+        for word in ("refused", "invalid"):
             if counts := item.get(word):
                 lines.append(f"    {word}: {_counted(counts)}")
+        lines += _dropped_lines(item.get("dropped") or {})
         matches = item.get("matches") or ()
         lines += [_match_line(m) for m in matches]
         if (more := int(item.get("matches_total") or 0) - len(matches)) > 0:
@@ -3467,8 +3666,17 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
         lines += [_key_line(k) for k in keys]
         if (more := int(item.get("keys_total") or 0) - len(keys)) > 0:
             lines.append(f"    {more} more key{'' if more == 1 else 's'}")
+        lines += [_strip_line(strip) for strip in item.get("stripped") or ()]
+        lines += [_block_line(block) for block in item.get("blocks") or ()]
+        if item.get("refetch"):
+            lines.append("    refetch: a changed strip rule left text only a fetch restores")
     if preview.get("truncated"):
-        lines.append("  more items, links or keys than listed")
+        lines.append("  more items, links, facets, keys, strips or blocks than listed")
+    backfill = preview.get("backfill")
+    n = backfill.get("items") if isinstance(backfill, dict) else None
+    # 0 when no class changes, and where the source's sync counts are not shown
+    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+        lines.append(f"backfill: {n:,} item{'' if n == 1 else 's'}")
     return lines
 
 
@@ -3500,6 +3708,9 @@ class _ProfileShown:
                     f"{applied.get('digest')}, changed {changed}",
                     flush=True,
                 )
+                if isinstance(derivation := out.get("derivation"), dict):
+                    version = derivation.get("profile_version")
+                    print(f"backfill: started for profile version {version}", flush=True)
         if self.body.get("dry_run"):
             print(PROFILE_APPLY_HINT, file=sys.stderr)
 

@@ -198,7 +198,7 @@ describe("DefinitionsPanel", () => {
     const { container } = await show(answer([ARR, deleted, expired]));
     expect(
       within(rowWith("NPS")).getByText(
-        "Its definition was deleted. Restore it from Memories → Recently deleted, or write the definition again under the same key.",
+        "Its definition was deleted. Restore it from Memories → Recently deleted. If its text is refused, write the definition in other words under the same key.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -340,6 +340,7 @@ describe("DefinitionsPanel", () => {
     expect(await screen.findByText("No shared definitions")).toBeInTheDocument();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByText("0 shared")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Memories" })).toBeVisible();
   });
 
   it("shows an error with a retry", async () => {

@@ -28,8 +28,9 @@ Authority = Literal["primary", "authoritative", "corroborating", "unrated"]
 # How much of the item a reply holds: a hit is a passage found, never the whole item.
 EvidenceLevel = Literal["discovery", "complete", "partial"]
 # How a hit matched the request: the literal string, the query's words, its meaning, an
-# identifier the query names, the item's title.
-MatchedBy = Literal["literal", "words", "meaning", "key", "title"]
+# identifier the query names, the item's title, or only the filters of a listing with no
+# query word.
+MatchedBy = Literal["literal", "words", "meaning", "key", "title", "filter"]
 # The order `matched_by` lists its kinds in, the most exact first.
 MATCH_ORDER: tuple[MatchedBy, ...] = get_args(MatchedBy)
 # No served time is earlier than this: an earlier one is an unknown time written as 0.
@@ -159,11 +160,12 @@ class Evidence(BaseModel):
     # `discovery`: the hit is a passage found by a search, not the whole item.
     evidence: EvidenceLevel = "discovery"
     # How the hit matched, the most exact first (`literal`, `words`, `meaning`, `key`,
-    # `title`); empty for a hit of a listing by date with no query words and no literal.
+    # `title`); `filter` for a hit of a listing by date with no query word and no literal.
     matched_by: list[MatchedBy] = Field(default_factory=list)
     # Where the hit's text sits in the text `knowledge.get` serves of its document; null
     # when the chunk records no place (an ingested file's chunk, placed by its locator),
-    # or when a passage that read leaves out comes before the chunk's end.
+    # when a passage that read leaves out comes before the chunk's end, or when the item
+    # holds a value of a field class the caller does not read, which that read masks.
     text_range: TextRange | None = None
     # The score the reranker gave the hit; null when no reranker ordered it, or the
     # reranker gives no score (`builtin:openai` orders without one).

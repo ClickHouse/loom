@@ -54,10 +54,16 @@ sync state read finds them.
 
 A source's retention reaches its items by scope. On `recording` every item is a meeting
 transcript; on `gdrive` the default scope is `discussions` (Meet transcripts) and `all`
-reaches every document; `notion` and `linear` hold no transcripts and take `all`, sent
-explicitly; on `slack` every item is a discussion. Each item's time is its own: a
-meeting's start, a page's or file's last change, a thread's or a channel-day's last
-message. A document with no item time is never deleted by retention and is counted as
+reaches every document; `notion`, `linear` and `github` hold no transcripts and take
+`all`, sent explicitly; on `slack` every item is a discussion. Each item's time is its
+own: a meeting's start, a page's, file's or issue's last change, a thread's or a
+channel-day's last message. A GitHub issue's time is its `updated_at`, which a new
+comment, a label or a state change moves, so an old issue with a recent comment is kept.
+Retention on a `github` source is written once every live process runs
+`376_github_retention_gate.sql` (`GITHUB_RETENTION_MIGRATION`): before that,
+`knowledge.source.set_retention` and `knowledge.source.add` with `retention` answer 503
+`OVERLOADED`, since an older build reads the row as unreadable and blocks the source's
+turns. A document with no item time is never deleted by retention and is counted as
 `retention_unknown_time`.
 
 A chat thread kept for its newer messages loses those older than the cut-off, as its
@@ -129,7 +135,10 @@ later turn finds the new one published. A turn that raises still purges but reco
 its state, and a cancelled turn (the pass's deadline, a shutdown) stops without purging:
 an address either one wrote and did not purge keeps its older versions until it is next
 written. A legal hold on an address keeps its older versions, and the address leaves
-the queue. Since a purge takes every version below the head, an address where another
+the queue: beside the set it read at its start, the turn reads the holds by address for
+those it is about to purge (`legal_holds.held_documents`), and holds it cannot read
+there purge nothing and keep the queue.
+Since a purge takes every version below the head, an address where another
 writer's text lies below (a copy another source retired, an upload) keeps all its
 versions, this source's among them. A full listing that walks every folder reaches
 every due copy. A turn that lists only changed files reads every copy four times
@@ -162,7 +171,10 @@ privacy-removes with cause `rolling_expired`, mechanism `retention`, 200 address
 - and, through the purge, each version past it below a newer live copy, as a turn's purge
   does, never at a held address, below a new version still owed to ClickHouse under the
   Postgres authority (a later sweep finds it again), or where another writer's text lies
-  below.
+  below. Beside the set the sweep read at its start, the holds are read by address before
+  each purge call of at most 1,000 addresses (`legal_holds.held_documents`): an address
+  one covers then keeps its versions and counts in `rolling_deferred`, and holds that
+  cannot be read there end the sweep as a failure does.
 
 The purge worker then deletes every version and copy before the window ends. A sweep
 starts no read, removal or purge past the leg's deadline; one cut there records no sweep
@@ -484,12 +496,14 @@ runs the revocation leg first, starting no entry past a quarter of the pass
 ([revocation of a rolling source](#revocation-of-a-rolling-source)), then the sources leg,
 then the rolling leg ([rolling sources](#rolling-sources)), then the release leg (what
 released legal holds let go), then the catalogue leg ([card tags](#card-tags)), then the
-opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), and last the advice leg
+opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), then the floor leg, which
+counts the current extractor versions below the precision floor
+([extractor audits](links.md#extractor-audits)), and last the advice leg
 ([mode advice](source-contract.md#mode-advice)), which starts no namespace in the pass's
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
-the pass and the release leg still runs; a failed catalogue, opt-out or advice leg is
-noted and the other legs' counts stand. A pass whose only failures are the advice leg's
+the pass and the release leg still runs; a failed catalogue, opt-out, floor or advice leg
+is noted and the other legs' counts stand. A pass whose only failures are the advice leg's
 waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
 advice failed is due again a day later. Five deployment-wide reads (the active sources,
 the governance rows, the controls that can delete, the sources with an active exclusion
@@ -517,6 +531,9 @@ For each source, under its turn lease:
    On a chat source, once that step ends on a short page, rewrite each thread whose first
    message is past the cut-off and whose last is not, oldest first message first, 500 to
    a page as that step reads, 50 at a time with the controls version read before each,
+   and the holds of the threads a chunk would rewrite read by address before its writes
+   (`legal_holds.held_documents`: a thread one covers then is left as it is and owes no
+   purge, and holds that cannot be read there end the visit as a failure does),
    and within the same per-source bound. A visit that stops before a short page keeps
    where it stopped (`thread_after`), and the next goes on from there, so a thread the
    leg cannot rewrite is read once a sweep. Each is decided on its head and its turn map:
@@ -528,7 +545,10 @@ For each source, under its turn lease:
    a word of the text. Once the leg stops, `document_purge.purge_documents` purges every
    version below each of the visit's rewrites with `vectors="now"`, at most 1,000
    addresses (`document_purge.MAX_ADDRESSES`) to a call; after a call that fails, the
-   rest wait for the next visit. A head that moved since the read waits for the next
+   rest wait for the next visit. Each call, of a visit's rewrites or of the owed purges,
+   follows a read of the holds for its addresses: one a hold covers then keeps its
+   versions and stays owed, and a call whose holds cannot be read purges nothing and
+   leaves its addresses owed. A head that moved since the read waits for the next
    sweep; a head whose map keeps no message is removed through `privacy_remove`. Each
    rewrite is stored without the sync gate, so it is judged as a sweep judges a stored
    copy: one that a rule whose sweep already passed the thread (swept, or its cursor
@@ -915,16 +935,16 @@ item stays in the menu, unavailable, and says that retention applies to a source
 copies live in the namespace. The dialog reads the source with `knowledge.source.inspect`
 as it opens and names it by its name. Its Retention section moves through these steps:
 
-| Step        | What it shows                                                                                                                                                                                                                  | What it sends                                                                                                                                         |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| loading     | a loading line, no field                                                                                                                                                                                                       | nothing                                                                                                                                               |
-| load failed | the error and **Try again**                                                                                                                                                                                                    | the read again                                                                                                                                        |
-| unreadable  | a warning that the values are defaults, not what was saved; **Delete automatically** as **On** and **Off** with neither picked, and on gdrive a scope with neither picked; **Save** stays off until one is                     | **On**: a dry run of the days (and scope) picked; **Off**: the turning-off step                                                                       |
-| editing     | **Delete automatically**, the days inside the kind's sentence, **Applies to** on gdrive, the namespace's or org's retention when it deletes first; a pending change that does not decode adds **Cancel the unreadable change** | **Save**: a dry run of the fields that changed (notion and linear always name `all`); the unreadable change's dry run, then a `cancel_pending` per id |
-| quiet       | the dry run deletes nothing now: "No meeting transcript is older than 30 days."                                                                                                                                                | **Save**: the change, with no confirm                                                                                                                 |
-| confirming  | the counts of the dry run, never a clock time (the hour starts at the confirm), and "Type _name_ to confirm"; **Delete and save** stays off until the name is typed                                                            | the change with `confirm` and the dry run's hash; `preview_stale` previews again and says the documents changed                                       |
-| turning off | what keeps the documents without retention, by kind                                                                                                                                                                            | `retention_days: 0`, with no dry run                                                                                                                  |
-| waiting     | a retention change already pending, when it applies, **Stop the deletion** and **Keep it**                                                                                                                                     | `cancel_pending`, or nothing                                                                                                                          |
+| Step        | What it shows                                                                                                                                                                                                                  | What it sends                                                                                                                                                 |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| loading     | a loading line, no field                                                                                                                                                                                                       | nothing                                                                                                                                                       |
+| load failed | the error and **Try again**                                                                                                                                                                                                    | the read again                                                                                                                                                |
+| unreadable  | a warning that the values are defaults, not what was saved; **Delete automatically** as **On** and **Off** with neither picked, and on gdrive a scope with neither picked; **Save** stays off until one is                     | **On**: a dry run of the days (and scope) picked; **Off**: the turning-off step                                                                               |
+| editing     | **Delete automatically**, the days inside the kind's sentence, **Applies to** on gdrive, the namespace's or org's retention when it deletes first; a pending change that does not decode adds **Cancel the unreadable change** | **Save**: a dry run of the fields that changed (notion, linear and github always name `all`); the unreadable change's dry run, then a `cancel_pending` per id |
+| quiet       | the dry run deletes nothing now: "No meeting transcript is older than 30 days."                                                                                                                                                | **Save**: the change, with no confirm                                                                                                                         |
+| confirming  | the counts of the dry run, never a clock time (the hour starts at the confirm), and "Type _name_ to confirm"; **Delete and save** stays off until the name is typed                                                            | the change with `confirm` and the dry run's hash; `preview_stale` previews again and says the documents changed                                               |
+| turning off | what keeps the documents without retention, by kind                                                                                                                                                                            | `retention_days: 0`, with no dry run                                                                                                                          |
+| waiting     | a retention change already pending, when it applies, **Stop the deletion** and **Keep it**                                                                                                                                     | `cancel_pending`, or nothing                                                                                                                                  |
 
 Its **Exclusion rules** section lists every rule with who added it, what it deleted and
 **Remove…**, which counts what comes back before the typed confirm (a `document` rule's
@@ -976,23 +996,20 @@ Zoom deletes cloud recordings after the account's retention period, and its list
 only recent meetings, so a recording missing from a listing says nothing. A recording
 source that follows the store (`follow_store` on its controls row) asks Zoom about each
 stored transcript and removes those Zoom answers it deleted. Other kinds follow their
-store always: a document deleted in Drive, Notion, Linear or Slack is removed by the sync,
-and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). The check asks
-about the meetings a source names by id, so a recording source that reads people's
-meetings (`config.scope: "users"`) refuses `follow_store: true` and `start_store_check`
-with `BAD_CONFIG` (`store_check_scope`). A source that follows the store refuses an
-update to such a config with `BAD_CONFIG` (`follow_store_on`). One whose confirmed check's
-change waits to turn following on refuses it with `PRECONDITION_FAILED`
-(`change_pending`), as does one whose controls or pending changes Loom cannot read
-(`retention_unreadable`, `change_unreadable`). The update tests this before its probe and
-again under the sources lease, and turning following on reads the config again under the
-same lease, so of the two writes, the one that comes second refuses.
+store always: a document deleted in Drive, Notion, Linear, Slack or GitHub is removed by
+the sync, and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). A
+recording source that reads people's meetings (`config.scope: "users"`) follows the store
+as one of meeting ids does: the check judges its transcripts by the person each was listed
+for ([evidence](#evidence-of-deletion)), and its sync records the meetings it finds
+deleted ([from the sync](#evidence-from-the-sync)). An update moves a source between the
+two configs whether or not it follows the store.
 
 ### Evidence of deletion
 
-Loom acts on positive evidence only. The store check asks Zoom's "get meeting recordings"
-(`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for each stored
-transcript's meeting instance (`metadata.ingested_from`):
+Loom acts on positive evidence only. The store check asks about each stored transcript;
+a meeting's summary is not asked about, since it retires with its transcript. For a cloud
+transcript it asks Zoom's "get meeting recordings" (`GET /meetings/{uuid}/recordings`,
+`recording.recording_state`) about its meeting instance (`metadata.ingested_from`):
 
 | Zoom's answer                      | Series visible to the credential | Verdict                                                    |
 | ---------------------------------- | -------------------------------- | ---------------------------------------------------------- |
@@ -1015,6 +1032,27 @@ configured id is visible the check fails: "Zoom no longer shows this source's me
 to its credential." Only a missing verdict writes a candidate record
 (`document_removals`, cause `store_deleted`); the check itself never deletes.
 
+A copy read from a meeting transcript (revision `<start>#meeting`) has no cloud recording
+to ask about, so the check asks Zoom's meeting transcript of its instance
+(`GET /meetings/{uuid}/transcript`, `recording.meeting_transcript_state`) instead. Zoom
+answering it `DELETED_OR_TRASHED` is missing whether or not the series is visible: it is
+the answer the sync records ([from the sync](#evidence-from-the-sync)). A transcript Zoom
+can give is present. Every other answer is unknown: a 404 or `NO_TRANSCRIPT_DATA` may mean
+Zoom does not know the meeting, and one it is still making or answers `UNSUPPORTED` for
+is no deletion. Errors are judged as for a cloud transcript.
+
+A source that reads people's meetings configures no meeting id. Its transcripts name the
+person they were listed for (`metadata.source_host_key`, the key the walk gives each
+person), and a person stands for the series: the series is visible while Zoom's user
+lookup (`GET /users/{user}`, `recording.get_user`) answers for that person, asked once a
+slice and only when one of their transcripts is answered 404 or no transcript. A 404 or a
+403 on the lookup is not visible; a 429, a 401 and a server error end the slice as they do
+for an instance listing. A slice opens by looking up the source's people in walk order,
+at most 20 (`OPEN_HOSTS`), until Zoom knows one; when it knows none, the check fails as
+above. A transcript that names no person (written while the source listed meeting ids) is
+judged by its meeting id, as a source of meeting ids judges a meeting it no longer
+configures; with none, its verdict is unknown.
+
 #### A recording in Zoom's trash
 
 Moving a recording to the trash is how its owner deletes it: Zoom deletes it for good 30
@@ -1030,6 +1068,10 @@ account. Either answer follows the store's deletion; only the timing differs:
   it was trashed), then the next governance pass. By then the meeting is more than 30 days
   old and only the weekly sweep asks about it, so that is within a week of the deletion.
 
+A source that reads people's meetings also finds a trashed recording in its person's
+trash at its next full listing ([from the sync](#evidence-from-the-sync)), so either way
+Loom removes its copy by then, unless [the share guard](#the-share-guard) holds it.
+
 An operator with a Zoom account finds out which applies:
 
 1. Record a test meeting to the cloud with the audio transcript on, wait until its
@@ -1044,6 +1086,71 @@ An operator with a Zoom account finds out which applies:
    404 with code 3301, or a 200 with no completed `TRANSCRIPT` file, is the first case; a
    200 with that file is the second.
 5. Delete the test recording from the trash.
+
+#### Evidence from the sync
+
+A sync turn of a source that follows the store, as its turn's controls say, records Zoom's
+deletions itself, on Zoom's word alone:
+
+- A meeting instance with no cloud transcript whose meeting transcript Zoom answers
+  `DELETED_OR_TRASHED` (`recording.meeting_transcript`), on either config.
+- On a full listing of a source that reads people's meetings, each person's trash for the
+  same window (`GET /users/{user}/recordings` with `trash=true` and
+  `trash_type=meeting_recordings`): a meeting there with a transcript file that none of
+  the turn's live listings names. A meeting in both listings moved between the two
+  requests, so it is kept, and the next full listing settles it. A trashed recording with
+  no transcript file is no evidence: it says nothing of the meeting transcript a copy may
+  have been read from, which the store check, or the turn when it reads that meeting
+  transcript, asks about. A trashed meeting whose summary Zoom still lists is recorded and
+  never written from its meeting transcript first. A person's trash is recorded once
+  their window is written: a window the turn does not finish records none of it, and the
+  next turn lists it again. A meeting two of the source's people list (one person named
+  by id and by email) is recorded once a turn. A trash listing Zoom refuses records
+  nothing; a rate limit ends the turn as on any listing, before the person's window is
+  written. An incremental listing reads no trash, and a source that does not follow the
+  store sends no trash request.
+
+When the turn found any, after each person's window and at the turn's end, it reads the
+controls again, and while the source still follows the store it records a
+`store_deleted` candidate under `follow_store:<source id>` for each live copy of those
+meetings, the transcript and the summary (`record_store_deleted`), with the `lookup`
+mechanism. It then reads the controls once more, after the write whether or not it
+completed, and cancels the follow id's candidates if following went off meanwhile.
+`sync.store_deleted` counts the meetings recorded since the last full listing began: the
+first turn of a full listing starts it again from 0, a turn outside one adds to it, and a
+turn of a source that no longer follows the store writes 0. The governance pass removes
+them with the follow sweeps' candidates, unless [the share guard](#the-share-guard) holds
+them.
+
+A full listing that reads the trash also cancels, at the turn's end, the open follow
+candidates of each meeting it listed live with a transcript file, the transcript's and the
+summary's (`document_removals.cancel_candidates_at`, which pages the follow id's open
+candidates, usually none, rather than reading every address listed): Zoom shows the
+meeting, as after its owner restores it from the trash, so a candidate a trash listing or
+a follow sweep recorded is stale, however long the share guard held it. A meeting listed
+with no transcript file keeps its candidates: the listing says nothing of the meeting
+transcript its copy may have been read from.
+
+#### The share guard
+
+The governance leg that removes the follow id's candidates first counts the open ones
+(`document_removals.count_candidates`) beside the source's live copies
+(`count_documents`). When they are more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of
+the copies and the source holds at least 20 (`absent_over_share`, the rule an assigned
+source's absent copies follow), the leg removes none and writes their number to the
+governance row's `counts.store_deleted_held`; list and inspect answer it in
+`sync.store_deleted_held` while the source follows the store. The candidates stay open,
+so a later pass that finds them inside the share removes them and writes 0. A confirmed
+check's candidates are not held: an admin reviewed their count. That review is the way
+out: turning following off cancels the follow candidates and writes the held count 0,
+and a store check then finds the same deletions for the admin to review and turn on
+again. The check finds a meeting transcript Zoom answered deleted or trashed at once, as
+the turn did. It finds a cloud recording held on the trash listing's word only once Zoom
+answers it missing ([a recording in Zoom's trash](#a-recording-in-zooms-trash)): at once
+in the first case, and in the second only after Zoom deletes it for good, 30 days after
+it was trashed. Until then the check finds none of those, turning following on again
+takes effect at once when nothing else is missing, and the next full listing records the
+same meetings from the trash and holds them again while they are over the share.
 
 ### The store check and its states
 
@@ -1244,10 +1351,24 @@ the purge deletes every version. A copy a privacy record already covers is left 
 logged error and never falls back to a restorable retirement; without one (a removal
 that kept its documents), they retire restorably. A worker pass removes inside its
 time budget and its document bound, which each removed copy lowers. The audit row names
-the reason, the requester sent (a principal, or an email address as its org-salted person
-hash, `requester_person_sha256`, the form an erasure's audit row gives a person; none
-when the caller is the requester, whom the row names as its actor), what is left and the
-change id; the change row holds the requester in full.
+the reason, the requester sent (a principal, or an email address as `{"hmac"}`: a hash
+keyed by the root secret and bound to the org and namespace, `removal_audit.requester_hmac`;
+none when the caller is the requester, whom the row names as its actor), what is left and
+the change id; the change row holds the requester in full. The rows of
+`knowledge.source.exclude` and `knowledge.source.set_rules` name a requester the same way,
+and the ledger rows of a removal, an exclusion and a rule change keep none of it.
+
+The keyed hash is the hex HMAC-SHA-256 of
+`json.dumps([org, namespace, address], separators=(",", ":"), ensure_ascii=False)`
+encoded as UTF-8, the address case-folded as the requester is stored, under a key that is
+the HMAC-SHA-256 of the label `removal-requester-audit` under the root secret
+(`LOOM_JWT_SECRET`; `server.observability.audit.keyed`). Without the secret, a reader of
+the rows confirms a guessed address only by making the server hash it in that namespace:
+whoever may change a source's exclusion list there, by an exclusion that changes nothing,
+or a namespace admin, by a `knowledge.source.set_rules` dry run, and each call writes a
+row naming its caller. The same address gives another value in another namespace, so one
+requester's rows in two namespaces do not match, and rows written before and after a
+rotation of the root secret no longer match.
 
 ## Revocation of a rolling source
 
