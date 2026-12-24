@@ -124,9 +124,10 @@ caller.
   its record's `fixes` come from the binding's strong links.
 - **The tracker's own vector index.** No worker embeds a binding on Loom's store, so
   `tracker.similar` finds no items on it.
-- **Credential operations.** `tracker.source.rotate` and `tracker.source.inspect` refuse
-  a binding on Loom's store with `NOT_EXTERNAL`, and `tracker.source.set_mapping` refuses
-  `store` and `store_spec` with `store_switch_unsupported`.
+- **Credential and mapping operations.** `tracker.source.rotate`, `tracker.source.inspect`
+  and `tracker.source.set_mapping` refuse a binding on Loom's store with `NOT_EXTERNAL`.
+  `tracker.source.set_mapping` refuses `store` and `store_spec` on any binding with
+  `store_switch_unsupported`: a binding keeps the store it was added with.
 
 ## Checking a binding
 
