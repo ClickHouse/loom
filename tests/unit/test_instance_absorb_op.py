@@ -28,7 +28,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.paths import MIGRATIONS_DIR, REPO_ROOT
+from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, REPO_ROOT
 from server.core.secrets_at_rest import unseal
 from server.identity.api.models_instance import (
     AbsorbSource,
@@ -89,6 +89,10 @@ def test_the_pages_name_the_absorb_migration() -> None:
     assert f"`{h.ABSORB_MIGRATION}_deployment_moves.sql`" in rule
     assert f"schema version below {h.ABSORB_MIGRATION}," in rule
     assert f"runs below {h.ABSORB_MIGRATION} or no heartbeat" in rule
+    # The Postgres migration the rule names is the one that creates `loom.absorb_copies`.
+    (pg_file,) = re.findall(r"`(\d{3}_absorb_copies\.sql)`", rule)
+    pg_text = (PG_MIGRATIONS_DIR / pg_file).read_text()
+    assert re.search(r"CREATE TABLE IF NOT EXISTS (loom\.)?absorb_copies\b", pg_text)
     # The upgrades page cites the rule by its place in the list.
     (number,) = re.findall(r"^(\d+)\. \*\*Deployment moves and absorbs\*\*", rules, re.M)
     upgrades = " ".join((REPO_ROOT / "docs/operations/upgrades.md").read_text().split())

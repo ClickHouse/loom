@@ -1092,6 +1092,20 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue._drop_refused(ch, row)
 
 
+async def _moves_and_transfers(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The boot's read of a move away from these stores, the moves listing
+    (`deployment.status`), and the transfer ledger's listings: the latest, the absorbs that
+    apply and what a cut-off run left behind."""
+    from server.core import moved_away
+    from server.identity.store import deployment_moves, instance_transfers
+
+    await moved_away.moved_refusal(ch)
+    await deployment_moves.recent(10, ch=ch)
+    await instance_transfers.recent(10, ch=ch)
+    await instance_transfers.open_absorbs(ch=ch)
+    await instance_transfers.leftovers(10, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1231,6 +1245,12 @@ def cases() -> list[Case]:
             rows=_CLUSTER_ROWS,
         ),
         Case("workers.period_sources", "server.memory.app.period_digest", _period_sources, {}),
+        Case(
+            "workers.moves_and_transfers",
+            "server.identity.store.instance_transfers",
+            _moves_and_transfers,
+            {},
+        ),
         Case("workers.period_keys", "server.memory.app.period_digest", _period_keys, {}),
         Case(
             "workers.observe_extract",

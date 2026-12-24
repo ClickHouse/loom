@@ -18,11 +18,11 @@ of team deployments into a central one, with the same data read back after each.
    Postgres of a newer major, which takes the text COPY.
 7. A Loom Lite installation, seeded on its own with the same volume and an indexed
    repository, moves to a fourth ClickHouse and a Postgres in one command.
-8. Team deployments on ClickHouse, one seeded by the base build, are absorbed into a
-   central one that serves an org of its own (`loom instance absorb`): one by a pass while
-   it serves and a last one once it stopped, one org at a time from a team that keeps
-   serving its other org, and a third merged in under another org name
-   (`loom instance merge`).
+8. Two team deployments on ClickHouse are absorbed into a central one that serves an org
+   of its own (`loom instance absorb`): one by a pass while it serves and a last one once
+   it stopped, the other, seeded by the base build and upgraded in place, one org at a
+   time, serving its other org in between; then a third is merged in under another org
+   name (`loom instance merge`).
 9. A team on ClickHouse and Postgres, seeded by the base build, is absorbed into a central
    deployment of that shape, with its originals and context offloads.
 
