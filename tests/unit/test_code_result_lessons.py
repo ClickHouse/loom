@@ -27,14 +27,20 @@ from server.code.api.models_navigation import (
     CodeOutlineOutput,
 )
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.app import read_receipts as code_receipts
 from server.code.app import result_lessons, search_memo
 from server.code.domain.units import CodeUnit
 from server.memory.app import code_plane_reads, for_file, path_lessons
 from server.memory.domain import code_change, trust
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
 from server.memory.store.code_links import LINK_COLS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit import test_dispute_mark as mark_tests
+from tests.unit.test_definition_disputes import NINETY, THIRTY
+
+# The fixture of a namespace's definitions, under a name no case here takes as a parameter.
+definitions = mark_tests.namespace
 
 
 def _hit(
@@ -1575,3 +1581,53 @@ async def test_a_lesson_path_read_cut_is_noted_only_within_the_fixed_bound(
     assert top == ["a.py"]
     noted = ["code_index: enrichment_skipped (TimeoutError)"] if cut_noted else []
     assert degradations.current() == noted
+
+
+@pytest.mark.asyncio
+async def test_a_disputed_definition_lesson_reads_what_its_search_hit_reads(
+    definitions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file's lesson reads another dispute for a definition saved for the
+    whole of the namespace its read addresses than `memory.search` reads for the same
+    revision, when a lesson served for a branch its links were not checked on names no
+    other claim, or when a row of the trunk read beside it is compared."""
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(definitions, (a, THIRTY))
+    mark_tests._put(definitions, (b, NINETY), version=3)
+    searched = await mark_tests.searched(definitions, a)
+    assert searched.dispute == "unresolved" and searched.definition_dispute is not None
+    head: dict[str, Any] = definitions["heads"][a].model_dump()
+    row = head | {
+        "value": json.dumps(head["value"]),
+        "status_text": "active",
+        "matched_files": ["a.py"],
+        "code_state": "fresh",
+        "links": [],
+    }
+
+    async def merged(asked: Any, _path: str, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        assert (asked.namespace, asked.extra_namespaces) == ("n", ["code-repo"])
+        return [dict(row), dict(row, namespace="code-repo", memory_id="trunk-row")], False, 0
+
+    async def fresh(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["fresh"] * len(rows)
+
+    async def unknown(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(for_file, "_merged_rows", merged)
+    monkeypatch.setattr(for_file, "guidance_code_states", fresh)
+    monkeypatch.setattr(for_file, "guidance_source_states", unknown)
+    for unchecked, code in ((False, "fresh"), (True, "unknown")):
+        found = await path_lessons.lessons_for_paths(
+            "o", ["n"], "code-repo", ["a.py"], token_budget=0, unchecked=unchecked
+        )
+        by_ns = {r["namespace"]: UseGuidance.model_validate(r["use_guidance"]) for r in found.rows}
+        assert sorted(by_ns) == ["code-repo", "n"]
+        assert by_ns["n"].freshness.code == code
+        assert mark_tests.dispute_fields(by_ns["n"]) == mark_tests.dispute_fields(searched)
+        assert by_ns["code-repo"].dispute == "unknown"
+        assert by_ns["code-repo"].definition_dispute is None
+        # the other claim a lesson's guidance carries is a receipt item of the answer
+        claims = [i for i in code_receipts._lesson_items(found.rows) if i.version]
+        assert [(i.namespace, i.key, i.version) for i in claims] == [("n", b, 3)]

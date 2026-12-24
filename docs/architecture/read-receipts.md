@@ -90,12 +90,15 @@ showed the caller beside the write, not the row it wrote: the close rows its con
 check served, or, for `decision.record`, which runs no conflict check, the documents
 resting on the decision it changed.
 
-A search hit that is a disputed definition carries the other definitions of its name
+A served definition that is disputed carries the other definitions of its name in its
+guidance
 ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
-Each one is an item of the answer too, at the version the hit names for it, noted where
-the search reads the dispute. `memory.brief` serves an evidence entry for each hit and no
-other definition, so its items are the hits alone. `context.pack` lists the guidance of
-each hit it printed beside its text, so its items include the other definitions that
+Each one is an item of the answer too, at the version the guidance names for it, noted
+where the read compares the definitions: on a search hit, on an entry of `memory.stack`,
+on a lesson of a code answer, and on a row `memory.for_file` prints, whose hit carries
+the guidance. `memory.brief` serves an evidence entry for each hit and no other
+definition, so its items are the hits alone. `context.pack` lists the guidance of each
+row it printed beside its text, so its items include the other definitions that
 guidance carries, in the namespace of the row they were listed with.
 
 A document hit that copies of its passage folded into lists them in its `alternates`

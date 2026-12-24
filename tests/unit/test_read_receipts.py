@@ -2378,7 +2378,6 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
     notes the revision it read, and no hash of a redacted row."""
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.app import for_file
-    from server.memory.app.served_reads import printed_rows
 
     stored = {
         "memory_id": "id-k",
@@ -2399,7 +2398,7 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
     }
     monkeypatch.setattr(for_file, "get_client", lambda: _Selected(stored))
     input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
-    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    handler = rr.records_receipts(rr.for_file_items)(for_file.handle_memory_for_file)
     _run(handler, input)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
 
@@ -2412,7 +2411,6 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
     names the revision its guidance was built on."""
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.app import for_file
-    from server.memory.app.served_reads import printed_rows
 
     def stored(key: str) -> dict[str, Any]:
         return {
@@ -2453,7 +2451,7 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
         for_file, "get_client", lambda: _Selected(stored("served"), stored("behind"))
     )
     input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
-    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    handler = rr.records_receipts(rr.for_file_items)(for_file.handle_memory_for_file)
     out = _run(handler, input)
     assert [(h.memory_key, h.use_guidance.lifecycle.status) for h in out.hits] == [
         ("served", "conflicted")

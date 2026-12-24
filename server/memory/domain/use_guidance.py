@@ -352,9 +352,11 @@ def document_guidance(
 
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
-    serves for a revision whose links were checked against another branch than its answer's."""
+    serves for a revision whose links were checked against another branch than its answer's.
+    A definition's dispute and the other claims it carries are no fact of the code: both
+    are kept."""
     freshness = guidance.freshness.model_copy(update={"code": code_state})
-    return _decided(
+    decided = _decided(
         guidance.source_class,
         guidance.lifecycle,
         guidance.review,
@@ -366,6 +368,8 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
         pursuit=_pursuit_of(guidance.reasons),
         discussion=_discussion_in(guidance.reasons),
     )
+    decided.definition_dispute = guidance.definition_dispute
+    return decided
 
 
 def _discussion_in(reasons: list[Reason]) -> DiscussionFacts:

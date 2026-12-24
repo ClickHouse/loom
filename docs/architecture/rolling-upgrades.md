@@ -18045,6 +18045,29 @@ in ClickHouse as before.
      `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
      check this rule.
 
+766. **A definition's dispute on the reads that list rows** (no migration; no stored
+     form differs). For a definition saved for the whole of the namespace a read
+     addresses, N's `memory.for_file`, the lessons its code answers list for their
+     files, `memory.stack`, the `memory_stack` section of `context.pack` and a
+     `context.pack` with no query serve `use_guidance.dispute` as `none` or
+     `unresolved`, the reason `dispute_unresolved` and the step `clarify_dispute` for a
+     disputed one, and `use_guidance.definition_dispute` with the other claims, as
+     `memory.search` does on both builds. On those reads N-1 serves `unknown` with the
+     reason `dispute_unknown` and no object. The value is derived on each read and
+     stored in no row, blob or parked page. While both builds serve, the same revision
+     reads `unknown` from N-1 and `none` or `unresolved` from N: N-1's answer is the
+     weaker one, which asks for the comparison that N made, and never says `none` where
+     N says `unresolved`. The fields and their values are the ones `memory.search`
+     serves, so no wire model changes. N's read receipts of `memory.for_file`,
+     `memory.stack` and a code answer's lessons add the other claims the guidance
+     carries; N-1's name the served rows alone, as its answers carry no other claim.
+     Nothing runs after the rollout, and a rollback needs no step.
+     `tests/unit/test_dispute_mark.py`, `tests/unit/test_memory_for_file.py`,
+     `tests/unit/test_memory_stack.py`, `tests/unit/test_context_pack_startup.py` and
+     `tests/unit/test_code_result_lessons.py` check N's side, and
+     `tests/integration/test_dispute_mark_rows.py` checks each read against a search;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

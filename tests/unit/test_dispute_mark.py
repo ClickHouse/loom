@@ -11,19 +11,22 @@ from typing import Any
 import pytest
 
 from server.core import ch as core_ch
+from server.core import usage_counters
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.app.source_access import ReadPlan
 from server.memory import store as memory_repo
 from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
+from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import context_pack, for_file, read_receipts, search_pages, stack
 from server.memory.app import definition_disputes as disputes
-from server.memory.app import read_receipts, search_pages
 from server.memory.app.context_pack import _PackState, _render_checked_pack
 from server.memory.app.search import dispute_mark, guidance
 from server.memory.domain.read_receipts import MEMORY, Item, Notes
 from server.memory.domain.search_types import SHARED_AGENT
-from server.memory.domain.use_guidance import guidance_for_row, with_dispute
+from server.memory.domain.use_guidance import UseGuidance, guidance_for_row, with_dispute
 from server.memory.store import MemoryRow
 from server.observability import degradations
 from server.settings import settings
@@ -1093,6 +1096,315 @@ async def test_a_locate_whose_task_first_runs_past_the_deadline_sends_no_stateme
     assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
     await asyncio.wait(tasks)
     assert namespace["order"] == [] and disputes._locating == {}
+
+
+# ---- a row a listing read
+
+
+def _served(state: dict[str, Any], key: str, **over: Any) -> dict[str, Any]:
+    """The row a listing read for the head under `key`, with the columns the head holds."""
+    row: dict[str, Any] = state["heads"][key].model_dump()
+    return row | over
+
+
+async def searched(namespace: dict[str, Any], key: str) -> UseGuidance:
+    """The guidance `memory.search` serves for the definition under `key`."""
+    [hit] = await _attach(_hit(key, version=namespace["heads"][key].version))
+    assert hit.use_guidance is not None
+    return hit.use_guidance
+
+
+def dispute_fields(guidance: UseGuidance | None) -> tuple[Any, ...]:
+    """What a guidance says of its definition's dispute: the fields every read path
+    serves alike for one revision."""
+    assert guidance is not None
+    return (
+        guidance.dispute,
+        guidance.next_step,
+        [r for r in guidance.reasons if r.startswith("dispute_")],
+        guidance.definition_dispute,
+    )
+
+
+async def _listed(*rows: dict[str, Any], addressed: str = "n", **kwargs: Any) -> list[UseGuidance]:
+    """Each row's guidance decided again with its mark, as a path that lists rows does."""
+    marks = await dispute_mark.row_marks("o", addressed, list(rows), **kwargs)
+    return [
+        dispute_mark.marked(guidance_for_row(row), mark)
+        for row, mark in zip(rows, marks, strict=True)
+    ]
+
+
+async def test_a_disputed_row_reads_what_its_search_hit_reads(namespace: dict[str, Any]) -> None:
+    """Fails when a path that lists rows reads another dispute, step or object for a
+    definition than `memory.search` reads for the same revision."""
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), version=3, source_class="imported")
+    hit = await searched(namespace, A)
+    assert hit.definition_dispute is not None
+    [listed] = await _listed(_served(namespace, A))
+    assert (listed.dispute, listed.next_step, listed.reasons[0]) == (
+        "unresolved",
+        "clarify_dispute",
+        "dispute_unresolved",
+    )
+    assert dispute_fields(listed) == dispute_fields(hit)
+    assert "dispute_unknown" not in listed.reasons
+    [other] = listed.model_dump()["definition_dispute"]["others"]
+    assert (other["memory_key"], other["version"], other["source_class"]) == (B, 3, "imported")
+
+
+async def test_a_row_with_declared_scopes_reads_none_and_carries_both_scopes(
+    namespace: dict[str, Any],
+) -> None:
+    _put(
+        namespace,
+        (A, {**THIRTY, "applies_to": {"team": "Growth"}}),
+        (B, {**NINETY, "applies_to": {"team": "Finance"}}),
+    )
+    [listed] = await _listed(_served(namespace, A))
+    detail = listed.definition_dispute
+    assert detail is not None
+    assert (listed.dispute, detail.state) == ("none", "alternatives")
+    assert detail.applies_to == {"team": "Growth"}
+    assert [o.applies_to for o in detail.others] == [{"team": "Finance"}]
+    assert not {"dispute_unresolved", "dispute_unknown"} & set(listed.reasons)
+
+
+async def test_a_row_no_other_claim_shares_reads_none_and_has_no_object(
+    namespace: dict[str, Any],
+) -> None:
+    _put(namespace, (A, THIRTY), (B, {"term": "Churn", "body": "Left."}))
+    [listed] = await _listed(_served(namespace, A))
+    assert listed.dispute == "none" and listed.definition_dispute is None
+    assert "dispute_unknown" not in listed.reasons
+    assert "definition_dispute" not in listed.model_dump()
+
+
+async def test_rows_the_namespace_does_not_compare_read_unknown_and_run_no_statement(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a listing with no definition saved for the whole of the addressed
+    namespace sends a mark statement, or reads anything but `unknown` for a note, a
+    definition saved for one agent, a row of another namespace or a definition under a
+    key outside `definition/`. A listing that addresses no namespace compares none."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    _put(namespace, ("notes/a", "a note"), memory_type="semantic")
+    _put(namespace, ("glossary/a", THIRTY))
+    rows = [
+        _served(namespace, "notes/a"),
+        _served(namespace, A, agent="agent-1"),
+        _served(namespace, A, user_id="u"),
+        _served(namespace, A, namespace="elsewhere"),
+        _served(namespace, "glossary/a"),
+    ]
+    for listed in (await _listed(*rows), await _listed(_served(namespace, A), addressed="")):
+        for use in listed:
+            assert use.dispute == "unknown" and use.definition_dispute is None
+            assert "dispute_unknown" in use.reasons
+    assert namespace["order"] == [] and degradations.current() == []
+
+
+async def test_a_row_read_under_a_narrowed_token_reads_unknown_and_runs_no_statement(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    one_user = ReadFilters(scope="user", user_id="u", session_id=None)
+    monkeypatch.setattr(dispute_mark, "request_scope", lambda: one_user)
+    [listed] = await _listed(_served(namespace, A))
+    assert listed.dispute == "unknown" and listed.definition_dispute is None
+    assert namespace["order"] == [] and degradations.current() == []
+
+
+async def test_a_row_whose_head_moved_on_reads_unknown(namespace: dict[str, Any]) -> None:
+    """The claims read holds a later version than the row the listing read."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    read = _served(namespace, A)
+    [listed] = await _listed(read)
+    assert listed.dispute == "unresolved"
+    _put(namespace, (A, THIRTY), version=2)
+    [listed] = await _listed(read)
+    assert listed.dispute == "unknown" and listed.definition_dispute is None
+    # a version that reached the row as text is compared as the number it is
+    [listed] = await _listed(_served(namespace, A, version="2"))
+    assert listed.dispute == "unresolved"
+
+
+async def test_a_slow_row_mark_reads_unknown_within_the_deadline(
+    namespace: dict[str, Any],
+) -> None:
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    namespace["hold"] = asyncio.Event()  # never set: the locate does not answer
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    [listed] = await _listed(_served(namespace, A), timeout_s=0.05)
+    assert loop.time() - started < 2
+    assert listed.dispute == "unknown" and listed.definition_dispute is None
+    assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]
+
+
+async def test_a_failed_row_mark_reads_unknown_and_is_named(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(namespace, (A, THIRTY), (B, NINETY))
+
+    async def down(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        raise OSError("store unreachable")
+
+    monkeypatch.setattr(disputes, "definition_exceptions", down)
+    [listed] = await _listed(_served(namespace, A))
+    assert listed.dispute == "unknown" and listed.definition_dispute is None
+    assert degradations.current() == ["use_guidance: dispute_mark_unread (OSError)"]
+
+
+async def test_a_high_claim_is_never_in_a_rows_detail(namespace: dict[str, Any]) -> None:
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), sensitivity="high")
+    [listed] = await _listed(_served(namespace, A))
+    assert listed.dispute == "none" and listed.definition_dispute is None
+    assert namespace["asked"] == [[A]], "a row labelled high is not read as a claim"
+
+
+async def test_the_other_claims_of_a_rows_mark_are_noted_as_served(
+    namespace: dict[str, Any],
+) -> None:
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), version=3)
+    notes: Notes = {}
+    token = read_receipts._notes.set(read_receipts._Bag(notes))
+    try:
+        [listed] = await _listed(_served(namespace, A))
+    finally:
+        read_receipts._notes.reset(token)
+    assert list(notes) == [(MEMORY, "n", B)]
+    assert list(notes[(MEMORY, "n", B)]) == [3]
+    # The claims are named as rows of the namespace, at the version the mark names.
+    items = read_receipts.other_claims(listed, "n")
+    assert [(i.kind, i.namespace, i.key, i.version) for i in items] == [(MEMORY, "n", B, 3)]
+
+
+async def test_a_twenty_first_body_in_one_listing_is_left_out(namespace: dict[str, Any]) -> None:
+    """Seven listed names with three other claims each: twenty bodies, then none."""
+    rows = []
+    for n in range(7):
+        name = f"term {n}"
+        _put(namespace, (f"definition/s{n}", {"term": name, "body": "served"}))
+        for m in range(3):
+            _put(namespace, (f"definition/s{n}-other{m}", {"term": name, "body": f"other {m}"}))
+        rows.append(_served(namespace, f"definition/s{n}"))
+    details = [use.definition_dispute for use in await _listed(*rows)]
+    bodies = [o.body for d in details if d is not None for o in d.others]
+    assert len(bodies) == 21 and bodies[20] is None and None not in bodies[:20]
+    assert [d.incomplete for d in details if d is not None] == [False] * 6 + [True]
+    assert namespace["order"].count("located") == 1
+
+
+def test_a_row_with_no_mark_keeps_the_guidance_it_had() -> None:
+    plain = guidance_for_row({"status": "active", "source_class": "asserted"})
+    assert dispute_mark.marked(plain, None) == plain
+    assert plain.dispute == "unknown" and "dispute_unknown" in plain.reasons
+
+
+# ---- the statements a path that lists rows adds
+
+
+async def _unknown_states(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+    return ["unknown"] * len(rows)
+
+
+class _StackCH:
+    """ClickHouse as a stack reads it: the pinned statement answers `pinned`, the
+    recent statement `recent`, and no row has usage beyond its own counters."""
+
+    def __init__(self, pinned: list[dict[str, Any]], recent: list[dict[str, Any]]) -> None:
+        self.pinned, self.recent = pinned, recent
+
+    async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
+        if sql == usage_counters.TOTALS_BY_ID:
+            return []
+        return [dict(r) for r in (self.pinned if "pinned = 1" in sql else self.recent)]
+
+
+async def _file_rows(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]
+) -> list[UseGuidance]:
+    """The guidance `memory.for_file` and a file's lessons decide for `rows`."""
+    monkeypatch.setattr(for_file, "guidance_code_states", _unknown_states)
+    monkeypatch.setattr(for_file, "guidance_source_states", _unknown_states)
+    await for_file.guided_file_rows("o", rows, namespace="n")
+    return [row["use_guidance"] for row in rows]
+
+
+async def _stack_rows(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]
+) -> list[UseGuidance]:
+    """The guidance `memory.stack` serves for `rows`: the first pinned, the rest recent,
+    so the stack serves them from two sections."""
+
+    async def no_profile(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(for_file.pg, "enabled", lambda: False)
+    monkeypatch.setattr(stack, "guidance_code_states", _unknown_states)
+    monkeypatch.setattr(stack, "guidance_source_states", _unknown_states)
+    monkeypatch.setattr(stack, "_stack_profile", no_profile)
+    monkeypatch.setattr(stack, "get_client", lambda: _StackCH(rows[:1], rows[1:]))
+    asked = MemoryStackInput(org="o", namespace="n", agent="-")
+    checked = await stack.run_checked_stack(asked, ReadPlan("o"))
+    entries = {e.memory_key: e.use_guidance for e in checked.output.entries}
+    assert all(entries[row["memory_key"]] is not None for row in rows)
+    return [entries[row["memory_key"]] for row in rows]
+
+
+async def _startup_rows(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]
+) -> list[UseGuidance]:
+    """The guidance a `context.pack` with no query lists for `rows`."""
+    monkeypatch.setattr(stack, "guidance_code_states", _unknown_states)
+    monkeypatch.setattr(stack, "guidance_source_states", _unknown_states)
+    listed = await context_pack._listed_guidance("o", [MemoryRow(**row) for row in rows], "n")
+    return listed.guidance
+
+
+_ROW_PATHS = {"for_file": _file_rows, "stack": _stack_rows, "startup": _startup_rows}
+
+
+@pytest.mark.parametrize("path", sorted(_ROW_PATHS))
+async def test_a_path_that_lists_rows_adds_one_locate_and_what_a_dispute_needs(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when `memory.for_file`, `memory.stack` or a pack with no query sends a mark
+    statement for rows that hold no definition of the whole namespace, sends more than
+    one locate, one names read, one claims read and one read of the recorded pairs for
+    the definitions it serves, whichever section serves each, or reads the names or the
+    claims again while no definition changed."""
+    read = _ROW_PATHS[path]
+    c = "definition/c"
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    _put(namespace, (c, {"term": "Churn", "body": "Left."}))
+    _put(namespace, ("notes/a", "a note"), memory_type="semantic")
+    # No definition of the whole namespace is served: no statement.
+    plain = await read(
+        monkeypatch, [_served(namespace, "notes/a"), _served(namespace, c, agent="agent-1")]
+    )
+    assert [use.dispute for use in plain] == ["unknown", "unknown"]
+    assert namespace["order"] == []
+
+    # Two definitions and a note in one answer: one of each statement.
+    served = [_served(namespace, A), _served(namespace, "notes/a"), _served(namespace, c)]
+    disputed, note, alone = await read(monkeypatch, served)
+    assert (disputed.dispute, note.dispute, alone.dispute) == ("unresolved", "unknown", "none")
+    assert disputed.definition_dispute is not None
+    assert [o.memory_key for o in disputed.definition_dispute.others] == [B]
+    assert namespace["order"] == ["located", "names", "heads", "exceptions"]
+
+    # The same answer again, no definition changed since: the locate and the recorded
+    # pairs of the dispute.
+    namespace["order"].clear()
+    again = await read(monkeypatch, served)
+    assert again == [disputed, note, alone]
+    assert namespace["order"] == ["located", "exceptions"]
+    assert degradations.current() == []
 
 
 # ---- the pure rule

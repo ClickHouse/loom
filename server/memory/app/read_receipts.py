@@ -68,7 +68,7 @@ from server.core.read_envelope import SERVED_STATES, Coverage, continues, curren
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
 from server.memory.app import read_batch, recall_credit, receipt_commit
-from server.memory.app.served_reads import reader, served_hits, stack_keys
+from server.memory.app.served_reads import printed_rows, reader, served_hits, stack_keys
 from server.memory.domain.read_receipts import (
     CATALOG_CARD,
     CODE_CATCH_UP,
@@ -1176,9 +1176,9 @@ def cited_versions(keys: Sequence[str], hits: Iterable[Any], namespace: str) -> 
 
 
 def other_claims(guidance: Any, namespace: str) -> list[Item]:
-    """The other definitions the dispute mark in a hit's `guidance` carries, as rows of
-    the hit's `namespace`, each at the version the mark names: an answer that serves
-    the guidance serves their text."""
+    """The other definitions the dispute mark in a hit's or a listed row's `guidance`
+    carries, as rows of that row's `namespace`, each at the version the mark names: an
+    answer that serves the guidance serves their text."""
     detail = _field(guidance)("definition_dispute") if guidance else None
     if not detail:
         return []
@@ -1333,11 +1333,30 @@ def memory_rows(keys_of: Callable[[Any, Any], Iterable[tuple[str, str]]]) -> Ite
     return items
 
 
+def for_file_items(input: Any, out: Any) -> list[Item]:
+    """memory.for_file: the rows its block prints, by key (`printed_rows`), then the
+    other definitions the guidance of each printed row carries."""
+    printed = list(printed_rows(input, out))
+    rows = [Item(MEMORY, namespace, key) for namespace, key in printed]
+    return rows + [
+        claim
+        for hit in out.hits
+        if (hit.namespace, hit.memory_key) in printed
+        for claim in other_claims(hit.use_guidance, hit.namespace)
+    ]
+
+
 def stack_items(input: Any, out: Any) -> list[Item]:
-    """memory.stack: the stored rows of its entries, by key, then the document passage
-    of each knowledge entry (`_document`)."""
+    """memory.stack: the stored rows of its entries, by key, the other definitions the
+    guidance of each entry carries, then the document passage of each knowledge entry
+    (`_document`)."""
     rows = [Item(MEMORY, namespace, key) for namespace, key in stack_keys(input, out)]
-    return rows + [e._document for e in out.entries if e._document is not None]
+    claims = [
+        claim
+        for e in out.entries
+        for claim in other_claims(e.use_guidance, e.namespace or input.namespace)
+    ]
+    return rows + claims + [e._document for e in out.entries if e._document is not None]
 
 
 def history_items(input: Any, out: Any) -> list[Item]:
