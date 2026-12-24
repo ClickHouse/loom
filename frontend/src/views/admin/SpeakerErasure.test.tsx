@@ -1030,6 +1030,26 @@ describe("SpeakerErasure", () => {
       expect(createUrl).toHaveBeenCalledTimes(1);
     });
 
+    it("says why Export person data opened no file when the save picker refuses it", async () => {
+      const picker = vi.fn(async () => {
+        throw new DOMException("denied", "NotAllowedError");
+      });
+      (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = picker;
+      try {
+        vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+        render(<SpeakerErasure onBack={vi.fn()} />);
+        await preview();
+        await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+        await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
+        expect(await screen.findByText(/^Couldn't export this person: /)).toBeInTheDocument();
+        expect(picker).toHaveBeenCalledTimes(1);
+        expect(exportErasureScope).not.toHaveBeenCalled();
+        expect(screen.getByRole("button", { name: "Export person data" })).toBeEnabled();
+      } finally {
+        delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      }
+    });
+
     // Fails when an erasure started from a removal request does not name the request, or
     // names the admin as its requester in place of the person who asked.
     it("names the removal request it answers and its requester", async () => {

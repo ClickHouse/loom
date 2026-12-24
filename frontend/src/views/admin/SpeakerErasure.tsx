@@ -513,6 +513,8 @@ export function SpeakerErasure({
   const [confirming, setConfirming] = useState(false);
   const [erasing, setErasing] = useState(false);
   const exportFile = useExportFile(SPEAKER_PREVIEW_MS);
+  // Why Export person data opened no file (the browser's save picker refused it).
+  const [exportFailure, setExportFailure] = useState<string | null>(null);
   const [choices, setChoices] = useState<Choices>({
     keepTitles: [],
     includeNamingDecisions: false,
@@ -721,14 +723,20 @@ export function SpeakerErasure({
 
   const exportPerson = async () => {
     if (!answer) return;
+    setExportFailure(null);
     const scope = { scope_type: "speaker", scope_value: requestOf(answer).scope_value };
-    await exportFile.start({
-      filename: "loom-person-export.json",
-      cliCommand:
-        "loom erasure speaker export --preview-file PREVIEW.json --out loom-person-export.json, with PREVIEW.json saved by loom erasure speaker preview --save",
-      first: (s) => exportErasureScope(identity.org, scope, requester, s),
-      follow: (call, s) => followErasureExport(identity.org, call, s),
-    });
+    try {
+      await exportFile.start({
+        filename: "loom-person-export.json",
+        cliCommand:
+          "loom erasure speaker export --preview-file PREVIEW.json --out loom-person-export.json, with PREVIEW.json saved by loom erasure speaker preview --save",
+        first: (s) => exportErasureScope(identity.org, scope, requester, s),
+        follow: (call, s) => followErasureExport(identity.org, call, s),
+      });
+    } catch (e) {
+      // The file could not be opened: nothing was asked or written.
+      setExportFailure(`Couldn't export this person: ${humanizeError(e, { bare: true })}`);
+    }
   };
 
   const erase = async () => {
@@ -876,7 +884,12 @@ export function SpeakerErasure({
             onAgain={previewAgain}
             onBack={() => setConfirming(false)}
           />
-          <PersonExport file={exportFile} disabled={busy !== null || erasing} onStart={() => void exportPerson()} />
+          <PersonExport
+            file={exportFile}
+            failure={exportFailure}
+            disabled={busy !== null || erasing}
+            onStart={() => void exportPerson()}
+          />
         </>
       ) : (
         <PreviewStep
@@ -1261,10 +1274,13 @@ function ConfirmStep({
  *  one file, with its progress, Resume after a refused page and Cancel. */
 function PersonExport({
   file,
+  failure,
   disabled,
   onStart,
 }: {
   file: ReturnType<typeof useExportFile>;
+  /** Why the last Export person data opened no file. */
+  failure: string | null;
   disabled: boolean;
   onStart: () => void;
 }) {
@@ -1294,6 +1310,7 @@ function PersonExport({
         />
       )}
       {s.kind === "discarded" && <Alert role="alert" state="danger" text={s.text} />}
+      {failure && <Alert role="alert" state="danger" text={failure} />}
       <div className="flex flex-wrap gap-2">
         {s.kind === "refused" && (
           <Button type="secondary" htmlType="button" onClick={() => void file.resume()}>

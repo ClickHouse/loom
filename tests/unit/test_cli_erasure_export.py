@@ -178,6 +178,27 @@ def test_a_first_page_cut_with_no_next_page_leaves_no_file(
     assert not out.exists() and not Path(f"{out}.partial").exists()
 
 
+def test_a_first_page_with_no_as_of_leaves_no_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A server a release behind pages no section and holds no read receipts: its first
+    page is not written as a whole export even when it cut nothing."""
+    older = {k: v for k, v in FIRST.items() if k not in ("as_of", "read_receipts")}
+    older |= {"memory": _section([{"k": 1}]), "audit_log": _section([{"a": 1}])}
+    server = _wired(monkeypatch, tmp_path, _Server(older, PAGES))
+    out = tmp_path / "u-42.json"
+    code, _, err = _export(
+        capsys, "export", "--user-id", "u-42", "--requester", "r", "--out", str(out)
+    )
+    assert code == 1
+    assert err.splitlines() == [
+        "loom erasure export: not applied by this server: cursor; try again after the upgrade",
+        "loom erasure: page 1: nothing was written",
+    ]
+    assert len(server.calls) == 1
+    assert not out.exists() and not Path(f"{out}.partial").exists()
+
+
 def test_a_file_made_at_the_name_meanwhile_is_kept(
     server: _Server, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

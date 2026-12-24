@@ -541,8 +541,10 @@ class ExportPersonScope(BaseModel):
 
 
 class ErasureExportOutput(AudienceEcho):
-    """One page of an export. A first page holds every section of its scope; a
-    continuation holds only the section its cursor names, every other section null.
+    """One page of an export.
+
+    A first page holds every section of its scope; a continuation holds only the section
+    its cursor names, every other section null.
 
     The per-user sections (`memory` to `audit_log`) are in a `user_id`, `namespace` or
     `namespace_list` export, and in an org-wide admin's `speaker` export of a person who

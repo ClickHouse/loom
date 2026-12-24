@@ -11,10 +11,19 @@ and exports the preview's request one row a page: each meeting is one item, once
 the person's passages alone, the person's fields on the first page alone, every page as of
 the first, and the export of a person who is no Loom user holds no per-user section.
 
+Read receipts naming the user and the person sit in a namespace and in another, one just
+past the receipt retention and one just inside it. A `namespace`, a `namespace_list`, a
+`user_id` and the person's `speaker` export, each followed to its last page, hold every
+receipt once and the same receipts `audit.reads` answers for that namespace, user or
+person over the export's window (`as_of` less the retention), compared in (ts,
+receipt_id) order: the one inside the window in each, the one past it in none, the other
+namespace's only where the scope reaches it.
+
 A defect these fail on: a page that repeats or drops a row at its edge, a continuation
 read as of its own time or answering another section, a cursor that reads for another
 caller, a walk that outlives the requester's role, an item served with another speaker's
-words, and a person export that pages its record but not its documents.
+words, a person export that pages its record but not its documents, and a receipts
+section that reads another scope, another window or another filter than `audit.reads`.
 
 CI runs the file under either memory authority (the ClickHouse parts and
 `integration-postgres`). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -24,7 +33,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -50,6 +60,10 @@ USER_SECTIONS = (
 )
 PERSON_SECTIONS = ("items", "derived_rows", "decisions", "added_rows")
 SECTIONS = (*PERSON_SECTIONS, *USER_SECTIONS, "read_receipts")
+# Before any receipt kept: `audit.reads` starts such a window at the oldest one kept.
+EPOCH = "1971-01-01T00:00:00Z"
+RECEIPT_COLUMNS = ["org", "namespace", "kind", "item_key", "ts", "operation", "request_id"]
+RECEIPT_COLUMNS += ["actor", "person", "user_id"]
 
 
 def _call(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -172,3 +186,118 @@ def test_a_person_export_pages_the_previews_items_one_at_a_time(
         assert "Demo" not in passage["text"]
         said.append(passage["text"].strip())
     assert sorted(said) == [f"Item {n} ships Friday." for n in range(3)]
+
+
+def _instant(text: str) -> datetime:
+    """An instant an answer carries, as naive UTC."""
+    at = datetime.fromisoformat(text)
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _all_reads(url: str, token: str, body: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every receipt `audit.reads` answers for `body`, its `next` followed to the last page."""
+    page = _post(url, token, "audit.reads", {"limit": 500, **body})
+    rows = list(page["rows"])
+    while (call := page["next"]) is not None:
+        page = _post(url, token, call["op"], call["arguments"])
+        rows += page["rows"]
+    return rows
+
+
+def _in_order(rows: Iterable[dict[str, Any]]) -> list[tuple[datetime, str, str, str]]:
+    """Receipts as (ts, receipt_id, namespace, item_key), in (ts, receipt_id) order."""
+    return sorted((_instant(r["ts"]), r["receipt_id"], r["namespace"], r["item_key"]) for r in rows)
+
+
+def test_every_scope_exports_the_read_receipts_audit_reads_answers(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    url = control_plane_url
+    org = unique_org("export-receipts")
+    ns, other = f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
+    user = f"ana-{uuid.uuid4().hex[:6]}"
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    _meetings(org, ns)  # the preview record the person export reads
+    request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
+    answer = _post(url, admin, "erasure.speaker_preview", request)
+    asked = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester=REQUESTER
+    )
+
+    # The receipt retention, as the server clamps a window to it.
+    probe = _post(url, admin, "audit.reads", {"org": org, "since": EPOCH, "limit": 1})
+    until = _instant(probe["until"])
+    kept = until - _instant(probe["since"])
+    recent = until - timedelta(minutes=5)
+
+    def receipt(
+        key: str,
+        at: datetime,
+        *,
+        namespace: str = ns,
+        person: str = "",
+        user_id: str = "-",
+        request_id: str = "r1",
+    ) -> list[Any]:
+        return [org, namespace, "memory", key, at, "memory.get", request_id, "reader", person,
+                user_id]  # fmt: skip
+
+    ch_client.insert(
+        "loom.read_receipts",
+        [
+            # Past the window of any export that starts after this.
+            receipt("past", until - kept - timedelta(seconds=1), person=EMAIL, user_id=user),
+            # Inside the window of an export that starts within ten minutes.
+            receipt("edge", until - kept + timedelta(minutes=10), person=EMAIL, user_id=user),
+            # Two reads of one item in one second tie on the key and share a page.
+            receipt("person", recent, person=EMAIL, request_id="r1"),
+            receipt("person", recent, person=EMAIL, request_id="r2"),
+            receipt("unmapped", recent, person=f"unmapped:{EMAIL}"),
+            receipt("user", recent, user_id=user),
+            receipt("other-reader", recent),
+            receipt("elsewhere", recent, namespace=other, person=EMAIL, user_id=user),
+        ],
+        column_names=RECEIPT_COLUMNS,
+    )
+
+    def exported(scope_type: str, scope_value: str) -> tuple[str, list[dict[str, Any]]]:
+        """The export's `as_of` and its receipts, followed one page at a time."""
+        body = {"org": org, "scope_type": scope_type, "scope_value": scope_value}
+        first = _post(
+            url, admin, "erasure.export", {**body, "requester": REQUESTER, "section_limit": 1}
+        )
+        held = _walk(url, admin, org, first)["read_receipts"]
+        ids = [r["receipt_id"] for r in held]
+        assert len(ids) == len(set(ids)), scope_type
+        return first["as_of"], held
+
+    def shown(as_of: str, **filters: str) -> list[dict[str, Any]]:
+        """What `audit.reads` answers over the export's window."""
+        return _all_reads(url, admin, {"org": org, "since": EPOCH, "until": as_of, **filters})
+
+    def keys(rows: list[dict[str, Any]]) -> list[str]:
+        return sorted(r["item_key"] for r in rows)
+
+    as_of, held = exported("namespace", ns)
+    assert _in_order(held) == _in_order(shown(as_of, namespace=ns))
+    assert keys(held) == ["edge", "other-reader", "person", "person", "unmapped", "user"]
+
+    as_of, held = exported("namespace_list", json.dumps([ns, other]))
+    both = [*shown(as_of, namespace=ns), *shown(as_of, namespace=other)]
+    assert _in_order(held) == _in_order(both)
+    assert "elsewhere" in keys(held) and "past" not in keys(held)
+
+    as_of, held = exported("user_id", user)
+    assert _in_order(held) == _in_order(shown(as_of, person=user))
+    assert keys(held) == ["edge", "elsewhere", "user"]
+
+    as_of, held = exported(asked["scope_type"], asked["scope_value"])
+    # The person's receipts by each id the preview matched: the email, and the email as
+    # an unmapped id.
+    by_id = {
+        r["receipt_id"]: r
+        for named in (EMAIL, f"unmapped:{EMAIL}")
+        for r in shown(as_of, namespace=ns, person=named)
+    }
+    assert _in_order(held) == _in_order(by_id.values())
+    assert keys(held) == ["edge", "person", "person", "unmapped"]

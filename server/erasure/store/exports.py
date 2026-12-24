@@ -4,6 +4,13 @@ Each section reads in the order of its `Key` from the position after the last ro
 page before, `Shown` applied before the bound, so a hidden row never takes a visible
 row's place. A ClickHouse read asks one row past the page `WITH TIES`: `page_cut` serves
 whole tie groups and the extra row says another page follows.
+
+The memory, knowledge, conversation and thread keys are their tables' sort keys after
+`org`, so a namespace scope's page starts at its position in the primary index and reads
+in that order. The ledger and the audit log read newest first, which is not their tables'
+order (namespace and agent or event type before `ts`): each of their pages sorts every
+row of the scope older than its position, so a walk of N such rows, p a page, reads
+about N²/2p. A `user_id` scope is a key range of no table: a page filters the org's rows.
 """
 
 from __future__ import annotations
@@ -18,6 +25,12 @@ from typing import Any, cast
 from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
+from server.core.key_range import (
+    after_key_params,
+    after_key_sql,
+    before_key_sql,
+    key_from_json,
+)
 from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
@@ -87,44 +100,30 @@ class Key:
     columns: tuple[tuple[str, str], ...]
     desc: bool = False
 
+    @property
+    def types(self) -> list[str]:
+        return [kind for _column, kind in self.columns]
+
     def order(self) -> str:
         way = " DESC" if self.desc else ""
         return ", ".join(f"{column}{way}" for column, _ in self.columns)
 
     def after(self, values: Sequence[Any] | None) -> tuple[str, dict[str, Any]]:
-        """The rows past `values` in this order, as nested ORs over the columns
-        (`a > x0 OR (a = x0 AND (b > x1 OR ...))`), so the primary index starts the read
-        at the position; ('', {}) from the first row."""
+        """The rows past `values` in this order, column by column (`after_key_sql`, or
+        `before_key_sql` newest first), so the primary index starts the read at the
+        position; ('', {}) from the first row."""
         if values is None:
             return "", {}
-        op = "<" if self.desc else ">"
-        term = ""
-        for i, (column, kind) in reversed(list(enumerate(self.columns))):
-            value = f"{{after{i}:{kind}}}"
-            nested = f" OR ({column} = {value} AND ({term}))" if term else ""
-            term = f"{column} {op} {value}{nested}"
-        return f" AND ({term})", {f"after{i}": v for i, v in enumerate(values)}
+        past = before_key_sql if self.desc else after_key_sql
+        sql = past([column for column, _ in self.columns], self.types)
+        return f" AND {sql}", after_key_params(values)
 
     def of(self, row: Mapping[str, Any]) -> tuple[Any, ...]:
         return tuple(row[column] for column, _ in self.columns)
 
     def load(self, raw: Sequence[Any]) -> tuple[Any, ...]:
-        """A position a cursor carried as JSON (`as_json`), typed as the columns bind."""
-        if len(raw) != len(self.columns):
-            raise ValueError("a position names every key column")
-        return tuple(
-            datetime.fromisoformat(str(v))
-            if kind.startswith("DateTime")
-            else int(v)
-            if "Int" in kind
-            else str(v)
-            for (_, kind), v in zip(self.columns, raw, strict=True)
-        )
-
-
-def as_json(values: Sequence[Any]) -> list[Any]:
-    """A position as a cursor carries it: times as ISO text."""
-    return [v.isoformat() if isinstance(v, datetime) else v for v in values]
+        """A position a cursor carried as JSON (`key_json`), typed as the columns bind."""
+        return key_from_json(raw, self.types)
 
 
 def page_cut(rows: Sequence[Any], limit: int, key: Key) -> tuple[list[Any], tuple[Any, ...] | None]:
@@ -152,7 +151,14 @@ MEMORY_KEY = Key(
         ("memory_key", "String"),
     )
 )
-KNOWLEDGE_KEY = Key((("namespace", "String"), ("source_uri", "String"), ("chunk_idx", "UInt32")))
+KNOWLEDGE_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("embedding_model", "String"),
+        ("source_uri", "String"),
+        ("chunk_idx", "UInt32"),
+    )
+)
 CONVERSATION_KEY = Key(
     (
         ("namespace", "String"),
@@ -310,7 +316,7 @@ async def export_knowledge(
     ch: _CHClient | None = None,
 ) -> list[ChunkExportRow]:
     """Read loom.chunks rows in a namespace scope, or the ones one user wrote, in
-    `KNOWLEDGE_KEY` order past `after`: a document's chunks of every version and model
+    `KNOWLEDGE_KEY` order past `after`: a chunk's rows of every version under one model
     tie, so a page serves them whole."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
@@ -396,8 +402,9 @@ async def export_conversations(
     says more rows exist. The second reads the text of the rows up to that point. Neither
     reads a turn appended after `as_of`; one written meanwhile with an earlier stamp of
     its own can still be read, and is dropped, as the first statement never measured it.
-    A measured turn missing from the read (pushed out by such a write, or deleted
-    meanwhile) marks the section truncated, so the page can then even be empty."""
+    A measured copy missing from the read (pushed out by such a write, or deleted
+    meanwhile) ends the page before its turn and marks the section truncated, so the next
+    page reads that turn whole; the page can then even be empty."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
@@ -499,7 +506,13 @@ async def export_conversations(
         if measured[key] > 0:
             measured[key] -= 1
             served.append(r)
-    return cast("list[ConversationExportRow]", served), more or measured.total() > 0
+    # The next page reads past the last turn served, so the page ends before the first
+    # turn the read did not return whole: the next page reads that turn's copies again.
+    short = [key[:4] for key, n in measured.items() if n > 0]
+    if short:
+        first = min(short)
+        served = [r for r in served if CONVERSATION_KEY.of(r) < first]
+    return cast("list[ConversationExportRow]", served), more or bool(short)
 
 
 def _turn_key(row: dict[str, Any]) -> tuple[Any, ...]:

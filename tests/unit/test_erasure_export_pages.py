@@ -13,6 +13,7 @@ from pydantic import ValidationError as PydanticError
 
 from server.auth.context import set_current_auth
 from server.core.errors import ValidationError
+from server.core.key_range import key_json
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
 from server.erasure.domain import export_pages as ep
@@ -105,18 +106,24 @@ def test_a_cursor_past_its_ttl_is_expired_and_one_naming_no_section_not_issued()
 
 
 def test_a_key_reads_past_a_position_in_its_own_order() -> None:
+    """Column by column, as `key_range` writes every keyset, so the primary index reads
+    the position as a range; a cursor's JSON position reads back typed."""
     key = Key((("namespace", "String"), ("chunk_idx", "UInt32")))
     sql, params = key.after(("ns", 4))
     assert sql == (
-        " AND (namespace > {after0:String} OR (namespace = {after0:String}"
-        " AND (chunk_idx > {after1:UInt32})))"
+        " AND (namespace > {a0:String} OR (namespace = {a0:String} AND chunk_idx > {a1:UInt32}))"
     )
-    assert params == {"after0": "ns", "after1": 4}
-    newest = Key((("ts", "DateTime64(3)"),), desc=True)
-    assert newest.after((AS_OF,))[0] == " AND (ts < {after0:DateTime64(3)})"
+    assert params == {"a0": "ns", "a1": 4}
+    newest = Key((("ts", "DateTime64(3)"), ("request_id", "String")), desc=True)
+    assert newest.after((AS_OF, "r1"))[0] == (
+        " AND (ts < {a0:DateTime64(3)} OR (ts = {a0:DateTime64(3)} AND request_id < {a1:String}))"
+    )
     assert key.after(None) == ("", {})
-    assert key.load(store_exports.as_json(("ns", 4))) == ("ns", 4)
-    assert newest.load(store_exports.as_json((AS_OF,))) == (AS_OF,)
+    assert json.loads(json.dumps(key_json(("ns", 4)))) == ["ns", 4]
+    assert key.load(key_json(("ns", 4))) == ("ns", 4)
+    assert newest.load(key_json((AS_OF, "r1"))) == (AS_OF, "r1")
+    with pytest.raises(ValueError):
+        key.load(["ns"])
 
 
 def test_a_page_serves_whole_tie_groups() -> None:
@@ -273,7 +280,7 @@ async def test_a_per_user_section_walks_each_user_in_turn_by_their_id(
     rows, after = await h._user_page(export, "memory", None)
     assert len(rows) == 10 and after == {
         "u": "u1",
-        "k": store_exports.as_json(("ns", "a", "u1", "-", "k09")),
+        "k": key_json(("ns", "a", "u1", "-", "k09")),
     }
     rows, after = await h._user_page(
         export, "memory", {"u": "u1", "k": ["ns", "a", "u1", "-", "k19"]}

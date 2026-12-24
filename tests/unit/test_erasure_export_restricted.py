@@ -945,6 +945,41 @@ def test_a_page_keeps_a_turns_copies_together() -> None:
     assert read([copy("m1", 6), copy("m1", 7), copy("m1", 8)], 2) == (["m1"] * 3, True, 3)
 
 
+def test_a_copy_pushed_out_of_the_text_read_leaves_its_turn_to_the_next_page() -> None:
+    """A tombstone of an earlier turn of the page, written between the two statements,
+    pushes the last copy of the page's last turn out of the text read: the page ends
+    before that turn, so the next page, read past the last turn served, holds both its
+    copies and none is lost."""
+
+    def copy(msg: str, n: int) -> dict:
+        ts = datetime(2026, 1, 1)
+        return {"namespace": STD, "thread_id": "t1", "ts": ts, "msg_id": msg, "row_bytes": n}
+
+    class _Pushed:
+        async def query_all(self, sql, params=None, **_k):
+            if "rows_read" in sql:
+                return [
+                    {**r, "rows_read": 3} for r in (copy("m0", 6), copy("m1", 6), copy("m1", 7))
+                ]
+            assert params["kept"] == 3
+            # m0's tombstone, written meanwhile, takes the place of m1's second copy.
+            return [copy("m0", 6), {**copy("m0", 6), "tombstone": True}, copy("m1", 6)]
+
+    got, more = asyncio.run(
+        store_exports.export_conversations(
+            ORG,
+            "namespace",
+            STD,
+            include_tombstoned=True,
+            limit=10,
+            max_bytes=100,
+            as_of=_AS_OF,
+            ch=_Pushed(),
+        )
+    )
+    assert [r["msg_id"] for r in got] == ["m0"] and "tombstone" not in got[0] and more
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(("limit", "max_bytes"), [(1, 1000), (2, 1000), (10, 1)])
 def test_a_walk_serves_each_copy_of_a_turn_once(limit: int, max_bytes: int) -> None:

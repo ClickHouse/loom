@@ -1118,7 +1118,11 @@ section alone; each row is in one page once. `conversations`, `items`, `derived_
 page answers `as_of`, the first page's read: no row of `conversations`, `agent_events`,
 `audit_log` or `read_receipts` stamped after it is in any page. The other sections read
 the rows held when each page is read, past the last row of the page before, so a row
-written meanwhile past that position is exported.
+written meanwhile past that position is exported. A page of `memory`, `knowledge`,
+`conversations`, `conversation_threads` or `read_receipts` starts where the page before
+ended in its table's sort key. `agent_events` and `audit_log` are read newest first, which
+is not their tables' order, so each of their pages sorts the scope's rows older than its
+position: a walk of a large ledger in small pages reads it many times over.
 
 A client walks the sections one after another, and sends with each continuation, as
 `last_cursor`, the `cursor` of its call before. A continuation is refused 422
@@ -1181,8 +1185,9 @@ stderr. `loom erasure export` follows every page of every section into one file 
 can read, refusing a path that exists, and prints the rows it wrote per section;
 `loom erasure speaker export` does the same for the request a saved preview builds. Each
 writes `FILE.partial` as the pages arrive and gives it its name once the last one is
-written: a refused page, a page a server a release behind answered without the cursor, or
-an interrupt deletes the partial file and exits 1 naming the page. The file is one JSON
+written: a refused page, a page a server a release behind answered (a first page with no
+`as_of`, or a continuation answered without the cursor), or an interrupt deletes the
+partial file and exits 1 naming the page. The file is one JSON
 object: the first page's fields, each section's rows in one array, and `counts`, the rows
 written per section. `--json` prints `{path, bytes, sections}`. The dashboard's Export
 data, and Export person data on a preview, write the same file page by page.

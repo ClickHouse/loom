@@ -38,6 +38,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.hashing import valid_unicode
+from server.core.key_range import key_json
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
 from server.core.principals import COLLECTION_PREFIX, personal_name
@@ -777,7 +778,7 @@ async def _user_page(export: _Export, section: str, after: Mapping[str, Any] | N
             export, section, scope_type, scope_value, key.load(raw) if raw else None
         )
         if last is not None:
-            return rows, position(i, erasure_exports.as_json(last))
+            return rows, position(i, key_json(last))
         i, raw = i + 1, []
         if rows:
             return rows, (position(i, []) if i < len(values) else None)

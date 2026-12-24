@@ -1181,7 +1181,9 @@ every gated sync turn there until entries are removed
 The `speaker` export scope, `cursor` and `last_cursor` need no migration: they read the
 preview record and tables both builds hold. A build N-1 answers the `speaker` scope 422 as
 unknown, and ignores `cursor`, names it in `ignored_args` and answers the first page again.
-A first page N-1 answers cuts a section at `section_limit` with `truncated` and names no
-`next`. N's CLI, SDK and dashboard read either answer as not applied: they write none of
-its rows and discard the file, so no file holds a page twice or misses the rows past a
-cut, and the export is started again once the rollout ends.
+A first page N-1 answers holds no `as_of` and no `read_receipts`, and cuts a section at
+`section_limit` with `truncated` and names no `next`. N's CLI, SDK and dashboard read
+either answer as not applied, a first page with no `as_of` even when it cut nothing: they
+write none of its rows and discard the file, so no file holds a page twice or misses the
+rows past a cut or the read receipts, and the export is started again once the rollout
+ends.

@@ -16821,7 +16821,7 @@ class ErasureExportBody(TypedDict, total=False):
 
 
 class ErasureExportOutput(TypedDict, total=False):
-    "One page of an export. A first page holds every section of its scope; a"
+    "One page of an export."
 
     audience: NotRequired[Optional[str]]
     exported_at: Required[str]  # date-time as ISO-8601 text

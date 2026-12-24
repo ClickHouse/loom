@@ -83,8 +83,9 @@ erasure_export = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
-    # One answer runs seven section reads in turn, each within `ch_timeout_read_s` (30 s
-    # by default), after the reads that authorize it.
+    # A first page reads each section of its scope in turn, seven or for a person up to
+    # eleven, each statement within `ch_timeout_read_s` (30 s by default), after the reads
+    # that authorize it; a continuation reads one section.
     client_timeout_s=300,
 )
 

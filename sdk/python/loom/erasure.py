@@ -306,9 +306,12 @@ class ExportPages:
     writes them: each section's `next` posted with its arguments unchanged until a page
     names none, with the `cursor` of the walk's call before as `last_cursor`, so a later
     section's cursor from the first page stays alive while the sections before it are
-    walked."""
+    walked. Raises `NotAppliedError` for a first page with no `as_of`: a server a release
+    behind answers it, which pages no section and holds no read receipts."""
 
     def __init__(self, agent: Agent, first: Mapping[str, Any]) -> None:
+        if first.get("as_of") is None:
+            raise not_applied_error("erasure.export", ["cursor"], stored=False)
         self._agent = agent
         self._first = first
         self._last = ""  # the cursor of the walk's call before
@@ -471,7 +474,8 @@ class ErasureClient:
 
     def export_pages(self, first: Mapping[str, Any]) -> ExportPages:
         """The later pages of the export whose first page is `first`, read a section at a
-        time (`ExportPages.section`)."""
+        time (`ExportPages.section`). Raises `NotAppliedError` for a first page a server a
+        release behind answered."""
         return ExportPages(self._agent, first)
 
     async def export_user_id(

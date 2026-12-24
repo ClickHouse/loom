@@ -73,19 +73,22 @@ def test_memory_pages_through_the_users_rows_in_key_order(limit: int) -> None:
 
 
 @pytest.mark.parametrize("limit", [1, 2, 3])
-def test_knowledge_serves_a_chunks_copies_on_one_page(limit: int) -> None:
-    """A chunk embedded by two models is two rows of one key: they share a page, even a
-    page of one."""
+def test_knowledge_pages_in_the_tables_key_order_a_chunks_versions_on_one_page(
+    limit: int,
+) -> None:
+    """The walk reads in the table's own order, the model before the address, so a page
+    starts at its position in the primary index. A chunk ingested twice under one model is
+    two rows of one key: they share a page, even a page of one."""
     chunks = [
-        ("doc-a", 0, "m1"),
-        ("doc-a", 0, "m2"),
-        ("doc-a", 1, "m1"),
-        ("doc-a", 1, "m2"),
-        ("doc-b", 0, "m1"),
+        ("doc-a", 0, "m1", "v1"),
+        ("doc-a", 0, "m1", "v2"),
+        ("doc-a", 1, "m1", "v1"),
+        ("doc-a", 0, "m2", "v1"),
+        ("doc-b", 0, "m1", "v1"),
     ]
     values = ", ".join(
-        f"('{ORG}', 'eng', '{uri}', {idx}, 'text {uri} {idx}', '{model}')"
-        for uri, idx, model in chunks
+        f"('{ORG}', 'eng', '{uri}', {idx}, 'text {uri} {idx} {v}', '{model}')"
+        for uri, idx, model, v in chunks
     )
     # The production table less its vector codec, which refuses the empty vector these
     # rows carry.
@@ -99,14 +102,20 @@ def test_knowledge_serves_a_chunks_copies_on_one_page(limit: int) -> None:
         return await exports.export_knowledge(ORG, "namespace", "eng", limit=n, after=after, ch=ch)
 
     pages = _walk(read, exports.KNOWLEDGE_KEY, limit)
-    served = sorted(
-        (r["source_uri"], r["chunk_idx"], r["embedding_model"]) for p in pages for r in p
+    served = [r for p in pages for r in p]
+    assert [(r["embedding_model"], r["source_uri"], r["chunk_idx"]) for r in served] == [
+        ("m1", "doc-a", 0),
+        ("m1", "doc-a", 0),
+        ("m1", "doc-a", 1),
+        ("m1", "doc-b", 0),
+        ("m2", "doc-a", 0),
+    ]
+    assert sorted(r["content"] for r in served) == sorted(
+        f"text {uri} {idx} {v}" for uri, idx, _model, v in chunks
     )
-    assert served == sorted(chunks)
     for page in pages:
-        keys = [(r["source_uri"], r["chunk_idx"]) for r in page]
-        for key in set(keys):
-            assert keys.count(key) == 2 or key == ("doc-b", 0)
+        keys = [(r["embedding_model"], r["source_uri"], r["chunk_idx"]) for r in page]
+        assert keys.count(("m1", "doc-a", 0)) in (0, 2)
 
 
 @pytest.mark.parametrize("limit", [1, 2])

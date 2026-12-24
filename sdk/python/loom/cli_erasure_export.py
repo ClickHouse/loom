@@ -122,15 +122,14 @@ def _write_rows(f: IO[str], rows: list[Any], n: int) -> int:
     return n
 
 
-async def write_pages(client: Any, first: Mapping[str, Any], f: IO[str], walk: _Walk) -> None:
+async def write_pages(pages: Any, first: Mapping[str, Any], f: IO[str], walk: _Walk) -> None:
     """Write the export the answer `first` opens into `f`: the first page's fields, then
-    each section's rows, its later pages read as they are written (one page held at a
-    time), then the rows written per section as `counts`."""
+    each section's rows, its later pages read from `pages` (`ExportPages`) as they are
+    written (one page held at a time), then the rows written per section as `counts`."""
     sections = _sections(first)
     head = {k: v for k, v in first.items() if k not in sections and k != "counts"}
     f.write("{" + json.dumps(head, default=str)[1:-1])
     sep = "," if head else ""
-    pages = client.export_pages(first)
     for name in sections:
         f.write(f"{sep}{json.dumps(name)}:[")
         sep = ","
@@ -179,10 +178,12 @@ async def _export(
     async with _agent(args, base_url) as agent:
         client = ErasureClient(agent)
         first = await client.export(section_limit=args.section_limit, **body)
+        # Raises for a first page a server a release behind answered, before any file.
+        pages = client.export_pages(first)
         walk.pages = 1
         with _open_new(partial) as f:
             try:
-                await write_pages(client, first, f, walk)
+                await write_pages(pages, first, f, walk)
             except BaseException:
                 f.close()
                 os.remove(partial)

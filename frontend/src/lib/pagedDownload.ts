@@ -23,8 +23,7 @@ export const EXPIRED_LINE =
   "This export's pages expired before it finished, so the file was incomplete and has been discarded.";
 
 /** The walk cannot go on: the file was discarded, and only a new export from its first page
- *  can be written (`EXPIRED_LINE`, or `ROLLOUT_LINE` for a page an older server answered
- *  without its cursor). */
+ *  can be written (`EXPIRED_LINE`, or `ROLLOUT_LINE` for a page an older server answered). */
 export class StartAgain extends Error {
   constructor(message: string) {
     super(message);
@@ -125,6 +124,9 @@ export function pagedDownload(
   const walk = async () => {
     if (head === null) {
       const page = await ask(() => first(opts.signal));
+      // A first page with no `as_of`: an older server, which pages no section and holds no
+      // read receipts, so its answer is no whole export even when it cut nothing.
+      if (page.as_of == null) throw new StartAgain(ROLLOUT_LINE);
       sections = sectionsOf(page);
       const fields = Object.fromEntries(Object.entries(page).filter(([k]) => !sections.includes(k) && k !== "counts"));
       head = page;

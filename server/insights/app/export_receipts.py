@@ -12,6 +12,7 @@ from typing import Any, cast
 from server.core import ch
 from server.core.ch_params import one_of
 from server.core.datetimes import UNIX_EPOCH
+from server.core.key_range import key_from_json, key_json
 from server.insights.app.reads import reads_scope, receipt_row, whole_second
 from server.insights.store import receipts
 from server.settings import settings
@@ -22,16 +23,12 @@ def _position(raw: Mapping[str, Any] | None) -> receipts.ExportPosition | None:
     if raw is None:
         return None
     store = cast(receipts.Store, raw["s"])
-    key = tuple(
-        datetime.fromisoformat(str(v)) if kind == "DateTime" else str(v)
-        for (_, kind), v in zip(receipts.EXPORT_KEYS[store], raw["k"], strict=True)
-    )
-    return receipts.ExportPosition(store, key)
+    types = [kind for _column, kind in receipts.EXPORT_KEYS[store]]
+    return receipts.ExportPosition(store, key_from_json(raw["k"], types))
 
 
 def _carried(position: receipts.ExportPosition) -> dict[str, Any]:
-    key = [v.isoformat() if isinstance(v, datetime) else v for v in position.key]
-    return {"s": position.store, "k": key}
+    return {"s": position.store, "k": key_json(position.key)}
 
 
 async def export_page(
