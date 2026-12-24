@@ -8,15 +8,16 @@
  * key (lib/facetAddress.ts), so a reload and a copied link keep them, and a change searches
  * again from the first page. A pick no control shows, such as one carried from another
  * place that does not declare its field, is listed as a chip that removes it. A person
- * field is counted only when turned on. Where a namespace the search reads denies person
- * grouping, the server refuses its counts; the panel then counts no person field for the
- * rest of the view, says where grouping is off, and keeps each such field as a filter.
+ * field is counted only when turned on, and a place that denies person grouping itself
+ * (`namespace.get`) offers no person count. Where another namespace the search reads denies
+ * it, the server refuses the counts; the panel then counts no person field for the rest of
+ * the view. Either way it says where grouping is off and keeps each such field as a filter.
  */
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { FacetFieldCounts, ReadCoverageLeg } from "../api";
+import { type FacetFieldCounts, getNamespace, type ReadCoverageLeg } from "../api";
 import { DateRange, dayOf } from "../components/DateRange";
 import { Skeleton } from "../components/Skeleton";
 import { Chip, LoadingSkeleton, Summary } from "../components/ui";
@@ -34,11 +35,12 @@ export interface DeclaredFacet {
 }
 
 /** The declared fields as read: `fields` undefined from a server that declares none, and
- *  `max` null from one that counts none. */
+ *  `max` null from one that counts none; `personOff` set when the place itself denies
+ *  person grouping. */
 export type FacetFieldsRead =
   | { status: "loading" }
   | { status: "error"; error: unknown }
-  | { status: "ready"; fields: DeclaredFacet[] | undefined; max: number | null };
+  | { status: "ready"; fields: DeclaredFacet[] | undefined; max: number | null; personOff?: PersonOff };
 
 // The values a counted field lists first; each "Show more" adds MORE_SHOWN.
 const FIRST_VALUES = 10;
@@ -74,6 +76,36 @@ export function facetFieldsOf(read: PlaceSourcesRead): FacetFieldsRead {
   return { status: "ready", fields, max: max ?? null };
 }
 
+/** Whether `namespace` itself denies person grouping; false when its setting could not be
+ *  read, since the server refuses a denied count all the same. */
+async function placeDenies(org: string, namespace: string, signal: AbortSignal): Promise<boolean> {
+  const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
+  return info?.facet_person_grouping === "deny";
+}
+
+/** The declared fields of the place's source list (`facetFieldsOf`), and whether the place
+ *  denies person grouping itself, read only where a field holds people: loading until that
+ *  read answers. */
+export function useFacetFields(org: string, namespace: string, sources: PlaceSourcesRead): FacetFieldsRead {
+  const read = useMemo(() => facetFieldsOf(sources), [sources]);
+  const asks = read.status === "ready" && !!read.fields?.some((f) => f.types.includes(PERSON));
+  const place = `${org}\n${namespace}`;
+  const [denied, setDenied] = useState<{ place: string; denies: boolean } | null>(null);
+  useEffect(() => {
+    if (!asks) return;
+    const ctrl = new AbortController();
+    void placeDenies(org, namespace, ctrl.signal).then((denies) => {
+      if (!ctrl.signal.aborted) setDenied({ place: `${org}\n${namespace}`, denies });
+    });
+    return () => ctrl.abort();
+  }, [org, namespace, asks]);
+  return useMemo(() => {
+    if (read.status !== "ready" || !asks) return read;
+    if (denied?.place !== place) return { status: "loading" };
+    return denied.denies ? { ...read, personOff: { deniedIn: [namespace], fields: [] } } : read;
+  }, [read, asks, denied, place, namespace]);
+}
+
 /** Each declared field's value types, by field: which picks a search sends, and what a
  *  range bound is read by. Null while the fields are not known: being read, unread, or
  *  from a server that declares none. */
@@ -92,7 +124,7 @@ export function defaultCounted(fields: readonly DeclaredFacet[], max: number): s
 }
 
 /** Person grouping found off in a place: the namespaces that deny it, and the fields a
- *  search was refused for. */
+ *  search was refused for (none where the place's own setting said so). */
 export interface PersonOff {
   deniedIn: string[];
   fields: string[];
@@ -104,7 +136,8 @@ export const uncountable = (facet: DeclaredFacet, off: PersonOff | null): boolea
 
 /** The fields a search counts, in the order turned on, and `toggle`, which turns one on
  *  or off. Turning one on past the most a search counts turns off the one turned on first,
- *  and `note` says so. `personRefused` takes a refusal of person grouping: it turns person
+ *  and `note` says so. A place that denies person grouping itself (`read.personOff`) counts
+ *  no person field. `personRefused` takes a refusal of person grouping: it turns person
  *  grouping off for the rest of the place's view, and answers whether that changed the
  *  fields counted; a second refusal changes nothing, so it is shown as the error it is. A
  *  new place starts from its defaults. */
@@ -121,8 +154,9 @@ export function useCountedFields(
   const [chosen, setChosen] = useState<{ place: string; fields: string[] } | null>(null);
   const [note, setNote] = useState("");
   const [off, setOff] = useState<{ place: string; refusal: PersonOff } | null>(null);
-  const personOff = off?.place === place ? off.refusal : null;
   const ready = read.status === "ready" ? read : null;
+  const refused = off?.place === place ? off.refusal : null;
+  const personOff = refused ?? ready?.personOff ?? null;
   const declared = (ready?.fields ?? []).filter((f) => !uncountable(f, personOff));
   const max = ready?.max ?? 0;
   const counted =
@@ -144,7 +178,7 @@ export function useCountedFields(
   };
   const personRefused = (refusal: PersonOff) => {
     const kept = declared.filter((f) => !uncountable(f, refusal)).map((f) => f.field);
-    if (personOff || counted.every((f) => kept.includes(f))) return false;
+    if (refused || counted.every((f) => kept.includes(f))) return false;
     setOff({ place, refusal });
     return true;
   };

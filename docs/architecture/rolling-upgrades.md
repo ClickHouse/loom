@@ -18169,18 +18169,22 @@ in ClickHouse as before.
      `retry_after_s` 30) and writes nothing. Under the Postgres authority an N-1 write
      keeps the stored value, since its upsert names only the columns it knows. N reads a
      row N-1 wrote, which holds the default, as `allow`, and N's `registry_row` and the
-     take-back's kept columns carry the stored value on every other write. N-1 ignores
-     the field and names it in `ignored_args`; `APPLIED_FIELDS` names it on both ops,
-     told by `ignored_args` alone, so the SDKs raise their not-applied error and
-     `loom namespace set` exits 1. N-1's `namespace.get` and `collection.list` do not
-     serve the field, so the dashboard shows the row read-only. N's refusal, 422
-     `person_grouping_denied`, is a reason N-1 never sends; a client that receives it
-     stops counting person fields. A rollback leaves the column, which N-1 neither
-     serves nor enforces: after it, N-1 counts person fields in a namespace that denies
-     them, and under the ClickHouse authority an N-1 write resets the setting to
-     `allow`, so an administrator sets `deny` again once N serves.
-     `tests/unit/test_facet_grouping.py` checks the gate, the refusal and its audit
-     rows.
+     take-back's kept columns carry the stored value on every other write. N-1 ignores the
+     field and names it in `ignored_args`; `APPLIED_FIELDS` names it on both ops, told by
+     `ignored_args` alone, so the SDKs raise their not-applied error and
+     `loom namespace set` exits 1. A `collection.settings_set` that sends the field alone
+     sends no setting N-1 knows, so N-1 refuses it with a 422
+     (`supply at least one collection setting`) and stores nothing. N-1's `namespace.get`
+     and `collection.list` do not serve the field, so the dashboard shows the row
+     read-only. N's refusal, 422 `person_grouping_denied`, is a reason N-1 never sends; a
+     client that receives it stops counting person fields. A rollback leaves the column,
+     which N-1 neither serves nor enforces: after it, N-1 counts person fields in a
+     namespace that denies them, and under the ClickHouse authority an N-1 write resets
+     the setting to `allow`, so an administrator sets `deny` again once N serves.
+     `tests/unit/test_facet_grouping.py` checks the gate, the refusal and its audit rows,
+     and the mixed-version gate checks that N-1 names the field in `ignored_args`, that N
+     refuses a change while N-1 serves and that N stores it once N-1 stops
+     (`person_grouping_waits_for_the_fleet`).
 
 ## What checks them
 
@@ -18354,6 +18358,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   Each is a process of its build with its server's environment that refreshes the
   sealing root as that build's servers do, the base build reading from ClickHouse whether
   the fleet seals under it (`sealed_values_across`, rule 658);
+- a base build without the person grouping column names `facet_person_grouping` in
+  `ignored_args` of `namespace.register` and stores nothing; while it serves, this build
+  refuses a change of the field with a 503 `rollout_incomplete` and a 30-second retry and
+  stores nothing, and once it stops, this build stores the change
+  (`person_grouping_waits_for_the_fleet`, rule 757; skipped where the base build has the
+  column);
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with
   no echo and the field in `ignored_args`, which the Python SDK built with that audience

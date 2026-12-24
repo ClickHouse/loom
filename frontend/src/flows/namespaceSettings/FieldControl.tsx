@@ -49,6 +49,7 @@ const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   preferred_namespaces:
     `Comma-separated namespace names, at most ${MAX_PREFERRED_NAMESPACES}. ` +
     "Readers see only those they can read; an emptied list clears it.",
+  facet_person_grouping: "Filtering by one person still works",
 };
 
 /** One row's control, by its kind. */
@@ -64,18 +65,16 @@ export function FieldControl(props: FieldControlProps) {
   }
 }
 
-// The words of an allow-or-deny row: its options, and the help line under it.
-const CHOICES: Readonly<Record<string, { deny: string; hint: string }>> = {
-  facet_person_grouping: {
-    deny: "Deny: counts and group-by on person facets are refused",
-    hint: "Filtering by one person still works",
-  },
+// The deny option of an allow-or-deny row, by field: what denying it refuses.
+const DENY_LABELS: Readonly<Partial<Record<SettingField["name"], string>>> = {
+  facet_person_grouping: "Deny: counts and group-by on person facets are refused",
 };
 
 /** An allow-or-deny row: a select whose pick is the row's draft, sent by the tab's Save. */
 function ChoiceControl({ field, text, edit, disabled }: FieldControlProps) {
   const id = useId();
-  const words = CHOICES[field.name];
+  const hint = HINTS[field.name];
+  const described = hint ? `${id}-hint` : undefined;
   return (
     <div>
       <Select
@@ -83,16 +82,16 @@ function ChoiceControl({ field, text, edit, disabled }: FieldControlProps) {
         label={field.label}
         value={text}
         disabled={disabled}
-        triggerProps={words && { "aria-describedby": `${id}-hint` }}
+        triggerProps={described ? { "aria-describedby": described } : undefined}
         onSelect={edit}
         options={[
           { value: "allow", label: "Allow" },
-          { value: "deny", label: words?.deny ?? "Deny" },
+          { value: "deny", label: DENY_LABELS[field.name] ?? "Deny" },
         ]}
       />
-      {words && (
-        <p id={`${id}-hint`} className="m-0 mt-1 text-xs text-text-muted">
-          {words.hint}
+      {hint && (
+        <p id={described} className="m-0 mt-1 text-xs text-text-muted">
+          {hint}
         </p>
       )}
     </div>

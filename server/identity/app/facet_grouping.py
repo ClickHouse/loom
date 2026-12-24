@@ -39,8 +39,9 @@ async def admit(sent: str | None, existing: Mapping[str, Any] | None, ch: CHClie
     """Whether `sent` changes the policy `existing` holds. A change is refused, 503
     `rollout_incomplete`, until every live replica runs FACET_GROUPING_MIGRATION: a
     replica below it rewrites the registry row without the column, which reads `allow`
-    again. Nothing is read for a call that sends none or the stored value; a change is
-    priced as `namespace.register`'s `person_grouping` shape."""
+    again. Nothing is read for a call that sends none or the stored value. A change notes
+    the `person_grouping` shape, which `namespace.register` prices; `collection.settings_set`
+    declares no such shape and keeps its base budget."""
     if sent is None or sent == stored(existing):
         return False
     await machines.require_fleet(ch, FACET_GROUPING_MIGRATION)

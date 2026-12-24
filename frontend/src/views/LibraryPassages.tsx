@@ -77,11 +77,11 @@ import { usePlaceSources } from "../lib/usePlaceSources";
 import { useRowNav } from "../lib/useRowNav";
 import { MAYBE_DELETED } from "./DocumentAtTime";
 import {
-  facetFieldsOf,
   facetTypes,
   LibraryFacets,
   personGroupingRefusal,
   useCountedFields,
+  useFacetFields,
 } from "./LibraryFacets";
 import { PassageFilterRow, passageFiltersSent, usePassageFilters } from "./LibraryPassageFilters";
 import { LiveSourcePicker, LiveSourceResults } from "./LiveSourcePicker";
@@ -366,7 +366,7 @@ export function LibraryPassages({
   // source picker; a search at a record time takes neither, so it is not read for one.
   const filters = usePassageFilters();
   const placeSources = usePlaceSources(org, home, !!knownAsOf);
-  const facetFields = useMemo(() => facetFieldsOf(placeSources.read), [placeSources.read]);
+  const facetFields = useFacetFields(org, home, placeSources.read);
   const counting = useCountedFields(facetFields, `${org}\n${home}`);
   const types = useMemo(() => facetTypes(facetFields), [facetFields]);
   const sent = passageFiltersSent(filters.state, tags, !!knownAsOf, { counted: counting.counted, types });

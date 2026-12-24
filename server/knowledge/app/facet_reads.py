@@ -475,20 +475,16 @@ def count_fields(fields: Sequence[str], known: DeclaredFields | None) -> tuple[s
 
 
 async def refuse_person_grouping(
-    org: str,
-    namespaces: Sequence[str],
-    fields: Sequence[str],
-    known: DeclaredFields,
-    *,
-    home: str,
+    org: str, namespaces: Sequence[str], fields: Sequence[str], known: DeclaredFields
 ) -> None:
     """Refuse, 422 `person_grouping_denied`, a count or a group-by over the fields of
     `fields` that `known` declares as person when a namespace of `namespaces`, the
     request's readable ones, denies person grouping: deny anywhere refuses the request,
     since leaving the namespace out would serve counts that look complete. Each denying
-    namespace first gets an audit row naming the op and the fields, never a value; a lost
-    row never turns the refusal into a grant. Nothing is read for a request that groups
-    by no person field."""
+    namespace first gets an audit row naming the op and the fields, never a value, nor the
+    namespace the request was addressed to, which that namespace's admins may not read; a
+    lost row never turns the refusal into a grant. Nothing is read for a request that
+    groups by no person field."""
     person = sorted({f for f in fields if f in known and PERSON_TYPE in known[f].types})
     if not person:
         return
@@ -503,7 +499,7 @@ async def refuse_person_grouping(
                 org=org,
                 namespace=ns,
                 actor=actor,
-                subject={"op": op, "fields": person, "home": home},
+                subject={"op": op, "fields": person},
             )
             for ns in denied
         )
@@ -511,7 +507,8 @@ async def refuse_person_grouping(
     named = quoted_names(denied) or f"{len(denied)} namespaces"
     raise ValidationError(
         f"grouping by the person facet {quoted_name(person[0])} is denied in {named}; "
-        "filter by one person instead, or group by another field",
+        "filter by one person instead, count or group by another field, or leave those "
+        "namespaces out",
         reason="person_grouping_denied",
         fields=person,
         denied_in=list(denied),
@@ -536,23 +533,21 @@ async def resolve(
     fields: Sequence[str] | None,
     values: int | None,
     *,
-    home: str,
     sources: Collection[tuple[str, str]] | None = None,
     selects_nothing: bool = False,
 ) -> FacetAsk:
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
-    it sent one, read once and only when either of the first two is set, for a request
-    addressed to `home`. Refuses (422) before any search read, a count over a person field
-    that a namespace denies included. For a search whose source filter `selects_nothing`,
-    no declared field is read: it keeps no condition, and each asked field counts empty
-    (`counts`)."""
+    it sent one, read once and only when either of the first two is set. Refuses (422)
+    before any search read, a count over a person field that a namespace denies included.
+    For a search whose source filter `selects_nothing`, no declared field is read: it keeps
+    no condition, and each asked field counts empty (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
     known = None if selects_nothing else await declared(org, namespaces, sources=sources)
     counted = count_fields(fields, known) if fields else ()
     if known is not None:
-        await refuse_person_grouping(org, namespaces, counted, known, home=home)
+        await refuse_person_grouping(org, namespaces, counted, known)
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:
@@ -892,7 +887,6 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
         [input.namespace],
         [g.column.field for g in fp.groups if g.column is not None],
         known,
-        home=input.namespace,
     )
     read_plan = await source_access.prepare(input.org, [input.namespace])
     q = search.HybridSearchQuery(

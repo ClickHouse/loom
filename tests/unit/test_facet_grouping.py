@@ -148,7 +148,7 @@ async def test_a_count_over_a_person_field_is_refused_with_a_row_per_denying_nam
     policy = Policy(monkeypatch, ("eng", "ops"))
     with pytest.raises(ValidationError) as refused:
         await facet_reads.refuse_person_grouping(
-            "acme", ["eng", "ops", "docs"], ["component", "reviewer", "assignee"], KNOWN, home="eng"
+            "acme", ["eng", "ops", "docs"], ["component", "reviewer", "assignee"], KNOWN
         )
     assert refused.value.status_code == 422
     assert refused.value.extra == {
@@ -160,7 +160,7 @@ async def test_a_count_over_a_person_field_is_refused_with_a_row_per_denying_nam
         "grouping by the person facet 'assignee' is denied in 'eng', 'ops'"
     )
     assert policy.reads == [["eng", "ops", "docs"]]
-    subject = {"op": "knowledge.search", "fields": ["assignee", "reviewer"], "home": "eng"}
+    subject = {"op": "knowledge.search", "fields": ["assignee", "reviewer"]}
     assert sorted((kw["namespace"], kw["actor"], kw["subject"]) for _, kw in policy.rows) == [
         ("eng", "user:ana@example.com", subject),
         ("ops", "user:ana@example.com", subject),
@@ -173,10 +173,10 @@ async def test_no_person_field_or_no_denying_namespace_is_no_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     policy = Policy(monkeypatch, ("eng",))
-    await facet_reads.refuse_person_grouping("acme", ["eng"], ["component"], KNOWN, home="eng")
+    await facet_reads.refuse_person_grouping("acme", ["eng"], ["component"], KNOWN)
     assert policy.reads == []
     policy.denied = ()
-    await facet_reads.refuse_person_grouping("acme", ["eng"], ["assignee"], KNOWN, home="eng")
+    await facet_reads.refuse_person_grouping("acme", ["eng"], ["assignee"], KNOWN)
     assert (policy.reads, policy.rows) == ([["eng"]], [])
 
 
@@ -192,17 +192,13 @@ async def test_a_search_filters_by_one_person_and_refuses_counting_them(
     monkeypatch.setattr(coverage_sources, "live_sources", live)
     monkeypatch.setattr(source_rules, "declared_facets", declared)
     policy = Policy(monkeypatch, ("eng",))
-    ask = await facet_reads.resolve(
-        "acme", ["eng"], {"assignee": "u-7f3a"}, ["component"], None, home="eng"
-    )
+    ask = await facet_reads.resolve("acme", ["eng"], {"assignee": "u-7f3a"}, ["component"], None)
     assert [p.field for p in ask.filters] == ["assignee"]
     assert ask.count_fields == ("component",)
     assert policy.reads == []
 
     with pytest.raises(ValidationError) as refused:
-        await facet_reads.resolve(
-            "acme", ["eng"], {"assignee": "u-7f3a"}, ["assignee"], None, home="eng"
-        )
+        await facet_reads.resolve("acme", ["eng"], {"assignee": "u-7f3a"}, ["assignee"], None)
     assert refused.value.extra["reason"] == "person_grouping_denied"
     assert policy.reads == [["eng"]]
     ((_, row),) = policy.rows

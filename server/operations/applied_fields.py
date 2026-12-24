@@ -61,7 +61,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind names the attribution opt-out lists, `dry_run` and
     # `facet_person_grouping` in `ignored_args` and writes the call's other settings.
     # `ignored_args` alone tells: a current server answers no `attribution_preview` for
-    # empty lists, which change nothing.
+    # empty lists, which change nothing. A call that sends `facet_person_grouping` alone
+    # sends no setting that server knows, so it refuses it with a 422 (`supply at least
+    # one collection setting`) and stores nothing.
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",

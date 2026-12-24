@@ -89,6 +89,8 @@ from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.domain.clean_up import clean_up_auto_of
+from server.identity.domain.facet_grouping import ALLOW as GROUPING_ALLOW
+from server.identity.domain.facet_grouping import COLUMN as GROUPING_COLUMN
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
@@ -417,8 +419,8 @@ def registry_row(
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
         # Preserved unless the form set it, a value this build does not know included.
-        "facet_person_grouping": _set_or_stored(
-            input.facet_person_grouping, existing, "facet_person_grouping", "allow"
+        GROUPING_COLUMN: _set_or_stored(
+            input.facet_person_grouping, existing, GROUPING_COLUMN, GROUPING_ALLOW
         ),
         # Not on the form: a re-register keeps the namespace's own override and birth date.
         "duplicate_threshold": (existing or {}).get("duplicate_threshold"),

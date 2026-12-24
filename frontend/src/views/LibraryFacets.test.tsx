@@ -12,13 +12,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
+  getNamespace: vi.fn(),
   searchKnowledge: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   listKnowledgeSources: vi.fn(),
 }));
-import { type KnowledgeHit, type KnowledgeSearchResult, passageFilterFields, searchKnowledge } from "../api";
+import {
+  getNamespace,
+  type KnowledgeHit,
+  type KnowledgeSearchResult,
+  type NamespaceInfo,
+  passageFilterFields,
+  searchKnowledge,
+} from "../api";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import { dayBound } from "../components/DateRange";
 import { ApiError } from "../lib/errors";
@@ -174,7 +182,10 @@ describe("facet address", () => {
 });
 
 describe("LibraryFacets", () => {
-  beforeEach(() => declares());
+  beforeEach(() => {
+    declares();
+    vi.mocked(getNamespace).mockResolvedValue(null);
+  });
   afterEach(() => {
     cleanup();
     vi.resetAllMocks();
@@ -501,6 +512,26 @@ describe("LibraryFacets", () => {
     await user.click(screen.getByRole("button", { name: "Find" }));
     await screen.findByText(/denied in 'ns2'/);
     expect(vi.mocked(searchKnowledge).mock.calls.length).toBe(calls + 1);
+  });
+
+  // Fails when the place's setting is read where no field holds people, or a place that
+  // denies person grouping itself offers a person count, sends one or does not say so.
+  it("offers no person count where the place denies person grouping", async () => {
+    answers();
+    await find();
+    await waitFor(() => expect(vi.mocked(searchKnowledge)).toHaveBeenCalled());
+    expect(getNamespace).not.toHaveBeenCalled();
+
+    cleanup();
+    declares({ facet_fields: [{ field: "assignee", types: ["person"] }, ...DECLARED] });
+    vi.mocked(getNamespace).mockResolvedValue({ namespace: "docs", facet_person_grouping: "deny" } as NamespaceInfo);
+    const user = await find();
+    expect(getNamespace).toHaveBeenCalledWith(identity, expect.anything());
+    await waitFor(() => expect(sent().facet_counts).toEqual(["component", "severity"]));
+    expect(facets()).toHaveTextContent("Person grouping is off in docs");
+    await user.click(within(facets()).getByText("More fields"));
+    expect(screen.getByLabelText("Filter by assignee")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Count assignee" })).toBeNull();
   });
 
   // Fails when a server that counts nothing is asked for counts.
