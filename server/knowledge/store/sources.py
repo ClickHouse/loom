@@ -2901,7 +2901,9 @@ async def _revisions(
             # The ranges' last addresses: every `step`th of the page, and the page's last.
             for last in [*uris[step - 1 : -1 : step], uris[-1]]:
                 part = params | {"after": start, "last": last}
-                rows += await _copy_rows(client, _PAGE_RANGE, part, searchable, pictures)
+                rows += await _copy_rows(
+                    client, _PAGE_RANGE, part, access=searchable == "flag", pictures=pictures
+                )
                 start = last
             page = params | {"after": after, "last": uris[-1]}
             found += await _with_liveness(client, rows, _PAGE_RANGE, page, searchable)
@@ -2946,12 +2948,14 @@ async def revisions_at(
     tag: str,
     uris: Collection[str],
     *,
+    access: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, str]]:
-    """The searchable copies at `uris` alone, as `source_revisions` answers them, two
-    statements per `REVISIONS_PAGE` of them: the copies, and their live chunk keys. The
-    addresses travel as the external table `listed`, so no form field bounds them and
-    the statement's text in `system.query_log` holds none."""
+    """The searchable copies at `uris` alone, as `source_revisions` answers them, with
+    `access` each with its permission list (`access_json`), two statements per
+    `REVISIONS_PAGE` of them: the copies, and their live chunk keys. The addresses travel
+    as the external table `listed`, so no form field bounds them and the statement's text
+    in `system.query_log` holds none."""
     client = ch or _default_client()
     params = _revision_params(org, namespace, tag, False)
     wanted = sorted(set(uris))
@@ -2966,7 +2970,9 @@ async def revisions_at(
                 fmt="JSONEachRow",
                 structure=["source_uri String"],
             )
-            rows = await _copy_rows(client, _LISTED, params, "only", False, listed)
+            rows = await _copy_rows(
+                client, _LISTED, params, access=access, pictures=False, listed=listed
+            )
             found += await _with_liveness(client, rows, _LISTED, params, "only", listed)
     return found
 
@@ -3073,20 +3079,22 @@ async def _copy_rows(
     client: _CHClient,
     where: str,
     params: dict[str, Any],
-    searchable: Searchable,
+    *,
+    access: bool,
     pictures: bool,
     listed: ExternalData | None = None,
 ) -> list[dict[str, Any]]:
-    """The copies at the addresses `where` names, under FINAL, in address order."""
+    """The copies at the addresses `where` names, under FINAL, in address order; with
+    `access`, each with its permission list."""
     checks = (
         "match(content, {pic:String}) AS inline_pictures, "
         "if(inline_pictures, lower(hex(SHA256(content))), '') AS stored_content_sha256"
         if pictures
         else "0 AS inline_pictures, '' AS stored_content_sha256"
     )
-    # A flagged read also takes each copy's permission list: the mirrored, crawled and
-    # connected `linear` turns compare it, and outside a mirror it is empty.
-    access = "access_json, " if searchable == "flag" else ""
+    # The mirrored, crawled and connected `linear` turns compare a copy's permission list,
+    # and a mirrored summary takes its transcript's; outside a mirror it is empty.
+    access_json = "access_json, " if access else ""
     return await client.query_all(
         "SELECT source_uri, version, revision, "
         "JSONExtractString(metadata, 'ingested_from') AS file_id, "
@@ -3116,7 +3124,7 @@ async def _copy_rows(
         " AS stripped_by, "
         # The host's stable id of the item (`source_fields.DOCUMENT_ID_KEY`).
         "JSONExtractString(metadata, 'source_document_id') AS document_id, "
-        f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
+        f"{access_json}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
         external_data=listed,
@@ -3170,7 +3178,8 @@ async def _with_liveness(
         }
         if searchable == "flag":
             doc["searchable"] = "1" if live else ""
-            doc["access_json"] = str(r.get("access_json") or "")
+        if "access_json" in r:  # the read took it (`_copy_rows`)
+            doc["access_json"] = str(r["access_json"] or "")
         found.append(doc)
     return found
 

@@ -270,7 +270,7 @@ module ClickHouse
         "knowledge.source.check" => OpSpec.new("knowledge.source.check", "knowledge", "source_check", true, false, "writer", "experimental", %w[audience org namespace name include_per_item].freeze, %w[org namespace name].freeze),
         "knowledge.source.exclude" => OpSpec.new("knowledge.source.exclude", "knowledge", "source_exclude", false, false, "writer", "experimental", %w[org namespace name add remove mode reason requester].freeze, %w[org namespace name].freeze),
         "knowledge.source.held" => OpSpec.new("knowledge.source.held", "knowledge", "source_held", false, false, "admin", "experimental", %w[audience org namespace name action item_id confirm cursor include_per_item].freeze, %w[org namespace name].freeze),
-        "knowledge.source.import_archive" => OpSpec.new("knowledge.source.import_archive", "knowledge", "source_import_archive", false, false, "admin", "experimental", %w[org namespace name upload_ids channels since until dry_run confirm preview_sha256 cancel_job].freeze, %w[org namespace name].freeze),
+        "knowledge.source.import_archive" => OpSpec.new("knowledge.source.import_archive", "knowledge", "source_import_archive", false, false, "admin", "experimental", %w[org namespace name upload_ids channels since until dry_run confirm preview_sha256 cancel_job undo_job].freeze, %w[org namespace name].freeze),
         "knowledge.source.inspect" => OpSpec.new("knowledge.source.inspect", "knowledge", "source_inspect", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace name include_per_item].freeze, %w[org namespace name].freeze),
         "knowledge.source.list" => OpSpec.new("knowledge.source.list", "knowledge", "source_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace unresolved include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.source.list_org" => OpSpec.new("knowledge.source.list_org", "knowledge", "source_list_org", true, false, "org_admin", "experimental", %w[org rows page_size cursor states kinds].freeze, %w[org].freeze, false),
@@ -561,7 +561,7 @@ module ClickHouse
         "skill.fork" => OpSpec.new("skill.fork", "skill", "fork", true, false, "writer", "experimental", %w[audience org namespace from_namespace name expected_revision note include_per_item].freeze, %w[org namespace from_namespace name].freeze),
         "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace name kind include_files path revision history include_reviews known_as_of include_evidence include_per_item].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace namespace_scope kind state open_draft_only query limit cursor count_only include_per_item].freeze, %w[org namespace].freeze),
-        "skill.review" => OpSpec.new("skill.review", "skill", "review", true, false, "writer", "experimental", %w[audience org namespace name revision approved_sha256 action include_per_item].freeze, %w[org namespace name revision approved_sha256 action].freeze),
+        "skill.review" => OpSpec.new("skill.review", "skill", "review", true, false, "writer", "experimental", %w[org namespace name revision approved_sha256 action].freeze, %w[org namespace name revision approved_sha256 action].freeze),
         "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[audience org namespace files expected_revision note source source_class evidence include_per_item].freeze, %w[org namespace files].freeze),
         "skill.usage" => OpSpec.new("skill.usage", "skill", "usage", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace name days by_subject].freeze, %w[org namespace].freeze),
         "stewardship.assign" => OpSpec.new("stewardship.assign", "stewardship", "assign", true, false, "admin", "experimental", %w[audience org namespace target_kind target_key agent steward review_every_days dry_run include_per_item].freeze, %w[org namespace target_kind].freeze),
@@ -2864,7 +2864,7 @@ module ClickHouse
         end
 
         # `knowledge.source.import_archive` (admin, experimental).
-        # Preview, confirm or cancel a chat source's import of its platform's workspace export.
+        # Preview, confirm, cancel or undo a chat source's import of its platform's workspace export.
         # Required: org, namespace, name.
         def source_import_archive(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.import_archive", body, fields, request_options)

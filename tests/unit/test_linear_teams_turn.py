@@ -30,6 +30,7 @@ from server.knowledge.app import (
     source_sync,
     source_sync_connected,
     source_sync_linear_teams,
+    source_sync_mirror,
     writes,
 )
 from server.knowledge.app.document_removals import RemoveResult
@@ -2315,9 +2316,9 @@ def test_the_mirror_turn_records_a_full_listing_but_leaves_a_team_source_s_to_it
 
     connected = source_sync_connected
     monkeypatch.setattr(connected.sync, "require_current", _current)
-    monkeypatch.setattr(connected.mirrors, "ensure_mirror", _mirror)
+    monkeypatch.setattr(source_sync_mirror.mirrors, "ensure_mirror", _mirror)
     monkeypatch.setattr(connected.sync, "mirror_state", _state)
-    monkeypatch.setattr(connected.private_sync, "mirror_costs", _costs)
+    monkeypatch.setattr(source_sync_mirror.private_sync, "mirror_costs", _costs)
     monkeypatch.setattr(connected.source_sync_linear, "turn", _native)
     monkeypatch.setattr(connected.documents, "publications_owed", _owed)
     monkeypatch.setattr(connected.mirror_store, "record_listing", _record)

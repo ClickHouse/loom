@@ -684,7 +684,8 @@ class AuthSettings(BaseModel):
     jwt_revocation_full_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Oldest revocation snapshot a process still trusts, seconds. Past it
     # (refreshes keep failing) every bearer is refused with a retryable 503.
-    # A subject's cached grants are trusted as long when a re-read fails.
+    # A subject's cached grants, and an org's namespace classifications, are trusted
+    # as long when a re-read fails.
     jwt_revocation_max_stale_seconds: float = 600.0
     # Seconds a subject's grant rows are cached for the namespace gate, which
     # caps a token's claim at the grant it holds there. The backstop: a grant
@@ -4048,6 +4049,12 @@ class KnowledgeSettings(BaseModel):
     # value as 50,000. A repository's checked-in documents and a source assigned to a
     # worker stay at most 200,000 whatever the value.
     knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=500_000, ge=1)
+    # Most active users the account of a recording source with an account scope may have,
+    # excluded users included. An account with more is refused at add and check, and ends
+    # each turn `too_many_users`, writing and retiring nothing.
+    knowledge_recording_account_max_users: Annotated[int, LIVE] = Field(
+        default=10_000, ge=1, le=1_000_000
+    )
     # Bytes the upload parts of one chat archive import may hold together; a dry run past it
     # is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes.
     knowledge_source_archive_max_bytes: Annotated[int, LIVE] = Field(default=21_474_836_480, ge=1)

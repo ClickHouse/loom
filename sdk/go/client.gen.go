@@ -155,6 +155,9 @@ type ArchiveChannelCountOut = wire.ArchiveChannelCountOut
 // ArchiveCountsOut is a model used by Loom operations.
 type ArchiveCountsOut = wire.ArchiveCountsOut
 
+// ArchiveUndoOut is a model used by Loom operations.
+type ArchiveUndoOut = wire.ArchiveUndoOut
+
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput = wire.AssistantAskInput
 

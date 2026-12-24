@@ -549,6 +549,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror.refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_listing": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_lists": "retirement and sync",
+    "knowledge.app.source_sync_recording._vouch": "retirement and sync",
     # an archive import reads the address's head for its owner and import job before it writes
     "knowledge.app.source_sync_slack._ArchiveSide.write": "writer",
     "knowledge.app.source_sync_slack._mirrored_turn": "retirement and sync",

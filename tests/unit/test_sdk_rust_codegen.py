@@ -536,8 +536,10 @@ def test_registered_factory_defaults_match_server_values() -> None:
     for op in ALL_OPERATIONS:
         for request, model in ((True, op.input_model), (False, op.output_model)):
             schema = gen.schema_for(model, request=request)
+            # The schema names a field by its alias where it has one (`_meta` for `meta`).
+            by_name = {info.alias or name: info for name, info in model.model_fields.items()}
             for field, prop in schema.get("properties", {}).items():
-                info = model.model_fields[field]
+                info = by_name[field]
                 factory = info.default_factory
                 if factory is not None:
                     if info.default_factory_takes_validated_data:

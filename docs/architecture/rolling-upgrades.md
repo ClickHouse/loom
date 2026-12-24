@@ -10851,7 +10851,18 @@ in ClickHouse as before.
      that confirms answers. That build's leg previews only, so its turns leave a queued
      or running job for a turn of a build that imports; a job left unmoved for seven days
      stalls and ends `failed`. Its `ops.incidents` lists no import failure. The gate
-     checks that refusal where the base build has the op without the confirm.
+     checks that refusal where the base build has the op without the confirm. The undo
+     needs no migration either: its `undo_preview` and `undo` decisions and the `undoing`
+     and `undone` job rows are rows the table already takes. A build with the op but no
+     undo has no field `undo_job` is close to, so its transport serves the call with the
+     key in `ignored_args`, and its handler answers the mode the rest of the call asks
+     for, writing nothing: an undo's dry run is the empty dry run (422 `MODE_REQUIRED`
+     with the limits, or 503 `busy` at the org's job cap), and an undo's confirm is an
+     import confirm no previewed job matches (409 `preview_stale` with the source's
+     newest job); a build without the confirm refuses its `preview_sha256` as above. That
+     build's leg leaves a job whose undo waits or runs to a turn of a build that undoes,
+     and one left unmoved for seven days stalls and gets back the ended state it came
+     from.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -18700,18 +18711,18 @@ in ClickHouse as before.
 
 784. **The approvals list keeps only the requests the token can decide** (no migration):
      N keeps each request `grants.pending_for_me` reads only where the gate admits the
-     token as the namespace's admin, the check `grants.approve` makes there, the
-     requests in the namespaces the token's subject administers included, and for a token
-     with a role map it reads only the namespaces the map names at admin. So N lists no
-     request on a restricted namespace to a token whose own role is below admin, such as
-     the `writer` sign-in of a person who is no org admin, and none on a namespace whose
+     token as the namespace's admin, the check `grants.approve` makes there, the requests
+     in the namespaces the token's subject administers included, and for a token with a
+     role map it reads only the namespaces the map names at admin. So N lists no request
+     on a restricted namespace to a token whose own role is below admin, such as the
+     `writer` sign-in of a person who is no org admin, and none on a namespace whose
      settings carry a default label, which the gate refuses to everyone. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
-     creator holds no admin grant; to a token with a role map that acts for no one,
-     those the map does not name at admin; on a restricted namespace, to a token whose own role is
-     below admin; and those on a namespace with a default label. While both builds serve,
-     a poll that lands on N-1 lists those requests to the token and a poll on N leaves
-     them out, so the dashboard's bell can count them on one poll and not the next;
+     creator holds no admin grant; to a token with a role map that acts for no one, those
+     the map does not name at admin; on a restricted namespace, to a token whose own role
+     is below admin; and those on a namespace with a default label. While both builds
+     serve, a poll that lands on N-1 lists those requests to the token and a poll on N
+     leaves them out, so the dashboard's bell can count them on one poll and not the next;
      `grants.approve` refuses them on both builds, which check the same gate. They stay
      off every list once every replica runs N. Nothing is stored, so a rollback needs no
      step. The mixed-version gate does not check this rule;
@@ -18898,7 +18909,57 @@ in ClickHouse as before.
      `tests/unit/test_org_identity_flatten.py` check N's side; the mixed-version gate does
      not check this rule.
 
-791. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
+791. **A recording source reads a whole account, and a participants audience keeps its
+     copies in the mirror** (`402_recording_audience_gate.sql`, no statement). N's
+     recording config takes `scope: "account"`, `audience` and `audience_groups`; N
+     writes a config with an account scope, a `participants` audience or groups on
+     `knowledge.source.add` and `knowledge.source.update` only once `machines.fleet_at`
+     says every live process runs the marker (503 `OVERLOADED`, reason
+     `rollout_incomplete`, `retry_after_s` 30 until then). Such a row is stored as rule
+     620's scoped rows are, with `kind` empty, and a participants audience with `access`
+     `mirrored`, so N-1 never reads it as an id list: its `served` is false for the
+     mirrored row and its `mirror_synced` names no recording source, so its pass never
+     turns it and never writes a meeting where the whole namespace reads it. N writes a
+     participants audience's copies, and the summaries beside them, into the namespace's
+     mirror at their address with the source's suffix, each with its own access list,
+     brings every stored copy's groups to the source's and then records the source's
+     listing row there; N-1 reads mirrored copies by their access lists, as it does any
+     other mirror's. Rolled back to N-1, the source stops syncing; its copies stay
+     readable to the people their lists name until the listing row is older than
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, then to nobody. N hides a source's
+     `audience_groups` from a reader below namespace admin, as it hides `users` and
+     `exclude_users`, since a person's email may stand there; N-1's
+     `knowledge.source.list` and `knowledge.source.inspect` hide only those two, so rolled
+     back they answer the groups to every reader shown the source's details until the
+     source is removed. The fleet gate keeps any config with groups from being written
+     while N-1 serves, so only a rollback opens this. An account row read by N-1 is a
+     recording source whose config names no meeting id, as rule 620 says.
+     `tests/unit/test_recording_scope.py`, `tests/unit/test_recording_audience.py` and
+     `tests/unit/test_knowledge_sources.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+792. **A delegated token holds `writer` at most on a restricted namespace** (no migration):
+     N counts the own role of a token with a creator (a consent's or a group consent's
+     token, a service account's or personal token, a session's child, a strict trusted
+     caller acting for a person) as `writer` at most
+     on a restricted namespace (`authz.restricted_own_role`), so it refuses such a token
+     every op that needs admin there, such as deciding a join request or granting a role,
+     though the token's role map or its bot's roles say `admin` and its subject holds a
+     direct admin grant. N-1 admits those acts. N also lists no request there to such a
+     token (`grants.pending_for_me`), reports its role there as `writer` at most
+     (`namespace.list_mine`, `namespace.browse`, `code.repos`, `tracker.source.list`) and
+     refuses it a restricted tracker source's admin changes. While both builds serve, such
+     a token's admin call on a restricted namespace succeeds on an N-1 replica and is
+     refused on an N replica, and a listing can show it at `admin` on one poll and
+     `writer` on the next; what an N-1 replica admitted stands, as any admin's act does. A
+     primary token (a sign-in, or a token `loom mint-token` mints) is admitted the same on
+     both builds. Nothing is stored, so a rollback needs no step: N-1 admits those acts
+     again. The mixed-version gate does not check this rule;
+     `tests/unit/test_delegation.py`, `tests/unit/test_grants_pending_for_me.py`,
+     `tests/unit/test_delegated_role.py` and `tests/unit/test_tracker_source_add.py` check
+     N's side.
+
+794. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
      `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
      echo in both answers). N classes as content the free text a writer sent that each
      serves, `memory.changes`' `source_trace` and `memory.clean_up`'s `source_ref`, as

@@ -13057,6 +13057,7 @@ export interface KnowledgeSourceProbe {
   /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
   missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
+  users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
 }
@@ -13176,6 +13177,7 @@ export interface KnowledgeSourceCheckOutput {
   /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
   missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
+  users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
 }
@@ -13283,12 +13285,14 @@ export interface KnowledgeSourceImportArchiveInput {
   preview_sha256?: string;
   /** The id of the source's job to stop; what it wrote stays. Nothing else may be sent with it. */
   cancel_job?: string;
+  /** The id of the source's ended job whose documents to remove: with dry_run for their count and its preview_sha256, or with confirm and that preview_sha256 to star */
+  undo_job?: string;
 }
 
 export interface KnowledgeSourceArchiveImport {
   /** The job's id, 'ai_' and 24 hex digits. */
   job_id: string;
-  /** previewing, previewed, expired, superseded, refused, queued, running, cancelling, cancelled, done, failed or stalled; a later server may add states. */
+  /** previewing, previewed, expired, superseded, refused, queued, running, cancelling, cancelled, done, failed, stalled, undo_queued, undoing or undone; a later serv */
   state: string;
   /** The code the job ended on: archive_wrong_workspace, archive_unreadable, archive_parts_missing, job_stalled or leg_failed; '' when none. */
   error?: string;
@@ -13302,6 +13306,8 @@ export interface KnowledgeSourceArchiveImport {
   confirmed_by?: string;
   /** Who cancelled the job; '' when nobody did. */
   cancelled_by?: string;
+  /** Who confirmed the job's newest undo; '' before any undo, or once a user erasure blanked it. */
+  undone_by?: string;
   /** When the dry run recorded the job, ISO UTC. */
   created_at?: string;
   /** When the preview was confirmed, ISO UTC; '' before a confirm. */
@@ -13320,6 +13326,8 @@ export interface KnowledgeSourceArchiveImport {
   counts?: ArchiveCountsOut;
   /** Channels whose skip reason at the import's end differs from the preview's, sorted; set once the import is done. */
   changed_channels?: string[];
+  /** The newest undo dry run's count and hash, and the last undo's count, figures and outcome; null before the job's first undo dry run. */
+  undo?: ArchiveUndoOut | null;
 }
 
 export interface ArchiveCountsOut {
@@ -13370,10 +13378,29 @@ export interface ArchiveChannelCountOut {
   days?: number;
 }
 
+export interface ArchiveUndoOut {
+  /** Documents the newest undo dry run counted: those the job wrote whose live version still carries the job. A dry run after an undo counts again, so this can diffe */
+  documents?: number;
+  /** Documents the last undo was confirmed with, which its removed, held and rewritten split once it ends; 0 before any undo. */
+  confirmed?: number;
+  /** Documents of the job removed while the last undo ran, by the undo or by any other removal; importing the archive again writes them back. */
+  removed?: number;
+  /** Documents a legal hold kept from the last undo, still live and still carrying the job. */
+  held?: number;
+  /** Confirmed documents that live sync or another path rewrote since the count, or that were removed before the last undo started. */
+  rewritten?: number;
+  /** How the last undo ended: undone; failed after five failing turns in a row, or stalled after seven days without progress, both giving the job back the state it e */
+  outcome?: string;
+  /** The hash an undo confirm sends; '' when the dry run counted nothing, once a confirm used it, or once it expired. */
+  preview_sha256?: string;
+  /** When preview_sha256 stops being accepted, ISO UTC; '' when there is none. */
+  expires_at?: string;
+}
+
 export interface KnowledgeSourceImportArchiveOutput {
   /** The source name. */
   name: string;
-  /** The job the call recorded, confirmed or stopped. */
+  /** The job the call recorded, confirmed or stopped, or whose undo it counted or queued. */
   job: KnowledgeSourceArchiveImport;
   /** When the source's next turn may start, ISO UTC; '' when none was requested. */
   starts_after?: string;
@@ -26931,19 +26958,15 @@ export interface SkillListOutput {
 }
 
 export interface SkillReviewInput {
-  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
-  audience?: string | null;
   org: string;
   namespace: string;
   name: string;
   revision: number;
   approved_sha256: string;
   action: "approve" | "publish";
-  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillReviewOutput {
-  audience?: string | null;
   revision: number;
   admin_approved: boolean;
   published: boolean;

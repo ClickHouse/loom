@@ -219,6 +219,7 @@
  "knowledge_query_history_min_users",
  "knowledge_query_history_read_timeout_s",
  "knowledge_query_history_window_days",
+ "knowledge_recording_account_max_users",
  "knowledge_relation_attributes_max",
  "knowledge_relations_max",
  "knowledge_replaces_max",

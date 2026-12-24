@@ -30,7 +30,11 @@ class _Org:
         self.client = client
         self.org = unique_org("curator-tick")
         self.token = mint_test_token(
-            org=self.org, namespaces=["*"], roles=["org_admin", "admin"], subject=OWNER
+            org=self.org,
+            namespaces=["*"],
+            roles=["org_admin", "admin"],
+            subject=OWNER,
+            is_service_account=False,
         )
         # Reads the deployment's settings, which an org's admin does not.
         self.operator = mint_test_token(org="*", roles=["platform_admin"], subject="tick-operator")

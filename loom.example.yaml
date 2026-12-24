@@ -1096,8 +1096,9 @@ settings:
   # jwt_revocation_full_read_seconds: 3600.0
 
   # Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep
-  # failing) every bearer is refused with a retryable 503. A subject's cached grants are
-  # trusted as long when a re-read fails. [restart]
+  # failing) every bearer is refused with a retryable 503. A subject's cached grants,
+  # and an org's namespace classifications, are trusted as long when a re-read fails.
+  # [restart]
   # jwt_revocation_max_stale_seconds: 600.0
 
   # Seconds a subject's grant rows are cached for the namespace gate, which caps a
@@ -4630,6 +4631,11 @@ settings:
   # as 50,000. A repository's checked-in documents and a source assigned to a worker
   # stay at most 200,000 whatever the value. [live]
   # knowledge_source_max_documents: 500000
+
+  # Most active users the account of a recording source with an account scope may have,
+  # excluded users included. An account with more is refused at add and check, and ends
+  # each turn `too_many_users`, writing and retiring nothing. [live]
+  # knowledge_recording_account_max_users: 10000
 
   # Bytes the upload parts of one chat archive import may hold together; a dry run past
   # it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes. [live]

@@ -238,6 +238,13 @@ _BODIES: dict[str, dict[str, Any]] = {
 }
 
 
+# Stub answers' fields that have no default and that the output model's serializer reads.
+_ANSWERS: dict[str, dict[str, Any]] = {
+    # A document answer leaves out its label fields when it found no document.
+    "knowledge.get": {"found": False},
+}
+
+
 def _min_len(metadata: tuple[Any, ...]) -> int:
     for m in metadata:
         if isinstance(m, annotated_types.MinLen):
@@ -359,7 +366,7 @@ def _patched_app(
 ) -> Iterator[_Env]:
     """The router and the MCP dispatch over every op, each with a stub handler but the ops
     `real` names, which keep their own. A stub answers its op's output model with no field
-    set, or with the fields `answers` holds for the op."""
+    set but those its serializer reads (`_ANSWERS`) and those `answers` holds for the op."""
     import server.auth.authz as authz
     import server.auth.bearer as bearer_mod
     import server.code.app.member_writes as member_writes
@@ -369,7 +376,7 @@ def _patched_app(
     ran: list[str] = []
 
     def _stub(op: Operation) -> Operation:
-        fields = (answers or {}).get(op.name, {})
+        fields = {**_ANSWERS.get(op.name, {}), **(answers or {}).get(op.name, {})}
 
         async def _handler(_inp: Any) -> BaseModel:
             ran.append(op.name)

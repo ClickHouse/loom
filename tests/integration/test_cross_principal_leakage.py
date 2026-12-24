@@ -13757,6 +13757,106 @@ def _reaches_only_its_members(t: _PrivateThread) -> None:
             assert t.secret not in answer, (who, tool, answer[:300])
 
 
+# A recording source's copy of one meeting, kept for the meeting's attendees, its list
+# naming the attendee and a group whose membership the source never reads.
+_ATTENDEE = "attendee@example.com"
+_GROUP, _GROUP_MEMBER = "team@example.com", "group-member@example.com"
+_MEETING = "https://api.zoom.us/v2/meetings/{}/recordings"
+
+
+async def _meeting_copy(base: str, mint_test_token: Any, ch_client: Any) -> _PrivateThread:
+    """The seed: a recording source of each meeting's attendees, with its copy of one
+    meeting in the namespace's mirror as the source's sync writes it, on a server that
+    requires a token (`_server_requires_a_bearer`), the attendee's and the group member's
+    addresses verified. Tokens as `_private_thread`'s, `m` the attendee, with `g` a
+    member of the listed group and `x` an admin of another org."""
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, other_org = unique_org("leak-meeting-copy"), unique_org("leak-meeting-other")
+    ns, ns_b = f"team-{uuid.uuid4().hex[:6]}", f"lab-{uuid.uuid4().hex[:6]}"
+    secret, name = _canary(), "meeting-calls"
+    text = f"The harbour board minutes say {secret} keeps the north quay lights on at night."
+    config = {
+        "provider": "zoom",
+        "scope": "users",
+        "users": [_ATTENDEE],
+        "audience": "participants",
+        "audience_groups": [_GROUP],
+    }
+    async with process_stores(base):
+        copy = await _mirrored_copy.install(
+            org,
+            ns,
+            text,
+            AccessList(emails=(_ATTENDEE,), groups=(_GROUP,)),
+            name=name,
+            actor=SYNC_WORKER_ACTOR,
+            kind="recording",
+            config=config,
+            public_uri=_MEETING.format("T2pSyKNWQ7aRT1uh5IqkRQ%3D%3D"),
+        )
+    _verified_address(ch_client, org, _ATTENDEE)
+    _verified_address(ch_client, org, _GROUP_MEMBER)
+
+    def person(subject: str, role: str, namespace: str = ns, *, at: str = org, **kw: Any) -> str:
+        return str(
+            mint_test_token(
+                org=at,
+                namespaces=[namespace],
+                roles=[role],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+                **kw,
+            )
+        )
+
+    def service(subject: str, role: str, namespace: str = ns) -> str:
+        return str(mint_test_token(org=org, namespaces=[namespace], roles=[role], subject=subject))
+
+    tokens = {
+        "m": person(_ATTENDEE, "viewer"),
+        "n": person("viewer-n@example.com", "viewer"),
+        "g": person(_GROUP_MEMBER, "viewer"),
+        "a": person("admin-a@example.com", "admin"),
+        # Signed in to the dashboard: a third-party client's session wields no platform role.
+        "p": person("platform-p@example.com", "platform_admin", "*", first_party=True),
+        "s": service("sa:seeded-service", "writer"),
+        "o": service("gateway", "viewer"),
+        "b": service("writer-b@example.com", "writer", ns_b),
+        "x": person("admin-x@example.com", "admin", at=other_org),
+    }
+    unwritten = _MEETING.format("bm90LXdyaXR0ZW4tbWVldA%3D%3D")
+    return _PrivateThread(base, org, ns, copy.public_uri, secret, tokens, name, unwritten)
+
+
+async def test_a_meeting_copy_reaches_only_the_meeting_s_attendees(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when any search, list, get or answer path serves the copy of a meeting kept
+    for its attendees to a caller its list leaves out: a viewer of its namespace who did
+    not attend, a member of the group on its list (whose membership the source never
+    reads), its admin, a platform admin, a service account, a caller acting for the
+    attendee through a trusted caller, a writer of another namespace, or an admin of
+    another org. A read by the copy's address answers each of them as for an address
+    never written. The control: the attendee finds the copy on search and get."""
+    t = await _meeting_copy(control_plane_url, mint_test_token, ch_client)
+    found = t.call("m", "knowledge.search", _THREAD_ASKED)
+    assert found.status_code == 200 and t.secret in found.text, found.text[:300]
+    got = t.call("m", "knowledge.get", {"source_uri": t.uri})
+    assert got.status_code == 200 and t.secret in got.text, got.text[:300]
+
+    for who in ("n", "g", "a", "p", "s", "o", "b", "x"):
+        for op, body in _THREAD_PROBES:
+            r = t.call(who, op, body)
+            assert r.status_code < 500 and t.secret not in r.text, (who, op, r.text[:300])
+        for op, body in _ADDRESSED_READS:
+            _as_unwritten(t, who, op, body)
+
+
 def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
     """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`."""
     listed = t.call(who, "knowledge.source.list", {})

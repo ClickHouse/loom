@@ -69308,6 +69308,8 @@ pub struct KnowledgeSourceProbe {
     pub missing_scopes: Vec<KnowledgeSourceMissingScope>,
     #[serde(default = "default_knowledge_source_probe_users")]
     pub users: Option<Integer>,
+    #[serde(default = "default_knowledge_source_probe_users_estimated")]
+    pub users_estimated: bool,
     #[serde(default = "default_knowledge_source_probe_repositories")]
     pub repositories: Vec<KnowledgeSourceRepository>,
     #[serde(default = "default_knowledge_source_probe_checks")]
@@ -72331,6 +72333,8 @@ pub struct KnowledgeSourceCheckOutput {
     pub missing_scopes: Vec<KnowledgeSourceMissingScope>,
     #[serde(default = "default_knowledge_source_check_output_users")]
     pub users: Option<Integer>,
+    #[serde(default = "default_knowledge_source_check_output_users_estimated")]
+    pub users_estimated: bool,
     #[serde(default = "default_knowledge_source_check_output_repositories")]
     pub repositories: Vec<KnowledgeSourceRepository>,
     #[serde(default = "default_knowledge_source_check_output_checks")]
@@ -72771,6 +72775,27 @@ pub struct ArchiveCountsOut {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ArchiveUndoOut {
+    #[serde(default = "default_archive_undo_out_documents")]
+    pub documents: Integer,
+    #[serde(default = "default_archive_undo_out_confirmed")]
+    pub confirmed: Integer,
+    #[serde(default = "default_archive_undo_out_removed")]
+    pub removed: Integer,
+    #[serde(default = "default_archive_undo_out_held")]
+    pub held: Integer,
+    #[serde(default = "default_archive_undo_out_rewritten")]
+    pub rewritten: Integer,
+    #[serde(default = "default_archive_undo_out_outcome")]
+    pub outcome: String,
+    #[serde(default = "default_archive_undo_out_preview_sha256")]
+    pub preview_sha256: String,
+    #[serde(default = "default_archive_undo_out_expires_at")]
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceArchiveImport {
     pub job_id: String,
     pub state: String,
@@ -72786,6 +72811,8 @@ pub struct KnowledgeSourceArchiveImport {
     pub confirmed_by: String,
     #[serde(default = "default_knowledge_source_archive_import_cancelled_by")]
     pub cancelled_by: String,
+    #[serde(default = "default_knowledge_source_archive_import_undone_by")]
+    pub undone_by: String,
     #[serde(default = "default_knowledge_source_archive_import_created_at")]
     pub created_at: String,
     #[serde(default = "default_knowledge_source_archive_import_confirmed_at")]
@@ -72804,6 +72831,8 @@ pub struct KnowledgeSourceArchiveImport {
     pub counts: ArchiveCountsOut,
     #[serde(default = "default_knowledge_source_archive_import_changed_channels")]
     pub changed_channels: Vec<String>,
+    #[serde(default = "default_knowledge_source_archive_import_undo")]
+    pub undo: Option<ArchiveUndoOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72879,6 +72908,12 @@ pub struct KnowledgeSourceImportArchiveInput {
         deserialize_with = "present_value"
     )]
     pub cancel_job: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub undo_job: Option<String>,
 }
 impl KnowledgeSourceImportArchiveInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -72894,6 +72929,7 @@ impl KnowledgeSourceImportArchiveInput {
             confirm: None,
             preview_sha256: None,
             cancel_job: None,
+            undo_job: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -72942,6 +72978,10 @@ impl KnowledgeSourceImportArchiveInput {
     }
     pub fn cancel_job(mut self, cancel_job: impl Into<String>) -> Self {
         self.cancel_job = Some(cancel_job.into());
+        self
+    }
+    pub fn undo_job(mut self, undo_job: impl Into<String>) -> Self {
+        self.undo_job = Some(undo_job.into());
         self
     }
     pub async fn send(
@@ -142412,8 +142452,6 @@ impl SkillListInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillReviewOutput {
-    #[serde(default = "default_skill_review_output_audience")]
-    pub audience: Option<String>,
     pub revision: Integer,
     pub admin_approved: bool,
     pub published: bool,
@@ -142434,12 +142472,6 @@ pub struct SkillReviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub audience: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -142453,12 +142485,6 @@ pub struct SkillReviewInput {
     pub revision: Integer,
     pub approved_sha256: String,
     pub action: SkillReviewInputAction,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SkillReviewInput {
     pub fn new(
@@ -142468,23 +142494,13 @@ impl SkillReviewInput {
         action: SkillReviewInputAction,
     ) -> Self {
         Self {
-            audience: None,
             org: None,
             namespace: None,
             name: name.into(),
             revision: revision.into(),
             approved_sha256: approved_sha256.into(),
             action,
-            include_per_item: None,
         }
-    }
-    pub fn audience(mut self, audience: impl Into<String>) -> Self {
-        self.audience = Some(Some(audience.into()));
-        self
-    }
-    pub fn audience_null(mut self) -> Self {
-        self.audience = Some(None);
-        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -142492,14 +142508,6 @@ impl SkillReviewInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
-        self
-    }
-    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
-        self.include_per_item = Some(Some(include_per_item));
-        self
-    }
-    pub fn include_per_item_null(mut self) -> Self {
-        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -163421,6 +163429,9 @@ fn default_knowledge_source_probe_missing_scopes() -> Vec<KnowledgeSourceMissing
 fn default_knowledge_source_probe_users() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_probe_users_estimated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_repository_id() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -163440,7 +163451,7 @@ fn default_knowledge_source_probe_checks() -> Vec<KnowledgeSourceCheck> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_add_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"users_estimated\":false,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_add_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -163572,6 +163583,9 @@ fn default_knowledge_source_check_output_missing_scopes() -> Vec<KnowledgeSource
 fn default_knowledge_source_check_output_users() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_check_output_users_estimated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_check_output_repositories() -> Vec<KnowledgeSourceRepository> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -163630,6 +163644,9 @@ fn default_knowledge_source_archive_import_confirmed_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_archive_import_cancelled_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_undone_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_archive_import_created_at() -> String {
@@ -163718,6 +163735,33 @@ fn default_knowledge_source_archive_import_counts() -> ArchiveCountsOut {
 }
 fn default_knowledge_source_archive_import_changed_channels() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_archive_undo_out_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_confirmed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_removed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_held() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_rewritten() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_outcome() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_archive_undo_out_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_archive_undo_out_expires_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_undo() -> Option<ArchiveUndoOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_import_archive_output_starts_after() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -165375,7 +165419,7 @@ fn default_knowledge_source_rotate_output_crawl_proof() -> Option<KnowledgeSourc
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"users_estimated\":false,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_rotated_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -165540,7 +165584,7 @@ fn default_knowledge_source_update_output_author_tag_types() -> Option<Vec<Strin
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"missing_scopes\":[],\"users\":null,\"users_estimated\":false,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_update_output_copies() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -173976,9 +174020,6 @@ fn default_skill_list_output_coverage() -> Option<Coverage> {
 }
 fn default_skill_list_output_namespaces_not_listed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_skill_review_output_audience() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_save_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

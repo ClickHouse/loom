@@ -1237,8 +1237,12 @@ class KnowledgeSourceProbe(BaseModel):
         default_factory=list, description=_MISSING_SCOPES
     )
     # Recording source read by scope: the people whose meetings it reads, exclusions
-    # removed; null otherwise.
+    # removed; null otherwise. For an account of more than one page of users, excluded
+    # people past the first page are still counted (`users_estimated`).
     users: int | None = None
+    # True when `users` may count excluded people past the account's first users page;
+    # the dashboard and the check summary say "about".
+    users_estimated: bool = False
     # github only: every repository item checked, with whether it is private and
     # whether it is the installation's (named by the pages of the installation's list
     # the probe read, or private); [] for other kinds.
@@ -4049,8 +4053,12 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
         default_factory=list, description=_MISSING_SCOPES
     )
     # Recording source read by scope: the people whose meetings it reads, exclusions
-    # removed; null otherwise.
+    # removed; null otherwise. For an account of more than one page of users, excluded
+    # people past the first page are still counted (`users_estimated`).
     users: int | None = None
+    # True when `users` may count excluded people past the account's first users page;
+    # the dashboard and the check summary say "about".
+    users_estimated: bool = False
     # github only: every repository item, with whether it is private and whether it is
     # the installation's (named by the pages of the installation's list the probe read,
     # or private); [] for other kinds.

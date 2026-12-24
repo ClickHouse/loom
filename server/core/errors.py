@@ -1292,6 +1292,13 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.links.confirm` answers it with `reason: "finding_changed"` and
     `current_address` when the finding's record names another item than the
     `from_address` sent: nothing was confirmed; read the links again.
+    `knowledge.source.import_archive` answers an undo with `job_id` and `reason:
+    "not_imported"` for a job that ended before it imported anything, `reason:
+    "job_stalled"` for one that stopped without progress (undo it once the source's next
+    sync turn ends it), and `reason: "nothing_to_undo"` once every document the job wrote
+    was rewritten or removed; and a `cancel_job` of an undo with `reason:
+    "undo_not_cancellable"`: wait for it to end, then import the archive again to bring
+    its documents back. Nothing was written.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2086,7 +2093,10 @@ class OverloadedError(LoomServerError):
     live source's add, rotate or remove while another change of the namespace's live
     sources holds their claim (`retry_after_s` 1; nothing was written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
-    `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
+    `retry_after_s` 60; nothing was written); an archive import's undo while a document
+    under the job's addresses still waits on its publication to ClickHouse (`reason:
+    "publication_pending"`, `retry_after_s` 30; nothing was counted or written); a
+    `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
     `retry_after_s` 1); a document write whose text the secret screen's detector failed on
