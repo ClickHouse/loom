@@ -3,6 +3,8 @@ one a server that sees the documented 4 GiB of memory sets itself."""
 
 from __future__ import annotations
 
+import inspect
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,22 +36,30 @@ def _limit(monkeypatch: pytest.MonkeyPatch, value: object) -> list[tuple[str, di
 @pytest.mark.parametrize(
     ("limit", "grade", "says"),
     [
-        # A 64-bit integer arrives quoted or bare, by the server's JSON settings.
+        # The value arrives as text: the statement selects the setting's string as it is.
         (str(2 * GIB), doctor.WARN, "max_server_memory_usage is 2048 MiB, below the 3686 MiB"),
-        (4 * GIB, doctor.PASS, "max_server_memory_usage is 4096 MiB"),
+        (str(4 * GIB), doctor.PASS, "max_server_memory_usage is 4096 MiB"),
         # A server limits itself to nine tenths of the memory it sees unless its
         # configuration sets a limit: one that sees 4 GiB reads 3686 MiB, one with 3 GiB 2764.
-        (int(4 * GIB * 0.9), doctor.PASS, "max_server_memory_usage is 3686 MiB"),
-        (int(3 * GIB * 0.9), doctor.WARN, "max_server_memory_usage is 2764 MiB, below the 3686"),
+        (str(int(4 * GIB * 0.9)), doctor.PASS, "max_server_memory_usage is 3686 MiB"),
+        (
+            str(int(3 * GIB * 0.9)),
+            doctor.WARN,
+            "max_server_memory_usage is 2764 MiB, below the 3686",
+        ),
         # One byte under the least whole MiB that passes: the two values printed differ.
-        (3686 * MIB - 1, doctor.WARN, "max_server_memory_usage is 3685 MiB, below the 3686 MiB"),
-        (0, doctor.PASS, "no memory limit"),
+        (
+            str(3686 * MIB - 1),
+            doctor.WARN,
+            "max_server_memory_usage is 3685 MiB, below the 3686 MiB",
+        ),
+        ("0", doctor.PASS, "no memory limit"),
         # A value that is no number is not a limit of 0: the read failed.
         ("auto", doctor.WARN, "could not read system.server_settings"),
     ],
 )
 def test_the_memory_line(
-    monkeypatch: pytest.MonkeyPatch, limit: object, grade: str, says: str
+    monkeypatch: pytest.MonkeyPatch, limit: str, grade: str, says: str
 ) -> None:
     asked = _limit(monkeypatch, limit)
     name, got, detail = doctor._doctor_clickhouse_memory_check(_SERVER)
@@ -109,6 +119,16 @@ def test_a_server_that_lists_no_limit_warns(monkeypatch: pytest.MonkeyPatch) -> 
 def test_the_line_is_skipped_when_clickhouse_does_not_answer() -> None:
     lines = {name: (grade, detail) for name, grade, detail in doctor._doctor_ch_read_checks(None)}
     assert lines["clickhouse_memory"] == (doctor.PASS, "skipped (ClickHouse not reachable)")
+
+
+def test_a_clickhouse_that_answers_gets_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the check leaves the lines of a ClickHouse that answers, which the list
+    of skipped lines would still name."""
+    source = inspect.getsource(doctor._doctor_ch_read_checks)
+    for name in set(re.findall(r"\b(_doctor_\w+)\(", source)) - {"_doctor_ch_read_checks"}:
+        monkeypatch.setattr(doctor, name, lambda *_a, n=name: (n, doctor.PASS, ""))
+    lines = doctor._doctor_ch_read_checks(_SERVER)
+    assert ("_doctor_clickhouse_memory_check", doctor.PASS, "") in lines
 
 
 def test_loom_lite_reads_no_limit_and_passes_as_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
