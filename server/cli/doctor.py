@@ -640,15 +640,16 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 
 # not a setting: the memory docs/operations/deployment.md says a ClickHouse server needs
 _CH_MEMORY_MIN_GIB = 4
-# not a setting: ClickHouse's default `max_server_memory_usage_to_ram_ratio`, the largest
-# share of the memory it sees that a server limits itself to
+# not a setting: ClickHouse's default `max_server_memory_usage_to_ram_ratio`, the share
+# of the memory it sees that a server limits itself to by default
 _CH_MEMORY_SHARE = 0.9
-# `system.server_settings` answers the limit in force, not the configuration's 0: at most
-# that share of the memory the server sees, less where its configuration sets a lower
-# limit and, on a server that recomputes the limit while it runs, while other processes
-# hold that memory. No row from a server that holds no such setting.
+# `system.server_settings` answers the limit in force, not the configuration's 0: by
+# default that share of the memory the server sees, another share or a lower limit where
+# its configuration sets one, and less, on a server that recomputes the limit while it
+# runs, while other processes hold that memory. No row from a server that holds no such
+# setting, and a value that is no number fails the read.
 _CH_MEMORY_SQL = (
-    "SELECT toUInt64OrZero(value) AS bytes FROM system.server_settings "
+    "SELECT toUInt64(value) AS bytes FROM system.server_settings "
     "WHERE name = 'max_server_memory_usage'"
 )
 
@@ -671,8 +672,8 @@ def _doctor_clickhouse_memory_check(settings: Any) -> tuple[str, str, str]:
         return (
             name,
             WARN,
-            f"{unread}: {e}; if the server refused the read, an admin can run "
-            f"GRANT SELECT ON system.server_settings TO `{settings.ch_user}`",
+            f"{unread} (if the server refused the read, an admin can run GRANT SELECT ON "
+            f"system.server_settings TO `{settings.ch_user}`): {' '.join(str(e).split())}",
         )
     if limit is None:
         return (name, WARN, f"{unread}: it holds no max_server_memory_usage")

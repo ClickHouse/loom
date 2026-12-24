@@ -70,15 +70,28 @@ def test_a_warning_names_the_minimum_and_the_section_that_documents_it(
 def test_a_failed_read_warns_and_names_the_grant_a_refused_read_needs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The doctor's read raises the HTTP client's status error, whose text runs over two
+    lines: the line prints it on one, after the grant."""
+    import httpx
+
+    url = "http://ch:8123/?log_comment=cli.doctor"
+
     def refused(*_: object) -> list[dict[str, object]]:
-        raise PermissionError("Not enough privileges")
+        raise httpx.HTTPStatusError(
+            f"Client error '403 Forbidden' for url '{url}'\nFor more information check: "
+            "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/403",
+            request=httpx.Request("POST", url),
+            response=httpx.Response(403),
+        )
 
     monkeypatch.setattr(doctor, "_doctor_ch_query", refused)
     assert doctor._doctor_clickhouse_memory_check(_SERVER) == (
         "clickhouse_memory",
         doctor.WARN,
-        "could not read system.server_settings: Not enough privileges; if the server refused "
-        "the read, an admin can run GRANT SELECT ON system.server_settings TO `loom_app`",
+        "could not read system.server_settings (if the server refused the read, an admin "
+        "can run GRANT SELECT ON system.server_settings TO `loom_app`): Client error "
+        f"'403 Forbidden' for url '{url}' For more information check: "
+        "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/403",
     )
 
 

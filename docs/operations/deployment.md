@@ -451,9 +451,12 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   `loom doctor` warns on its `clickhouse_memory` line while the memory limit of the
   ClickHouse server that answers it is below 3686 MiB, the nine tenths of 4 GiB that a
   server seeing 4 GiB sets itself. The limit is `max_server_memory_usage` as the server
-  applies it: by default nine tenths of the memory it sees, less where its configuration
-  sets a lower limit or share, and, on a server that recomputes the limit while it runs
-  (`memory_worker_dynamic_hard_limit`), less while other processes hold that memory.
+  applies it: by default nine tenths of the memory it sees, another share where its
+  configuration sets one (`max_server_memory_usage_to_ram_ratio`; a higher share passes
+  the line on less memory), less where it sets a lower limit, and, on a server that
+  recomputes the limit while it runs (`memory_worker_dynamic_hard_limit`), less while
+  other processes on its machine hold that memory. A server alone in a container of
+  4 GiB reads 3686 MiB, idle and under load, and passes.
   For Loom Lite the line reads nothing and passes as skipped.
 - **Newer servers.** Features a server may hold off are probed where they are used:
   `enable_quantized_codec`, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation
