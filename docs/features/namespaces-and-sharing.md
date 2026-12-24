@@ -2686,7 +2686,8 @@ with authentication off, where no subject is recorded, the reads that carry none
 and no count in `usage` includes them. When they cannot be read, `skipped` names
 `every_agent_reads` and `writes_never_read` is not told. The agent `*` or `-` holds those rows as
 its own.
-`context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
+`context.pack` renders up to three hints at session start, from the token's profile once it is cached (a pack that
+finds it cold leaves the section out while the read goes on), and a successful response carries at most one (`hint` on
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller
 on: an op that skips the gate's namespace check carries one only once its handler has admitted the caller on a

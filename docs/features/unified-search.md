@@ -1269,11 +1269,11 @@ working memory, profile, pins or a guide change.
   `procedures` without a situation or a query, `conversations` without a query word long enough to index. It
   lists the sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search`
   does, in the summary view.
-- `mentor` and `namespace_health` render only when they have something to say
-  (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each is read once and
-  cached for the packs that share it, the namespace's health for its namespace and the mentor's profile for the
-  agent and token, and a pack that runs other sections waits for it only while those run: on a cold cache the read
-  goes on without the pack, for the packs after it. `namespace_guide` renders only when the namespace has a
+- `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
+  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each is read once per server process and cached for the packs
+  that share it, the namespace's health for its namespace and the mentor's profile for the agent and token, and a pack
+  that runs other sections waits for it only while those run: on a cold cache the read goes on without the pack, for
+  the packs after it. `namespace_guide` renders only when the namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for
   a request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls

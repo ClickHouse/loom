@@ -824,8 +824,9 @@ def test_the_agents_read_runs_outside_the_callers_context(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every token of the agent is told from the agent's read: its statements carry
-    their own tag, the org's quota key and no caller's deadline. The token's own
-    statements stay the caller's."""
+    their own tag, the org's quota key and no caller's deadline. The token's part runs on
+    past the caller that started it, so its statements carry their own tag, with that
+    caller's quota key and deadline."""
     from server.core import ch as ch_mod
 
     ch = world.store(_CALLS)
@@ -855,7 +856,7 @@ def test_the_agents_read_runs_outside_the_callers_context(
     assert asyncio.run(pack()) == "context.pack req-1"
     assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY]
     assert set(seen[:-2]) == {("insights.mentor_read", f"{ORG}:", 0.0)}
-    assert set(seen[-2:]) == {("context.pack req-1", f"{ORG}:{SUBJECT_A}", 0.5)}
+    assert set(seen[-2:]) == {("insights.mentor_profile", f"{ORG}:{SUBJECT_A}", 0.5)}
 
 
 def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(

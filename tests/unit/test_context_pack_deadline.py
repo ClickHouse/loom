@@ -7,12 +7,13 @@ import ast
 import asyncio
 import inspect
 import textwrap
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import ch, request_work
 from server.insights.app import mentor, mentor_rules
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
@@ -232,13 +233,16 @@ async def test_a_pack_that_asks_for_the_advice_alone_waits_for_it(
     assert advice.stopped == []
 
 
-async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pack(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The token's profile is read on after the first pack answers, once."""
-    legs = _Legs(monkeypatch)
-    for released in legs.release.values():
-        released.set()
+@pytest.fixture
+def no_mentor_cache() -> Iterator[None]:
+    mentor.reset_cache()
+    yield
+    mentor.reset_cache()
+
+
+def _mentor_read(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> None:
+    """The real `mentor_profile` over an agent read that fires `writes_never_read`, with the
+    token's part (`_for_caller`) replaced by `for_caller`."""
     usage, facts = {"memory.set": 43}, {"every_agent_reads": 0}
     profile = mentor_rules.MentorProfile(
         org="o",
@@ -250,20 +254,32 @@ async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pa
         facts=facts,
         hints=tuple(mentor_rules.evaluate_rules(usage, 3, facts, agent="a")),
     )
-    told, tellings = asyncio.Event(), []
 
     async def agent_read(identity: tuple[str, str, str], window_seconds: int) -> Any:
         read = mentor._AgentRead(profile, set())
         mentor._reads.put((*identity, window_seconds), read)
         return read
 
+    monkeypatch.setattr(mentor, "_agent_read", agent_read)
+    monkeypatch.setattr(mentor, "_for_caller", for_caller)
+
+
+@pytest.mark.usefixtures("no_mentor_cache")
+async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The token's profile is read on after the first pack answers, once."""
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    told, tellings = asyncio.Event(), []
+
     async def for_caller(read: Any, auth: Any) -> Any:
         tellings.append(auth)
         await told.wait()
         return read, True
 
-    monkeypatch.setattr(mentor, "_agent_read", agent_read)
-    monkeypatch.setattr(mentor, "_for_caller", for_caller)
+    _mentor_read(monkeypatch, for_caller)
     pack = _advised("mentor", "memories", "decisions", "procedures")
 
     first = await handle_context_pack(pack)
@@ -275,6 +291,25 @@ async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pa
     assert _legs(second)[0] == ("mentor", "searched", None)
     assert "writes_never_read" in second.section_meta["mentor"]["codes"]
     assert tellings == [None]
+
+
+@pytest.mark.usefixtures("no_mentor_cache")
+async def test_the_mentor_read_for_a_token_holds_none_of_its_first_callers_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read outlives the caller that started it, so it runs outside the caller's
+    best-effort block (`ch.shared_context`)."""
+    claims: list[Any] = []
+
+    async def for_caller(read: Any, auth: Any) -> Any:
+        claims.append(ch._best_effort_var.get())
+        return read, True
+
+    _mentor_read(monkeypatch, for_caller)
+    claim = ch.BestEffortClaim(ch.BestEffortSlots(limit=1), width=asyncio.Semaphore(1))
+    with ch.best_effort(claim):
+        await mentor.mentor_profile("o", "ns", "a", auth=None)
+    assert claims == [None]
 
 
 async def test_a_deadline_cuts_an_advisory_section_as_it_cuts_the_others(

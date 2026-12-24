@@ -2610,10 +2610,8 @@ async def _pack_runs(st: _PackState) -> None:
 # reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
 # knowledge layer) counts on the pack's claim.
 _SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
-# The sections that advise, each read once and cached for the packs that share its answer:
-# the namespace's, the token's. A pack that runs other sections waits for them only while
-# those run; on a cold cache the read goes on without it (`SingleFlight.run`), for the packs
-# after it.
+# Sections a pack that runs others waits for only while those run: each is cached per
+# process, and a cold read goes on without the pack (`SingleFlight.run`).
 _ADVISORY = frozenset({"namespace_health", "mentor"})
 
 
