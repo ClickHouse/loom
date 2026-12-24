@@ -106,6 +106,20 @@ describe("who can see a collection, in words", () => {
     expect(above).toMatchObject({ who: "Everyone in acme", how: "Inherited from top" });
   });
 
+  it("is readable outside the org when the public holds a grant on it, and not through a parent", () => {
+    const here = words([
+      { namespace: "col-a", rows: [grant("ada"), grant("public"), grant("everyone")] },
+      { namespace: "col-top", rows: [grant("bob")] },
+    ]);
+    expect(here).toEqual({ who: "Public: readable outside the org", how: "", onlyYou: false });
+    // A grant to the public opens its own collection alone.
+    const above = words([
+      { namespace: "col-a", rows: [grant("ada")] },
+      { namespace: "col-top", rows: [grant("public")] },
+    ]);
+    expect(above).toEqual({ who: "Only you", how: "Not shared with anyone", onlyYou: true });
+  });
+
   it("says which parents the access comes from, and a parent the person cannot read", () => {
     const w = words(
       [

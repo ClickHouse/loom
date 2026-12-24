@@ -112,6 +112,20 @@ export function hasPlatformAdminClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, PLATFORM_ADMIN_CLAIMS);
 }
 
+/** Whether the caller may add a public grant (`grants.create` of `public` on a collection,
+ *  `public` in a repository's `audience_grants`): an admin of the target who is also an org
+ *  admin, or a platform admin. The server stays the guard and answers anyone else 403. */
+export function publicGrantAllowed(whoami: WhoAmI | null, adminOnTarget: boolean): boolean {
+  return hasPlatformAdminClaim(whoami) || (adminOnTarget && hasOrgAdminClaim(whoami));
+}
+
+/** Why a repository's public grant is disabled for a caller `publicGrantAllowed` refuses. */
+export const PUBLIC_REPO_REASON =
+  "Only a maintainer of this repository who is also an org admin, or a platform admin, can make it readable outside the org.";
+/** Why a collection's public grant is disabled for a caller `publicGrantAllowed` refuses. */
+export const PUBLIC_COLLECTION_REASON =
+  "Only a collection admin who is also an org admin, or a platform admin, can grant readable outside the org.";
+
 /** The server admits the token in its own org past what its claim names and its grants
  *  (whoami's `reads_org`): an org or platform admin's own reach, or a `*` claim. A link to a
  *  namespace no claim or grant names then asks `namespace.get` (`lib/ownReach.ts`) rather

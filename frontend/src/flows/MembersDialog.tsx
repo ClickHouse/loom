@@ -4,7 +4,15 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { IconButton as ClickIconButton } from "@clickhouse/click-ui/IconButton";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
+import {
+  createGrant,
+  revokeGrant,
+  approveGrant,
+  type GrantEntry,
+  type GrantRole,
+  isAuthDisabled,
+  type PublicGrantCounts,
+} from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
 import { holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
@@ -16,7 +24,8 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
 import { SubjectHelp } from "../components/SubjectHelp";
 import { Modal, ModalFooter } from "../components/ui/Modal";
-import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
+import { Alert, fieldError, ListTime, Loading, Unavailable } from "../components/ui";
+import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { humanizeError } from "../lib/errorWords";
 import { oneOf } from "../lib/oneOf";
@@ -29,6 +38,10 @@ import { PlaceLink } from "../components/ui/PlaceLink";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
 import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
+import { DryRunConfirm } from "./namespaceSettings/DryRunConfirm";
+import { requireApplied, unknownToServer } from "../lib/notApplied";
+import { PUBLIC_CHANGED_LINE, PUBLIC_DRY_RUN_TITLE, PUBLIC_GRANT_ACTION } from "../lib/publicGrantWords";
+import { PUBLIC_COLLECTION_REASON, publicGrantAllowed } from "../lib/role";
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
  *  every request, so it says only that the grant is revoked. */
@@ -51,7 +64,16 @@ function removeConfirm(o: {
   /** A person's grant where a connected source is listed, or the sources are not known:
    *  the server stops a connected source whose owner no longer holds writer there. */
   sourceMayStop: boolean;
+  /** The grant to the public, which opens this collection alone. */
+  toPublic?: boolean;
 }): { title: string; message: string } {
+  if (o.toPublic) {
+    const revoked = "The grant here is revoked.";
+    return {
+      title: `Stop making ${o.name} readable outside the org?`,
+      message: o.everyoneHere ? `${revoked} Everyone in ${o.org} can still see it.` : revoked,
+    };
+  }
   if (o.toEveryone) {
     const title = `Stop sharing ${o.name} with everyone in ${o.org}?`;
     const revoked = "The grant here is revoked.";
@@ -91,25 +113,36 @@ function removeConfirm(o: {
  *  counted, and whether more places were cut. */
 type Withheld = { places: { title: string; rows: number; counted: boolean }[]; truncated: boolean };
 
-/** The revoke's dry run, or null when it failed: the revoke is still allowed, since it only
- *  narrows who reads. */
-async function previewWithheld(org: string, namespace: string, subject: string): Promise<Withheld | null> {
+/** Names each of `namespaces` by its collection title, loaded on demand as the boot loads it:
+ *  only when there is a place to name. */
+async function placeTitles(org: string, namespaces: readonly string[]): Promise<(ns: string) => string> {
+  if (!namespaces.length) return (ns) => ns;
+  const places = await import("../lib/collectionPlaces");
+  const page = await places.sharedCollections(org).catch(() => null);
+  return (ns) => places.collectionTitleOf(ns, page?.collections ?? null, null);
+}
+
+/** The revoke's dry run; "unsupported" from a server a release behind, which cannot count it
+ *  yet and refuses the dry run with nothing revoked; null when it failed. Either way the
+ *  revoke is still allowed, since it only narrows who reads. */
+async function previewWithheld(
+  org: string,
+  namespace: string,
+  subject: string,
+): Promise<Withheld | "unsupported" | null> {
   try {
     const reply = await revokeGrant({ org, namespace }, subject, { dryRun: true });
     const listed = reply.withheld ?? [];
-    let title = (ns: string) => ns;
-    if (listed.length) {
-      // Loaded on demand, as the boot loads it: titles only when there is a place to name.
-      const places = await import("../lib/collectionPlaces");
-      const page = await places.sharedCollections(org).catch(() => null);
-      title = (ns) => places.collectionTitleOf(ns, page?.collections ?? null, null);
-    }
+    const title = await placeTitles(
+      org,
+      listed.map((w) => w.namespace),
+    );
     return {
       places: listed.map((w) => ({ title: title(w.namespace), rows: w.rows, counted: w.counted !== false })),
       truncated: !!reply.withheld_truncated,
     };
-  } catch {
-    return null;
+  } catch (e) {
+    return unknownToServer(e, "dry_run") ? "unsupported" : null;
   }
 }
 
@@ -123,7 +156,8 @@ function rowsWords(p: Withheld["places"][number]): string {
 }
 
 /** The sentences Remove's confirm adds for what a revoke withholds, each after a space. */
-function withheldWords(w: Withheld | null, name: string): string {
+function withheldWords(w: Withheld | "unsupported" | null, name: string): string {
+  if (w === "unsupported") return " This server cannot count the rows this hides yet.";
   if (w === null) return " The rows this hides could not be counted.";
   const lines = w.places.map((p) => {
     const [verb, pronoun] = p.rows === 1 ? ["was", "it"] : ["were", "them"];
@@ -131,6 +165,140 @@ function withheldWords(w: Withheld | null, name: string): string {
   });
   if (w.truncated) lines.push(" The same holds in more places.");
   return lines.join("");
+}
+
+// The words a not-applied line names each request option of a public grant by.
+const PUBLIC_LABELS = { dry_run: "the dry run", preview_sha256: "the confirm" };
+
+/** What a public grant's dry run counts, one line each, with its places by title. A count
+ *  this dashboard has no words for is shown by name. */
+export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => string): string[] {
+  const named = new Set(["items_readable", "rows_readable", "shadow_rows_withheld"]);
+  const names = p.feeding_sources.map((f) => f.name);
+  return [
+    `${fmtInt(p.items_readable)} ${p.items_readable === 1 ? "item becomes" : "items become"} readable outside the org.`,
+    `${fmtInt(p.rows_readable)} ${p.rows_readable === 1 ? "row becomes" : "rows become"} readable outside the org.`,
+    names.length
+      ? `Sources that write into it: ${andList(p.feeding_sources_truncated ? [...names, "more"] : names)}.`
+      : "No source writes into it.",
+    ...p.lapsed_withheld.map(
+      (w) =>
+        `${rowsWords({ title: "", rows: w.rows, counted: w.counted !== false })} in ${title(w.namespace)} stay withheld from readers outside the org.`,
+    ),
+    ...(p.lapsed_withheld_truncated ? ["More places hold such rows than shown."] : []),
+    ...(p.shadow_rows_withheld
+      ? [`${fmtInt(p.shadow_rows_withheld)} rows written from places the public does not read stay withheld.`]
+      : []),
+    ...Object.entries(p).flatMap(([key, n]) =>
+      typeof n === "number" && !named.has(key) ? [`${key.replaceAll("_", " ")}: ${fmtInt(n)}`] : [],
+    ),
+  ];
+}
+
+/** Grant readable outside the org…: a grant of the collection to `public`, as viewer, after a
+ *  dry run of what it opens, confirmed with the dry run's hash. `allowed`: the caller is a
+ *  collection admin who is also an org admin, or a platform admin; anyone else sees the
+ *  control disabled with who may use it. A restricted collection is refused by the server,
+ *  in its words. */
+function PublicGrant({
+  org,
+  namespace,
+  allowed,
+  onGranted,
+}: {
+  org: string;
+  namespace: string;
+  allowed: boolean;
+  onGranted: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [asked, setAsked] = useState<{ hash: string; lines: string[]; counts: PublicGrantCounts } | null>(null);
+  const id = { org, namespace };
+  const opts = { governance: true, labels: PUBLIC_LABELS };
+
+  const dryRun = async () => {
+    const answer = requireApplied(
+      "grants.create",
+      await createGrant(id, "public", "viewer", { dryRun: true }),
+      ["dry_run"],
+      opts,
+    );
+    const p = answer.preview;
+    if (!p) throw new Error("This server answered no dry run; nothing was granted.");
+    const title = await placeTitles(
+      org,
+      p.lapsed_withheld.map((w) => w.namespace),
+    );
+    setAsked({ hash: p.preview_sha256, lines: publicPreviewLines(p, title), counts: p });
+  };
+
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await dryRun();
+    } catch (e) {
+      setError(humanizeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async (hash: string) => {
+    const answer = requireApplied(
+      "grants.create",
+      await createGrant(id, "public", "viewer", { previewSha256: hash }),
+      ["preview_sha256"],
+      opts,
+    );
+    const a = answer.applied;
+    toast(
+      a
+        ? `Readable outside the org: ${fmtInt(a.items_readable)} items and ${fmtInt(a.rows_readable)} rows.`
+        : "Readable outside the org.",
+      "ok",
+    );
+    setAsked(null);
+    onGranted();
+  };
+
+  return (
+    <div className="mt-4 space-y-2 border-t border-border pt-4">
+      <Unavailable reason={allowed ? null : PUBLIC_COLLECTION_REASON}>
+        <BusyButton
+          type="secondary"
+          htmlType="button"
+          busy={busy}
+          disabled={asked !== null}
+          onClick={() => void start()}
+        >
+          {PUBLIC_GRANT_ACTION}
+        </BusyButton>
+      </Unavailable>
+      {error && <Alert role="alert" state="danger" size="small" text={error} />}
+      {asked && (
+        <section aria-label={PUBLIC_DRY_RUN_TITLE} className="space-y-1">
+          <h3 className="m-0 text-sm font-medium">{PUBLIC_DRY_RUN_TITLE}</h3>
+          <DryRunConfirm
+            subject={{ kind: "collection", org, collection: namespace, address: namespace }}
+            preview={{ hash: asked.hash, counts: [], answer: { ...asked.counts } }}
+            changedLine={PUBLIC_CHANGED_LINE}
+            body={
+              <ul className="m-0 list-none space-y-0.5 p-0 text-sm">
+                {asked.lines.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            }
+            confirm={confirm}
+            rerun={dryRun}
+            cancel={() => setAsked(null)}
+          />
+        </section>
+      )}
+    </div>
+  );
 }
 
 /** A row's Remove: the grant to everyone is no member, so removing it stops sharing. */
@@ -378,6 +546,11 @@ export function MembersDialog({
     const subj = newSubject.trim();
     // Enter while an add is in flight would make a second invitation and email.
     if (!subj || busy === "__add__") return;
+    // A grant to the public takes its dry run first, which its own control runs.
+    if (isCollection && subj.toLowerCase() === "public") {
+      setErr(`To make it readable outside the org, use ${PUBLIC_GRANT_ACTION}`);
+      return;
+    }
     setBusy("__add__");
     setErr(null);
     try {
@@ -444,10 +617,11 @@ export function MembersDialog({
     const who = subjectLabel(subject, org);
     // The grant to everyone is no member: removing it narrows the collection to who is named.
     const toEveryone = subject === "everyone";
+    const toPublic = subject === "public";
     // A revoke of everyone or the public hides, in place, what was written from here into
     // places they read: a dry run counts it first, with the row busy so a second click starts
     // no second count. Sign-in off serves every request.
-    const previews = (toEveryone || subject === "public") && !signInOff;
+    const previews = (toEveryone || toPublic) && !signInOff;
     if (previews) setBusy(subject);
     const withheld = previews ? await previewWithheld(org, namespace, subject) : undefined;
     const confirm = removeConfirm({
@@ -461,6 +635,7 @@ export function MembersDialog({
       unknownAbove,
       noParents: inherited !== null && inherited.length === 0,
       collection: isCollection,
+      toPublic,
       // Only a signed-in person owns a connected source, never a group, an agent or a
       // service account; the grant to everyone has its own words.
       sourceMayStop: !subject.startsWith("group:") && !isAgentSubject(subject) && connectedSourceMayStop(copies),
@@ -746,18 +921,23 @@ export function MembersDialog({
                   </div>
                   {canManage && !namesMe(r, me) ? (
                     <>
-                      <div className="w-36 shrink-0">
-                        <Select
-                          triggerProps={{ "aria-label": `Role for ${subjectLabel(r.subject, org)}` }}
-                          value={r.role}
-                          disabled={busy === r.subject}
-                          onSelect={(value) => {
-                            const role = oneOf(roleValues, value);
-                            if (role !== null && role !== r.role) onChangeRole(r.subject, role);
-                          }}
-                          options={roles.map((opt) => ({ value: opt.value, label: opt.label }))}
-                        />
-                      </div>
+                      {r.subject === "public" ? (
+                        // The public holds viewer only, granted after a dry run of its own.
+                        <span className="px-2 text-xs capitalize text-text-muted">{roleWord(r.role)}</span>
+                      ) : (
+                        <div className="w-36 shrink-0">
+                          <Select
+                            triggerProps={{ "aria-label": `Role for ${subjectLabel(r.subject, org)}` }}
+                            value={r.role}
+                            disabled={busy === r.subject}
+                            onSelect={(value) => {
+                              const role = oneOf(roleValues, value);
+                              if (role !== null && role !== r.role) onChangeRole(r.subject, role);
+                            }}
+                            options={roles.map((opt) => ({ value: opt.value, label: opt.label }))}
+                          />
+                        </div>
+                      )}
                       <IconButton
                         icon="trash"
                         type="danger"
@@ -795,6 +975,18 @@ export function MembersDialog({
           inherited.map((p) => <InheritedSection key={p.namespace} access={p} me={me} org={org} />)
         )}
       </div>
+
+      {isCollection && rows !== null && !rows.some((r) => r.subject === "public" && r.status === "active") && (
+        <PublicGrant
+          org={org}
+          namespace={namespace}
+          allowed={publicGrantAllowed(whoami, canManage)}
+          onGranted={() => {
+            load();
+            onChanged?.();
+          }}
+        />
+      )}
 
       {/* Under the rows and above the add controls, so nothing above it moves when it arrives. */}
       {canManage && (

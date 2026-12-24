@@ -9,6 +9,7 @@ import { errorLine } from "../lib/errorWords";
 import { andList, fmtInt } from "../lib/format";
 import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
 import { allGrants, type GrantsAt } from "../lib/grantPages";
+import { PUBLIC_MEMBER_LINE } from "../lib/publicGrantWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
@@ -97,12 +98,15 @@ export function whoCanSee({
     ...(above ? [{ who: above, text: `Also everyone who can see ${above}` }] : []),
   ];
   const ownNs = grants[0]?.namespace ?? "";
+  // A grant to the public opens its own collection alone, never one under it.
+  if (from.has("public") && from.get("public") !== ownNs) from.delete("public");
   const fromTitles = [...new Set([...from.values()].filter((ns) => ns !== ownNs))].map(titleOf);
   const subjects = [...from.keys()];
   const others = subjects.filter((s) => s !== "");
   const inheritedFrom = fromTitles.length > 0 ? `Inherited from ${andList(fromTitles)}` : "";
   const tail = [inheritedFrom, ...unseen.map((u) => u.text)];
   const shared = empty ? "Anything added here is shared with them" : "";
+  if (others.includes("public")) return { who: PUBLIC_MEMBER_LINE, how: shared, onlyYou: false };
   if (others.includes("everyone")) {
     // Only where the grant to everyone comes from: nothing when it is on the collection itself.
     const at = from.get("everyone");
@@ -427,7 +431,8 @@ export function useCollectionSharing({
       inherited.push({
         namespace: at.namespace,
         title: titleOf(at.namespace),
-        rows: at.failed ? null : at.rows,
+        // A parent's grant to the public opens that parent alone.
+        rows: at.failed ? null : at.rows.filter((r) => r.subject !== "public"),
         note: at.refused ? `Who can see ${titleOf(at.namespace)} isn't shown to you.` : undefined,
         cut: at.cut,
         onOpen: () => {

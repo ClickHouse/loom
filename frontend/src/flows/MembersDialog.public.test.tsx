@@ -1,0 +1,258 @@
+/** Grant readable outside the org… in a collection's Share dialog: offered to a collection
+ *  admin who is also an org admin and to a platform admin, disabled with who may use it for
+ *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A grant to
+ *  the public reads "readable outside the org" wherever it is listed, and its removal asks
+ *  what it hides first. */
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
+import * as sources from "../api/knowledgeSources";
+import { confirmAction } from "../components/ConfirmDialog";
+import { toast } from "../components/Toast";
+import { ApiError } from "../lib/errors";
+import { PUBLIC_COLLECTION_REASON } from "../lib/role";
+import { invalidateShared } from "../lib/sharedReads";
+import { useStore } from "../lib/state";
+import { roleState, renderAsRoles, type TestRole } from "../test/renderAsRoles";
+import { render, screen, waitFor, within } from "../test/rtl";
+import { MembersDialog, publicPreviewLines } from "./MembersDialog";
+
+vi.mock("../api/knowledgeSources", () => ({ listKnowledgeSources: vi.fn() }));
+vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+}));
+vi.mock("../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api")>();
+  return {
+    ...actual,
+    listGrants: vi.fn(),
+    listCollections: vi.fn(),
+    createGrant: vi.fn(),
+    revokeGrant: vi.fn(),
+  };
+});
+
+const ORG = "dev";
+const PLACE = "col-handbook";
+const ACTION = "Grant readable outside the org…";
+const TITLE = "Make this readable outside the org?";
+const HASH = "d".repeat(64);
+const at = "2026-09-17T14:50:28Z";
+const grant = (subject: string, role = "viewer") => ({
+  subject,
+  role,
+  status: "active",
+  granted_at: at,
+  granted_by: "ada",
+});
+const COUNTS = {
+  items_readable: 12,
+  rows_readable: 30,
+  feeding_sources: [
+    { name: "handbook-wiki", kind: "web", sync_status: "ok", last_synced_at: at },
+    { name: "policies", kind: "gdrive", sync_status: "", last_synced_at: null },
+  ],
+  feeding_sources_truncated: false,
+  lapsed_withheld: [{ namespace: "col-team", rows: 4, counted: true, by_rule: { everyone: 4 } }],
+  lapsed_withheld_truncated: false,
+  shadow_rows_withheld: 2,
+};
+
+/** The dialog as the page opens it: the collection's admin by the caller's admin grant there. */
+const dialog = () => (
+  <MembersDialog
+    open
+    onOpenChange={() => {}}
+    org={ORG}
+    namespace={PLACE}
+    label="Handbook"
+    manage={!!useStore.getState().myNamespaces?.some((m) => m.role === "admin")}
+  />
+);
+
+/** Signs in as `role`, or as an org admin who is also the collection's admin. */
+function signIn(role: TestRole | "admin_org_admin") {
+  if (role !== "admin_org_admin") return useStore.setState(roleState(role));
+  const { whoami, myNamespaces } = roleState("org_admin");
+  useStore.setState({ whoami, myNamespaces: myNamespaces.map((m) => ({ ...m, role: "admin" as const })) });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  invalidateShared();
+  signIn("viewer");
+  vi.mocked(sources.listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [] });
+  vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("ada", "admin"), grant("carol")] } as never);
+  vi.mocked(api.listCollections).mockResolvedValue({
+    collections: [{ namespace: "col-team", parent: "", personal: false, role: "viewer", title: "Team notes" }],
+    next_cursor: null,
+  } as never);
+});
+
+describe("Grant readable outside the org… in the Share dialog", () => {
+  it("is offered to a collection admin who is an org admin and to a platform admin alone", async () => {
+    for (const role of ["admin_org_admin", "platform_admin"] as const) {
+      signIn(role);
+      const { unmount } = render(dialog());
+      expect(await screen.findByRole("button", { name: ACTION })).not.toHaveAttribute("aria-disabled");
+      unmount();
+    }
+    await renderAsRoles(dialog, ["viewer", "admin", "org_admin"], async (_role, s) => {
+      const control = await s.findByRole("button", { name: ACTION });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAccessibleDescription(PUBLIC_COLLECTION_REASON);
+    });
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
+  it("counts what the grant opens before Confirm, then grants with the dry run's hash", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    vi.mocked(api.createGrant)
+      .mockResolvedValueOnce({
+        subject: "public",
+        role: "viewer",
+        granted: false,
+        preview: { ...COUNTS, preview_sha256: HASH },
+      })
+      .mockResolvedValueOnce({ subject: "public", role: "viewer", granted: true, applied: COUNTS });
+    const onChanged = vi.fn();
+    render(
+      <MembersDialog
+        open
+        onOpenChange={() => {}}
+        org={ORG}
+        namespace={PLACE}
+        label="Handbook"
+        manage
+        onChanged={onChanged}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: ACTION }));
+    expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
+      dryRun: true,
+    });
+    const step = await screen.findByRole("region", { name: TITLE });
+    expect(within(step).getByRole("heading", { name: TITLE })).toBeInTheDocument();
+    expect(within(step).getByText("12 items become readable outside the org.")).toBeInTheDocument();
+    expect(within(step).getByText("Sources that write into it: handbook-wiki and policies.")).toBeInTheDocument();
+    expect(
+      within(step).getByText("About 4 rows in Team notes stay withheld from readers outside the org."),
+    ).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
+      previewSha256: HASH,
+    });
+    expect(toast).toHaveBeenCalledWith("Readable outside the org: 12 items and 30 rows.", "ok");
+    expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+  });
+
+  it("keeps the confirm open when access changed since the dry run, and runs it again", async () => {
+    signIn("platform_admin");
+    const user = userEvent.setup();
+    vi.mocked(api.createGrant)
+      .mockResolvedValueOnce({ subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } })
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "the collection's grants changed since the dry run",
+          detail: { reason: "preview_changed" },
+        }),
+      )
+      .mockResolvedValueOnce({
+        subject: "public",
+        role: "viewer",
+        preview: { ...COUNTS, items_readable: 13, preview_sha256: "e".repeat(64) },
+      });
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: ACTION }));
+    const step = await screen.findByRole("region", { name: TITLE });
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    expect(await within(step).findByText("Access changed since the dry run. Run it again.")).toBeInTheDocument();
+    await user.click(within(step).getByRole("button", { name: "Dry run" }));
+    expect(await within(step).findByText("13 items become readable outside the org.")).toBeInTheDocument();
+    expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
+      dryRun: true,
+    });
+  });
+
+  it("shows the server's words for a restricted collection, and opens no confirm", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    vi.mocked(api.createGrant).mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "a restricted collection is not granted to public",
+        detail: { reason: "public_grant_restricted" },
+      }),
+    );
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: ACTION }));
+    const said = await screen.findByText(/a restricted collection is not granted to public/);
+    expect(said.closest('[role="alert"]')).not.toBeNull();
+    expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+  });
+
+  it("sends nothing for public typed into the add field, and points to its own control", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: "Add member" }));
+    await user.type(screen.getByRole("textbox"), "public{Enter}");
+    expect(await screen.findByText(`To make it readable outside the org, use ${ACTION}`)).toBeInTheDocument();
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+});
+
+describe("A grant to the public in the members list", () => {
+  beforeEach(() => {
+    vi.mocked(api.listGrants).mockResolvedValue({
+      rows: [grant("ada", "admin"), grant("public")],
+    } as never);
+  });
+
+  it("reads as readable outside the org, holds viewer alone and offers no second grant", async () => {
+    signIn("admin_org_admin");
+    render(dialog());
+    const row = (await screen.findByText("Public: readable outside the org")).closest("li");
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
+    expect(document.body.textContent?.toLowerCase()).not.toContain("link");
+  });
+
+  it("asks what its removal hides first, and revokes without a dry run on Confirm", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    vi.mocked(api.revokeGrant)
+      .mockResolvedValueOnce({ revoked: false, dry_run: true, withheld: [], withheld_truncated: false })
+      .mockResolvedValueOnce({ revoked: true });
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: "Remove Public: readable outside the org" }));
+    await waitFor(() => expect(api.revokeGrant).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.revokeGrant).mock.calls).toEqual([
+      [{ org: ORG, namespace: PLACE }, "public", { dryRun: true }],
+      [{ org: ORG, namespace: PLACE }, "public"],
+    ]);
+    expect(vi.mocked(confirmAction).mock.calls[0]?.[0].title).toBe("Stop making Handbook readable outside the org?");
+  });
+});
+
+describe("publicPreviewLines", () => {
+  it("names a count this dashboard has no words for by its key, and a cut list", () => {
+    const lines = publicPreviewLines(
+      { ...COUNTS, feeding_sources_truncated: true, lapsed_withheld_truncated: true, docs_opened: 3 } as never,
+      (ns) => ns,
+    );
+    expect(lines).toContain("Sources that write into it: handbook-wiki, policies and more.");
+    expect(lines).toContain("More places hold such rows than shown.");
+    expect(lines).toContain("docs opened: 3");
+    expect(lines).toContain("2 rows written from places the public does not read stay withheld.");
+  });
+});
