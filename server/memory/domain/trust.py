@@ -69,9 +69,9 @@ def subject_of(actor: str) -> str:
 
 
 def author_of(actor: str) -> str:
-    """The author a reviewer must not be, for content written as `actor`: its subject
+    """The principal behind `actor` as a reviewer or a read receipt names it: its subject
     (`subject_of`), or an operator's actor whole, which is the operator's own spelling in
-    another org (`reviewers.reviewer_subjects`)."""
+    another org (`principals.subject_in`)."""
     return actor if actor.startswith(PLATFORM) else subject_of(actor)
 
 

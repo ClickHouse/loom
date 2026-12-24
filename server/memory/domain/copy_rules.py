@@ -315,11 +315,11 @@ def served_to_enough(conditions: CopyRuleConditions, row: Any, readers: frozense
     """Whether `readers`, the readers the receipts name for the current content of
     `row` in lower case, meet the rule's `served_to`: enough of them besides the row's
     writer. A row's actor carries a kind and a receipt's reader does not, so the writer
-    is compared by subject; a pipeline's row has no writer to leave out. True for a rule
-    without the condition."""
+    is compared by subject, an operator's by its actor whole (`trust.author_of`); a
+    pipeline's row has no writer to leave out. True for a rule without the condition."""
     if conditions.served_to is None:
         return True
-    writer = trust.subject_of(row.actor or "").lower()
+    writer = trust.author_of(row.actor or "").lower()
     others = readers - {writer} if writer else readers
     return len(others) >= conditions.served_to.readers
 

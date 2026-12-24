@@ -365,10 +365,13 @@ def _read_by(actor: str, *readers: str) -> bool:
 
 def test_the_writer_is_left_out_by_subject_and_a_pipeline_has_no_writer() -> None:
     """Fails when the row's actor, which carries a kind, is compared with a reader as
-    stored, and when a writer in another case than the reader counts as another."""
+    stored, when a writer in another case than the reader counts as another, and when an
+    operator's own read counts as another reader's."""
     assert _read_by("human:Alice", "alice", "bob") is False
     assert _read_by("human:alice", "alice", "bob", "carol") is True
     assert _read_by("process:ci", "ci", "bob") is False
+    # An operator's receipt names it as its actor does, `platform:<subject>`.
+    assert _read_by("platform:sa:op", "platform:sa:op", "bob") is False
     # A row no principal stands behind has no writer to leave out.
     assert _read_by("", "alice", "bob") is True
     without = CopyRuleConditions.model_validate({"pinned": True})

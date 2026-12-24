@@ -27,9 +27,9 @@ from server.memory.domain.trust import fold_principal
 QUESTION_KIND: Final = "question"
 # Every question waits in an inbox whose name starts with this.
 QUESTION_INBOX_PREFIX: Final = "questions-"
-# The `created_by` of a default inbox `question.ask` registers. A token's actor is `human:`
-# or `process:` (`principals.actor_for`), so no token is this one and no principal owns the
-# inbox (`owner_subject`).
+# The `created_by` of a default inbox `question.ask` registers. A token's actor is `human:`,
+# `process:` or `platform:` (`principals.actor_in`), so no token is this one and no
+# principal owns the inbox (`owner_subject`).
 QUESTION_INBOX_CREATOR: Final = "system:question_inbox"
 # The `owner_agent` of a default inbox: no agent pulls it, a person answers.
 QUESTION_INBOX_AGENT: Final = "questions"

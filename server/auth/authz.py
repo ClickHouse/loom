@@ -542,7 +542,7 @@ async def check_authorized(
 
     if auth is not None and not isinstance(auth, AuthInfo):
         raise PermissionError("invalid auth principal")
-    by_platform: set[tuple[str, str]] = set()
+    by_platform: list[tuple[str, str]] = []
     await _check_authorized_claims(
         auth,
         required_role,
@@ -561,7 +561,7 @@ async def check_authorized(
     note_admitted(auth, org, namespace, required_role)
     # Kept for their audit rows only now that every step admitted, the audience and label
     # steps included: a refused check leaves no `namespace.platform_access` row.
-    for pair in sorted(by_platform):
+    for pair in by_platform:
         request_work.note_platform_access(*pair)
 
 
@@ -701,7 +701,7 @@ async def _check_branch_claims(
     allow_repository_read: bool = True,
     member_write: bool = False,
     administers_access: bool = False,
-    by_platform: set[tuple[str, str]] | None = None,
+    by_platform: list[tuple[str, str]] | None = None,
 ) -> None:
     """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
     namespace)` itself. Consults `loom.namespace_grants` as a fallback when the JWT role alone
@@ -741,7 +741,7 @@ async def _check_branch_claims(
         and await _platform_grant_admits(auth, required_role, org, namespace, grants)
     ):
         if by_platform is not None:
-            by_platform.add((org, namespace))
+            by_platform.append((org, namespace))
         return
 
     if auth.creator:
@@ -1091,7 +1091,10 @@ async def _grant_role(
     """The grant the subject holds there. Where its claim is capped, the cap's
     read decides for the subject itself: it covers every spelling consistently,
     and no second read of its own grants may loosen it. A service account with
-    none live there still reads through its creator, as the listings do."""
+    none live there still reads through its creator, as the listings do. None for an
+    operator in another org: its grant admits only through `_platform_grant_admits`."""
+    if is_platform(subject_in(auth, org)):
+        return None
     if cap is not None:
         role = rank_role(cap)
         if role is None:
@@ -2235,9 +2238,15 @@ class CachedGate:
         any token. The real token's subject check and cell check run first, in the gate's
         order (`tenancy.acted_for_and_held`): the lowered token is scoped to its own org
         (`tenancy.scoped_to`), so its own cell check could place an org there that the
-        real token never places."""
+        real token never places. An operator in another org reaches there only what a
+        platform grant admits (`_platform_grant_admits`), which is no reach of its own."""
         if not (self.auth.has_role(Role.PLATFORM_ADMIN) or org_reach(self.auth, self.org)):
             return await self.admits(namespace, required_role)
+        if is_platform(subject_in(self.auth, self.org)):
+            granted = await _platform_grant_admits(
+                self.auth, required_role, self.org, namespace, await self.grants()
+            )
+            return granted and await self.admits(namespace, required_role)
         from server.auth import tenancy
 
         try:
@@ -2280,9 +2289,12 @@ class CachedGate:
         return True
 
     async def _grant_role(self, namespace: str) -> Role | None:
-        """`_lookup_grant`: the subject's live grant, else the inheriting creator's."""
+        """`_lookup_grant`: the subject's live grant, else the inheriting creator's; None
+        for an operator in another org, as the gate reads it (`authz._grant_role`)."""
         from server.auth.service_accounts import inheriting_creator
 
+        if is_platform(subject_in(self.auth, self.org)):
+            return None
         role = rank_role((await self.grants()).rank(namespace) or 0)
         if role is not None:
             return role

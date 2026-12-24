@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -42,7 +43,7 @@ from server.operations.base import Role, grant_rank
 from tests.unit.principals import acting_as
 
 ORG, OPS = "acme", "ops"
-NS, RESTRICTED, COLLECTION = "shop", "payroll", "col-team"
+NS, RESTRICTED, COLLECTION, REPO = "shop", "payroll", "col-team", "billing-repo"
 OPERATOR = "sa:operator"
 PLATFORM_SUBJECT = f"platform:{OPERATOR}"
 
@@ -70,7 +71,8 @@ def _org_admin(org: str = ORG) -> AuthInfo:
 
 
 class _Directory:
-    """Classifies `payroll` restricted; `unreadable` reads as a classification outage."""
+    """Classifies `payroll` restricted and `billing-repo` a repository; `unreadable` reads
+    as a classification outage."""
 
     def __init__(self, *, unreadable: bool = False) -> None:
         self.unreadable = unreadable
@@ -79,6 +81,17 @@ class _Directory:
         if self.unreadable:
             raise ClassificationUnavailable("classification down")
         return namespace == RESTRICTED
+
+    async def is_repository(self, org: str, namespace: str, **_kw: Any) -> bool:
+        return namespace == REPO
+
+    def code_entry(self, org: str, namespace: str) -> SimpleNamespace | None:
+        if namespace != REPO:
+            return None
+        return SimpleNamespace(classification="standard", org_readable=False)
+
+    def may_be_closed(self, org: str, namespace: str) -> bool:
+        return False
 
 
 @pytest.fixture
@@ -100,7 +113,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[tuple[str, str], dict
 
 
 def _grant_operator(held: dict[tuple[str, str], dict[str, str]], role: str = "viewer") -> None:
-    held[(ORG, PLATFORM_SUBJECT)] = {NS: role, RESTRICTED: role, COLLECTION: role}
+    held[(ORG, PLATFORM_SUBJECT)] = {NS: role, RESTRICTED: role, COLLECTION: role, REPO: role}
 
 
 # ---- the gate's cross-org branch -----------------------------------------------------------
@@ -117,6 +130,44 @@ async def test_a_platform_grant_admits_the_operator_at_its_role_writer_at_most(
     _grant_operator(held, "admin")
     assert await authz._platform_grant_admits(_operator(), Role.WRITER, ORG, NS)
     assert not await authz._platform_grant_admits(_operator(), Role.ADMIN, ORG, NS)
+
+
+@pytest.mark.parametrize("namespace", [REPO, NS])
+async def test_an_admin_platform_row_admits_the_operator_at_no_admin_check(
+    held: dict[tuple[str, str], dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    namespace: str,
+) -> None:
+    """A `platform:` row naming admin, on a repository, where platform reach admits no admin
+    check, and on a standard namespace with platform reach taken away: fails when the gate's
+    grant step, or the grant the cached gate hands it, admits the operator there."""
+    _grant_operator(held, "admin")
+    if namespace == NS:
+        monkeypatch.setattr(authz, "_platform_covers", _covers_nothing)
+    request_work.begin()
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(_operator(), Role.ADMIN, ORG, namespace)
+    assert not await authz.CachedGate(_operator(), ORG).admits(namespace, Role.ADMIN)
+    assert request_work.take_platform_access() == []
+
+
+async def _covers_nothing(*_a: Any) -> bool:
+    return False
+
+
+async def test_the_default_pick_counts_a_platform_grant_alone(
+    held: dict[tuple[str, str], dict[str, str]],
+) -> None:
+    """The gate's answer without the operator's own reach (`admits_without_reach`, the
+    default pick and an org-wide read): fails when it leaves out a namespace a platform
+    grant opens, or admits one past the grant's role or with no grant."""
+    gate = authz.CachedGate(_operator(), ORG)
+    assert not await gate.admits_without_reach(NS, Role.VIEWER)
+    _grant_operator(held, "viewer")
+    gate = authz.CachedGate(_operator(), ORG)
+    assert await gate.admits_without_reach(NS, Role.VIEWER)
+    assert await gate.admits_without_reach(REPO, Role.VIEWER)
+    assert not await gate.admits_without_reach(NS, Role.WRITER)
 
 
 async def test_a_members_grant_under_the_operators_subject_admits_nothing(

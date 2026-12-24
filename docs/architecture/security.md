@@ -533,7 +533,8 @@ gave it, audited in the org.
   through a live platform grant (`authz._platform_grant_admits`) at the role the op needs,
   `writer` at most, read under `platform:<subject>` alone, never a restricted namespace or a
   collection. With none it falls through to platform reach
-  ([who wields platform_admin](#who-wields-platform_admin)).
+  ([who wields platform_admin](#who-wields-platform_admin)); the gate's grant step reads no
+  `platform:` row (`authz._grant_role`), so none admits the operator past `writer`.
 - **Each use is audited in the org.** Each namespace a platform grant admits is noted in the
   request (`request_work.note_platform_access`) once the whole check admitted it, the
   audience and label steps included (`check_authorized`, which `CachedGate` and the
