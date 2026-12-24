@@ -79,12 +79,14 @@ def world(monkeypatch):
             consumer,
             jti,
             reads_as_creator=False,
+            live_accounts=False,
             reads_as_bot=False,
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
         ):
             w.delegated["minted"] = (subject, consumer)
+            w.delegated["live_accounts"] = live_accounts
             w.delegated["answer_mirrors"] = answer_mirrors
             w.delegated["traffic_class"] = traffic_class
             return "answer-token"
@@ -184,9 +186,22 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         # The answer's writes follow its asker's label rules.
         "credential_kind": "person",
         "minted": ("alice", "loom-assistant"),
+        "live_accounts": False,
         "answer_mirrors": False,
         "traffic_class": None,
     }
+
+
+@pytest.mark.parametrize(
+    ("session_id", "live_accounts", "expected"),
+    [("fam-ui", True, True), ("fam-ui", False, False), ("", True, False)],
+)
+def test_only_a_creator_read_can_pass_on_live_accounts(
+    world: _World, session_id: str, live_accounts: bool, expected: bool
+) -> None:
+    caller = _caller(session_id=session_id, live_accounts=live_accounts)
+    asyncio.run(runtime.open_answer(caller, ORG, NS))
+    assert world.delegated["live_accounts"] is expected
 
 
 def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:
