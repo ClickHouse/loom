@@ -37,15 +37,15 @@ its end. Send both to ask what Loom believed at `known_as_of` about the date `as
 `version` cannot be combined with either. `stated_dates_only: true` makes an `as_of` read
 count only versions with a stated `valid_at`.
 
-| The request carries                          | The answer                                                              |
-| -------------------------------------------- | ----------------------------------------------------------------------- |
-| No time field                                | Today's read, with none of the fields on this page.                     |
-| `known_as_of`                                | What a read with no time field returned at that record time.            |
-| `as_of`                                      | What is held now about that world time.                                 |
-| `known_as_of` and `as_of`                    | What was held at that record time about that world time.                |
-| `as_of` with `as_of_basis: "knowledge_time"` | As `known_as_of` with the same instant (`memory.search`, `memory.ask`). |
-| `known_as_of` with that basis                | Refused: the request names the record time twice.                       |
-| `version` on `memory.get`                    | That one revision of the key, whatever was written after it.            |
+| The request carries                          | The answer                                                               |
+| -------------------------------------------- | ------------------------------------------------------------------------ |
+| No time field                                | Today's read, with none of the fields on this page.                      |
+| `known_as_of`                                | What a read with no time field returned at that record time.             |
+| `as_of`                                      | What is held now about that world time.                                  |
+| `known_as_of` and `as_of`                    | What was held at that record time about that world time.                 |
+| `as_of` with `as_of_basis: "knowledge_time"` | As `known_as_of` with the same instant (`memory.search`, `memory.ask`).  |
+| `known_as_of` with that basis                | Refused with `AS_OF_AMBIGUOUS`: the request names the record time twice. |
+| `version` on `memory.get`                    | That one revision of the key, whatever was written after it.             |
 
 A record time later than now by more than the 60-second clock margin is refused
 (`KNOWN_AS_OF_IN_FUTURE`). A world time in the future is allowed: it asks what is held
@@ -178,7 +178,7 @@ does: a search whose query could not be embedded lists `cut`.
 | `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                                                                                       | Ask about a time at or after `retained_from`.                           |
 | `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                                                                                  | Nothing: the versions were removed with their keys.                     |
 | `not_recorded`            | History of this kind, or of an item in the answer, was never recorded: a document restored with no recorded delete time, a run's served item with no retained revision.                     | Treat the item as unknown for that time.                                |
-| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                          | Ask again once the settle window has passed.                            |
+| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                          | Ask again once the [settle window](#consistency) has passed.            |
 | `cut`                     | No version one read counted decides, and the key holds at least as many versions at or below the record time as one read counts. On a search, candidates ran out or one leg answered alone. | Read the key by `version`, page `memory.history`, or narrow the search. |
 | `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                                                                                                | Send `stated_dates_only` to leave them out.                             |
 | `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                                                                                       | Read the key by its key.                                                |
@@ -207,10 +207,6 @@ either way. `namespace.history_coverage` always reports it
 the check reads the namespace's versions in key order up to the first key that held one
 by the record time: one granule for a recent time, and up to the namespace's whole
 version range for a time near the start of its history.
-
-The settle window is the read timeout plus the write timeout plus 60 seconds. A record
-time nearer than that answers with the `pending` gap, and a key with no version yet
-answers `pending` instead of `no_recorded_assertion`.
 
 ## What a past-time read never returns
 
@@ -961,7 +957,7 @@ sets "As recorded at" to the start of the history.
 | `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or `expand`.                                                                                                                                          |
 | `PAST_TIME_UNSUPPORTED` | `lines` or `chars` on a `knowledge.get` at a past time that answers the passages of an earlier ingestion (`as_recorded: "identified"`).                                                                                                                                                                                                      |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with `revision` on `knowledge.get`.                                                                                                                                                                                                                                                                                            |
-| `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |
+| `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`; `known_as_of` with `as_of_basis: "knowledge_time"`.                                                                                                                                                                                                                                                 |
 | `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                                                                                                                                                               |
 | `VALIDATION_FAILED`     | `stated_dates_only` with no time field; a `cursor` with no time field, or with a scope, time field or filter other than the ones it was issued for; an `until` at or before `since` on `memory.changes` or `namespace.history_coverage`; on `namespace.history_coverage`, `until` without `since`, or `since` with `known_as_of` or `as_of`. |
 
@@ -980,9 +976,11 @@ without the fallback to the user's other sessions that today's read applies.
 
 A past-time read writes no memory. It refreshes no expiry, counts no recall, credits no
 usage, parks no page and reads or writes no cached answer. It leaves what a read with no
-time field leaves as the record of a read: a read receipt for each item served with its
-text, marked with the record time the answer was read at, an exposure-ledger row for a
-search, and a `memory.sensitive_read` audit row for each served value of a `high` key.
+time field leaves as the record of a read: an exposure-ledger row of the keys served by
+`memory.get`, `memory.bulk_get`, `memory.list` and a search; a read receipt for each
+item a read by key or a search served with its text, marked with the record time the
+answer was read at; and a `memory.sensitive_read` audit row for each served value of a
+`high` key.
 `memory.changes` serves no text and leaves the exposure-ledger row of the keys a page
 named; `namespace.history_coverage` leaves nothing.
 
@@ -1016,9 +1014,8 @@ answered in part ([configuration](../../reference/configuration.md)).
 | Keys one list page judges without listing them      | 1,000                                      | fixed         |
 | Rows with no version in the history one read counts | 1,000                                      | fixed         |
 
-A key that holds more versions than the walk reads answers `cut` when none of those
-read decides it. A setting of 0 leaves that ceiling to the ClickHouse profile of the
-user the reads run as.
+A setting of 0 leaves that ceiling to the ClickHouse profile of the user the reads run
+as.
 
 ## Command line and MCP
 
@@ -1032,7 +1029,7 @@ the coverage sentence last.
 | `search`   | `memory.search`, `memory.ask`, `knowledge.search`                    |
 | `changes`  | `memory.changes`                                                     |
 | `versions` | `memory.history`                                                     |
-| `document` | `knowledge.get`                                                      |
+| `document` | `knowledge.get`, `knowledge.inspect`                                 |
 | `run`      | `run.reliance`, `run.list`                                           |
 | `coverage` | `namespace.history_coverage`                                         |
 | `amend`    | `memory.amend`                                                       |

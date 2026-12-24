@@ -327,6 +327,9 @@ process.
   ([past-time reads](../features/memory/past-time-reads.md)):
 
   ```python
+  from datetime import datetime, timezone
+
+  moment = datetime(2030, 1, 1, 9, tzinfo=timezone.utc)
   answer = await bot.memory.get("deploy_window", known_as_of=moment)
   print(answer["verdict"], answer["coverage"]["summary"])
   ```

@@ -16,15 +16,17 @@ from server.core.past_time import _STANDING, GapReason, Kind, Level
 from server.memory.domain.past_time import CHANGE_KINDS, Verdict
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.test_time_fields_registry import NO_COVERAGE, _time_fields
+from tests.unit.tracked_files import ROOT, tracked
 
-ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 FEATURE = DOCS / "features" / "memory" / "past-time-reads.md"
 FEATURE_LINK = "past-time-reads.md"
 
-# Sentences that say Loom keeps one clock or cannot read an overwritten value.
+# Sentences that say Loom keeps one clock or cannot read an overwritten value, and the
+# names the pages do not give a past-time read.
 NON_GOAL_LINES = (
     "Bi-temporal history.",
+    "Bi-temporal reads",
     "transaction-time history is the version mirror",
     "A complete reconstruction of every overwritten value at an arbitrary transaction time",
     "it is not bi-temporal",
@@ -96,15 +98,15 @@ def _first_column(table: str) -> list[str]:
 
 
 def _english_pages() -> list[Path]:
-    return [
-        ROOT / "README.md",
-        *sorted(p for p in DOCS.rglob("*.md") if GENERATED not in p.parents),
-    ]
+    """The pages git tracks: a page the site's install or a local note leaves under
+    `docs/` is not Loom's text."""
+    pages = (ROOT / p for p in tracked("docs") if p.endswith(".md"))
+    return [ROOT / "README.md", *(p for p in pages if GENERATED not in p.parents)]
 
 
 def test_no_page_keeps_the_non_goal_lines() -> None:
     """Fails when a hand-written page, an SDK README or an adapter still says that Loom
-    keeps one clock, or names a past-time read a replay."""
+    keeps one clock, or names a past-time read a replay or bi-temporal."""
     files = [*_english_pages(), *(ROOT / name for name in SDK_FILES)]
     kept = [
         f"{path.relative_to(ROOT)}: {line}"

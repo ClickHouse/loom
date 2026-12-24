@@ -1074,10 +1074,13 @@ Several pages read what was recorded at another time
 - **Recall.** The control reads the search at the chosen time (`memory.search`). A hit
   that is a shared copy is labelled **Shared copy**, with "demoted since" where the copy
   was demoted after the time asked.
-- **Documents.** With **As recorded at** set, the document panel shows the document as
-  recorded then (`knowledge.get`), with "may have been deleted then" on a document
-  restored with no recorded delete time, and its **Revisions** list opens one revision
-  (`knowledge.inspect`, `knowledge.get`).
+- **Documents.** With **As recorded at** set, **Find a passage** searches the passages
+  recorded then (`knowledge.search`) and the document panel shows the document as
+  recorded then (`knowledge.get`), marked "changed since", "deleted since" or, for a
+  document restored with no recorded delete time, "may have been deleted then". A
+  document written since shows the passages recorded then under today's title and tags,
+  and the panel says so. The list is today's and the write actions are unavailable. The
+  panel's **Revisions** list opens one revision (`knowledge.inspect`, `knowledge.get`).
 - **Skills and the guide dialog.** The revision in force at the chosen time
   (`skill.get`, `namespace.guide_get`), read-only, with "changed since" or "removed
   since".

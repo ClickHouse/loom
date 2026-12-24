@@ -335,7 +335,7 @@ Only when your tool list shows the fields on `loom_search` or `loom_memory_get`.
   field and has no such line answered today's state: never report it as the past.
 - **A verdict is an answer.** `no_recorded_assertion`: Loom held nothing then.
   `not_retained`: it did and no longer keeps it. `withdrawn`, `ended`,
-  `redacted`: say which. `pending`: ask again in a minute.
+  `redacted`: say which. `pending`: ask again in a few minutes.
 - **`since: changed` or `deleted`** on an item means the key is different now:
   read it without a time field before you act on it.
 - Never save a past answer as a current fact; quote it with its date.

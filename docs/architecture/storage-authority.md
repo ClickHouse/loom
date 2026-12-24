@@ -1678,16 +1678,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
   again); one whose row the leg did not name is judged by its passage alone. Both checks
   read the heads one asked key at a time by index (`pg_memory.live_versions`,
   `pg_memory.chunk_heads`), so their cost follows the page, not the org's number of heads.
-  The recent-first and anchor-first tier rows are checked the same way, even under a
-  past-time read (they are current reads), and are not refilled; a tier does not count again
-  a version the page's check dropped, and counts the rows it read, before its window.
-  Promoted rows (`loom.shared`), standalone chunk hits (`source=chunk`), summaries, records,
-  entity summaries, the current-state observation leg and `memory.timeline` are not checked,
-  nor is the rest of a past-time read, which reads ClickHouse's history.
-  `memory.search_trace` waits at the same barrier, reads sequentially on the same decision
-  and, outside a past-time read, leaves out the candidates the authority no longer serves
-  and counts them in its `stale_dropped`, with no refill. `memory.ask` judges its finished
-  pool by the same rule, outside a past-time read, and drops what fails with no refill and
+  The recent-first and anchor-first tier rows are checked the same way and are not
+  refilled; a tier does not count again a version the page's check dropped, and counts the
+  rows it read, before its window. Promoted rows (`loom.shared`), standalone chunk hits
+  (`source=chunk`), summaries, records, entity summaries, the current-state observation leg
+  and `memory.timeline` are not checked. A search with a time field runs none of these
+  checks: it ranks ClickHouse's version history and judges each candidate as a past-time
+  read by key does, with the head check on the authority's heads
+  ([past-time reads](../features/memory/past-time-reads.md#consistency)).
+  `memory.search_trace`, which takes no time field, waits at the same barrier, reads
+  sequentially on the same decision, leaves out the candidates the authority no longer
+  serves and counts them in its `stale_dropped`, with no refill. `memory.ask` with no time
+  field judges its finished pool by the same rule and drops what fails with no refill and
   no count: its own legs (identifier injection, bridge and facet completion) read ClickHouse
   after the search's page was checked, and a row they add carries the identity and version
   it was read at. Its precedent fast path, which would answer before retrieval from
