@@ -4284,3 +4284,75 @@ def test_no_pulls_item_is_sent_to_a_base_build_without_the_kind_or_that_takes_it
     scenario.failures = []
     scenario.github_pulls_across()
     assert scenario.failures == [] and why in capsys.readouterr().out
+
+
+class _Costs:
+    """A build answering the cost check: one priced-at-nothing op of each poll's
+    `operation`, the inserted row of four models as N splits it or as N-1 reads it whole,
+    and a budget status whose `partial` it answers only when `says_partial`. It keeps
+    every `cost.summary` body it was sent."""
+
+    def __init__(self, tree: Path, *, base: bool, says_partial: bool) -> None:
+        self.tree, self.base, self.says_partial = tree, base, says_partial
+        self.polls: list[dict[str, Any]] = []
+
+    def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.set":
+            return {}
+        if op == "cost.budget_status":
+            status: dict[str, Any] = {"over_cap": False}
+            if self.says_partial:
+                status |= {"partial": True, "unpriced_ops": 1}
+            return status
+        assert op == "cost.summary"
+        self.polls.append(body)
+        if body.get("operation") != "memory.ask":
+            return {"rows": [{"model": "", "ops": 1}], "total_ops": 1}
+        if self.base:
+            return {"rows": [{"model": "model-large"}], "total_ops": 1, "total_cost_usd": 0.03}
+        costs = {"model-large": 0.024, "embed-small": 0.004, "model-small": 0.002}
+        rows = [{"model": m, "cost_usd": c, "unpriced_ops": 0} for m, c in costs.items()]
+        rows.append({"model": "model-unlisted", "cost_usd": 0, "unpriced_ops": 1})
+        return {"rows": rows, "total_ops": 1, "total_unpriced_ops": 1}
+
+
+@pytest.mark.parametrize(
+    ("declares", "says", "failures"),
+    [
+        pytest.param(True, True, 0, id="declared-and-partial"),
+        pytest.param(False, False, 0, id="undeclared-and-absent"),
+        pytest.param(True, False, 1, id="declared-but-absent"),
+        pytest.param(False, True, 1, id="undeclared-but-partial"),
+        pytest.param(None, False, 0, id="moved-models-and-absent"),
+    ],
+)
+def test_the_cost_check_polls_its_operation_and_reads_partial_as_the_base_declares_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    declares: bool | None,
+    says: bool,
+    failures: int,
+) -> None:
+    """Fails when a poll leaves out `operation`, which then counts the summaries' own
+    rows, or when a base build's budget status is not judged by whether its
+    `BudgetStatusOutput` declares `partial`. A base whose models file is elsewhere
+    (`declares` None) is read as one that does not."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    monkeypatch.setattr(mixed_version, "sql", lambda *_args, **_kwargs: "")
+    models = tmp_path / "server" / "insights" / "api" / "models_cost.py"
+    models.parent.mkdir(parents=True)
+    if declares is not None:
+        partial = "    partial: bool = False\n" if declares else ""
+        models.write_text(
+            "class BudgetStatusInput(ReplyResume):\n    namespace: str\n\n\n"
+            f"class BudgetStatusOutput(BaseModel):\n    over_cap: bool = False\n{partial}"
+        )
+    old = _Costs(tmp_path, base=True, says_partial=says)
+    new = _Costs(tmp_path, base=False, says_partial=True)
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.cost_by_model_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    polls = new.polls + old.polls
+    assert [p["operation"] for p in new.polls] == ["memory.set", "memory.set", "memory.ask"]
+    assert [p["operation"] for p in old.polls] == ["memory.ask"]
+    assert all(p["agent"].startswith("cost_") for p in polls)

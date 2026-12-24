@@ -7751,9 +7751,9 @@ class Scenario:
             f"N answers the namespace's budget as partial ({new_status})",
         )
         old_status = self.call("N-1", "cost.budget_status", status)
-        models = self.builds["N-1"].tree / "server" / "insights" / "api" / "models_cost.py"
-        budget = models.read_text().split("class BudgetStatusOutput(", 1)[1].split("\nclass ", 1)[0]
-        if "    partial:" in budget:
+        # BudgetStatusOutput is the one model of the file that declares `partial`.
+        status_model = self.builds["N-1"].tree / "server" / "insights" / "api" / "models_cost.py"
+        if status_model.is_file() and "\n    partial: bool" in status_model.read_text():
             self.check(
                 "over_cap" in old_status
                 and old_status.get("partial") is True
