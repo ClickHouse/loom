@@ -135,6 +135,10 @@ TYPES = ("T1", "T2")
 QUESTIONS = ("SR", "PR", "IPA")
 CONTROL_QUESTIONS = ("SR", "PR")
 NOT_ASKED = "not asked"  # the error of a question --questions leaves out
+# The notes in `degraded` of an answer whose later memories were not all read: the search for
+# them raised, its date check failed, or the tags of rows it did not return were not read. No
+# other search of memory.ask has a time window.
+LATER_LOST = ("assumption_search_dropped", "date_window_rows_dropped", "assumption_rows_dropped")
 ABSTAINED = "The stored memories do not contain the answer to this question."
 CAVEAT = (
     "Everyday topics, not code. The six scores have no case where the old fact is still true; "
@@ -701,8 +705,8 @@ async def ask(
         if reply.get("source") == "retrieval_only":
             raise NoAnswer(f"memory.ask wrote no answer ({reply.get('abstain_reason')})")
         for note in reply.get("degraded") or []:
-            if "assumption_search_dropped" in str(note):
-                raise NoAnswer(f"the search for later memories failed ({note})")
+            if any(lost in str(note) for lost in LATER_LOST):
+                raise NoAnswer(f"a read of the later memories failed ({note})")
         row.text = str(reply.get("answer") or ABSTAINED)
         row.premise_verdict = str(reply.get("premise_verdict") or "")
         row.premise_conflict = str(reply.get("premise_conflict") or "")

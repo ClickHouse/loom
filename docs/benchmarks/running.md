@@ -1346,8 +1346,8 @@ python bench/stale_memory.py --base-url "$THIRD_URL" --again bench/out/two.json 
   memories and the log names none, as the log of another server does. The report counts the
   answers with later memories in each arm, those with the new session among them and those not
   known. The flag is refused without one of those two options, with `--answer search`, and
-  before the first write when `FILE` cannot be read. With or without it, an answer whose search
-  for later memories failed is not scored.
+  before the first write when `FILE` cannot be read. With or without it, an answer is not scored
+  when the search for later memories failed, or a read that decides which of them count.
 - **The answer model.** `/v1/health` does not name it. The answers of the second server are the
   step `answer 2` of the spend table, which counts toward `--max-usd` and shows each server's
   answer model: two models there mean the pairs compare the models too. After `--again` compare

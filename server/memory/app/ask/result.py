@@ -76,13 +76,14 @@ class MemoryAskResult:
     gate_mode: str = ""
     gate_kept: int = 0
     gate_dropped: int = 0
-    # The question's premise against pinned / verified memories in the window:
-    # the trusted key it contradicts, and a one-line note.
+    # The memory the question's premise conflicts with, and a one-line note: the pinned or
+    # verified one it contradicts or, under the verdict "outdated", the later one the answer
+    # cites ("" when it cites none).
     premise_conflict: str = ""
     premise_note: str = ""
     # The synthesizer's own premise verdict for the answer
-    # returned — "supported", "unsupported", or "" when the line was off or
-    # did not parse.
+    # returned — "supported", "unsupported", "outdated", or "" when the line
+    # was off or did not parse.
     premise_verdict: str = ""
     # "fired" when the synthesis call carried the
     # computed attribution note under the question, "" otherwise.
@@ -131,7 +132,7 @@ class MemoryAskResult:
     pool_facts: int = 0
     pool_chunks: int = 0
     # Estimated tokens per block of the synthesis prompt
-    # (system, notes, window, chunks, code, chase, knowledge, raw_turns,
+    # (system, notes, window, later, chunks, code, chase, knowledge, raw_turns,
     # timeline, recent, scratchpad, elision, graph, question, other), summed
     # over the ask's synthesis-family calls; chars/4, the listing budget's
     # estimate. Empty when nothing was synthesized.

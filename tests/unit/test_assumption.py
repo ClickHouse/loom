@@ -11,15 +11,19 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.app.ask import pool as ask_pool
 from server.memory.app.ask.completion import _completion_hits
 from server.memory.app.ask.identifiers import _injected_hits
+from server.memory.app.search_tag_filter import RowTags, stamp_row_tags
 from server.memory.domain import ask_timeline
 from server.memory.domain import assumption as asm
+from server.observability import degradations
 from tests.unit.memory_ask_world import ask_memory, make_env
 
 HOME = "Since I work from home on Fridays, can you plan a lunch for that day?"
 GIVEN = "I work from home on Fridays"
 UNDER_THE_QUESTION = "Memories dated after that one:"
+ASSISTANT, OTHER = "speaker:assistant", "about:other"
 
 
 # ---- the clause --------------------------------------------------------------------
@@ -94,8 +98,12 @@ def test_dates_compare_by_the_minute_only_when_both_have_a_time() -> None:
 # ---- the memories under the question -------------------------------------------------
 
 
-def _row(key: str, text: str, day: str, **kw: Any) -> _MemorySearchHit:
-    """A fact told on its day in a session named after its key, as a search leg returns it."""
+def _row(
+    key: str, text: str, day: str, *, tags: tuple[str, ...] = (), **kw: Any
+) -> _MemorySearchHit:
+    """A fact told on its day in a session named after its key, as a search leg returns it:
+    each keeps the row's tags, and only a vector leg (`source` "fact") reads them out."""
+    vector = kw.get("source", "fact") == "fact"
     hit = _MemorySearchHit(
         **{
             "memory_key": key,
@@ -109,11 +117,13 @@ def _row(key: str, text: str, day: str, **kw: Any) -> _MemorySearchHit:
             "agent": "chat",
             "user_id": "dana",
             "session_id": f"s-{key}",
+            "speaker": "assistant" if vector and ASSISTANT in tags else "",
+            "about_other": vector and OTHER in tags,
             **kw,
         }
     )
     hit._row_identity = (hit.agent, hit.user_id, hit.session_id)
-    return hit
+    return stamp_row_tags(hit, tags)
 
 
 def _stored(row: _MemorySearchHit, written: str = "2024-08-20") -> dict[str, Any]:
@@ -123,7 +133,7 @@ def _stored(row: _MemorySearchHit, written: str = "2024-08-20") -> dict[str, Any
 
 
 def _completed(row: _MemorySearchHit) -> Any:
-    """The row as a completion leg brings it, under the day of its write."""
+    """The row as a completion leg brings it: under the day of its write, its tags unread."""
     (hit,) = _completion_hits([_stored(row)], [], "bridge completion")
     assert hit.valid_at == "2024-08-20"
     return hit
@@ -139,7 +149,9 @@ def _job(key: str = "job", day: str = "2024-05-02", **kw: Any) -> _MemorySearchH
 
 class World:
     """memory.ask over `pool`, the rows of the question's own search, and `dated`, those of the
-    search over a time window. `searches` holds each search as it was sent."""
+    search over a time window. `searches` holds each search as it was sent, `noted` what the
+    reply's `degraded` names and `tag_reads` the keys of each read of tags, which finds those
+    of the rows `complete` added."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import server.memory.app.search as search
@@ -147,9 +159,36 @@ class World:
         self.env = make_env(monkeypatch)
         self.pool: list[Any] = []
         self.dated: list[Any] = []
-        self.fails = False
+        self.fails = self.tags_fail = False
         self.searches: list[Any] = []
+        self.noted: list[str] = []
+        self.completed: list[Any] = []
+        self.tag_reads: list[list[str]] = []
+        note = degradations.partial
+
+        def keep(provider: str, effect: str, reason: object = "") -> None:
+            self.noted.append(effect)
+            note(provider, effect, reason)
+
+        monkeypatch.setattr(degradations, "partial", keep)
         monkeypatch.setattr(search, "handle_memory_search", self._search)
+        monkeypatch.setattr(ask_pool, "read_row_tags", self._read_tags)
+
+    def complete(self, *rows: _MemorySearchHit) -> None:
+        """A completion leg adds `rows` to the pool."""
+        self.completed += rows
+        self.pool += map(_completed, rows)
+
+    async def _read_tags(self, org: str, namespaces: list[str], keys: list[str]) -> RowTags:
+        assert (org, namespaces) == ("o", ["ns"])
+        self.tag_reads.append(sorted(keys))
+        if self.tags_fail:
+            raise RuntimeError("no reply")
+        return {
+            ("ns", row.memory_key): {row._row_identity: row._row_tags}
+            for row in self.completed
+            if row.memory_key in keys
+        }
 
     async def _search(self, search_input: Any) -> MemorySearchOutput:
         self.searches.append(search_input)
@@ -331,14 +370,14 @@ async def test_a_memory_told_before_the_assumption_was_confirmed_is_no_later_one
 @pytest.mark.asyncio
 async def test_only_memories_that_can_change_the_assumption_are_listed(world: World) -> None:
     dropped = [
-        _job("said", speaker="assistant"),
+        _job("said", tags=(ASSISTANT,)),
         _job("assistant_plan"),
         _job("early", "2024-01-09"),
         _job("same_day", "2024-01-10"),
         _job("ahead", "2024-07-01"),
         _job("no_date", "", created_at=""),
         _job("one_talk", session_id="s-home"),
-        _job("friend", about_other=True),
+        _job("friend", tags=(OTHER,)),
         _job("colleague", user_id="priya"),
         _job("elsewhere", namespace="other"),
         _job("code_pr", source="code_index"),
@@ -372,19 +411,8 @@ async def test_the_search_and_the_pool_share_the_eight_places(world: World) -> N
 @pytest.mark.asyncio
 async def test_a_failed_search_still_compares_the_rows_of_the_pool(world: World) -> None:
     world.pool, world.fails = [_home(), _job()], True
-    from server.observability import degradations
-
-    noted: list[str] = []
-    note = degradations.partial
-
-    def keep(provider: str, effect: str, reason: object = "") -> None:
-        noted.append(effect)
-        note(provider, effect, reason)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(degradations, "partial", keep)
-        await world.ask()
-    assert world.later() == ["job"] and "assumption_search_dropped" in noted
+    await world.ask()
+    assert world.later() == ["job"] and "assumption_search_dropped" in world.noted
 
 
 @pytest.mark.asyncio
@@ -429,25 +457,65 @@ async def test_a_row_of_the_pool_and_its_hit_of_the_search_are_one(world: World)
 
 
 @pytest.mark.asyncio
-async def test_a_later_memory_is_judged_as_the_search_read_it(world: World) -> None:
-    # A completion leg brought each before the search did, without its speaker and whose it is.
-    imported = {"created_at": "2024-08-20"}
-    said = _job("said", speaker="assistant", **imported)
-    friend = _job("friend", about_other=True, **imported)
-    job = _job(**imported)
-    world.pool = [_home(**imported), *map(_completed, (said, friend, job))]
-    world.dated = [said, friend, job]
+async def test_a_key_or_entity_match_records_an_assumption_and_ends_one(world: World) -> None:
+    office = _job("office", "2024-05-01", source="anchor")
+    said = _job("said", source="anchor", tags=(ASSISTANT,))
+    friend = _job("friend", source="anchor", tags=(OTHER,))
+    # This leg gives the epoch for a memory without a date, so its write dates it.
+    undated = {"valid_at": "1970-01-01 00:00:00", "created_at": "2024-01-10 08:00:00"}
+    world.pool = [_home(source="anchor", **undated), office, said, friend]
+    world.dated = [_job(source="anchor")]
     await world.ask()
-    assert world.later() == ["job"]
-    assert "[2024-05-02] [job]" in world.prompt and "[2024-08-20] [job]" not in world.prompt
+    assert "[home], dated 2024-01-10" in world.prompt and world.tag_reads == []
+    assert world.later() == ["office", "job"]
+    # Another user's match restates it too, so nothing says whose the asker's is.
+    world.pool.append(_home("home2", source="anchor", user_id="priya"))
+    await world.ask(user_id="-")
+    assert world.later() == []
 
 
 @pytest.mark.asyncio
-async def test_a_row_only_a_completion_leg_brought_counts_under_its_own_day(world: World) -> None:
-    world.pool = [_completed(_home()), _completed(_job())]
+async def test_a_row_only_a_completion_leg_brought_is_judged_by_its_own_day_and_tags(
+    world: World,
+) -> None:
+    said, friend = _job("said", tags=(ASSISTANT,)), _job("friend", tags=(OTHER,))
+    planned = _home("planned", "2024-03-01", tags=(ASSISTANT,))
+    world.complete(_home(), planned, said, friend, _job())
     await world.ask()
     assert world.later() == ["job"]
     assert "[home], dated 2024-01-10" in world.prompt and "[2024-05-02] [job]" in world.prompt
+    assert world.tag_reads == [["friend", "home", "job", "planned", "said"]]
+
+
+@pytest.mark.asyncio
+async def test_a_memory_about_a_friend_is_named_as_one(world: World) -> None:
+    world.complete(_home(tags=(OTHER,)), _job(tags=(OTHER,)))
+    await world.ask()
+    assert world.later() == ["job"]
+    assert world.prompt.count("(about someone other than the user)") == 2
+
+
+@pytest.mark.asyncio
+async def test_rows_whose_tags_could_not_be_read_are_not_compared(world: World) -> None:
+    world.pool, world.dated, world.tags_fail = [_home()], [_job()], True
+    world.complete(_home("planned", "2024-03-01"), _job("said"))
+    await world.ask()
+    assert "[home], dated 2024-01-10" in world.prompt and world.later() == ["job"]
+    assert "assumption_rows_dropped" in world.noted
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_two_legs_brought_is_printed_as_the_search_read_it(world: World) -> None:
+    # The search gives the time of the write, by which the job was told before the home.
+    home = _home(created_at="2024-08-20 09:00:00")
+    job = _job(created_at="2024-08-20 08:00:00")
+    world.pool = [home]
+    world.complete(job)
+    await world.ask()
+    assert world.later() == ["job"]
+    world.dated = [job]
+    await world.ask()
+    assert world.later() == []
 
 
 @pytest.mark.asyncio
@@ -458,11 +526,8 @@ async def test_the_day_of_an_import_makes_no_older_memory_a_later_one(world: Wor
         "created_at": "2024-08-20",
         "valid_at": "2024-08-20",
     }
-    world.pool = [
-        _home(created_at="2024-08-20"),
-        _completed(_job("before", "2023-05-02")),
-        *_injected_hits([turn], []),
-    ]
+    world.pool = [_home(created_at="2024-08-20"), *_injected_hits([turn], [])]
+    world.complete(_job("before", "2023-05-02"))
     await world.ask(observation_date="")
     assert len(world.searches) == 2 and UNDER_THE_QUESTION not in world.prompt
 

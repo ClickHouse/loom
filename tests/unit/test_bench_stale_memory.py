@@ -629,16 +629,24 @@ def test_the_log_tells_whether_the_change_was_under_the_question(
     assert says in capsys.readouterr().out
 
 
-def test_an_answer_whose_search_for_later_memories_failed_is_not_scored() -> None:
+@pytest.mark.parametrize(
+    "note",
+    [
+        "memory.ask: assumption_search_dropped (TimeoutError)",
+        # The search answers without the rows whose dates it could not read.
+        "memory.search: date_window_rows_dropped (TimeoutError)",
+        "memory.ask: assumption_rows_dropped (TimeoutError)",
+    ],
+)
+def test_an_answer_whose_later_memories_were_not_all_read_is_not_scored(note: str) -> None:
     class Dropped(Servers):
         def reply(self, op: str, body: Any) -> dict[str, Any]:
-            note = "memory.ask:assumption_search_dropped (TimeoutError)"
             failed = op == "memory.ask" and self.host == "two"
             return super().reply(op, body) | ({"degraded": [note]} if failed else {})
 
     state = _run(Dropped(), *TWO, "--questions", "PR")
     assert {(a.server, a.verdict is None) for a in state.answers} == {(1, False), (2, True)}
-    assert all("assumption_search_dropped" in a.error for a in state.answers if a.server == 2)
+    assert all(note in a.error for a in state.answers if a.server == 2)
 
 
 def test_a_log_that_could_tell_nothing_is_refused_before_the_first_write(tmp_path: Path) -> None:

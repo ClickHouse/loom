@@ -62,6 +62,13 @@ from server.memory.app.ask.supersession import (
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
+from server.memory.app.retrieval.search import speaker_from_tags
+from server.memory.app.search_tag_filter import (
+    RowTags,
+    read_row_tags,
+    tagged_row_hit,
+    tags_of_hit,
+)
 from server.memory.domain.ask_definitions import is_definition
 from server.memory.domain.ask_timeline import question_date
 from server.memory.domain.assumption import (
@@ -74,6 +81,7 @@ from server.memory.domain.assumption import (
     written_before,
 )
 from server.memory.domain.probation import exclude_unverified_external
+from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import RowKey, governed_after_computed, hit_row_key
 from server.observability import degradations
 
@@ -696,23 +704,51 @@ async def _complete_facets(run: _AskRun) -> None:
 
 
 def _under_own_date(row: Any) -> Any:
-    """`row` dated by its own `valid_at`, where its leg put the time of its write there."""
-    own = row._own_valid_at
-    return row if own is None else row.model_copy(update={"valid_at": own})
+    """`row` dated by its own `valid_at`, where its leg put the time of its write there, or
+    the epoch for a row that has none."""
+    at = _iso_date(row.valid_at if row._own_valid_at is None else row._own_valid_at)
+    return row if at == row.valid_at else row.model_copy(update={"valid_at": at})
 
 
-def _comparable(row: Any, last_day: str) -> bool:
-    """Whether a row can record an assumption or come after the one that did: a fact, chunk
-    or summary with a date up to `last_day`, not the assistant's own, and no definition,
-    since no date decides between two of those."""
-    dated = _recorded_date(row)
-    return (
-        row.source in ("fact", "chunk", "summary")
-        and dated != "undated"
+def _comparable(rows: list[Any], last_day: str) -> list[Any]:
+    """Of `rows`, each under its own date, those that can record an assumption or come after
+    the one that did: a memory, chunk or summary with a date up to `last_day`, and no
+    definition, since no date decides between two of those."""
+    return [
+        row
+        for row in map(_under_own_date, rows)
+        if (tagged_row_hit(row) or row.source in ("chunk", "summary"))
+        and (dated := _recorded_date(row)) != "undated"
         and dated[:10] <= last_day
-        and not _is_assistant_row(row)
         and not is_definition(row)
-    )
+    ]
+
+
+async def _said_by_people(rows: list[Any], org: str, namespace: str) -> list[Any]:
+    """`rows` without the assistant's own, each memory with the speaker and the subject its
+    tags name, which only the vector legs put on a hit. The tags no leg read come from one
+    keyed read. A memory it gives none for is left out: it can be the assistant's."""
+    unread = [row for row in rows if tagged_row_hit(row) and row._row_tags is None]
+    found: RowTags = {}
+    if unread:
+        names = sorted({row.namespace or namespace for row in unread})
+        try:
+            found = await read_row_tags(org, names, [row.memory_key for row in unread])
+        except Exception as exc:  # noqa: BLE001 — additive: the rows whose tags a leg read count
+            degradations.partial("memory.ask", "assumption_rows_dropped", exc)
+    told = []
+    for row in rows:
+        if tagged_row_hit(row):
+            tags = row._row_tags
+            if tags is None:
+                tags = tags_of_hit(row, found, namespace)
+            if tags is None:
+                continue
+            whose = {"speaker": speaker_from_tags(tags), "about_other": "about:other" in tags}
+            row = row.model_copy(update=whose)
+        if not _is_assistant_row(row):
+            told.append(row)
+    return told
 
 
 async def _dated_after(run: _AskRun, recorded_on: str, asked_on: date) -> list[Any]:
@@ -761,7 +797,8 @@ async def _compare_assumption(run: _AskRun) -> None:
     memory has none after it, keeps the prompt it had."""
     if not run.given:
         return
-    search_input, namespace = run.search_input, str(run.search_input.namespace)
+    search_input = run.search_input
+    org, namespace = search_input.org, str(search_input.namespace)
     asked_on = question_date(observation_date=search_input.observation_date)
     last_day = asked_on.isoformat()
 
@@ -769,13 +806,14 @@ async def _compare_assumption(run: _AskRun) -> None:
         # A digest names no user: the leg read it for the request's.
         return hit_row_key(row, namespace).user_id or str(search_input.user_id or SENTINEL)
 
-    pool = [_under_own_date(row) for row in run.ranked]
-    restating = [
-        (words, _recorded_date(row), row)
-        for row in pool
-        if _comparable(row, last_day)
-        and (words := words_restated(run.given, row.content_excerpt or ""))
-    ]
+    def restated(row: Any) -> int:
+        return words_restated(run.given, row.content_excerpt or "")
+
+    pool = _comparable(run.ranked, last_day)
+    if not any(map(restated, pool)):
+        return
+    pool = await _said_by_people(pool, org, namespace)
+    restating = [(words, _recorded_date(row), row) for row in pool if (words := restated(row))]
     own = is_own(run.given)
     # A request that names no user reads everybody's memories: "I'm on call this week" may
     # then be a colleague's, and nothing says whose the asker's is.
@@ -791,8 +829,7 @@ async def _compare_assumption(run: _AskRun) -> None:
     def comes_after(row: Any) -> bool:
         key = hit_row_key(row, namespace)
         return (
-            _comparable(row, last_day)
-            and is_later(_recorded_date(row), recorded_on)
+            is_later(_recorded_date(row), recorded_on)
             and not written_before(str(row.created_at or ""), confirmed)
             and key.namespace == recorded_by.namespace
             and not (names_session(key.session_id) and key.session_id == recorded_by.session_id)
@@ -800,10 +837,11 @@ async def _compare_assumption(run: _AskRun) -> None:
             and (not own or user_of(row) == user_of(recorder))
         )
 
-    found = await _dated_after(run, recorded_on, asked_on)
+    found = _comparable(await _dated_after(run, recorded_on, asked_on), last_day)
+    found = await _said_by_people(found, org, namespace)
     hits = {hit_row_key(hit, namespace): hit for hit in found}
-    # A row both hold is judged as the search read it: the ask's own legs read no speaker and
-    # not whom a fact is about.
+    # A row both hold is judged as the search read it: with the time of its write, of which
+    # the ask's own legs give the day at most.
     pool = [hits.get(hit_row_key(row, namespace), row) for row in pool]
     # The search and the pool in turn: the search serves fact rows only, so a chunk or a
     # summary that holds the change is in the pool alone.

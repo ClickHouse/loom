@@ -14,6 +14,7 @@ import pytest
 
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.app.search_tag_filter import stamp_row_tags
 
 pytestmark = pytest.mark.asyncio
 
@@ -245,6 +246,8 @@ def _remembers_a_change(monkeypatch: pytest.MonkeyPatch) -> None:
             _hit(key, text).model_copy(update={"valid_at": day, "session_id": f"s-{key}"})
             for key, text, day in rows
         ]
+        for hit in hits:
+            stamp_row_tags(hit, [])  # as each leg of a search does
         return MemorySearchOutput(
             results=hits,
             embedding_model="fake-embed",
