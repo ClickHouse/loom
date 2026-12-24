@@ -1690,6 +1690,7 @@
  "tracker_live_serve": true,
  "tracker_live_text_budget_ms": 900,
  "tracker_live_timeout_s": 1.5,
+ "tracker_loom_store_cache_ttl_s": 30.0,
  "tracker_patch_line_timeout_s": 3.0,
  "tracker_restricted_repos_json": "",
  "tracker_self_service_allow_private_hosts": false,

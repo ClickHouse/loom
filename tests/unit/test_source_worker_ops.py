@@ -1699,6 +1699,7 @@ def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     assert op_class_for("knowledge.source.worker.commit") == "source.worker.write"
     assert op_class_for("knowledge.source.worker.stored") == "source.worker.poll"
     assert op_class_for("knowledge.source.worker.put") == "source.worker.write"
+    assert op_class_for("knowledge.source.worker.put_identities") == "source.worker.write"
     assert DEFAULT_LIMITS["source.worker.poll"] == Limit(capacity=20, rate=2)
     assert DEFAULT_ORG_LIMITS["source.worker.poll"] == Limit(capacity=200, rate=40)
     assert DEFAULT_LIMITS["source.worker.write"] == Limit(capacity=40, rate=0.5)
