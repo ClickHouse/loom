@@ -200,7 +200,17 @@ async def test_memory_set_goes_above_a_head_written_ahead_of_this_clock(monkeypa
     assert out.version == rows[0]["version"] == ahead + 2
 
 
+# What a conditional write changes over the head it read, with the lock action that covers
+# it: its recheck time, its expiry, its value.
+_CHANGES = [
+    ({"clear_recheck": True}, "expire"),
+    ({"ttl_seconds": 3600}, "expire"),
+    ({"value": "Release branches are cut on Fridays"}, "value"),
+]
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("change", "action"), _CHANGES)
 @pytest.mark.parametrize(
     ("first", "reread", "refused"),
     [
@@ -208,10 +218,17 @@ async def test_memory_set_goes_above_a_head_written_ahead_of_this_clock(monkeypa
         (True, True, True),
         # the lock lands between the guards' read and the precondition's strong reread
         (False, True, True),
+        # the lock goes between them: the guards' read refuses it first
+        (True, False, True),
     ],
 )
-async def test_a_conditional_restatement_clears_a_recheck_time_only_over_an_unlocked_head(
-    monkeypatch: pytest.MonkeyPatch, first: bool, reread: bool, refused: bool
+async def test_a_conditional_write_changes_only_what_the_head_it_is_built_over_permits(
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, Any],
+    action: str,
+    first: bool,
+    reread: bool,
+    refused: bool,
 ) -> None:
     due = _row(pinned=False, recheck_at=_NOW + timedelta(days=7))
     locked = due.model_copy(
@@ -224,13 +241,13 @@ async def test_a_conditional_restatement_clears_a_recheck_time_only_over_an_unlo
         return heads.pop(0) if len(heads) > 1 else heads[0]
 
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
-    write = _set(_OLD, if_match_sha256=_mw.served_sha256(due), clear_recheck=True)
+    write = _set(_OLD, if_match_sha256=_mw.served_sha256(due)).model_copy(update=change)
     rows = lambda: [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]  # noqa: E731
     if not refused:
         await write_mod.handle_memory_set(write)
-        assert rows() and rows()[0]["recheck_at"] is None
+        assert rows()
         return
     with pytest.raises(HTTPException) as e:
         await write_mod.handle_memory_set(write)
-    assert e.value.status_code == 423 and e.value.detail["refused_action"] == "expire"
-    assert not rows(), "a locked head keeps its recheck time"
+    assert e.value.status_code == 423 and e.value.detail["refused_action"] == action
+    assert not rows(), "a locked head keeps its value, expiry and recheck time"

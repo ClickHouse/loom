@@ -835,19 +835,15 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     holds = served is None if absent else current_sha == input.if_match_sha256
     if not holds:
         raise stale_hash_refusal(served, current_sha)
-    if existing is not None and not _same_version(existing, w.existing):
+    guarded = w.existing
+    if existing is not None and (
+        guarded is None
+        or (existing.memory_id, existing.version) != (guarded.memory_id, guarded.version)
+    ):
         # The version is built over this head: a lock that landed since the guards read
         # theirs refuses what it covers, as it would have there.
         _assert_unlocked_over(existing, input)
     w.existing = existing
-
-
-def _same_version(head: Any, other: Any) -> bool:
-    """Whether `head` and `other` are one version of one row."""
-    return other is not None and (head.memory_id, head.version) == (
-        other.memory_id,
-        other.version,
-    )
 
 
 def _served_first(heads: list[Any]) -> Any:
