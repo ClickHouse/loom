@@ -173,6 +173,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
     "PAST_TIME_UNSUPPORTED": ValidationError,  # a 422: the op has no such time field
+    # a 422 namespace.register answers for clean_up_auto beside a retention
+    "RETENTION_APPLIES": ValidationError,
     # the 422 a search with no word to order by is refused with
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
     "GLOSSARY_NEEDS_LEXICAL": ValidationError,

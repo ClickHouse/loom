@@ -105,6 +105,12 @@ SERVED: dict[str, dict[str, Served]] = {
                     " by pinning it.",
                     "The user decides it\n  by pinning it.",
                 ),
+                (  # no session start asks about out-of-date memories: the agent does
+                    "add it\n  to the question about out-of-date memories that this session "
+                    "already asks, and\n  send `memory.verify` when the person says keep.",
+                    "add it\n  to the one question you ask the user about out-of-date memories, "
+                    "and send\n  `memory.verify` when they say keep.",
+                ),
                 (  # capture review and suggestions are reviewed through the plugin's script
                     '- Memories and suggestions waiting for review: "Review" in reference.md.\n',
                     "",

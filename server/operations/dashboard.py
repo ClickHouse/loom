@@ -297,10 +297,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "tombstones each row at the version its preview showed"
         ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
-        "memory.touch": (
-            "an agent's keep-alive on memories it relies on; the memory drawer changes an "
-            "expiry with memory.set, which audits the change"
-        ),
         "memory.update": (
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
@@ -394,9 +390,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
         ),
     },
-    # ---- one coding session: its cost and the memories it was served
+    # ---- the coding sessions a person can see
     {
-        "session.receipt": f"{NOT_YET_IN_DASHBOARD}: the session timeline of the Code page",
         "session.list": (
             f"{CLIENT_CALL}; the dashboard opens a session from its run or from the Code page's "
             "list (code.agent_sessions)"

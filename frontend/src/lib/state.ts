@@ -374,7 +374,13 @@ function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   const replace = sheetEntry();
   if (!replace)
     rememberPlace(
-      { key: s.inspectedMemoryKey, agent: s.inspectedAgent, owner: s.inspectedOwner, scope: s.inspectedScope },
+      {
+        key: s.inspectedMemoryKey,
+        agent: s.inspectedAgent,
+        owner: s.inspectedOwner,
+        scope: s.inspectedScope,
+        from: s.inspectedFrom,
+      },
       opts.focusKey,
     );
   // A navigation's entry is made in the namespace it opens: the current one unless it names
@@ -686,6 +692,9 @@ export interface AppState {
    *  clears it. Optional, with no initial value and no line in `inspect`: the hand-off adds
    *  nothing to the index chunk. */
   inspectedSection?: "served" | { editFrom: string };
+  /** The page whose steps the inspected memory was opened from: a mark made in the drawer says
+   *  what it does not change there. */
+  inspectedFrom?: "session";
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
@@ -764,6 +773,7 @@ export interface AppState {
       namespace?: string;
       exact?: boolean;
       versions?: [string, string];
+      from?: "session";
     },
   ) => void;
   toggleSidebar: () => void;
@@ -967,6 +977,7 @@ export const useStore = create<AppState>((set, get) => ({
       inspectedAgent: inspected ? (place?.inspectedAgent ?? "") : (opened.inspectedAgent ?? ""),
       inspectedOwner: inspected ? (place?.inspectedOwner ?? null) : (opened.inspectedOwner ?? null),
       inspectedScope: inspected ? (place?.inspectedScope ?? null) : (opened.inspectedScope ?? null),
+      inspectedFrom: inspected ? place?.inspectedFrom : undefined,
     });
     addressPageNamespace();
   },
@@ -993,6 +1004,7 @@ export const useStore = create<AppState>((set, get) => ({
       inspectedScope: scope,
       inspectedCompare:
         inspectedMemoryKey && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
+      inspectedFrom: opts?.from,
     });
     // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
     // session it was read as and its namespace in the entry's state for a reload.

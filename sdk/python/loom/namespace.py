@@ -52,6 +52,7 @@ class NamespaceClient:
         retrieval_defaults: dict[str, Any] | None = None,
         review_policy: str | None = None,
         memory_protection: Literal["off", "people"] | None = None,
+        clean_up_auto: Literal["", "misleading", "misleading_and_unused"] | None = None,
         curator_mode: str | None = None,
         reminder_inbox: str | None = None,
         proposal_policy: dict[str, Any] | None = None,
@@ -106,6 +107,13 @@ class NamespaceClient:
         Only a signed-in person who administers the namespace changes it.
         Raises `NotAppliedError` when the server that answered does not keep it.
 
+        `clean_up_auto` — once a day Loom expires the memories no person wrote, changed,
+        pinned or verified that agents reported as misleading (`misleading`), or those and
+        the ones it served and no agent used (`misleading_and_unused`): at most 50 a day,
+        each restorable for 14 days; "" turns it off. Raises `ValidationError` with code
+        `RETENTION_APPLIES` where the namespace removes memories by age, and
+        `NotAppliedError` when the server that answered does not keep it.
+
         `document_review` — `agent_drafts` holds an agent's text edit of a
         published document as a draft a person publishes or rejects, and
         refuses its other changes to one; `off` publishes them. Only a
@@ -135,6 +143,7 @@ class NamespaceClient:
             "retrieval_defaults": retrieval_defaults,
             "review_policy": review_policy,
             "memory_protection": memory_protection,
+            "clean_up_auto": clean_up_auto,
             "curator_mode": curator_mode,
             "reminder_inbox": reminder_inbox,
             "proposal_policy": proposal_policy,

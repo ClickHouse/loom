@@ -36,7 +36,7 @@ from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_as
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
-from server.memory.domain.record_kinds import PRIVATE_TO
+from server.memory.domain.record_kinds import CLEAN_UP, PRIVATE_TO
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
 
@@ -108,7 +108,8 @@ def copied_memory_row(
     `source_trace`; without it the source's trace is carried, less a marker only the
     server writes (`copied_trace`). A set-aside decision's trace takes memory.set_aside's
     prefix (`set_aside_marked`), which tells the upstream rule to read its state. A copy of
-    a private note is an ordinary memory: it drops the tag that names the note's team."""
+    a private note is an ordinary memory: it drops the tag that names the note's team. A
+    copy also drops the mark of the automatic clean-up, which never took it."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
@@ -133,7 +134,7 @@ def copied_memory_row(
         version=version,
         value=value,
         source_trace=trace,
-        tags=[t for t in src.tags if not t.startswith(PRIVATE_TO)],
+        tags=[t for t in src.tags if not t.startswith((PRIVATE_TO, CLEAN_UP))],
         actor=actor,
         created_at=stamp,
         updated_at=stamp,
