@@ -193,6 +193,8 @@ def test_what_cannot_be_sent_exits_2(
     assert f"commit {SHA}, not {BASE}" in said("--delta", _delta(tmp_path), "--commit", BASE)
     assert "scip-clang symbols" in said("--index", index, "--commit", SHA, producer="scip-go")
     assert "not a SCIP delta" in said("--delta", index)
+    index.write_bytes(b"")  # what an indexer that failed can leave
+    assert "no file of" in said("--index", index, "--commit", SHA)
     index.write_bytes(b"\xff\xff\xff")
     assert "exit status 1" in said("--index", index, "--commit", SHA)
     server.refuse = 422

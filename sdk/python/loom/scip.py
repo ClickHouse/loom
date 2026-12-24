@@ -52,7 +52,7 @@ def convert(
     repository at `commit`. `source_root`: the checkout it was built in (default: the
     directory the index names). Needs protobuf (`pip install 'clickhouse-loom[scip]'`).
     The converter prints its counts and warnings; subprocess.CalledProcessError when it
-    fails."""
+    fails, ValueError when the index holds no file."""
     converter = next((path for path in _CONVERTERS if path.is_file()), None)
     if converter is None:
         raise FileNotFoundError("this build of the SDK carries no SCIP converter")
@@ -63,6 +63,8 @@ def convert(
     if producer == "scip-go":  # the Go harness's default
         argv.append("--exclude-generated")
     subprocess.run(argv, check=True)
+    if not json.loads(Path(out).read_bytes())["files"]:  # its upload would move the tier
+        raise ValueError(f"no file of {index} was converted")
 
 
 def _read(delta: str | Path, producer: str, commit: str) -> tuple[bytes, str, str]:

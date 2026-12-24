@@ -48,9 +48,9 @@ python -m loom scip-upload --index index.scip --namespace code-api \
   --producer scip-python --commit "$commit"
 ```
 
-Stop when the indexer fails (`set -e`), and read the `delta: <n> files` line of the first runs: an
-indexer that failed or ran in another directory can leave an index that holds no file, and its
-upload moves the tier too.
+Stop when the indexer fails (`set -e`). An index that holds no file, which a failed indexer can
+leave, is refused; one that holds only some files is not, so read the `delta: <n> files` line of
+the first runs.
 
 It landed when the command exits 0 and its last line is `batch <id>: applied`. The tier then
 names your commit:
@@ -65,7 +65,8 @@ than that after an upload.
 
 An index does not say which files are gone, so a file deleted since the last upload keeps its
 compiler rows. Before the index, send a delta that names the deleted files. `base` is the
-commit the command above printed before this run:
+commit the command above printed before this run, and the clone must hold it; on the first
+run it printed none, and there is nothing to delete:
 
 ```bash
 python - "$base" "$commit" >deleted.json <<'PY'
@@ -95,7 +96,9 @@ files a window of commits changed and write the delta file.
 2. **Read the base**: the commit the tier holds, from the `code.index_status` call above.
 3. **Check out the head** in a clone that also holds the base, with the build's dependencies
    installed, and run the language's script. `DELTA_OUT` (an absolute path) makes it write
-   the file instead of uploading; `PYTHON` is a Python with `protobuf>=7.35.1`:
+   the file instead of uploading; `PYTHON` is a Python with `protobuf>=7.35.1`. Remove the last
+   run's `delta.json` or `deltas` first: a run may write no file, and an old one sent again takes
+   the tier back:
 
    | Tier         | Command                                                                                | Needs beside `git`                                                                                       |
    | ------------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
