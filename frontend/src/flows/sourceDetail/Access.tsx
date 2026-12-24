@@ -42,6 +42,7 @@ import { CutList } from "./CutList";
 import { ExplainAccess } from "./ExplainAccess";
 import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
+import { TierSetting } from "./TierSetting";
 
 /** A served source's retention, read-only: what keeps or deletes its copies, the deletions
  *  that wait, what removals did to the decisions mined from them, and the way to change it. */
@@ -78,7 +79,8 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * `letInButton`. The place's administrator, and a platform administrator, ask there why a
  * person can or cannot read an item (`ExplainAccess`). The place's administrator sets there
  * the age past which a per-item source's copies are rechecked with the source before they
- * are shown (`RecheckAge`).
+ * are shown (`RecheckAge`), and the source's environment tier with the override reason the
+ * server shows them (`TierSetting`).
  */
 export function Access({
   org,
@@ -95,6 +97,7 @@ export function Access({
   onOpenRule,
   onOpenOptout,
   onRecheckSaved,
+  onTierSaved,
 }: {
   org: string;
   namespace: string;
@@ -116,6 +119,8 @@ export function Access({
   onOpenOptout: () => void;
   /** The server stored a new recheck age: its seconds. */
   onRecheckSaved: (seconds: number) => void;
+  /** The server stored a new tier. */
+  onTierSaved: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -147,6 +152,8 @@ export function Access({
         : t;
   // The server answers an age, 0 when off, only for a source that takes one.
   const recheck = detail.access_rule?.recheck_after_s;
+  // Answered to a namespace admin alone: who recorded an override and why.
+  const override = detail.tier_check?.state === "override" ? detail.tier_check.override : null;
   return (
     <div className="space-y-4">
       <MetaList>
@@ -214,6 +221,16 @@ export function Access({
       </MetaList>
       {caller.admin && recheck != null && (
         <RecheckAge org={org} namespace={namespace} name={detail.name} seconds={recheck} onSaved={onRecheckSaved} />
+      )}
+      {override?.reason && <p className="text-sm break-words">{`Override reason: ${override.reason}`}</p>}
+      {caller.admin && (
+        <TierSetting
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          tier={detail.tier ?? ""}
+          onSaved={onTierSaved}
+        />
       )}
       <ExplainAccess place={{ org, namespace }} caller={caller} />
       {takesControls(detail) ? (

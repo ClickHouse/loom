@@ -3251,6 +3251,8 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("tags", "card"),
             ("discover_org_wide", ""),
             ("profile", ""),
+            ("tier", "tier_check"),
+            ("tier_override_reason", "tier_check"),
             ("audience", "audience"),
         ],
     ),
@@ -3294,6 +3296,8 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("reads_as", "reads_as"),
             ("profile", ""),
             ("dry_run", ""),
+            ("tier", "tier_check"),
+            ("tier_override_reason", "tier_check"),
             ("audience", "audience"),
         ],
     ),
@@ -70416,6 +70420,42 @@ pub struct KnowledgeSourceTranscription {
     pub meeting_transcripts: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TierCheckViewState {
+    #[serde(rename = "unchecked")]
+    Unchecked,
+    #[serde(rename = "inherited")]
+    Inherited,
+    #[serde(rename = "match")]
+    Match,
+    #[serde(rename = "override")]
+    Override,
+    #[serde(rename = "mismatch")]
+    Mismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TierOverrideView {
+    pub tier: String,
+    pub deployment_tier: String,
+    pub by: String,
+    pub at: String,
+    #[serde(default = "default_tier_override_view_reason")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TierCheckView {
+    pub state: TierCheckViewState,
+    pub tier: String,
+    pub deployment_tier: String,
+    #[serde(rename = "override", default = "default_tier_check_view_override")]
+    pub r#override: Option<TierOverrideView>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceAddOutput {
@@ -70460,6 +70500,8 @@ pub struct KnowledgeSourceAddOutput {
     pub transcription: Option<KnowledgeSourceTranscription>,
     #[serde(default = "default_knowledge_source_add_output_transcription_unread")]
     pub transcription_unread: bool,
+    #[serde(default = "default_knowledge_source_add_output_tier_check")]
+    pub tier_check: Option<TierCheckView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72865,6 +72907,17 @@ impl SourceProfile {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceAddInputTier {
+    #[serde(rename = "production")]
+    Production,
+    #[serde(rename = "staging")]
+    Staging,
+    #[serde(rename = "development")]
+    Development,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceAddInput {
@@ -73041,6 +73094,18 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tier: Option<Option<KnowledgeSourceAddInputTier>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tier_override_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -73084,6 +73149,8 @@ impl KnowledgeSourceAddInput {
             rate_budget: None,
             discover_org_wide: None,
             profile: None,
+            tier: None,
+            tier_override_reason: None,
             dry_run: None,
             include_per_item: None,
         }
@@ -73292,6 +73359,22 @@ impl KnowledgeSourceAddInput {
     }
     pub fn profile_null(mut self) -> Self {
         self.profile = Some(None);
+        self
+    }
+    pub fn tier(mut self, tier: KnowledgeSourceAddInputTier) -> Self {
+        self.tier = Some(Some(tier));
+        self
+    }
+    pub fn tier_null(mut self) -> Self {
+        self.tier = Some(None);
+        self
+    }
+    pub fn tier_override_reason(mut self, tier_override_reason: impl Into<String>) -> Self {
+        self.tier_override_reason = Some(Some(tier_override_reason.into()));
+        self
+    }
+    pub fn tier_override_reason_null(mut self) -> Self {
+        self.tier_override_reason = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -75941,6 +76024,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub profile_version: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_derivation")]
     pub derivation: Option<KnowledgeSourceDerivation>,
+    #[serde(default = "default_knowledge_source_inspect_output_tier")]
+    pub tier: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_tier_check")]
+    pub tier_check: Option<TierCheckView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76302,6 +76389,10 @@ pub struct KnowledgeSourceEntry {
     pub derivation: Option<KnowledgeSourceDerivation>,
     #[serde(default = "default_knowledge_source_entry_unresolved")]
     pub unresolved: Option<KnowledgeSourceUnresolved>,
+    #[serde(default = "default_knowledge_source_entry_tier")]
+    pub tier: Option<String>,
+    #[serde(default = "default_knowledge_source_entry_tier_check")]
+    pub tier_check: Option<TierCheckView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78453,6 +78544,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub group_evidence: Option<KnowledgeSourceGroupEvidencePreview>,
     #[serde(default = "default_knowledge_source_update_output_derivation")]
     pub derivation: Option<KnowledgeSourceDerivation>,
+    #[serde(default = "default_knowledge_source_update_output_tier_check")]
+    pub tier_check: Option<TierCheckView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79181,6 +79274,19 @@ pub enum KnowledgeSourceUpdateInputDerivation {
     Resume,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputTier {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "production")]
+    Production,
+    #[serde(rename = "staging")]
+    Staging,
+    #[serde(rename = "development")]
+    Development,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateInput {
@@ -79472,6 +79578,18 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub tier: Option<Option<KnowledgeSourceUpdateInputTier>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tier_override_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceUpdateInput {
@@ -79525,6 +79643,8 @@ impl KnowledgeSourceUpdateInput {
             preview_sha256: None,
             recheck_after_s: None,
             derivation: None,
+            tier: None,
+            tier_override_reason: None,
             include_per_item: None,
         }
     }
@@ -79888,6 +80008,22 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn derivation_null(mut self) -> Self {
         self.derivation = Some(None);
+        self
+    }
+    pub fn tier(mut self, tier: KnowledgeSourceUpdateInputTier) -> Self {
+        self.tier = Some(Some(tier));
+        self
+    }
+    pub fn tier_null(mut self) -> Self {
+        self.tier = Some(None);
+        self
+    }
+    pub fn tier_override_reason(mut self, tier_override_reason: impl Into<String>) -> Self {
+        self.tier_override_reason = Some(Some(tier_override_reason.into()));
+        self
+    }
+    pub fn tier_override_reason_null(mut self) -> Self {
+        self.tier_override_reason = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -166376,6 +166512,15 @@ fn default_knowledge_source_add_output_transcription() -> Option<KnowledgeSource
 fn default_knowledge_source_add_output_transcription_unread() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_tier_override_view_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_tier_check_view_override() -> Option<TierOverrideView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_add_output_tier_check() -> Option<TierCheckView> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -167833,6 +167978,12 @@ fn default_knowledge_source_derivation_finished_at() -> String {
 fn default_knowledge_source_inspect_output_derivation() -> Option<KnowledgeSourceDerivation> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_tier() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_tier_check() -> Option<TierCheckView> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -168082,6 +168233,12 @@ fn default_knowledge_source_unresolved_complete() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_entry_unresolved() -> Option<KnowledgeSourceUnresolved> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_tier() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_tier_check() -> Option<TierCheckView> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
@@ -168640,6 +168797,9 @@ fn default_knowledge_source_update_output_group_evidence(
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_derivation() -> Option<KnowledgeSourceDerivation> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_tier_check() -> Option<TierCheckView> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {

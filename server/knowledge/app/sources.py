@@ -62,7 +62,16 @@ from server.clients import _vendor
 from server.clients import notion as notion_client
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
-from server.core import ch, governance_journal, ifc, leases, pg, request_work, rmt_carry
+from server.core import (
+    ch,
+    environment_tier,
+    governance_journal,
+    ifc,
+    leases,
+    pg,
+    request_work,
+    rmt_carry,
+)
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
 from server.core.ch_errors import retry_may_pass
@@ -173,6 +182,7 @@ from server.knowledge.app import (
     source_probes,
     source_profile,
     source_publication,
+    source_tiers,
     source_titles,
     sources_queue,
     sync_health,
@@ -1952,6 +1962,7 @@ async def handle_knowledge_source_list(
     await _count_held(input.org, input.namespace, found, entries)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
+    await _fill_tiers(found, entries, viewer)
     await _fill_cascades(input.org, input.namespace, found, entries)
     applied = await _fill_unresolved(input, found, entries)
     await _fill_profiles(
@@ -2179,6 +2190,19 @@ def _fill_governance(
         elif view.rules_unreadable and entry.sync is not None:
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RULES_UNREADABLE
+
+
+async def _fill_tiers(
+    found: list[KnowledgeSource], entries: list[Any], viewer: _WorkerViewer
+) -> None:
+    """Each source's `tier` and `tier_check` (`source_tiers.tier_view`), after the
+    governance fill: a held source reads blocked with `tier_mismatch`, the first reason. The
+    caller's admin role is read once, and only when an override's reason may be shown."""
+    admin = False
+    if any(source_tiers.check_of(s).state == "override" for s in found):
+        admin = await viewer.admin(found[0])
+    for src, entry in zip(found, entries, strict=True):
+        entry.tier, entry.tier_check = source_tiers.tier_view(src, entry.sync, admin=admin)
 
 
 async def _fill_cascades(
@@ -2459,6 +2483,7 @@ async def handle_knowledge_source_inspect(
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_profile(src, output, counts=details and domain.served(src))
         _fill_governance([src], [output], views)
+        await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
 
@@ -2688,8 +2713,6 @@ def _kind_of(input: KnowledgeSourceAddInput) -> str:
 
 
 async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
-    from server.knowledge.app import slack_sources  # it imports this module
-
     _require_self_service()
     name = domain.normalize_name(input.name)
     if not domain.valid_name(name):
@@ -2699,6 +2722,26 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
         )
     kind = _kind_of(input)
     _require_kind(kind)
+    admitted = await source_tiers.admit(
+        input.org,
+        input.namespace,
+        input.tier,
+        input.tier_override_reason,
+        what=f"source {name!r}",
+        dry_run=input.dry_run,
+    )
+    out = await _add_admitted(input, name, kind, admitted)
+    out.tier_check = environment_tier.view(admitted.check, admin=True)
+    return out
+
+
+async def _add_admitted(
+    input: KnowledgeSourceAddInput, name: str, kind: str, admitted: source_tiers.Admitted
+) -> KnowledgeSourceAddOutput:
+    """The add of a source whose tier `admitted` admitted, by its credential mode."""
+    from server.knowledge.app import slack_sources  # it imports this module
+
+    tier = {"tier": admitted.tier, "tier_override": admitted.override_json}
     controls, rules = _add_controls(input, name, kind), _add_rules(input, name, kind)
     backfill = slack_sources.require_add_fields(input, kind)
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
@@ -2723,14 +2766,21 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
-        return await add_crawl(input, name=name, kind=kind, config=config, items=items)
+        return await add_crawl(input, name=name, kind=kind, config=config, items=items, **tier)
     if input.crawl_options is not None:
         raise BadConfigError("crawl_options requires crawl credential mode")
     if input.credential_mode == "connected":
         from server.knowledge.app.connected_sources import add
 
         return await add(
-            input, name=name, kind=kind, config=config, items=items, sent=sent, budget=budget
+            input,
+            name=name,
+            kind=kind,
+            config=config,
+            items=items,
+            sent=sent,
+            budget=budget,
+            **tier,
         )
     source_id = str(uuid.uuid4())
     with source_draw.adding_scope(
@@ -2755,6 +2805,7 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
             items=items,
             options=options,
             budget=budget,
+            **tier,
         )
 
 
@@ -2800,10 +2851,12 @@ async def _add_shared(
     items: list[dict[str, Any]],
     options: dict[str, Any],
     budget: dict[str, Any],
+    tier: str,
+    tier_override: str,
 ) -> KnowledgeSourceAddOutput:
     """`knowledge.source.add` of a source holding its own credential, as `source_id`,
-    inside the scope its probes draw in; `options` are its parsed kind options and
-    `budget` its checked declared rate."""
+    inside the scope its probes draw in; `options` are its parsed kind options, `budget`
+    its checked declared rate, and `tier` and `tier_override` what its admission stores."""
     from server.knowledge.app import slack_sources  # it imports this module
 
     await require_source_admin(input.org, input.namespace)
@@ -2879,6 +2932,8 @@ async def _add_shared(
         access=(
             domain.MIRRORED_ACCESS if private == "members" or attendees else domain.NAMESPACE_ACCESS
         ),
+        tier=tier,
+        tier_override=tier_override,
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
@@ -3672,6 +3727,8 @@ async def handle_knowledge_source_update(
     _require_derivation_alone(input)
     _require_profile_alone(input)
     src = await _source_to_update(input)
+    if input.tier is not None or input.tier_override_reason is not None:
+        return await source_tiers.update(src, input)
     with source_draw.live_scope(src):
         if input.derivation is not None:  # sent alone (`_require_derivation_alone`)
             return await _set_derivation(src, input.derivation)
@@ -4777,9 +4834,15 @@ async def _set_paused(
                 config=config.model_copy(update={"paused": paused}),
                 selection=selection,
             )
-            # The same registration: its creation carries on.
+            # The same registration: its creation and its tier carry on.
             await store.insert_worker_registration(
-                dataclasses.replace(row, created_at=fresh.created_at, created_by=fresh.created_by)
+                dataclasses.replace(
+                    row,
+                    created_at=fresh.created_at,
+                    created_by=fresh.created_by,
+                    tier=fresh.tier,
+                    tier_override=fresh.tier_override,
+                )
             )
     return KnowledgeSourceUpdateOutput(
         name=src.name, copies="none" if config.mode == "live" else "kept"
@@ -6317,9 +6380,30 @@ def _option_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -
     return found
 
 
+def _override_audit() -> dict[str, Any]:
+    """The tier override the call granted (`environment_tier.override_audit`: its reason
+    as a digest, never the text); {} for none."""
+    granted = request_work.audit_notes().get("tier_override")
+    return {} if granted is None else {"tier_override": granted}
+
+
+def _update_tier_audit(input: KnowledgeSourceUpdateInput, response: Any) -> dict[str, Any]:
+    """An update's tier change: the stored tier before and after, the check it left and
+    the override it granted; {} for an update of anything else."""
+    if input.tier is None and input.tier_override_reason is None:
+        return {}
+    notes = request_work.audit_notes()
+    return {
+        "tier": {"before": notes.get("tier_before"), "after": notes.get("tier_after")},
+        "tier_check": (response.get("tier_check") or {}).get("state"),
+        **_override_audit(),
+    }
+
+
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
     """What an add's audit row records: the source as stored, never the
     credential. `loom.audit_log` outlives the source and must hold no secret."""
+    tier = {**({} if input.tier is None else {"tier": input.tier}), **_override_audit()}
     if input.credential_mode == "crawl":
         return {
             "org": input.org,
@@ -6330,6 +6414,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
             "dry_run": input.dry_run,
             "delegation": response["crawl_proof"],
             **_option_audit(input),
+            **tier,
         }
     if input.credential_mode == "connected":
         return {
@@ -6340,6 +6425,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
             "credential_mode": "connected",
             "dry_run": input.dry_run,
             **_option_audit(input),
+            **tier,
         }
     subject = {
         "org": input.org,
@@ -6354,6 +6440,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "dry_run": input.dry_run,
         **_card_audit(input),
         **_option_audit(input),
+        **tier,
     }
     if input.retention is not None:
         subject["retention"] = {
@@ -6428,10 +6515,11 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             **_reads_as_audit(mapping),
             "dry_run": input.dry_run,
         }
-    # `paused` and `discover_org_wide` are flags, and a declared rate and a recheck age
-    # limits, not content: a marked request's row names them too.
+    # `paused`, `discover_org_wide` and a tier are flags, a tier override's reason a
+    # digest, and a declared rate and a recheck age limits, not content: a marked
+    # request's row names them too.
     paused: dict[str, Any] = {} if input.paused is None else {"paused": input.paused}
-    paused |= _option_audit(input)
+    paused |= _option_audit(input) | _update_tier_audit(input, response)
     if input.recheck_after_s is not None:
         paused["recheck_after_s"] = input.recheck_after_s
     if request_work.mirror_marked():

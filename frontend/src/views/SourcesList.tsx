@@ -107,6 +107,7 @@ import {
 import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
+import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
 import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -564,7 +565,7 @@ function SourceRow({
         )}
         {stopped && (
           <div className="text-xs text-text-muted break-words">
-            {BLOCKED_LINE[reason]}
+            {(stopped === "tier" && tierLine(s.tier_check)) || BLOCKED_LINE[reason]}
             {admin && (
               <>
                 {" "}
@@ -573,13 +574,23 @@ function SourceRow({
                   type="button"
                   size="sm"
                   disabled={!idle}
-                  onClick={stopped === "retention" ? onSaveRetention : stopped === "rules" ? onSaveRules : onCheckAgain}
+                  onClick={
+                    stopped === "retention"
+                      ? onSaveRetention
+                      : stopped === "rules"
+                        ? onSaveRules
+                        : stopped === "tier"
+                          ? onOpen
+                          : onCheckAgain
+                  }
                 >
                   {stopped === "retention"
                     ? "Save the retention settings again"
                     : stopped === "rules"
                       ? RULE_WORDS.saveAgain
-                      : "Check again"}
+                      : stopped === "tier"
+                        ? SET_THE_TIER
+                        : "Check again"}
                 </Link>
               </>
             )}

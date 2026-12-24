@@ -160,6 +160,25 @@ describe("the Overview's card", () => {
     expect(screen.queryByRole("button", { name: "Edit card…" })).toBeNull();
   });
 
+  // Fails when a reader is not told a source's environment tier, or a source with none
+  // on a deployment with none shows a tier row.
+  it("shows every reader the source's environment tier, and no row while neither states one", async () => {
+    const held = {
+      ...DETAIL,
+      tier: "staging",
+      tier_check: { state: "mismatch", tier: "staging", deployment_tier: "production" },
+    };
+    render(overview(held));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("Environment tier")).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Sync stopped: tier staging doesn't match this production deployment\./),
+    ).toBeInTheDocument();
+    cleanup();
+    render(overview(DETAIL));
+    expect(screen.queryByText("Environment tier")).toBeNull();
+  });
+
   // Fails when a server a release behind (no card, no catalogue) leaves a line of the card,
   // or the rest of the Overview is lost.
   it("shows no card line from a server without the card or the catalogue", async () => {

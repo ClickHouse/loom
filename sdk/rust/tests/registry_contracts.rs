@@ -7284,6 +7284,16 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:derivation"
     );
+    assert_eq!(
+        encoded["tier"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:tier"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:tier_check"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -7388,6 +7398,11 @@ fn knowledge_source_add() {
         encoded["transcription_unread"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.add:transcription_unread"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:tier_check"
     );
 }
 #[test]
@@ -7561,6 +7576,11 @@ fn knowledge_source_update() {
         encoded["derivation"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:derivation"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:tier_check"
     );
 }
 #[test]

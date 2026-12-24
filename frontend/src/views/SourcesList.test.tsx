@@ -3789,6 +3789,29 @@ describe("a source's retention", () => {
     }
   });
 
+  // Fails when a source held for its environment tier names neither tier, or when Set the
+  // tier is offered to a viewer.
+  it("says a held source's tiers, with Set the tier for an admin", async () => {
+    const held = listed({
+      sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason: "tier_mismatch" },
+      tier: "staging",
+      tier_check: { state: "mismatch", tier: "staging", deployment_tier: "production" },
+    });
+    const line = "Sync stopped: tier staging doesn't match this production deployment.";
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(held);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    expect(within(r).getByText(line, { exact: false })).toBeInTheDocument();
+    expect(within(r).getByRole("button", { name: "Set the tier" })).toBeInTheDocument();
+    cleanup();
+    useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "acme", roles: ["viewer"] } });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const viewed = await row();
+    expect(within(viewed).getByText(line, { exact: false })).toBeInTheDocument();
+    expect(within(viewed).queryByRole("button", { name: "Set the tier" })).toBeNull();
+  });
+
   // Fails when Check again does not ask for a sync, or the list is not read again.
   it("Check again asks for a sync", async () => {
     admin();

@@ -28,6 +28,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.environment_tier import TIERS
 from server.core.field_classes import FIELD_CLASSES_MIGRATION
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
 from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION
@@ -162,6 +163,8 @@ _SOURCE_PAUSE_SINCE: Final = 365
 _LABELS = "loom.namespace_label_settings"
 # schemas/migrations/416_grant_expiry.sql, which adds a grant's expiry.
 _GRANT_EXPIRY_SINCE: Final = 416
+# schemas/migrations/420_knowledge_source_tier.sql, which adds a source's tier columns.
+_SOURCE_TIER_SINCE: Final = 420
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -366,6 +369,26 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         json_path=("options_json", "paused"),
         default=False,
         since=_SOURCE_PAUSE_SINCE,
+    ),
+    # A source's environment tier. Whether it syncs follows the deployment's tier, a
+    # setting, so a change may hold the source or let its upstream's content in again.
+    ("loom.knowledge_sources", "tier"): FieldRule(
+        "per_value",
+        "namespace",
+        "knowledge.source.update",
+        values=dict.fromkeys(("", *TIERS), "both"),
+        default="",
+        since=_SOURCE_TIER_SINCE,
+    ),
+    # A namespace admin's override, which lets a source of another tier than the
+    # deployment's sync (`server.core.environment_tier`). Its reason is never recorded.
+    ("loom.knowledge_sources", "tier_override"): FieldRule(
+        "presence",
+        "namespace",
+        "knowledge.source.update",
+        set_restricts=False,
+        default="",
+        since=_SOURCE_TIER_SINCE,
     ),
     # On, search and listing show the source's org-wide and link-shared copies to every
     # reader their list admits (`sources.discovers_org_wide`).

@@ -54235,7 +54235,9 @@
                 "kind_option",
                 "declared_rps",
                 "burst",
-                "class_rps"
+                "class_rps",
+                "tier",
+                "tier_override_reason"
                ]
               }
              ],
@@ -54848,6 +54850,40 @@
                "required": false,
                "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
                "metavar": "CLASS=RPS"
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's environment tier; default the deployment's. A tier other than the deployment's needs --tier-override-reason",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -54922,7 +54958,9 @@
                 "dry_run",
                 "apply",
                 "json",
-                "derivation"
+                "derivation",
+                "tier",
+                "tier_override_reason"
                ]
               }
              ],
@@ -55724,6 +55762,41 @@
                "required": false,
                "help": "cancel stops the profile backfill; resume restarts it after a cancel (not --resume, which resumes a paused source). A namespace admin's, given alone.",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development",
+                "inherit"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's environment tier, inherit to take the deployment's; given alone. A tier other than the deployment's with no override stops the source's sync",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               }
              ]
             },

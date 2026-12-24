@@ -62,6 +62,25 @@ def test_a_reads_as_mapping_is_refused_over_mcp_and_names_the_command_to_run() -
     assert shown["instead"] == mcp_op._PERSON_FIELD_INSTEAD["reads_as"]
 
 
+def test_a_tier_override_reason_is_refused_over_mcp_and_a_tier_alone_is_not() -> None:
+    """Fails when an agent can record the override that lets a source of another
+    environment tier sync, or when the refusal names no place a namespace admin gives it;
+    a tier sent alone reaches the handler, which holds a mismatched source."""
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    given = op.input_model(
+        org=ORG, namespace=NS, name="drive", tier="staging", tier_override_reason="drill"
+    )
+
+    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+
+    assert refused is not None
+    shown = refused["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"][0]) == ("OP_NOT_ON_MCP", "tier_override_reason")
+    assert "--tier-override-reason" in shown["instead"]
+    alone = op.input_model(org=ORG, namespace=NS, name="drive", tier="staging")
+    assert mcp_call._person_field_refusal(1, op, alone, {}, "req-1") is None
+
+
 @pytest.mark.parametrize("field", sorted(mcp_op._PERSON_FIELD_INSTEAD))
 def test_every_source_command_a_refusal_names_takes_the_namespace_and_the_source(
     field: str,

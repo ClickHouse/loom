@@ -172,6 +172,7 @@ from server.knowledge.app import (
     source_exclusions,
     source_push_turns,
     source_retirements,
+    source_tiers,
     suppression,
     writes,
 )
@@ -201,6 +202,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
+from server.knowledge.domain.source_controls import TIER_MISMATCH
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -604,6 +606,7 @@ async def _claim(
             want_rps=float(input.budget_want_rps or 0),
             now=now,
         ),
+        tier_held=source_tiers.held,
         kind=IDENTITIES,
         now=now,
     )
@@ -623,6 +626,7 @@ async def _claim(
                 features=features,
                 held=held,
             ),
+            tier_held=functools.partial(_tier_held, waiting=waiting),
             kind=DOCUMENTS,
             now=now,
         )
@@ -645,20 +649,24 @@ async def _first_started(
     may_write: Callable[[str], Awaitable[bool]],
     start: Callable[[_Due, str], Awaitable[_Started | None]],
     *,
+    tier_held: Callable[[KnowledgeSource], bool],
     kind: TurnKind,
     now: datetime,
 ) -> KnowledgeSourceWorkerClaimOutput | None:
     """The answer of the first of `offers`, in their order, that starts a turn of `kind`:
-    its whole row (`_row_of`), its turn lease (`_take`), then `start` with the state read
-    under that lease. Another replica of the caller may have ended the source's turn
-    between the poll's read and the lease, so that state decides whether a turn starts,
-    and is the one the answer is built from. None when no offer starts one."""
+    its whole row (`_row_of`), which `tier_held` may hold before any lease, its turn lease
+    (`_take`), then `start` with the state read under that lease. Another replica of the
+    caller may have ended the source's turn between the poll's read and the lease, so
+    that state decides whether a turn starts, and is the one the answer is built from.
+    None when no offer starts one."""
     for offer in offers:
         key = (offer.namespace, offer.name)
         found = rows.get(key) or await _row_of(org, subject, offer, may_write)
         if found is None:
             continue
         src = found.src
+        if tier_held(src):
+            continue
         claim = await _take(src, kind)
         if not claim:
             continue
@@ -673,6 +681,19 @@ async def _first_started(
             name="knowledge.source.worker.claim.release",
         )
     return None
+
+
+def _tier_held(src: KnowledgeSource, waiting: list[KnowledgeSourceWorkerAttention]) -> bool:
+    """Whether `src` is held by its tier; a held one takes no lease and is counted among
+    the sources that wait for a namespace admin."""
+    if not source_tiers.held(src):
+        return False
+    waiting.append(
+        KnowledgeSourceWorkerAttention(
+            namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=TIER_MISMATCH
+        )
+    )
+    return True
 
 
 def _unqualified(
@@ -1181,6 +1202,10 @@ async def current(
             config, _items = decode_assigned_source(src)
         except AssignedSourceRefused:
             raise _lost() from None
+        if source_tiers.held(src):
+            # Its tier changed since the claim: the turn ends here, and the lease with it.
+            await _release(lease_name, holder)
+            raise source_tiers.claim_lost()
         stored = await source_ops._read_state(src)
         home = await mirrors.assigned_home(src)
     if src.access == MIRRORED_ACCESS and home:

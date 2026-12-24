@@ -71,6 +71,8 @@ COLUMNS = (
     "pending_delete",
     "created_at",
     "updated_at",
+    "tier",
+    "tier_override",
     "version",
 )
 _TYPED = {

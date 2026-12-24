@@ -1320,7 +1320,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, their reads_as
-    # mappings (the emails and group names a bot's labels read as), and a crawl's
+    # mappings (the emails and group names a bot's labels read as), their tier overrides
+    # (`tier_override`: an admin's free-text reason and actor id), and a crawl's
     # selected addresses, approval and registrant: configuration an admin wrote (ids,
     # names, a filter's name fragment), and each source's controls, pending changes
     # (values, change ids, counts and admin subjects) and kept items (item ids, item times,

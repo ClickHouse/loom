@@ -562,6 +562,28 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByLabelText("Repository its documents describe")).toBeNull();
   });
 
+  // Fails when a tier of the source's own is not sent, its override reason is sent without
+  // one, or an assignment to a worker subject is offered a tier no assignment takes.
+  it("sends a tier of the source's own with its override reason, and none by default", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const select = await screen.findByLabelText("Environment tier");
+    expect(select).toHaveTextContent("This deployment's tier");
+    expect(screen.queryByLabelText(/^Override reason/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("tier");
+    await userEvent.click(select);
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText("Staging"));
+    fireEvent.change(screen.getByLabelText(/^Override reason/), { target: { value: "kept for a drill" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ tier: "staging", tier_override_reason: "kept for a drill", dry_run: true });
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   it("says the source was added without the repository, as a warning with Close", async () => {
     vi.mocked(sharedCodeRepos).mockResolvedValue([codeRepo("api")]);
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({

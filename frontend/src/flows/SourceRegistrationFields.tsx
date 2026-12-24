@@ -16,6 +16,15 @@ import { Summary } from "../components/ui/Summary";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
+  INHERIT,
+  TIER_HINT,
+  TIER_LABEL,
+  TIER_OPTIONS,
+  TIER_REASON_CHARS,
+  TIER_REASON_HINT,
+  TIER_REASON_LABEL,
+} from "../lib/environmentTiers";
+import {
   accessRuleWords,
   addFileType,
   ATTENDEES_NO_RETENTION,
@@ -849,6 +858,42 @@ function SourceRepository({
   );
 }
 
+/** The source's environment tier and, for a tier of its own, a namespace admin's override
+ *  reason, which the server asks for only when that tier differs from the deployment's. */
+function SourceTier({ form, set }: { form: SourceForm; set: SetField }) {
+  return (
+    <div className="space-y-2">
+      <div>
+        <Select
+          label={TIER_LABEL}
+          value={form.tier}
+          onSelect={(v) => set("tier", v)}
+          options={[...TIER_OPTIONS]}
+          aria-describedby="ksrc-tier-help"
+        />
+        <p id="ksrc-tier-help" className="mt-1 text-xs text-text-muted">
+          {TIER_HINT}
+        </p>
+      </div>
+      {form.tier !== INHERIT && (
+        <div>
+          <TextField
+            id="ksrc-tier-reason"
+            label={TIER_REASON_LABEL}
+            value={form.tierReason}
+            maxLength={TIER_REASON_CHARS}
+            onChange={(v) => set("tierReason", v)}
+            aria-describedby="ksrc-tier-reason-help"
+          />
+          <p id="ksrc-tier-reason-help" className="mt-1 text-xs text-text-muted">
+            {TIER_REASON_HINT}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SourceRegistrationFields({
   form,
   set,
@@ -1111,6 +1156,8 @@ export function SourceRegistrationFields({
         {form.credentialMode === "shared" && form.kind === "gdrive" && (
           <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />
         )}
+        {/* An assignment to a worker subject takes no tier: the source's settings set it. */}
+        {!worker && <SourceTier form={form} set={set} />}
       </fieldset>
     </>
   );

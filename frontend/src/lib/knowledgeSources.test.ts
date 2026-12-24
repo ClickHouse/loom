@@ -939,6 +939,23 @@ describe("the add form's other kinds", () => {
     expect(sourceFormFingerprint(zoom)).toBe(sourceFormFingerprint({ ...zoom, recordingLinks: false }));
   });
 
+  // Fails when an add sends the deployment's tier as a tier of its own, sends a reason with
+  // no tier, or a changed tier keeps the check that read the old one.
+  it("sends a tier of the source's own, with its override reason, and no tier otherwise", () => {
+    const drive = { ...named, folders: FOLDER, tierReason: "  kept for a drill " };
+    expect(sourceAddBody("o", "code-x", drive, true)).not.toHaveProperty("tier");
+    expect(sourceAddBody("o", "code-x", drive, true)).not.toHaveProperty("tier_override_reason");
+    expect(sourceAddBody("o", "code-x", { ...drive, tier: "staging" }, true)).toMatchObject({
+      tier: "staging",
+      tier_override_reason: "kept for a drill",
+    });
+    const slack = { ...named, kind: "slack" as const, channels: "C0123ABCD", tier: "development", tierReason: " " };
+    const sent = sourceAddBody("o", "code-x", slack, true);
+    expect(sent).toMatchObject({ tier: "development" });
+    expect(sent).not.toHaveProperty("tier_override_reason");
+    expect(sourceFormFingerprint(drive)).not.toBe(sourceFormFingerprint({ ...drive, tier: "staging" }));
+  });
+
   it("words a Zoom credential without the participants scope", () => {
     const scope = "meeting:read:list_past_participants:admin";
     expect(missingScopeLine({ participants: "unavailable", missing_scope: scope })).toBe(

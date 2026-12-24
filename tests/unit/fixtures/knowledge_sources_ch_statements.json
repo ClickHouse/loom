@@ -56,7 +56,7 @@
  "crawl_history": [
   [
    "query_all",
-   "SELECT DISTINCT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at FROM loom.knowledge_sources WHERE org = {org:String} AND credential_mode = 'crawl' ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}",
+   "SELECT DISTINCT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override FROM loom.knowledge_sources WHERE org = {org:String} AND credential_mode = 'crawl' ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}",
    "",
    {
     "limit": 6,
@@ -95,7 +95,7 @@
  "list_sources": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active ORDER BY name",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active ORDER BY name",
    "",
    {
     "ns": "team",
@@ -166,7 +166,7 @@
  "active_sources_in": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active ORDER BY namespace, name",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active ORDER BY namespace, name",
    "",
    {
     "names": [
@@ -254,7 +254,7 @@
  "connected_sources": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND credential_mode = 'connected' AND owner_subject = {subject:String} AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY namespace, name LIMIT {limit:UInt64}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND credential_mode = 'connected' AND owner_subject = {subject:String} AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') ORDER BY namespace, name LIMIT {limit:UInt64}",
    "",
    {
     "limit": 4097,
@@ -266,7 +266,7 @@
  "all_active_sources": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE active ORDER BY org, namespace, name",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE active ORDER BY org, namespace, name",
    "",
    {}
   ]
@@ -274,7 +274,7 @@
  "pending_delete_sources": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE NOT active AND pending_delete ORDER BY org, namespace, name",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE NOT active AND pending_delete ORDER BY org, namespace, name",
    "",
    {}
   ]
@@ -282,7 +282,7 @@
  "retired_since": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE NOT active AND updated_at >= {after:DateTime}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE NOT active AND updated_at >= {after:DateTime}",
    "",
    {
     "after": "2026-01-02T03:04:05"
@@ -292,7 +292,7 @@
  "get_source": [
   [
    "query_one",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} AND active LIMIT 1",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} AND active LIMIT 1",
    "",
    {
     "name": "docs",
@@ -304,7 +304,7 @@
  "latest_source": [
   [
    "query_one",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} LIMIT 1",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} LIMIT 1",
    "",
    {
     "name": "docs",
@@ -445,7 +445,7 @@
  "assigned_to": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY name LIMIT {limit:UInt32}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY name LIMIT {limit:UInt32}",
    "",
    {
     "limit": 5,
@@ -511,6 +511,8 @@
      "secret_enc": "",
      "source_id": "00000000-0000-4000-8000-000000000001",
      "source_kind": "gdrive",
+     "tier": "",
+     "tier_override": "",
      "updated_at": "2026-01-02T03:04:05",
      "worker_subject": ""
     }
@@ -564,7 +566,7 @@
  "org_sources_page": [
   [
    "query_all",
-   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
+   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
    "",
    {
     "after_name": "",
@@ -580,7 +582,7 @@
  "org_sources_page_kinds": [
   [
    "query_all",
-   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\n  AND CASE WHEN (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') THEN 'mcp' ELSE (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) END IN {kinds:Array(String)}\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
+   "\nSELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version\nFROM loom.knowledge_sources FINAL\nWHERE org = {org:String} AND active\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  ) AND namespace IN {ns_list:Array(String)}\n  AND (namespace, name) > ({after_ns:String}, {after_name:String})\n  AND CASE WHEN (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') THEN 'mcp' ELSE (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) END IN {kinds:Array(String)}\nORDER BY namespace, name\nLIMIT {limit:UInt32}\n",
    "",
    {
     "after_name": "",
@@ -665,7 +667,7 @@
  "sources_changed_since": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE active AND (updated_at >= {after:DateTime} OR (org, namespace, concat({lists:String}, name)) IN (SELECT org, namespace, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {lists:String}) AND updated_at >= {after:DateTime}) OR (org, namespace, concat({states:String}, name)) IN (SELECT org, namespace, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime}) OR (org, concat({states:String}, toString(source_id))) IN (SELECT org, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime})) ORDER BY org, namespace, name",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE active AND (updated_at >= {after:DateTime} OR (org, namespace, concat({lists:String}, name)) IN (SELECT org, namespace, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {lists:String}) AND updated_at >= {after:DateTime}) OR (org, namespace, concat({states:String}, name)) IN (SELECT org, namespace, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime}) OR (org, concat({states:String}, toString(source_id))) IN (SELECT org, state_key FROM loom.code_index_state FINAL WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime})) ORDER BY org, namespace, name",
    "",
    {
     "after": "2026-01-02T03:04:05",

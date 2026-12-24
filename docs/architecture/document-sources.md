@@ -602,6 +602,24 @@ messages for a pause; its calls draw on the budget of a source not paused when o
 the same token. A worker source keeps its own pause in its registration or assignment
 ([a worker subject's turn](#a-worker-subjects-turn)).
 
+### A source of another environment tier
+
+A source may carry an environment tier (`tier`: `production`, `staging` or
+`development`), and one with none takes the deployment's (`LOOM_ENVIRONMENT_TIER`). A
+source whose tier differs from the deployment's with no override for the pair is held
+([environment tiers](security.md#environment-tiers)): every sync turn of it ends
+`blocked` with `tier_mismatch` before it reads anything, a connected source's credential
+refresh included (`source_tiers.hold`, the first step of `_kind_turn`); a worker's claim
+skips it and names it in `attention` with `blocked` and `tier_mismatch`, taking no lease;
+and an upload or commit on a claim taken before the tiers differed releases the turn's
+lease and answers `CLAIM_LOST` with `reason: tier_mismatch`. `tier_mismatch` comes first
+among the blocked reasons, and every turn checks it, so it clears at the first turn after
+the tiers agree. `knowledge.source.list` and `knowledge.source.inspect` show a held
+source `blocked` with `tier_mismatch` whatever its stored state says, a worker source's
+included, with its `tier` and `tier_check`; a source with no tier on a deployment with
+none answers neither key. The sync pass over every source counts the held ones in
+`loom.knowledge.source.tier_held`.
+
 ### Source media jobs
 
 A recording source with `transcribe: true` and a Drive source whose `include` names

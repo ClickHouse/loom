@@ -517,6 +517,7 @@ def test_the_journal_files() -> None:
         "417_code_invocation_ranges.sql",
         "418_knowledge_source_card_owner.sql",
         "419_document_removal_version.sql",
+        "420_knowledge_source_tier.sql",
     ]
 
 

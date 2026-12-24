@@ -137,8 +137,8 @@ async def _replace(
     same registration sent again, answered as the first time with no write. The plan is
     confirmed against the held registration's ID, next generation and pause flag, so a
     source paused, resumed or replaced since the preview answers `stale`. The row keeps
-    the held ID, creation time and creator: an owner erasure whose cutoff covered the
-    registration still covers it."""
+    the held ID, creation time and creator, so an owner erasure whose cutoff covered the
+    registration still covers it, and the held tier and tier override."""
     if grant.source_id != input.replaces:
         raise EvidenceStale()
     with sequential_reads():
@@ -175,7 +175,13 @@ async def _replace(
         )
         source = held.source
         await source_store.insert_worker_registration(
-            dataclasses.replace(row, created_at=source.created_at, created_by=source.created_by)
+            dataclasses.replace(
+                row,
+                created_at=source.created_at,
+                created_by=source.created_by,
+                tier=source.tier,
+                tier_override=source.tier_override,
+            )
         )
     return await _replaced(held, plan.selection)
 

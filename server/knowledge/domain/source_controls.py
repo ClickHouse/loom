@@ -99,8 +99,12 @@ RULES_UNREADABLE = "exclusion_rules_unreadable"
 HOLDS_UNREADABLE = "holds_unreadable"
 SUPPRESSION_UNREADABLE = "suppression_unreadable"
 OPTOUT_UNREADABLE = "optout_unreadable"  # the namespace's attribution opt-out list
+# The source's environment tier differs from the deployment's with no override for the
+# pair (`server.core.environment_tier`): no turn of it runs until an admin resolves it.
+TIER_MISMATCH = "tier_mismatch"
 # Display priority: the first present is the one shown.
 BLOCK_REASONS = (
+    TIER_MISMATCH,
     RETENTION_UNREADABLE,
     RULES_UNREADABLE,
     HOLDS_UNREADABLE,
