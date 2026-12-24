@@ -905,11 +905,13 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
 the provider and model the server runs, that the conflict resolver is on, that the server's
 price table (`server/observability/cost_accumulator.py`) prices that model under the name
-the server bills it by, and, on a free local server, that the run can price every model its
-writes may call (below). A canned capture in a throwaway namespace then checks that the
-token is accepted, that the capture succeeds with no pipeline error and spends LLM tokens,
-that the table prices the model the extraction ran on, and that the server's cost ledger
-books the capture within 10 seconds. Each failure prints one line naming the fix.
+the server bills it by, on a free local server that every model the run's writes may call
+runs there (below), and that the table prices each of those models: the extraction
+verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and, while link suggestions
+are on, theirs. A canned capture in a throwaway namespace then checks that the token is
+accepted, that the capture succeeds with no pipeline error and spends LLM tokens, that the
+table prices the model the extraction ran on, and that the server's cost ledger books the
+capture within 10 seconds. Each failure prints one line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
@@ -920,18 +922,21 @@ no rates.
 the preflight. When a case ends, the run reads what the server's cost ledger
 (`cost.summary`) booked to the case's namespace and counts the case at that figure: the
 ledger prices each model call under its own model, the extraction verifiers' and the
-embedder's included. Until then each reply's tokens are priced from the server's price
-table under the name the server bills the reply's model by, and a reply adds the
-verifiers' tokens to the extraction model's. `--max-usd` (default 6) stops before the spend
-passes it, counting the captures in flight at the mean cost so far. Captures are posted past
-the exact-prompt cache, so every repeat runs the model again, and inline, so each reply
-carries its tokens; with `--deferred` the run polls each batch and prices it at the mean
-until the ledger books the worker's extraction. A case whose ledger has not booked each of
-its captures, and each deferred batch's extraction, within 10 seconds keeps its replies'
-price. The `cost` line counts those namespaces, and the ops that called a model the table
-does not price, which the ledger books at $0: an OpenAI-compatible embedder's model,
-usually, or a verifier the table does not list. What the server books after a case's read is not counted: the conflict resolver
-and link suggestions run in workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and
+embedder's included. It takes the figure once the ledger holds a successful row for each
+capture and a worker row for each deferred batch, and a second read half a second later
+agrees. Until then each reply's tokens are priced from the server's price table under the
+name the server bills the reply's model by, scaled by the preflight's ledger figure over its
+reply's price, since a reply adds the verifiers' tokens to the extraction model's.
+`--max-usd` (default 6) stops before the spend passes it, counting the captures in flight at
+the mean cost so far; a case whose ledger figure differs from its scaled replies' price can
+still carry the spend past it. Captures are posted past the exact-prompt cache, so every
+repeat runs the model again, and inline, so each reply carries its tokens; with `--deferred`
+the run polls each batch and prices it at the mean until the ledger books the worker's
+extraction. A case whose ledger read is refused, or does not hold every row within 10
+seconds, keeps its replies' price. The `cost` line counts those namespaces, and the ops that
+called a model the table does not price, usually an OpenAI-compatible embedder's, which the
+ledger books at $0. What the server books after a case's read is not counted: the conflict
+resolver and link suggestions run in workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and
 `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and their later spend is missed.
 
 **A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
@@ -941,12 +946,13 @@ the server bills it: `local`, $0. The run then refuses a model in
 `LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on,
 `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally: a case whose
 ledger has not caught up counts a verifier's or fallback model's tokens under the local
-model, and the cap misses what a worker books after a case's read. An empty verifier or fallback model is off; an empty resolver or link-suggestion
-model runs on `LOOM_LLM_MODEL`. The run needs the resolver on, which Loom Lite's local-LLM
-preset turns off, so a local run's rates measure that setup, not the preset's; the `server`
-line names the resolver's model. The run reads these settings from `LOOM_ENV_FILE`, and what
-the server takes at runtime is not there: a Models & keys configuration's local root or
-per-job models, or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL` or
+model, and the cap misses what a worker books after a case's read. An empty verifier or
+fallback model is off; an empty resolver or link-suggestion model runs on `LOOM_LLM_MODEL`.
+The run needs the resolver on, which Loom Lite's local-LLM preset turns off, so a local
+run's rates measure that setup, not the preset's; the `server` line names the resolver's
+model. The run reads these settings from `LOOM_ENV_FILE`, and what the server takes at
+runtime is not there: a Models & keys configuration's local root or per-job models, or an
+Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL` or
 `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`. With those, the run can price at $0 a model the
 server meters. A proxy at the local root that adds its own provider key is invisible to the
 run and to the server's ledger, and both price its model at $0.

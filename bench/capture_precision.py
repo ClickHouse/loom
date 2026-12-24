@@ -128,7 +128,7 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -235,8 +235,9 @@ CAPTURE_TIMEOUT_S = 300.0
 HEALTH_TIMEOUT_S = 10.0
 DEFERRED_POLL_S = 2.0
 DEFERRED_WAIT_S = 900.0
-# How long a read of a namespace's ledger waits for every capture's row, and between tries:
-# the server books a request's row within a fraction of a second, a worker's when it ends.
+# How long a read of a namespace's ledger waits for every capture's row, and between reads:
+# the server's event queue writes a row within a fraction of a second of its request or
+# worker pass ending, so two reads this far apart that agree hold every row.
 LEDGER_WAIT_S = 10.0
 LEDGER_POLL_S = 0.5
 CAPTURE_OP = "memory.set_from_messages"
@@ -297,8 +298,8 @@ MSG_NO_TOKENS = (
 )
 MSG_NO_LEDGER = (
     "capture-precision: the server's cost ledger (cost.summary) did not book the preflight "
-    "capture within {wait_s:g}s, so --max-usd would count each reply's tokens at the "
-    "extraction model's price. Check the server log for failed agent_events writes."
+    "capture within {wait_s:g}s ({answer}), so --max-usd would count each reply's tokens at "
+    "the extraction model's price. Check the server log for failed agent_events writes."
 )
 MSG_UNPRICED = (
     "capture-precision: {model} has no price in server/observability/cost_accumulator.py, so "
@@ -311,10 +312,12 @@ MSG_UNPRICED_LOCAL_NAME = (
 )
 MSG_HOSTED_MODELS = (
     "capture-precision: {url} runs its model on a free local server, but these models the "
-    "run's writes may call do not run there: {models}. Their tokens count under the local "
-    "model, at $0, or not at all, so --max-usd cannot cap the run. Set those settings to "
-    "local models or to empty (an empty verifier or fallback model is off; an empty resolver "
-    "or link-suggestion model runs on LOOM_LLM_MODEL), restart the server, then run again."
+    "run's writes may call do not run there: {models}. A case the server's ledger has not "
+    "caught up with counts their tokens under the local model, at $0, and a worker's calls "
+    "after a case's ledger read count not at all, so --max-usd cannot cap the run. Set those "
+    "settings to local models or to empty (an empty verifier or fallback model is off; an "
+    "empty resolver or link-suggestion model runs on LOOM_LLM_MODEL), restart the server, "
+    "then run again."
 )
 
 Post = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -1503,45 +1506,74 @@ def _si(n: int) -> str:
 @dataclass(frozen=True)
 class Ledger:
     """What the server's cost ledger booked to one namespace: the cost of each model call
-    under its own model, and the ops that called a model with no price, counted at $0."""
+    under its own model, the ops that called a model with no price, counted at $0, and the
+    ops it holds, so two reads agree only when no row landed between them."""
 
     usd: float
     unpriced_ops: int
+    ops: int
+
+
+NO_ROW = "no row for each capture"
 
 
 def utc_today() -> date:
     return datetime.now(UTC).date()
 
 
+def ledger_of(summary: Mapping[str, Any], captures: int, replays: int) -> Ledger | None:
+    """The ledger in a cost.summary reply by operation once it holds a successful row for
+    each of the `captures` posted and a worker row for each of the `replays` deferred ones;
+    None before. A capture the server refused, such as a 429 the client retried, books a
+    failed row of its own."""
+    ops: Counter[str] = Counter()
+    for row in summary.get("rows") or ():
+        ops[str(row.get("operation"))] += int(row.get("ops") or 0) - int(row.get("errors") or 0)
+    if ops[CAPTURE_OP] < captures or ops[REPLAY_OP] < replays:
+        return None
+    return Ledger(
+        float(summary.get("total_cost_usd") or 0.0),
+        int(summary.get("total_unpriced_ops") or 0),
+        int(summary.get("total_ops") or 0),
+    )
+
+
 async def read_ledger(
     post: Post, scope: Mapping[str, str], since: date, captures: int, replays: int
-) -> Ledger | None:
-    """What the ledger booked to the namespace of `scope` from the UTC day `since` on, once it
-    holds a row for each of the `captures` posted there and a replay for each of the
-    `replays` deferred ones; None when it does not within LEDGER_WAIT_S."""
+) -> tuple[Ledger | None, str]:
+    """What the ledger booked to the namespace of `scope` since the UTC day `since`, once it
+    holds every row (`ledger_of`) and a second read LEDGER_POLL_S later agrees: a worker books
+    a failed attempt too, so a batch's last attempt may still be on its way when the counts
+    are met. Past LEDGER_WAIT_S a read that holds every row is taken as it is. (None, why)
+    when no read held them, `why` the last read's refusal when it was refused."""
     deadline = time.monotonic() + LEDGER_WAIT_S
+    last: Ledger | None = None
     while True:
-        summary = await post(
-            "/v1/cost.summary",
-            {
-                "org": scope["org"],
-                "namespace": scope["namespace"],
-                "from_date": since.isoformat(),
-                "to_date": utc_today().isoformat(),
-                "group_by": ["operation"],
-                "include_cache": False,
-            },
-        )
-        ops: Counter[str] = Counter()
-        for row in summary.get("rows") or ():
-            ops[str(row.get("operation"))] += int(row.get("ops") or 0)
-        if ops[CAPTURE_OP] >= captures and ops[REPLAY_OP] >= replays:
-            return Ledger(
-                float(summary.get("total_cost_usd") or 0.0),
-                int(summary.get("total_unpriced_ops") or 0),
+        try:
+            summary = await post(
+                "/v1/cost.summary",
+                {
+                    "org": scope["org"],
+                    "namespace": scope["namespace"],
+                    # A day either side: the server dates each row by its own clock, and
+                    # the namespace is the run's alone.
+                    "from_date": (since - timedelta(days=1)).isoformat(),
+                    "to_date": (utc_today() + timedelta(days=1)).isoformat(),
+                    "group_by": ["operation"],
+                    "include_cache": False,
+                },
             )
-        if time.monotonic() >= deadline:
-            return None
+        except (httpx.HTTPError, ValueError) as e:
+            # A refused read, such as a roll-up refresh's 503, is a ledger not read yet.
+            ledger, why = None, _error_text(e)
+        else:
+            ledger, why = ledger_of(summary, captures, replays), NO_ROW
+        past = time.monotonic() >= deadline
+        if ledger is not None and (ledger == last or past):
+            return ledger, ""
+        if past:
+            return None, why
+        last = ledger
         await asyncio.sleep(LEDGER_POLL_S)
 
 
@@ -1551,7 +1583,9 @@ class CostMeter:
     priced from the server's price table under `billed` of the model it names, or of `model`
     when it names none, until `settle` counts its namespace at the server ledger's figure:
     a reply adds the extraction verifiers' tokens to the extraction model's, where the
-    ledger prices each call under its own model."""
+    ledger prices each call under its own model. Until then a reply's price is scaled by
+    the preflight's ledger figure over its reply's price, so the cap counts a dear verifier
+    while a case runs."""
 
     max_usd: float
     model: str
@@ -1560,11 +1594,12 @@ class CostMeter:
     answered: int = 0  # replies priced, the preflight's included
     done: int = 0  # case captures answered
     in_flight: int = 0
-    estimated: int = 0  # deferred replies, which carry no tokens, the ledger has not settled
+    estimated: int = 0  # deferred replies (no tokens) whose namespace the ledger has not settled
     tokens_in: int = 0
     cached_tokens_in: int = 0
     tokens_out: int = 0
     unpriced_ops: int = 0  # ops the ledger booked that called a model with no price
+    scale: float = 1.0  # a reply's price to the ledger's, from the preflight (`settle`)
     # Each namespace's spend as its replies price it, and its deferred replies, until the
     # ledger settles it: what is left is priced from the replies alone.
     pending: dict[str, float] = field(default_factory=dict)
@@ -1603,7 +1638,7 @@ class CostMeter:
             self.tokens_in += tokens_in
             self.cached_tokens_in += cached
             self.tokens_out += tokens_out
-            usd = self.price(
+            usd = self.scale * self.price(
                 self.billed(str(reply.get("llm_model") or self.model)),
                 tokens_in,
                 cached,
@@ -1614,12 +1649,16 @@ class CostMeter:
         self.answered += 1
         self.done += case_capture
 
-    def settle(self, namespace: str, ledger: Ledger | None) -> None:
+    def settle(self, namespace: str, ledger: Ledger | None, *, scales: bool = False) -> None:
         """Count `namespace` at the ledger's figure in place of its replies' price; a ledger
-        that did not catch up (None) leaves it priced from its replies."""
+        that did not catch up (None) leaves it priced from its replies. With `scales` (the
+        preflight's), the ratio of the two prices each later reply."""
         if ledger is None:
             return
-        self.spent_usd += ledger.usd - self.pending.pop(namespace, 0.0)
+        replied = self.pending.pop(namespace, 0.0)
+        if scales and replied > 0:
+            self.scale = ledger.usd / replied
+        self.spent_usd += ledger.usd - replied
         self.estimated -= self.pending_estimated.pop(namespace, 0)
         self.unpriced_ops += ledger.unpriced_ops
 
@@ -1833,7 +1872,7 @@ class LiveRun:
         self.stored += max(len(memories) - len(case.seeds), 0)
         prefixes = window_prefixes([str(b.get("session_id", "")) for b in bodies])
         events, turns = await self._events(scope) if self.read_events else (None, None)
-        ledger = await read_ledger(self.post, scope, since, captures, replays)
+        ledger, _ = await read_ledger(self.post, scope, since, captures, replays)
         self.meter.settle(scope["namespace"], ledger)
         return Trial(case, repeat, memories, events, turns, prefixes)
 
@@ -1960,42 +1999,55 @@ def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]
     return named_price(provider, model)
 
 
-def require_priced(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
+def require_priced(
+    model: str, health: Mapping[str, Any], settings: Mapping[str, Any], setting: str = ""
+) -> None:
     """SetupError unless the price table prices `model` under the name the server bills it
-    by. A metered model named `local` bills as `<provider>:local`, which no price lists by
-    design (`named_price`), so its refusal asks for the model's own name, not a price."""
+    by; the refusal names the `setting` that chose it, when one did. A metered model named
+    `local` bills as `<provider>:local`, which no price lists by design (`named_price`), so
+    its refusal asks for the model's own name, not a price."""
     billed = billed_as(model, health, settings)
     if is_priced_for(billed, embedding=False):
         return
     if model == LOCAL_MODEL_PRICE:
         raise SetupError(MSG_UNPRICED_LOCAL_NAME.format(model=model, billed=billed))
-    raise SetupError(MSG_UNPRICED.format(model=model))
+    raise SetupError(
+        MSG_UNPRICED.format(model=f"{model} ({env_var(setting)})" if setting else model)
+    )
 
 
-def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
-    """The models the run's writes may call that a local run cannot price, each with its
-    setting: the extraction verifiers, LOOM_LLM_FALLBACK_MODEL, the conflict resolver's model
-    and, while link suggestions are on, their model, not billed as LOCAL_MODEL_PRICE. A
-    capture's reply adds the verifiers' tokens, and those of any of its calls that falls
-    back, to the extraction's under a local model's name (`server/memory/app/pipeline.py`),
-    so on a free local server they would count at $0; the resolver and link suggestions run
-    in workers, which no reply counts. Empty when the server's own model is not billed as
-    local."""
-    if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
-        return []
-    hosted = []
+def job_models(settings: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Each model the run's writes may call besides the server's own, with its setting: the
+    extraction verifiers, LOOM_LLM_FALLBACK_MODEL, the conflict resolver's model and, while
+    link suggestions are on, their model."""
     keys = ["memory_extract_verify_models", "llm_fallback_model", "conflict_resolver_model"]
     if settings.get("memory_link_suggestions_enabled"):
         keys.append("memory_link_suggestions_model")
+    named = []
     for key in keys:
         for model in (m.strip() for m in str(settings.get(key) or "").split(",")):
             # The snapshot shows an empty setting as `(off)`, a job turned off, or as
-            # `(llm_model: <model>)`, a job on the server's own model, which bills as local.
-            if model.startswith("(") or not model:
-                continue
-            if billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
-                hosted.append(f"{model} ({env_var(key)})")
-    return hosted
+            # `(llm_model: <model>)`, a job on the server's own model.
+            if model and not model.startswith("("):
+                named.append((model, key))
+    return named
+
+
+def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
+    """The `job_models` a local run cannot price, each with its setting: those not billed as
+    LOCAL_MODEL_PRICE. A capture's reply adds the verifiers' tokens, and those of any of its
+    calls that falls back, to the extraction's under a local model's name
+    (`server/memory/app/pipeline.py`), so a case the ledger has not caught up with counts
+    them at $0, and the resolver and link suggestions run in workers, whose calls after a
+    case's ledger read count not at all. Empty when the server's own model is not billed as
+    local."""
+    if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
+        return []
+    return [
+        f"{model} ({env_var(key)})"
+        for model, key in job_models(settings)
+        if billed_as(model, health, settings) != LOCAL_MODEL_PRICE
+    ]
 
 
 def check_server(
@@ -2049,9 +2101,9 @@ async def preflight_ledger(post: Post, scope: Mapping[str, str], since: date) ->
     since the cap would then count every reply's tokens at the extraction model's price. A
     call to a model with no price, such as an OpenAI-compatible embedder's, which the ledger
     books at $0, is counted on the cost line, not refused."""
-    ledger = await read_ledger(post, scope, since, 1, 0)
+    ledger, why = await read_ledger(post, scope, since, 1, 0)
     if ledger is None:
-        raise SetupError(MSG_NO_LEDGER.format(wait_s=LEDGER_WAIT_S))
+        raise SetupError(MSG_NO_LEDGER.format(wait_s=LEDGER_WAIT_S, answer=why))
     return ledger
 
 
@@ -2095,6 +2147,9 @@ async def run_live(
         require_priced(model, health, settings)
         if hosted := hosted_models(health, settings):
             raise SetupError(MSG_HOSTED_MODELS.format(url=url, models=", ".join(hosted)))
+        # The ledger books a call to a model the table lacks at $0.
+        for job_model, setting in job_models(settings):
+            require_priced(job_model, health, settings, setting)
         post = _make_post(client, url, args.token, args.capture_timeout_s or CAPTURE_TIMEOUT_S)
         preflight_scope = {
             "org": args.org,
@@ -2128,7 +2183,7 @@ async def run_live(
                 require_priced(extraction, health, settings)
             meter.record(preflight, preflight_scope["namespace"], case_capture=False)
             ledger = await preflight_ledger(post, preflight_scope, since)
-            meter.settle(preflight_scope["namespace"], ledger)
+            meter.settle(preflight_scope["namespace"], ledger, scales=True)
             runs = [
                 run.run_case(case, r, plan.scopes[(case.id, r)], plan.bodies[(case.id, r)])
                 for r in range(args.repeats)
