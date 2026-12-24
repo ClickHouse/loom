@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 
 from server.cli import knowledge_source_inspect as inspect_cli
+from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
@@ -184,6 +185,39 @@ def test_the_decisions_mined_from_the_source_print_as_their_blocks(
     )
     lines = _shown(monkeypatch, capsys, answer)
     assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
+
+
+def test_a_chat_source_s_archive_imports_print_a_row_each(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the jobs inspect answers a namespace admin print nothing, as they did
+    while the text form printed no list of objects, or when a row leaves out the job's id,
+    state, error, pause reason or creation time, the ids `import-archive --job`, `--cancel`
+    and `--undo` take."""
+    running, refused = "ai_" + "1" * 24, "ai_" + "2" * 24
+    jobs = [
+        KnowledgeSourceArchiveImport(
+            job_id=running,
+            state="running",
+            paused_reason="screen_unavailable",
+            created_at="2026-12-20T09:00:00+00:00",
+        ),
+        KnowledgeSourceArchiveImport(
+            job_id=refused,
+            state="refused",
+            error="archive_unreadable",
+            error_reason="bad_zip",
+            created_at="2026-12-19T09:00:00+00:00",
+        ),
+    ]
+    lines = _shown(monkeypatch, capsys, _plain(kind="slack", archive_imports=jobs))
+    assert lines[-3:] == [
+        "archive_imports: 2",
+        f"  {running}\trunning\t\tscreen_unavailable\t2026-12-20T09:00:00+00:00",
+        f"  {refused}\trefused\tarchive_unreadable\t\t2026-12-19T09:00:00+00:00",
+    ]
+    # A caller below namespace admin is answered no job, and an older server no list.
+    assert not [line for line in _shown(monkeypatch, capsys, _plain()) if "archive" in line]
 
 
 def test_an_admin_s_declared_rate_and_budget_print_as_their_blocks(

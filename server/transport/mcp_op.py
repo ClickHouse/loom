@@ -469,9 +469,10 @@ _INSTEAD: dict[str, str] = {
         "`loom sources held` with the source's namespace and name (the SDK CLI)",
     ),
     "knowledge.source.import_archive": person_decision(
-        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
-        "import or cancels one",
-        "the CLI's `loom call` with this operation",
+        "in the dashboard's Library → Sources, the source's Jobs section, where a namespace "
+        "admin follows, cancels or undoes an import",
+        "`loom knowledge source import-archive`, which imports a chat source's workspace "
+        "export and confirms the import",
     ),
     "knowledge.links.confirm": person_decision(
         "in the Library document view's Links section → Confirm, which a namespace admin uses",

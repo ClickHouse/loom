@@ -251,9 +251,9 @@ const HIDDEN_FILTER_IGNORED = "Holds hidden text is not available on this deploy
 const HIDDEN_CHOICE_IGNORED = "Choosing the hidden passages agents read is not available on this deployment yet.";
 // The eleven fields a Library row and its dialogs read. Unprojected, a page of a hundred
 // is 72 kB, a third of it the content_preview no row renders (the row shows the
-// description). A document's source link, source date and hidden-text fields come with
-// its row when set and are not named: a server that predates them refuses a name it
-// does not know.
+// description). A document's source link, source date and hidden-text fields, and a held
+// document's hold fields, come with its row when set and are not named: a server that
+// predates them refuses a name it does not know.
 const LIBRARY_LIST_FIELDS = [
   "source_uri",
   "title",

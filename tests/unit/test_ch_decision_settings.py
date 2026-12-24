@@ -224,6 +224,8 @@ from server.memory.store import (
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
+from server.tracker.app import loom_gate
+from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
 
 OFF = {"use_query_condition_cache": 0}
@@ -1930,6 +1932,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team",
         ["kb/notes.md"],
         ch=c,
+    ),
+    # A tracker binding's statement over Loom's store while a native withhold applies in a
+    # read namespace (`ReadScope.decides`): what it leaves out decides what the caller reads.
+    "tracker statement under a native withhold": lambda c: loom_gate.query_rows(
+        "SELECT 1",
+        {},
+        scope=ReadScope("d", ("team",), decides=True),
+        tag="items",
+        max_execution_s=1.0,
+        query_settings=None,
     ),
     "revocation entries": lambda c: revocation_queue.of_sources(
         "acme",

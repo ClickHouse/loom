@@ -14044,7 +14044,7 @@ export interface KnowledgeSourceInspectOutput {
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
-  /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
+  /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins o */
   archive_imports?: KnowledgeSourceArchiveImport[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;
@@ -27861,6 +27861,7 @@ export interface TrackerLinksOutput {
   record?: Record<string, unknown>;
   computed_at?: string;
   tracker_unavailable?: boolean;
+  edges?: GraphEdge[] | null;
 }
 
 export interface TrackerReleaseInput {
@@ -28038,6 +28039,14 @@ export interface DanglingEdges {
   note?: string;
 }
 
+export interface StoreHealth {
+  items?: Record<string, number> | null;
+  ids_follow_addresses?: number | null;
+  columns?: Record<string, number> | null;
+  links?: Record<string, number> | null;
+  unreadable_namespaces?: number;
+}
+
 export interface TrackerSourceCheckOutput {
   name: string;
   database?: string;
@@ -28050,6 +28059,7 @@ export interface TrackerSourceCheckOutput {
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
   store?: "external" | "loom";
+  health?: StoreHealth | null;
 }
 
 export interface TrackerSourceInspectInput {
