@@ -869,8 +869,8 @@ loom knowledge source import-archive --namespace eng --name eng-slack \
 The source's sync turns then write the documents, as the `imported` source class, and
 `--wait` follows the import to its end. Library → Sources shows the job in the source's
 **Jobs** section with the same counts, and `loom knowledge source inspect` lists up to
-five of the source's jobs: the open one and those that changed last. `--cancel <job>` stops
-a job, and what it wrote stays.
+five of the source's jobs: the open one, a preview waiting for its confirm and those that
+changed last. `--cancel <job>` stops a job, and what it wrote stays.
 `--undo <job>` counts the documents the job wrote that nothing has rewritten since, asks for
 the source's name and removes them, restorably, at most 2,000 documents per sync turn of
 the source; a document live sync rewrote stays, and so does one a legal hold covers.
@@ -882,6 +882,12 @@ keep-out entries as live history does, and leaves when its channel turns private
 shared with another organisation or is deleted. Live sync does not check an imported thread
 against Slack again, so a single message deleted in Slack afterwards stays as the export
 held it: exclude the thread to take it out.
+
+An author rule keeps an app's own posts out of the import as it keeps them out of live
+sync. Add it with the app's member ID before the dry run
+([author rules](#retention-exclusion-rules-and-the-opt-out-reaction)): it leaves out the
+threads the app started and the app's messages in a channel-day. The rule reads the
+writer's ID, which the export keeps even where it leaves out message metadata.
 
 ## Sizing
 

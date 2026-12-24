@@ -696,9 +696,10 @@ async def _fresh(src: KnowledgeSource) -> KnowledgeSource:
     return fresh
 
 
-async def jobs_of(src: KnowledgeSource, limit: int = JOBS_READ) -> list[JobView]:
-    """The source's newest jobs, leaving out those of an earlier source of the name."""
-    jobs = await archive_imports.jobs_of(src.org, src.namespace, src.name, limit=limit)
+async def jobs_of(src: KnowledgeSource) -> list[JobView]:
+    """The source's JOBS_READ newest jobs, leaving out those of an earlier source of the
+    name."""
+    jobs = await archive_imports.jobs_of(src.org, src.namespace, src.name, limit=JOBS_READ)
     return [v for v in jobs if v.job.source_id == src.source_id]
 
 
@@ -803,15 +804,18 @@ async def end_jobs(src: KnowledgeSource) -> None:
 
 async def jobs_for_inspect(src: KnowledgeSource) -> list[KnowledgeSourceArchiveImport]:
     """The source's jobs as inspect lists them, newest first. Of the JOBS_READ newest, which
-    `_refuse_open` reads too, the open one and those that moved last (`last_change`),
-    INSPECT_JOBS in all: an older job an undo moves stays listed while the undo blocks a new
-    import and once it ends, so whoever follows it reads how it ended."""
+    `_refuse_open` reads too, the open one, a preview waiting for its confirm and those that
+    moved last (`last_change`), INSPECT_JOBS in all: an older job an undo moves stays listed
+    while the undo blocks a new import and once it ends, so whoever follows it reads how it
+    ended, and undos of older jobs never push out a preview that can still be confirmed."""
     now = utc_now()
     found = await jobs_of(src)
-    moved = heapq.nlargest(
-        INSPECT_JOBS, found, key=lambda v: (is_open(effective_state(v, now)), last_change(v))
-    )
-    listed = {v.job.job_id for v in moved}
+
+    def rank(v: JobView) -> tuple[bool, datetime]:
+        state = effective_state(v, now)
+        return is_open(state) or state == "previewed", last_change(v)
+
+    listed = {v.job.job_id for v in heapq.nlargest(INSPECT_JOBS, found, key=rank)}
     return [view(v, now) for v in found if v.job.job_id in listed]
 
 

@@ -718,6 +718,7 @@ def test_ctrl_c_names_the_job_and_exits_130(
 @pytest.mark.parametrize(
     ("mode", "said"),
     [
+        ("probe", "Stopped before anything was uploaded or recorded."),
         (
             "dry_run",
             "Stopped before the server named a job. Run the command again: it names the "
@@ -738,8 +739,9 @@ def test_ctrl_c_during_a_request_names_the_way_back(
     mode: str,
     said: str,
 ) -> None:
-    """Fails when Ctrl-C while the dry run or the confirm is on the wire ends in a
-    traceback, or leaves the person without the job the server may already hold."""
+    """Fails when Ctrl-C while the limits probe, the dry run or the confirm is on the wire
+    ends in a traceback, leaves the person without the job the server may already hold, or
+    names one the dry run may have recorded before it was sent."""
     importing(server, listing(previewed()))
     answers = server.post_op
 
@@ -994,32 +996,55 @@ def test_job_picks_up_a_preview(server: Server, capsys: pytest.CaptureFixture[st
     )
 
 
-_PLANNED = "would have been written, 5 already held by live sync"
+_NOT_READY = "nothing written; 60 counted before the preview ended"
 
 
 @pytest.mark.parametrize(
-    ("jobs", "documents"),
+    ("jobs", "documents", "status"),
     [
         # A preview stopped once it was ready: its counts are its preview's.
-        ([job("cancelled", preview=COUNTS, counts=COUNTS)], f"60 {_PLANNED}"),
-        # A preview that failed or was stopped before it was ready: its counts so far.
-        ([job("failed", error="leg_failed", counts=COUNTS | {"documents": 12})], f"12 {_PLANNED}"),
-        ([job("cancelling", counts=COUNTS), job("cancelled", counts=COUNTS)], f"60 {_PLANNED}"),
+        (
+            [job("cancelled", preview=COUNTS, counts=COUNTS)],
+            "60 would have been written, 5 already held by live sync",
+            1,
+        ),
+        # A preview that failed or was stopped before it was ready counted, never planned.
+        (
+            [job("failed", error="leg_failed", counts=COUNTS | {"documents": 12})],
+            "nothing written; 12 counted before the preview ended",
+            1,
+        ),
+        ([job("cancelling", counts=COUNTS), job("cancelled", counts=COUNTS)], _NOT_READY, 1),
+        # A preview still stopping has counted so far.
+        (
+            [job("cancelling", counts=COUNTS)],
+            "60 counted so far, 5 already held by live sync",
+            0,
+        ),
         # A confirmed import stopped during its run wrote its own counts.
-        ([job("cancelled", confirmed_at=STARTS, preview=COUNTS, counts=COUNTS)], "60 written"),
+        ([job("cancelled", confirmed_at=STARTS, preview=COUNTS, counts=COUNTS)], "60 written", 1),
     ],
-    ids=["cancelled_preview", "failed_preview", "cancelling_preview", "cancelled_import"],
+    ids=[
+        "cancelled_preview",
+        "failed_preview",
+        "cancelling_preview_followed",
+        "cancelling_preview",
+        "cancelled_import",
+    ],
 )
 def test_only_a_confirmed_job_has_written(
     server: Server,
     capsys: pytest.CaptureFixture[str],
     jobs: list[dict[str, Any]],
     documents: str,
+    status: int,
 ) -> None:
-    """Fails when a job that ended before a confirm prints its counts as written: it wrote
-    nothing, and the dashboard's Jobs section shows what it would have written."""
+    """Fails when a job that ended before a confirm prints its counts as written, or a
+    preview cut short before it was ready prints them as what it would have written: the
+    first wrote nothing, and the second never counted what the import would write. The
+    dashboard's Jobs section reads them the same way."""
     server.inspects = [listing(j) for j in jobs]
-    assert run("--job", JOB, *(["--wait"] if len(jobs) > 1 else [])) == 1
+    assert run("--job", JOB, *(["--wait"] if len(jobs) > 1 else [])) == status
     assert f"documents: {documents}" in capsys.readouterr().out.splitlines()
 
 
@@ -1059,6 +1084,39 @@ def test_a_followed_job_inspect_stops_listing_is_not_called_gone(
         f"Job {JOB} is no longer among the jobs inspect lists on chat; list them with: "
         + INSPECT_CMD
     )
+
+
+def test_a_read_with_no_answer_or_a_busy_server_is_read_again(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when one read of a followed job that gets no answer, a 429 or a 503 (a
+    replica restarting) ends the wait as a refusal while the job runs on, or when a
+    refusal that does end it leaves the person without the command that picks it up."""
+    restarting = {"code": "OVERLOADED", "message": "restarting", "retry_after_s": 30}
+    server.inspects = [
+        listing(job("running")),
+        (0, {"detail": "TimeoutError: timed out"}),
+        (503, {"detail": restarting}),
+        (429, {"detail": {"code": "RATE_LIMITED", "message": "slow down"}}),
+        listing(job("done", confirmed_at=STARTS, counts=COUNTS)),
+    ]
+    assert run("--job", JOB, "--wait") == 0
+    # The poll's wait, then the wait each answer names, or the poll's when it names none.
+    poll = archive_cli.POLL_S
+    assert server.waits == [poll, poll, 30.0, poll]
+    err = capsys.readouterr().err
+    assert (
+        f"job {JOB} not read (no answer: TimeoutError: timed out); reading it again in 10 s" in err
+    )
+    assert f"job {JOB} not read (HTTP 503 OVERLOADED: restarting); reading it again in 30 s" in err
+
+    forbidden = {"code": "FORBIDDEN", "message": "the token lacks the role"}
+    server.inspects = [listing(job("running")), (403, {"detail": forbidden})]
+    assert run("--job", JOB, "--wait") == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == [
+        "knowledge.source.inspect → HTTP 403 FORBIDDEN: the token lacks the role",
+        f"Job {JOB} was not read; follow it with: {command('--job', JOB, '--wait')}",
+    ]
 
 
 # ---- cancel and undo --------------------------------------------------------------------
@@ -1239,6 +1297,31 @@ def test_bad_flags_exit_2(server: Server, export: Path, argv: list[str]) -> None
     except SystemExit as e:  # argparse's own refusal
         status = int(e.code or 0)
     assert status == 2 and server.calls == []
+
+
+def test_json_prints_a_document_when_the_command_stops_before_a_request(
+    monkeypatch: pytest.MonkeyPatch,
+    server: Server,
+    export: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `--json` leaves standard output empty on exit 2: a flag combination the
+    command refuses, an export it cannot read, a channel name the export does not hold, or
+    no session."""
+    listed = tmp_path / "listed.zip"
+    with zipfile.ZipFile(listed, "w") as archive:
+        archive.writestr("channels.json", json.dumps([{"id": "C0GENERAL1", "name": "general"}]))
+    for argv in [
+        [str(export), "--cancel", JOB],
+        [str(tmp_path / "missing.zip")],
+        [str(listed), "--channel", "random"],
+    ]:
+        assert run(*argv, "--json") == 2
+        assert json.loads(capsys.readouterr().out) == {}
+    monkeypatch.setattr(source_cli, "refused_for_agent", lambda source: True)
+    assert run("--cancel", JOB, "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {} and server.calls == []
 
 
 def test_wait_goes_with_an_import_and_with_job(server: Server, export: Path) -> None:

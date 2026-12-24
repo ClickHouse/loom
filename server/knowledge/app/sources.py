@@ -2507,9 +2507,9 @@ async def _fill_rate(
 async def _archive_imports(
     src: KnowledgeSource, viewer: _WorkerViewer
 ) -> list[KnowledgeSourceArchiveImport]:
-    """A chat source's archive import jobs, its open one and those that moved last, for its
-    namespace's admins alone; [] for anyone else and for another kind. A failed read
-    raises, as inspect's other reads of the source do."""
+    """A chat source's archive import jobs, its open one, a preview waiting for its confirm
+    and those that moved last, for its namespace's admins alone; [] for anyone else and for
+    another kind. A failed read raises, as inspect's other reads of the source do."""
     if src.kind not in ARCHIVE_KINDS or not await viewer.admin(src):
         return []
     from server.knowledge.app import archive_import  # it imports this module

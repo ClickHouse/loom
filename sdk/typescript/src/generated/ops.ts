@@ -14044,7 +14044,7 @@ export interface KnowledgeSourceInspectOutput {
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
-  /** Up to five of a chat source's archive import jobs, newest first: its open job and those that changed last; namespace admins only, [] for anyone else. */
+  /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins o */
   archive_imports?: KnowledgeSourceArchiveImport[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;

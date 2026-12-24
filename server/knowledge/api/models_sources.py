@@ -3972,7 +3972,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
         description="Up to five of a chat source's archive import jobs, newest first: its "
-        "open job and those that changed last; namespace admins only, [] for anyone else.",
+        "open job, a preview waiting for its confirm and those that changed last; namespace "
+        "admins only, [] for anyone else.",
     )
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)

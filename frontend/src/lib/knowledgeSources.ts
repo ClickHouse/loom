@@ -1385,9 +1385,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** Where a mirrored source's group entries find their members; null for any other
    *  source, absent from an older server. */
   group_evidence?: SourceGroupEvidence | null;
-  /** Up to five of a chat source's archive import jobs, newest first: its open job and
-   *  those that changed last. Answered to a namespace admin; [] for anyone else and for
-   *  another kind; absent from an older server. */
+  /** Up to five of a chat source's archive import jobs, newest first: its open job, a
+   *  preview waiting for its confirm and those that changed last. Answered to a namespace
+   *  admin; [] for anyone else and for another kind; absent from an older server. */
   archive_imports?: KnowledgeSourceArchiveImport[];
 }
 

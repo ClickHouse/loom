@@ -66,9 +66,9 @@ NAMES_SHOWN: Final = 10  # the export's channel names a `--channel` refusal list
 # The states whose counts rise while the job is followed; a queued job still holds its
 # preview's.
 RISING: Final = frozenset({"previewing", "running", "cancelling", "undo_queued", "undoing"})
-# The states whose job is yet to write what its figures count; a job that ended unconfirmed
-# would have written them.
-TO_WRITE: Final = frozenset({"previewing", "previewed", "queued"})
+# The states whose job is yet to write what its preview counts; a job that ended
+# unconfirmed would have written it.
+TO_WRITE: Final = frozenset({"previewed", "queued"})
 # Answers after which a part is sent again: no answer (a dropped connection, a timeout), a
 # rate limit or an overloaded server.
 RESENT: Final = frozenset({0, 429, 503})
@@ -207,11 +207,22 @@ class _Export:
 
 
 def _cmd_import_archive(args: argparse.Namespace) -> int:
+    """The command. With `--json` its document is printed whatever the exit: `{}` when the
+    flags, the export or the session stop it before any request."""
+    doc: dict[str, Any] = {}
+    try:
+        return _command(args, doc)
+    finally:
+        if args.json:
+            print(json.dumps(doc, indent=2, sort_keys=True))
+
+
+def _command(args: argparse.Namespace, doc: dict[str, Any]) -> int:
     form = _form(args)
     if not form:
         return 2
     if form != "import":
-        return _run(args, form, None)
+        return _run(args, form, None, doc)
     path = Path(args.archive)
     try:
         f = path.open("rb")
@@ -226,14 +237,14 @@ def _cmd_import_archive(args: argparse.Namespace) -> int:
         channels = _channel_ids(f, path, args.channel)
         if channels is None:
             return 2
-        return _run(args, form, _Export(path, f, size, channels))
+        return _run(args, form, _Export(path, f, size, channels), doc)
 
 
-def _run(args: argparse.Namespace, form: str, export: _Export | None) -> int:
+def _run(args: argparse.Namespace, form: str, export: _Export | None, doc: dict[str, Any]) -> int:
     principal = _principal(args)
     if principal is None:
         return 2
-    run = _Run(args, *principal, job_id=args.job or args.cancel or args.undo or "")
+    run = _Run(args, *principal, doc=doc, job_id=args.job or args.cancel or args.undo or "")
     try:
         if form == "cancel":
             return run.cancel()
@@ -246,9 +257,7 @@ def _run(args: argparse.Namespace, form: str, export: _Export | None) -> int:
         print(f"\n{run.stopped()}", file=sys.stderr)
         return 130
     finally:
-        if args.json:
-            print(json.dumps(run.doc, indent=2, sort_keys=True))
-        else:
+        if not args.json:
             print_notes(*run.noted)
 
 
@@ -326,6 +335,9 @@ class _Run:
     noted: list[dict[str, Any]] = field(default_factory=list)
     # The job the flags or the dry run named; '' until one does.
     job_id: str = ""
+    # Whether the dry run over the uploaded parts was sent, which may record a job before
+    # its answer names it.
+    dry_run_sent: bool = False
 
     @property
     def name(self) -> str:
@@ -407,23 +419,27 @@ class _Run:
 
     def stopped(self) -> str:
         """What a Ctrl-C between two requests leaves: the job named so far goes on in the
-        server as the last request left it, and `--job` shows where it stands. Before the
-        dry run answers, it may have recorded a job, which a run again names before it
-        uploads anything."""
-        if not self.job_id:
+        server as the last request left it, and `--job` shows where it stands. A dry run
+        sent and not yet answered may have recorded a job, which a run again names before
+        it uploads anything; before it is sent, nothing is uploaded or recorded."""
+        if self.job_id:
+            again = self.command("--job", self.job_id)
+            return (
+                f"Stopped. Job {self.job_id} goes on in the server; see where it stands with: "
+                + again
+            )
+        if self.dry_run_sent:
             return (
                 "Stopped before the server named a job. Run the command again: it names the "
                 "source's open job, one the dry run may have recorded, before it uploads "
                 "anything."
             )
-        again = self.command("--job", self.job_id)
-        return (
-            f"Stopped. Job {self.job_id} goes on in the server; see where it stands with: {again}"
-        )
+        return "Stopped before anything was uploaded or recorded."
 
     def unlisted(self, job_id: str, lead: str) -> int:
-        """`job_id` missing from inspect's jobs, which are the source's open one and those
-        that changed last: `lead`, then the command that lists them, on standard error; 1."""
+        """`job_id` missing from inspect's jobs, which are the source's open one, a preview
+        waiting for its confirm and those that changed last: `lead`, then the command that
+        lists them, on standard error; 1."""
         listed = self.command(verb="inspect")
         print(
             f"{lead} among the jobs inspect lists on {self.name}; list them with: {listed}",
@@ -643,6 +659,7 @@ class _Run:
         for key in ("since", "until"):
             if (when := getattr(self.args, key)) is not None:
                 body[key] = when.isoformat()
+        self.dry_run_sent = True
         status, out = self.call(body)
         if status != 200:
             self.refused(OP, status, out)
@@ -666,21 +683,19 @@ class _Run:
         a job that waits too long stalls on the server. `first` is the job as the caller
         just read it, which stands for the first read. Each change of its state or pause is
         printed, and each rise of its counts. The job as last read, or the exit status once
-        the reason is printed; on Ctrl-C the job goes on, and the command that picks it up
-        is printed (130)."""
+        the reason is printed (`poll`); on Ctrl-C the job goes on, and the command that
+        picks it up is printed (130)."""
         from server.knowledge.domain.archive_jobs import is_open
 
         shown = ""
         risen = (0, 0, 0)
-        job = first
+        job: dict[str, Any] | int | None = first
         try:
             while True:
-                if job is None:
-                    status, out = self.read()
-                    if status != 200:
-                        return self.refused(INSPECT, status, out)
-                    if (job := _job_in(out, job_id)) is None:
-                        return self.unlisted(job_id, f"Job {job_id} is no longer")
+                while job is None:
+                    job = self.poll(job_id, following=following)
+                if isinstance(job, int):
+                    return job
                 if (line := _state_line(job)) != shown:
                     print(line, file=sys.stderr)
                     shown = line
@@ -693,10 +708,35 @@ class _Run:
                 sleep(POLL_S)
                 job = None
         except KeyboardInterrupt:
-            lead = "follow it with" if following else "see its counts and confirm it with"
-            again = self.command("--job", job_id, *(["--wait"] if following else []))
-            print(f"\nJob {job_id} goes on in the server; {lead}: {again}", file=sys.stderr)
+            way_back = self.way_back(job_id, following=following)
+            print(f"\nJob {job_id} goes on in the server; {way_back}", file=sys.stderr)
             return 130
+
+    def poll(self, job_id: str, *, following: bool) -> dict[str, Any] | int | None:
+        """One read of a followed job: the job; None once no answer, a 429 or a 503 is
+        printed and the wait it names, or POLL_S, is over, so the job is read again, as a
+        part is sent again; or the exit status once the reason is printed: a refusal, with
+        the command that picks the job up, or a job inspect no longer lists (1)."""
+        status, out = self.read()
+        if status in RESENT:
+            wait = _retry_after(out) or POLL_S
+            why = _why(status, out)
+            print(f"job {job_id} not read ({why}); reading it again in {wait:g} s", file=sys.stderr)
+            sleep(wait)
+            return None
+        if status != 200:
+            self.refused(INSPECT, status, out)
+            way_back = self.way_back(job_id, following=following)
+            print(f"Job {job_id} was not read; {way_back}", file=sys.stderr)
+            return 1
+        job = _job_in(out, job_id)
+        return self.unlisted(job_id, f"Job {job_id} is no longer") if job is None else job
+
+    def way_back(self, job_id: str, *, following: bool) -> str:
+        """The command that picks a followed job up again, after what it does: `--job`, with
+        `--wait` while a run or an undo is followed."""
+        lead = "follow it with" if following else "see its counts and confirm it with"
+        return f"{lead}: {self.command('--job', job_id, *(['--wait'] if following else []))}"
 
     def after_preview(self, job: dict[str, Any]) -> int:
         """A preview that ended, its state already printed: its counts, then for one ready
@@ -891,34 +931,39 @@ def _stale_undo(status: int, out: Mapping[str, Any]) -> str | None:
 
 def _count_lines(job: Mapping[str, Any]) -> list[str]:
     """A job's figures, as the dashboard's Jobs section reads them. Only a confirmed import
-    writes, so until its import starts they are its preview's (its counts so far before
-    there is one): to write, or, for a job that ended unconfirmed, what would have been
-    written. Channels, messages, threads and documents; the messages skipped per reason
-    and the day files never read per reason, most first, each in the dashboard's words
-    with its code; the live status of each channel the source does not read live; and the
-    setting behind a count that has one. None for counts with nothing in them yet."""
-    from server.knowledge.domain.archive_jobs import ARCHIVE_SETTINGS
+    writes, so until its import starts they are its preview's: to write, or, for a job that
+    ended unconfirmed, what would have been written. A job whose preview is not ready holds
+    only what that preview counted so far, and one that ended so wrote nothing. Channels,
+    messages, threads and documents; the messages skipped per reason and the day files
+    never read per reason, most first, each in the dashboard's words with its code; the
+    live status of each channel the source does not read live; and the setting behind a
+    count that has one. [] for counts with nothing in them yet."""
+    from server.knowledge.domain.archive_jobs import ARCHIVE_SETTINGS, is_open
 
     state, preview = _text(job, "state"), job.get("preview")
     # A queued import has written nothing yet: its own counts are zero.
     written = bool(_text(job, "confirmed_at")) and state != "queued"
-    held = _object(preview if not written and isinstance(preview, dict) else job.get("counts"))
+    previewed = not written and isinstance(preview, dict)
+    held = _object(preview if previewed else job.get("counts"))
     n = {key: _whole(value) for key, value in held.items()}
     if not (n.get("channels_found") or n.get("messages") or n.get("days_total")):
         return []
+    documents, live = n.get("documents", 0), n.get("documents_held_live", 0)
+    if written:
+        said = f"{documents:,} written"
+    elif previewed:
+        planned = "to write" if state in TO_WRITE else "would have been written"
+        said = f"{documents:,} {planned}, {live:,} already held by live sync"
+    elif is_open(state):
+        said = f"{documents:,} counted so far, {live:,} already held by live sync"
+    else:
+        said = f"nothing written; {documents:,} counted before the preview ended"
     lines = [
         f"channels: {n.get('channels_found', 0):,} found, "
         f"{n.get('channels_importable', 0):,} importable",
         f"messages: {n.get('messages', 0):,} read, in {n.get('threads', 0):,} threads",
+        f"documents: {said}",
     ]
-    if written:
-        lines.append(f"documents: {n.get('documents', 0):,} written")
-    else:
-        planned = "to write" if state in TO_WRITE else "would have been written"
-        lines.append(
-            f"documents: {n.get('documents', 0):,} {planned}, "
-            f"{n.get('documents_held_live', 0):,} already held by live sync"
-        )
     for title, key, unit in (
         ("skipped", "skipped", "messages"),
         ("not read", "not_read", "day files"),
