@@ -360,17 +360,18 @@ def _unplaced(op_name: str) -> bool:
 
 def http_exception_note(he: HTTPException) -> HTTPException:
     """The ledger's copy of a handler's HTTPException, for either transport: same class
-    and status, a detail that is a dict reduced to its `code`, any other to the first 80
-    characters of the line `bounded_error` keeps of it, so the row reads
-    `403: AUTH_INSUFFICIENT`. A dict's other values can be the caller's and are not the
-    row's to hold; a quoted span is replaced before the cut, so the cut leaves none open."""
-    from server.observability.event_args import bounded_error
-
+    and status, a detail that is a dict reduced to its `code`, a string to its lines
+    joined, any other to nothing, so the row reads `403: AUTH_INSUFFICIENT`. The other
+    values of a dict, and those of a list, can be the caller's and are not the row's to
+    hold. `bounded_error` replaces a string's quoted spans and cuts it as it does any
+    error's text; its lines are joined first, so a span that crosses a line break closes."""
     detail = he.detail
     if isinstance(detail, dict):  # the shape `wire_code` reads a code from
         text = str(detail.get("code") or "")
+    elif isinstance(detail, str):
+        text = " ".join(detail.split())
     else:
-        text = bounded_error(str(detail or ""))[1][:80]
+        text = ""
     note = HTTPException(status_code=he.status_code, detail=text)
     note.__cause__ = he  # status_class reads an unverified refusal through the chain
     return note

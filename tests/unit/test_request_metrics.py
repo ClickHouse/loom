@@ -374,19 +374,26 @@ _NOTED = [
     ),
     # A dict with no code is the status alone, never the dict as printed.
     ({"message": "it's refused", "memory_key": _KEY}, "422:"),
-    # A string's quoted spans are replaced before the cut, so the cut leaves none open.
-    ("x" * 70 + f" '{_KEY}' is locked", "422: " + "x" * 70 + " '…' is lo"),
-    # Of a string of several lines, the first.
-    (f"locked\nby '{_KEY}'", "422: locked"),
+    # Nor is a list printed: its values can be the caller's too.
+    ([{"loc": ["body", _KEY], "input": 12345}], "422:"),
+    # A string's quoted spans are replaced before any cut, so a long one leaves none open.
+    ("x" * 70 + f" '{_KEY}' is locked", "422: " + "x" * 70 + " '…' is locked"),
+    # Its lines are joined: a span on a later line is replaced, and so is one that
+    # crosses a line break.
+    (f"locked\nby '{_KEY}'", "422: locked by '…'"),
+    (f"locked '{_KEY}\nmore' now", "422: locked '…' now"),
+    # The text is bounded once: an apostrophe before a span pairs with nothing.
+    (f'it\'s "{_KEY}" here', "422: it's '…' here"),
 ]
 
 
 @pytest.mark.parametrize(("detail", "error"), _NOTED)
-def test_both_transports_record_a_handler_s_refusal_by_its_status_and_code_alone(
+def test_both_transports_record_a_handler_s_refusal_by_the_same_text(
     emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, detail: Any, error: str
 ) -> None:
     """Fails when the ledger row of a handler's refusal reads differently on the two
-    transports, or holds a value of the refusal's detail beside its status and code."""
+    transports, holds a value of a dict or a list detail beside its status and code, or
+    keeps a quoted span of a string detail."""
     _raised_on_both_transports(monkeypatch, lambda: HTTPException(422, detail))
     assert [(e.transport, e.args["error_class"], e.args["error"]) for e in emitter.rows] == [
         ("http", "HTTPException", error),
