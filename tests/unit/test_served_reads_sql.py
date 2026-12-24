@@ -4,8 +4,9 @@ which rows of a key memory.get counts, and the window memory.health reads."""
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -74,9 +75,19 @@ def test_the_key_counts_every_live_row_and_a_narrowed_reader_its_own(ch: KeptCH)
     assert _by_agent(ch, OWN_U1) == [("mine", 1)]
 
 
-def test_health_counts_served_rows_inside_the_silent_window_only(ch: KeptCH) -> None:
+def _health_rows(db: KeptCH, since: date, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """memory.health's live rows of namespace `n`, served since `since`, read by its scan
+    (`health._live_rows`) from `db`."""
+    from server.memory.api.models_admin import MemoryHealthInput
     from server.memory.app import health
 
+    monkeypatch.setattr(health, "get_client", lambda: db)
+    return asyncio.run(health._live_rows(MemoryHealthInput(org="o", namespace="n"), since))
+
+
+def test_health_counts_served_rows_inside_the_silent_window_only(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
     day = (naive_utc_now().date() - timedelta(days=40)).isoformat()
     ch.create(
         "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day, served, "
@@ -84,15 +95,16 @@ def test_health_counts_served_rows_inside_the_silent_window_only(ch: KeptCH) -> 
     )
 
     def served_count(days: int) -> int:
-        since = naive_utc_now().date() - timedelta(days=days)
-        rows = asyncio.run(ch.query_all(health._LIVE, {"org": "o", "ns": "n", "since": since}))
+        rows = _health_rows(ch, naive_utc_now().date() - timedelta(days=days), monkeypatch)
         return {r["memory_id"]: int(r["served_count"]) for r in rows}[M1]
 
     assert served_count(30) == 0
     assert served_count(60) == 3
 
 
-def test_health_counts_a_read_that_landed_on_a_copy_it_does_not_list(tmp_path: Path) -> None:
+def test_health_counts_a_read_that_landed_on_a_copy_it_does_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A read lands on the newest live copy of the key, which may be one the health rows
     leave out (a rejected copy written after the active one): the key is still read."""
     from server.memory.app import health
@@ -105,8 +117,7 @@ def test_health_counts_a_read_that_landed_on_a_copy_it_does_not_list(tmp_path: P
         f"('o', 'n', 'w', 'u1', 's2', 'k', '{M2}', 'v', 1, '2026-02-01 00:00:00', 'rejected')",
     )
     _record(db, "codex")  # lands on M2, the newest copy
-    since = naive_utc_now().date() - timedelta(days=30)
-    rows = asyncio.run(db.query_all(health._LIVE, {"org": "o", "ns": "n", "since": since}))
+    rows = _health_rows(db, naive_utc_now().date() - timedelta(days=30), monkeypatch)
     assert [(r["memory_id"], int(r["served_count"])) for r in rows] == [(M1, 1)]
     assert health.summarise([dict(r) for r in rows], silent_after_days=30, top_k=1)["silent"] == 0
 

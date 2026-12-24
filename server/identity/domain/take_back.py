@@ -25,7 +25,7 @@ def kept_join_rule(row: dict[str, Any] | None) -> str:
 # loosens what the name was held to: the retention of the data it keeps (the overrides
 # read soft-deleted rows too), its review rule (only a person turns it off,
 # `namespace.admit_person_rule`), its memory protection and automatic clean-up, its cost
-# caps and its capture choice.
+# caps, its capture choice and its person grouping.
 _KEPT_COLUMNS = (
     "retention_days",
     "warm_days",
@@ -38,6 +38,7 @@ _KEPT_COLUMNS = (
     "daily_cost_cap_usd",
     "daily_user_cost_cap_usd",
     "capture_generation_io",
+    "facet_person_grouping",
 )
 
 

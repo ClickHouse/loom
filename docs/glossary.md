@@ -75,6 +75,12 @@ backs the `if_match_sha256` precondition and anchors audit rows.
 memories, procedures and decisions, loaded once at the start of a session.
 See [unified search](features/unified-search.md#contextpack).
 
+**Coverage statement** — the `coverage` block on every past-time answer: the clock and
+the instant used, the one namespace read, each kind's level (`exact`, `identified`,
+`today_only`, `none`), the gaps with their reasons, and what in the answer is today's.
+`complete` is true exactly when there is no gap.
+See [coverage](features/memory/past-time-reads.md#coverage).
+
 **Dashboard** — the web application at the server root, for people: memory, activity, sources, review
 queue, tasks, repositories and settings. See [dashboard](features/dashboard.md).
 
@@ -101,12 +107,12 @@ See [extraction](features/memory/extraction.md).
 to it re-chunks every indexed repository; comments and docstrings don't count.
 See [code-index architecture](architecture/code-index-architecture.md).
 
+**Fence** — the token `task.claim` returns with a lease; later `task.progress`,
+`task.heartbeat`, `task.complete` and `task.fail` calls must present it, so a lapsed claimant cannot write.
+
 **FINAL** — the ClickHouse modifier that collapses a `ReplacingMergeTree` table to the
 latest version per key at read time. Loom reads `loom.memory` with it.
 See [ClickHouse](architecture/clickhouse.md).
-
-**Fence** — the token `task.claim` returns with a lease; later `task.progress`,
-`task.heartbeat`, `task.complete` and `task.fail` calls must present it, so a lapsed claimant cannot write.
 
 **Grant** — a row giving a subject a role on a namespace (`grants.*`).
 See [tokens and grants](guides/tokens-and-grants.md).
@@ -202,6 +208,11 @@ file (`same_path`), the same symbol (`same_symbol`), or a file that calls a symb
 other changes (`radius`). Advisory: Loom never locks a file. See
 [intents and overlaps](features/runs.md#intents-and-overlaps).
 
+**Past-time read** — a read that carries `known_as_of`, `as_of`, both, an exact `version`
+(`memory.get`) or a `revision` (`knowledge.get`). It reads the version history, writes
+no memory and answers with a coverage statement.
+See [past-time reads](features/memory/past-time-reads.md).
+
 **Pinned** — a memory written with `pinned: true` (`memory.set`, or `memory.pin`). A conflicting write against a pinned memory
 is rejected with `409 PINNED_CONFLICT`, whatever agent sends it.
 
@@ -246,6 +257,10 @@ See [identities and namespaces](concepts/identities-and-namespaces.md#read-scope
 
 **Record** — a structured memory validated against a registered record schema
 (`memory_schema.*`). Not to be confused with a tracker record.
+
+**Record time** — when Loom committed a version: the `version` stamp of a memory, the
+ingestion stamp of a document's passages, the revision time of a skill or a guide. A
+read with `known_as_of` asks what a read with no time field would have returned then.
 
 **ReplacingMergeTree (RMT)** — the ClickHouse engine behind most Loom tables: a new
 version row replaces the old one at merge or `FINAL` read time, so every write path must
@@ -333,7 +348,10 @@ and never changes it itself.
 See [served is not used](features/runs.md#served-is-not-used).
 
 **Valid time** — `valid_at` / `valid_to` on memories (`valid_from` / `valid_to` on
-entity edges): when a fact was true in the world. Loom records valid time only; it is not bi-temporal.
+entity edges): when a fact was true in the world, as its writer stated it; also called
+world time. A read with `as_of` asks about this clock; a memory with no stated date
+falls back to its event date, then its first write, and the answer says which
+(`valid_basis`).
 
 **Verified** — a person or a service account checked the memory's text as it now stands.
 See [attestation](features/memory/history-and-provenance.md#attestation-memoryverify).

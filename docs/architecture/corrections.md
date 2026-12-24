@@ -1040,9 +1040,10 @@ through the build that holds the target to its content.
 
 ## Without the dashboard
 
-The Review queue's Corrections tab lists corrections, opens one, cancels an open one and
-accepts or rejects a plan ([the Review queue](../features/dashboard.md#the-review-queue)); a
-host's own steps have no dashboard control. The generated SDKs carry the seven ops
+In the [Review queue](../features/dashboard.md#the-review-queue), **Reports** →
+**Corrections** lets a reviewer list corrections, open one, cancel an open one
+and accept or reject a plan. A host's own steps have no dashboard control.
+The generated SDKs carry the seven ops
 (`agent.client.knowledge.corrections_open(...)`, `.corrections_checkpoint(...)`,
 `.corrections_close(...)`, `.corrections_get(...)`, `.corrections_list(...)`,
 `.corrections_cancel(...)` and `.corrections_apply(...)` in Python). `loom corrections`

@@ -20,6 +20,7 @@ export interface InspectedOwner {
 }
 
 export interface InspectedScope {
+  memoryId?: string;
   namespace?: string;
   exact: boolean;
 }
@@ -110,7 +111,9 @@ const text = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 function inspectionScope(v: unknown): InspectedScope | null {
   const o = (v ?? {}) as Partial<InspectedScope>;
-  return typeof o.exact === "boolean" ? { namespace: text(o.namespace), exact: o.exact } : null;
+  return typeof o.exact === "boolean"
+    ? { namespace: text(o.namespace), exact: o.exact, memoryId: text(o.memoryId) }
+    : null;
 }
 
 function owner(v: unknown): InspectedOwner | null {

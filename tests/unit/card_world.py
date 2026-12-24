@@ -53,7 +53,8 @@ class CardWorld:
         self.fleet_ready = True
         self.fleet_asked: list[int] = []  # the migrations each fleet gate waited for
         self.admin = True
-        self.leases: list[str] = []
+        self.leases: list[str] = []  # each sources lease taken, in order
+        self.held: list[str] = []  # the sources leases held now
         # The namespaces the acting caller does not reach.
         self.unreached: set[str] = set()
         self.names_read = 0
@@ -114,7 +115,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     @contextlib.asynccontextmanager
     async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
         w.leases.append(namespace)
-        yield
+        w.held.append(namespace)
+        try:
+            yield
+        finally:
+            w.held.remove(namespace)
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(catalog_admin.authz, "row_in_scope", row_in_scope)

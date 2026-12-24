@@ -91,7 +91,8 @@
     "enabled": false,
     "accepts_sources": true,
     "self_service": true,
-    "slack_private_channels": false
+    "slack_private_channels": false,
+    "linear_private_team_members": false
   },
   "volatile": []
 }

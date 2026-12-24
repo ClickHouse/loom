@@ -64,12 +64,14 @@ def _node(**kw: Any) -> dict[str, Any]:
     return node | kw
 
 
-def _document(node: dict[str, Any]) -> Any:
+def _document(node: dict[str, Any], *, commits_max: int = 250) -> Any:
     d = github_pulls.detail_of(node)
     record = github_pulls.pull_record_of(d, REPO)
     composed = compose_issue(record, IgnoreLists(), store_kind="github")
     assert composed is not None
-    return github_pulls.pull_document(d, composed, REPO, revision="2026-03-01T11:00:00Z")
+    return github_pulls.pull_document(
+        d, composed, REPO, revision="2026-03-01T11:00:00Z", commits_max=commits_max
+    )
 
 
 def test_a_pull_request_s_document_is_addressed_apart_from_issues_under_the_shared_item_id() -> (
@@ -118,6 +120,7 @@ def test_the_metadata_holds_the_facts_the_default_facets_read_and_the_text_s_dig
         "source_head_ref": "export-retry",
         "source_merge_commit": "1f3c" * 10,
         github_pulls.TEXT_DIGEST_KEY: sha256_text(doc.text),
+        github.COMMITS_KEY: ["1f3c" * 10],
     }
     # An open one has no merge time and no merge commit: neither key is written.
     assert "source_merged_at" not in _document(_node()).metadata
@@ -209,7 +212,7 @@ def _own(*rules: dict[str, Any]) -> StoredProfile:
 
 def test_the_defaults_go_first_unless_the_source_states_their_id_or_their_field() -> None:
     defaults = github.DEFAULT_PROFILE
-    none = with_defaults(StoredProfile(SourceProfile()), defaults)
+    none = with_defaults(StoredProfile(SourceProfile()), defaults, links=False)
     assert [r.id for r in none.profile.facets] == [r.id for r in defaults.facets]
     team = {
         "id": "team",
@@ -223,18 +226,20 @@ def test_the_defaults_go_first_unless_the_source_states_their_id_or_their_field(
         "type": "keyword",
         "rule": {"kind": "field", "path": "source_status"},
     }
-    merged = with_defaults(_own(team, state), defaults)
+    merged = with_defaults(_own(team, state), defaults, links=False)
     ids = [r.id for r in merged.profile.facets]
     assert ids[-2:] == ["team", "my-state"] and "github-state" not in ids
     assert merged.version == 3
     # A stored rule of a kind this build does not read holds its id and its field too.
     later = {"p_facet_later": {"field": "base_ref", "position": 0}}
-    unread = with_defaults(StoredProfile(SourceProfile(), unread_facets=later), defaults)
+    unread = with_defaults(
+        StoredProfile(SourceProfile(), unread_facets=later), defaults, links=False
+    )
     assert "github-base_ref" not in [r.id for r in unread.profile.facets]
     # A source of a kind with no defaults, and one whose rules leave none to add, keep
     # their stored profile as it is.
     stored = _own(team)
-    assert with_defaults(stored, None) is stored
+    assert with_defaults(stored, None, links=False) is stored
     # The facets digest moves with the defaults, so a change of them derives again.
-    applied = with_defaults(stored, defaults).profile
+    applied = with_defaults(stored, defaults, links=False).profile
     assert class_digests(applied, [FACETS_CLASS]) != class_digests(stored.profile, [FACETS_CLASS])

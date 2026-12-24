@@ -2,7 +2,8 @@
 authority (CI runs the file in the ClickHouse parts and in `integration-postgres`): a
 removed source's held document stays readable and waits on the hold, a release with
 the dry run's hash lets the release leg retire it restorably, a deferral added after
-the preview makes the release stale, a document another hold keeps waits on, a document
+the preview makes the release stale, a document another hold keeps waits on, the SDK's
+`loom holds release` sent without its confirm prints its dry run's preview, a document
 a person rewrote during the hold stays, and the retired-version purge keeps a held
 document's older versions.
 
@@ -19,9 +20,11 @@ import asyncio
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -260,6 +263,52 @@ def test_a_document_another_hold_keeps_waits_after_a_release(
     assert (leg.released, leg.cancelled) == (0, 0)
     assert [r.source_uri for r in _records(org, ns, "deferred")] == [uri]
     assert api.live(uri)
+
+
+def test_the_sdk_command_previews_a_release_sent_without_its_confirm_as_its_dry_run_does(
+    control_plane_url: str,
+    ch_client: Any,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`loom holds release` off a terminal while a deletion waits on the hold: the server
+    asks for the confirm with what the release lets run and no hold, and the command
+    prints the preview of its dry run, the hold's matter in its first line, and releases
+    nothing."""
+    from loom import cli, cli_holds
+
+    org, tag = unique_org("lhdefer"), uuid.uuid4().hex[:6]
+    ns, uri = f"lhd-cli-{tag}", f"doc://asked-{tag}.md"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ana@acme.com")
+    api = _Api(control_plane_url, token, org, ns)
+    _write(org, ns, uri)
+    _seed_hold(ch_client, org, ns, 1, ("document", uri))
+    _defer(org, ns, uri, 1)
+    waits = api.ok("knowledge.legal_hold.release", hold_id="H-1", dry_run=True)["would_run"]
+    assert waits["deferred_deletions"] == {"source_retired": 1}
+    monkeypatch.delenv("LOOM_PROFILE", raising=False)
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+
+    def holds(*flags: str) -> tuple[int, list[str]]:
+        capsys.readouterr()
+        argv = ["holds", "release", "H-1", "--namespace", ns, "--org", org]
+        code = cli.main([*argv, "--server", control_plane_url, *flags])
+        return code, capsys.readouterr().out.splitlines()
+
+    code, asked = holds()
+    dry_run, previewed = holds("--dry-run")
+    assert (code, dry_run) == (1, 0)
+    assert asked[0].startswith(f"Releasing H-1 ({ns}, Matter 2026-14) stops preserving its ")
+    # The refused release prints its dry run's preview, then how to apply it; the dry run
+    # goes on with how to list what waits and the command that releases.
+    assert asked[-1] == cli_holds._OFF_TERMINAL
+    assert len(asked) > 2 and asked[:-1] == previewed[: len(asked) - 1]
+    assert api.ok("knowledge.legal_hold.get", hold_id="H-1")["hold"]["state"] == "active"
 
 
 def test_a_document_a_person_rewrote_during_the_hold_stays(
