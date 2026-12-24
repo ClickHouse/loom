@@ -9,6 +9,7 @@ under the Postgres authority, whose head read is one function."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,6 +19,7 @@ import server.memory.store as memory_repo
 from server.auth import authz, fail_closed
 from server.core import pg, request_work
 from server.core.hashing import served_content_sha256
+from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_reports import KnowledgeReportsRequestRemovalInput
 from server.knowledge.app import correction_plan, removal_requests
 from server.memory.api.models_crud import (
@@ -295,3 +297,28 @@ async def test_a_named_namespace_that_holds_no_row_of_the_id_answers_as_missing(
     assert out == MemoryUpdateByIdOutput(updated=False)
     assert request_work.row_namespace() is None
     assert world.read == ["x", "x"] and world.written == []
+
+
+async def test_a_text_that_is_no_id_names_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a read by id in a named namespace sends ClickHouse a text that is no
+    id: the statement fails, where the Postgres read answers no row."""
+
+    class _Unread:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"a statement was sent: {name}")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    got = await memory_repo.get_by_id(
+        "not-an-id", org="o", namespace="x", scope=request_scope(), ch=_Unread()
+    )
+    assert got is None
+
+
+async def test_a_read_at_a_past_time_takes_no_named_namespace(world: _World) -> None:
+    """Fails when a read with a time field drops the namespace its caller named without
+    a word: it resolves the id alone, so it could answer another holder's row."""
+    world.state(BESIDE_A_LIVE_COPY)
+    at = _by_id().model_copy(update={"known_as_of": datetime(2020, 1, 1, tzinfo=UTC)})
+    with pytest.raises(ValueError, match="takes no named namespace"):
+        await handlers.handle_memory_get_by_id(at, in_namespace="x")
+    assert world.read == []

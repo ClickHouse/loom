@@ -247,14 +247,16 @@ the data, run an erasure first
 soft-deleted namespace, and a call that names no namespace never lands in one, so its
 memories stop reaching an agent's recall; a call that addresses it still reads it. An
 operation addressed by a memory id alone, such as `memory.get_by_id`, names no namespace:
-it answers as for a missing memory for a row of a soft-deleted namespace, which
-`memory.get` by key still reads
+for an id that only a soft-deleted namespace holds it answers as for a missing memory,
+and for one a live namespace holds too it answers that namespace's row; `memory.get` by
+key still reads the soft-deleted one's
 ([snapshots](memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore)).
 A call that names the namespace beside the id reads the row there: a removal request
 (`knowledge.reports.request_removal`) and a correction plan (`knowledge.corrections.*`)
 filed in a soft-deleted namespace find the memories they name. `decision.review` finds a
-decision by its id alone, so it answers 404 for one that `decision.review_queue` lists
-there. `namespace.register` with `active=true` reactivates the namespace. A namespace with an active
+decision by its id alone, so for one that `decision.review_queue` lists there it answers
+404, or reviews the decision of a live namespace that holds the same id. `namespace.register`
+with `active=true` reactivates the namespace. A namespace with an active
 [legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
 `namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
 they are released.

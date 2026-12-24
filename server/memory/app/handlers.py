@@ -2506,7 +2506,8 @@ async def handle_memory_get_by_id(
     non-tombstoned). `to_reader`: with the state of the code it is linked to and what it
     names that a replaced decision was about. `in_namespace`: the namespace an in-process
     caller names for the row, read there and in no other holder of the id; a read with a
-    time field resolves by the id alone. Returns found=False if no row matches."""
+    time field resolves by the id alone and takes none. Returns found=False if no row
+    matches."""
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id, namespace_named
 
@@ -2517,6 +2518,8 @@ async def handle_memory_get_by_id(
         stated_dates_only=input.stated_dates_only,
     )
     if instants is not None:
+        if in_namespace is not None:
+            raise ValueError("a read at a past time takes no named namespace")
         return await _memory_get_by_id_at(input, instants)
     # Addressed by an org-wide id: the transport had no namespace to bind, so a
     # namespace the caller cannot read is hidden, not refused.

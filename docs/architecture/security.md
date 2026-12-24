@@ -1684,8 +1684,8 @@ closed
 deleted namespace, which only a call that names it reads, so while the read fails the id
 answers as a missing one and the request counts as the server's failure. A delete or a
 claim release reaches the server process
-that served it at once and every other process within 30 seconds, as a namespace brought
-back does.
+that served it at once and every other process within 30 seconds, as a namespace that
+`namespace.register` or `namespace.restore` brings back or soft-deletes does.
 `code.search`'s tie-break still reads the file paths of the caller's recent memories in
 every namespace they may read.
 

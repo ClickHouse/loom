@@ -4378,7 +4378,8 @@ in ClickHouse as before.
      keeps the name until it expires, as a token minted before the delete does. A delete
      or a claim release reaches N's reads at once in the server process that served it
      and within 30 seconds in every other process (`namespace_kinds._TTL_S`), as a
-     namespace brought back does. `tests/integration/test_soft_deleted_reach.py`,
+     namespace that `namespace.register` or `namespace.restore` brings back or
+     soft-deletes does. `tests/integration/test_soft_deleted_reach.py`,
      `tests/unit/test_id_namespace.py`, `tests/unit/test_by_id_named_namespace.py` and
      `tests/integration/test_restored_memory_ids.py` check N's side, and the mixed-version
      gate does not check this rule.

@@ -380,7 +380,8 @@ async def test_a_register_that_brings_a_namespace_back_expires_this_processes_di
 ) -> None:
     """Fails when this process's read of the org's soft-deleted namespaces outlives a
     register that brought one back, or when the expired read counts the namespace
-    deleted, as for a restore. A register of a live namespace expires nothing."""
+    deleted, as for a restore. A register of a live namespace expires nothing, and one
+    that soft-deletes it expires the read again."""
     from server.identity.app import namespace_kinds
 
     install, grants = wire
@@ -396,6 +397,9 @@ async def test_a_register_that_brings_a_namespace_back_expires_this_processes_di
     monkeypatch.setitem(namespace_kinds._cache, ORG, (float("inf"), seen))
     await h.handle_namespace_register(back)
     assert namespace_kinds._cache[ORG] == (float("inf"), seen)
+    await h.handle_namespace_register(back.model_copy(update={"active": False}))
+    assert ch.rows_for("loom.namespaces")[-1]["active"] is False
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
 
 
 def test_register_keeps_created_at_and_duplicate_threshold() -> None:

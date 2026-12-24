@@ -1327,8 +1327,9 @@ _NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
 # heads, by its id in the history, or as an in-process caller names it), beside a check
 # that passes `files_row` and a function that notes the namespace itself.
 _FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id", "namespace_named")
-# The one function those lookups answer through, which notes the namespace for them.
-_NOTES_FOR_THE_LOOKUPS = "_one_reached"
+# The functions those lookups answer through, which note the namespace for them: any other
+# function that calls one finds the namespace too.
+_NOTES_FOR_THE_LOOKUPS = ("one_reached_holder", "_one_reached")
 
 
 class _Sites(ast.NodeVisitor):
@@ -1340,8 +1341,9 @@ class _Sites(ast.NodeVisitor):
     call of the file: the function called, the one that calls it, and whether the call
     passes `files_row`. A function that calls `note_row_namespace` itself is a finder
     too, outside `server/auth` (the check every `files_row` goes through), the
-    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders, and the function
-    those lookups answer through (`_NOTES_FOR_THE_LOOKUPS`)."""
+    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders, and the functions
+    those lookups answer through (`_NOTES_FOR_THE_LOOKUPS`), which only a function that
+    is neither may call without being a finder."""
 
     finders: set[tuple[str, str]]
     calls: set[tuple[str, tuple[str, str], bool]]
@@ -1372,10 +1374,10 @@ class _Sites(ast.NodeVisitor):
             (op,) = node.args
             assert isinstance(op, ast.Constant), where  # the op's name, written out
             self.found[(f"gate_row {op.value}", *where)] += 1
-        notes = (
-            called == "note_row_namespace"
-            and not self.file.startswith("server/auth/")
-            and "".join(self.enclosing[-1:]) not in (*_FINDS_THE_NAMESPACE, _NOTES_FOR_THE_LOOKUPS)
+        a_lookup = "".join(self.enclosing[-1:]) in (*_FINDS_THE_NAMESPACE, *_NOTES_FOR_THE_LOOKUPS)
+        notes = not a_lookup and (
+            called in _NOTES_FOR_THE_LOOKUPS
+            or (called == "note_row_namespace" and not self.file.startswith("server/auth/"))
         )
         if files_row or called in _FINDS_THE_NAMESPACE or notes:
             self.finders.add(where)
@@ -1391,7 +1393,14 @@ def _sites() -> tuple[Counter[tuple[str, str, str]], set[tuple[str, str]]]:
     for path in sorted(_SERVER.rglob("*.py")):
         text = path.read_text()
         if any(
-            name in text for name in ("files_row", "gate_row", *_NOTE_CALLS, *_FINDS_THE_NAMESPACE)
+            name in text
+            for name in (
+                "files_row",
+                "gate_row",
+                *_NOTE_CALLS,
+                *_FINDS_THE_NAMESPACE,
+                *_NOTES_FOR_THE_LOOKUPS,
+            )
         ):
             sites = _Sites(path.relative_to(_SERVER.parent).as_posix(), found)
             sites.visit(ast.parse(text))
