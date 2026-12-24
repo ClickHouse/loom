@@ -191,14 +191,14 @@ class StoreSpec(ClosedModel):
     @field_validator("read_namespaces")
     @classmethod
     def _names(cls, v: list[str]) -> list[str]:
-        # a mirror's or a derived shadow's name passes: the handler names why neither can
-        # be a read namespace
+        # a mirror's and a code store's names fit the namespace alphabet, and a derived
+        # shadow's passes too: the handler names why none can be a read namespace
         names = [str(n).strip() for n in v]
         for n in names:
             if (
                 not n
                 or len(n) > naming.NAMESPACE_MAX_LEN
-                or not (naming.fits_namespace(n) or naming.is_mirror_name(n) or naming.is_shadow(n))
+                or not (naming.fits_namespace(n) or naming.is_shadow(n))
             ):
                 raise ValueError(f"{n!r} is not a namespace name")
         if len(set(names)) != len(names):

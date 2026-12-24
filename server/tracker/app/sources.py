@@ -1135,10 +1135,10 @@ async def _require_store_fleet() -> None:
 
 
 async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
-    """Refuse a spec this binding may not read: too many read namespaces, a mirror or
-    derived one, one the caller does not administer (or that does not exist, in the same
-    words), a kind that is no source kind or keeps no numbered items, an address outside
-    the kind's, or a relation no read namespace registers."""
+    """Refuse a spec this binding may not read: too many read namespaces, a mirror, code
+    store or derived one, one the caller does not administer (or that does not exist, in
+    the same words), a kind that is no source kind or keeps no numbered items, an address
+    outside the kind's, or a relation no read namespace registers."""
     from server.auth.fail_closed import note_answered_unverified
     from server.identity.app.namespace_ontology import load_relations_of
     from server.knowledge.domain import kinds
@@ -1152,9 +1152,10 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
             code="BAD_STORE_SPEC",
         )
     for ns in names:
-        if naming.is_mirror_name(ns) or naming.is_shadow(ns):
+        if naming.is_reserved_name(ns):
             raise ValidationError(
-                f"{quoted_name(ns)} is a mirror or derived namespace; name its target namespace",
+                f"{quoted_name(ns)} is a mirror, code store or derived namespace; name the "
+                "namespace it serves",
                 code="BAD_STORE_SPEC",
             )
     verdicts = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
