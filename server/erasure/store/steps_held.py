@@ -52,6 +52,7 @@ from server.knowledge.domain.legal_holds import (
     source_name_of,
     source_names_of,
 )
+from server.knowledge.domain.owed_originals import INGESTION_SHAS
 
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
 # less loom.chunk_vectors, whose rows go by partition drop), plus loom.chunk_terms through
@@ -609,8 +610,7 @@ _USERS_UNSTORED = (
     "SELECT DISTINCT namespace, sha FROM ("
     "SELECT namespace, toString(sha256) AS sha FROM loom.knowledge_uploads "
     f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND expires_at > now64(3) "
-    "UNION ALL SELECT namespace, "
-    "arrayJoin([toString(sha256), transcript_sha256, artifact_sha256]) AS sha "
+    f"UNION ALL SELECT namespace, {INGESTION_SHAS} AS sha "
     "FROM loom.knowledge_ingestions FINAL "
     f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND state IN {{open:Array(String)}}) "
     "WHERE sha != ''"

@@ -5,7 +5,9 @@ them; a switch lands only on the version its walk read; the sweep deletes catalo
 with their bytes and frees the bytes rows no catalog row holds; the first boot's steps copy
 each original's newest row and each upload record's newest time, in pages from a cursor,
 leaving what Postgres cannot store and every ClickHouse row in place; a user's erasure
-deletes the catalog row of each original it erases; the Postgres delete of the rows naming
+deletes the catalog row of each original it erases, and keeps the catalog row and the
+bytes of one that an open ingestion job of another writer names as its transcript or its
+artifact; the Postgres delete of the rows naming
 an object the user step deleted deletes only those; the erasure's Postgres step deletes
 the rows but those another user's write needs or a hold keeps, and with no hold filter
 nothing in ClickHouse; beside a hold a user's step erases whole the user's originals no
@@ -22,6 +24,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -768,6 +771,65 @@ async def test_a_user_erasure_deletes_the_catalog_row_of_each_original_it_erases
     for sha in (service, theirs, restored):
         assert await blobs.locate(org, NS, sha, ch=ch) is None
     assert await _uploaders(org) == [("bo", NS, theirs, "")], "the step after it deletes ana's"
+
+
+@pytest.mark.parametrize("names", ["transcript_sha256", "artifact_sha256"])
+async def test_a_user_erasure_keeps_the_original_another_writers_open_job_names(
+    ch: Any, names: str
+) -> None:
+    """Two users of one namespace stored the same bytes, and an ingestion job of the
+    second names them as the transcript it reads or the artifact it stored. While the job
+    is open, the first user's erasure keeps the catalog row and the bytes row, and the
+    bytes read back; in a second org, where the job ended first, both rows go. The job
+    rows are as they were."""
+    from server.erasure.store import steps_memory
+    from server.knowledge.store import ingestions, pg_jobs
+
+    data = b"the bytes both users stored"
+    open_org, ended_org = unique_org("catalog-pg"), unique_org("catalog-pg")
+    later = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=6)  # no worker takes it
+    jobs: dict[str, dict[str, Any]] = {}
+    for org in (open_org, ended_org):
+        for user in ("u1", "u2"):
+            sha = await blobs.put(org, NS, data, uploader=user, ch=ch)
+        jobs[org] = ingestions.ingestion_row(
+            org=org,
+            namespace=NS,
+            ingestion_id=str(uuid.uuid4()),
+            source_uri="doc://made-up/one",
+            upload_id=str(uuid.uuid4()),
+            sha256=hashlib.sha256(b"the file the job was uploaded with").hexdigest(),
+            state="pending",
+            user_id="u2",
+            next_attempt_at=later,
+            **{names: sha},
+        )
+        await pg_jobs.insert(jobs[org])
+
+    async def save(org: str, state: str) -> None:
+        job = jobs[org]
+        taken = await pg_jobs.take(org, NS, job["ingestion_id"], ttl_s=60)
+        assert taken is not None
+        jobs[org] = ingestions.ingestion_row(job, state=state)
+        assert await pg_jobs.save(jobs[org], taken.token) == "saved"
+        await taken.release()
+
+    await save(ended_org, "ready")
+    for org in (open_org, ended_org):
+        await steps_memory.erase_blobs_by_user(org, "u1", ch=ch)
+
+    stored = await blobs.locate(open_org, NS, sha, ch=ch)
+    assert stored == blobs.Stored(len(data), "")
+    assert await blobs.read(open_org, NS, sha, stored=stored, ch=ch) == data
+    assert await _catalog(open_org) == [(NS, sha, len(data), "")]
+    # Each put wrote a bytes row, which a merge may fold into one.
+    assert {row["sha"] for row in await _bytes_rows(ch, open_org)} == {sha}
+    assert await _catalog(ended_org) == []
+    assert await _bytes_rows(ch, ended_org) == []
+    assert await blobs.locate(ended_org, NS, sha, ch=ch) is None
+    for org in (open_org, ended_org):
+        assert await pg_jobs.get(org, NS, jobs[org]["ingestion_id"]) == jobs[org]
+    await save(open_org, "cancelled")  # its projection, which no worker then runs
 
 
 async def test_a_restore_reads_the_rows_holding_bytes_and_the_bytes_still_held(ch: Any) -> None:
