@@ -16478,20 +16478,21 @@ in ClickHouse as before.
      not declare, is another value; for every other call both builds store the same digest.
      A `grants.resolve` call that sends no other argument, and a `person.alias_add` or
      `person.alias_remove` call, has no `_sha256` on N unless it sends a key the transports
-     read, such as the dashboard's `consumer`. Each build writes its own rows and no build
-     rewrites one, so a row N-1 wrote keeps its digest, which a reader can test a
-     guessed value against, for as long as the ledger keeps the row: the days of its
-     namespace's `retention_days`, else of its org's default (`org.set_retention`), else of
-     `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
-     compares these digests: a history rule whose leaf names `_sha256` in `args_equal`, on
-     the gate and in `policy.check`. On N two calls that differ only in such a field are
-     one call to such a leaf, and for a call left with no `_sha256` the leaf does not hold
-     (`skipped: args reference unresolved`), as for any call whose map keeps no argument.
-     For a call that sends such a field, such a leaf matches only the rows of the build
-     that judges the call, until every replica runs N and the leaf's window has passed.
-     Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
-     digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     read, such as the dashboard's `consumer`, or is addressed at a restricted namespace.
+     Each build writes its own rows and no build rewrites one, so a row N-1 wrote keeps its
+     digest, which a reader can test a guessed value against, for as long as the ledger
+     keeps the row: the days of its namespace's `retention_days`, else of its org's default
+     (`org.set_retention`), else of `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with
+     none of the three. One reader compares these digests: a history rule whose leaf names
+     `_sha256` in `args_equal`, on the gate and in `policy.check`. On N two calls that
+     differ only in such a field are one call to such a leaf, and for a call left with no
+     `_sha256` the leaf does not hold (`skipped: args reference unresolved`), as for any
+     call whose map keeps no argument. For a call that sends such a field, such a leaf
+     matches only the rows of the build that judges the call, until every replica runs N
+     and the leaf's window has passed. Rolled back, N-1 reads the rows N wrote for such a
+     call as rows of another call, and digests the field again in the rows it writes.
+     `tests/unit/test_ledger_keyed_args.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
 713. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
      after `since_seq` and answers `truncated` when the task has more. N-1 does not know
