@@ -117,7 +117,7 @@ JOBS: Final = (
     Job(
         "memory_ask_synth_model",
         "The strong tier of memory.ask",
-        "memory.ask and knowledge.synthesize answer PROVIDER_REFUSED.",
+        "A memory.ask that reaches it and knowledge.synthesize answer PROVIDER_REFUSED.",
     ),
     Job(
         "memory_ask_synth_model_cheap",

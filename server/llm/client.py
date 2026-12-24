@@ -199,15 +199,17 @@ def _build_llm_client(provider: str, model: str, *, fake_label: str, warn: str) 
     raise ValueError(f"unknown llm provider: {provider!r}")
 
 
-def _kept(*providers: str) -> bool:
-    """Whether a client just built for `providers` may be cached. A keyed provider with no
-    key logs a warning as its client is built (`_build_llm_client`), but not where
-    diagnostics are not public, which drop the line: such a client is built again,
-    uncached, until a call where they are logs it. A client built cleanly is cached
-    wherever it is built."""
+def _kept(provider: str, fallback: str = "") -> bool:
+    """Whether a client just built for `provider`, with a fallback model of provider
+    `fallback`, may be cached. A provider with no key (`_build_llm_client`) and a fallback
+    left out (`_with_fallback`) each log a warning, but not where diagnostics are not
+    public, which drop the line: such a client is built again, uncached, until a call where
+    they are logs it. A client built cleanly is cached wherever it is built."""
     from server.core.diagnostics import public_diagnostics
 
-    return public_diagnostics() or not any(provider_key_missing(p) for p in providers if p)
+    return public_diagnostics() or not (
+        provider_key_missing(provider) or provider_key_missing(fallback) or fallback == "fake"
+    )
 
 
 def _fallback_provider() -> str:

@@ -26,6 +26,7 @@ from server.memory.app.search import past_time as past_time_search
 from server.observability import degradations
 
 if TYPE_CHECKING:
+    from server.llm.client import LLMClient
     from server.memory.app.ask.result import MemoryAskResult
     from server.memory.app.ask.source_context import PreparedKnowledge
 
@@ -118,7 +119,7 @@ def _ask_search_input(
     return search_input
 
 
-def _optional_tier(model: str) -> Any:
+def _optional_tier(model: str) -> LLMClient | None:
     """The client of the cheap or mid tier, or None, as with the tier off, when the model's
     provider has no key: the strong tier answers then."""
     from server.llm.client import get_llm_client_for_model

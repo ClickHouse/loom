@@ -873,9 +873,9 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   attempt, and the second model is still asked, with no time left for its retries. Each
   hand-over is logged and counted (`loom.llm.fallback`), and the result names the model
   that answered and counts that model's tokens alone; replies the primary was billed for
-  before it failed are in the cost ledger. Fallbacks do not chain. While the main model is
-  real, a fallback model whose provider has no key, or a fake one, is left out with a
-  WARNING, and calls fail as with none set.
+  before it failed are in the cost ledger. Fallbacks do not chain. A model that has its
+  key gets no fallback whose provider has no key, or a fake one: the fallback is left out
+  with a WARNING, and calls fail as with none set.
 - **Missing API key.** Without its key, unless configured workload-token authentication
   supplies credentials, an OpenAI or Anthropic main model runs on the fake
   (`_build_llm_client`), and so does every other model without its key. While the main

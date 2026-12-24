@@ -186,7 +186,9 @@ def test_a_job_of_several_models_is_listed_only_when_none_has_a_key() -> None:
 def test_a_model_that_answers_calls_says_what_its_callers_get_without_its_key() -> None:
     models = {
         "llm_fallback_model": "While the main model fails, its calls fail.",
-        "memory_ask_synth_model": "memory.ask and knowledge.synthesize answer PROVIDER_REFUSED.",
+        "memory_ask_synth_model": (
+            "A memory.ask that reaches it and knowledge.synthesize answer PROVIDER_REFUSED."
+        ),
         "memory_ask_synth_model_cheap": "The strong tier answers instead.",
         "memory_ask_mid_model": "The strong tier answers instead.",
         "code_ask_llm_model": "code.ask returns the sources it found and writes no answer.",
