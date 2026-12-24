@@ -201,11 +201,13 @@ async def test_over_the_real_store_and_client_the_lookup_is_the_lanes_one_statem
     monkeypatch.setattr(ch, "_ch", client)
     lane = hm._fallback_slots()
     lane.in_use = lane.limit if lane_full else 0
+    before = asyncio.all_tasks()
     try:
         with ch.own_write_reads():
             assert await _served_agent() == served
-        left = [t for t in asyncio.all_tasks() if t.get_name() == "memory.get any-agent lookup"]
-        await asyncio.gather(*left)
+        started = asyncio.all_tasks() - before
+        left = [t for t in started if t.get_name() == "memory.get any-agent lookup"]
+        await asyncio.wait_for(asyncio.gather(*left), 10)
     finally:
         hm._fallback_slots.cache_clear()
     assert sorted(s for s in driver.sent if s[0]) == sent
@@ -301,10 +303,12 @@ async def test_a_found_own_row_answers_without_waiting_for_the_any_agent_read(
     is logged as failed."""
     held = _HeldAnyAgentRead(_row("claude-code"))
     monkeypatch.setattr(memory_repo, "get_by_key", held.get_by_key)
-    served = await asyncio.wait_for(_served_agent(), 10)
-    assert served == "claude-code"
-    assert not held.finished.is_set()
-    await held.finish()
+    try:
+        served = await asyncio.wait_for(_served_agent(), 10)
+        assert served == "claude-code"
+        assert not held.finished.is_set()
+    finally:
+        await held.finish()
 
 
 @pytest.mark.asyncio
@@ -313,10 +317,12 @@ async def test_a_failed_own_read_fails_without_waiting_for_the_any_agent_read(
 ) -> None:
     held = _HeldAnyAgentRead(ConnectionError("clickhouse down"))
     monkeypatch.setattr(memory_repo, "get_by_key", held.get_by_key)
-    with pytest.raises(ConnectionError):
-        await asyncio.wait_for(_served_agent(), 10)
-    assert not held.finished.is_set()
-    await held.finish()
+    try:
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(_served_agent(), 10)
+        assert not held.finished.is_set()
+    finally:
+        await held.finish()
 
 
 @pytest.mark.asyncio

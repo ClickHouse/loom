@@ -169,6 +169,8 @@ async def test_the_usage_totals_raise_a_read_rows_counters() -> None:
 
     row = await get_by_key(identity, "deploy_window", ch=ch, scope=WHOLE_NAMESPACE)
     assert row is not None
+    # the repo's read keeps the stored columns: the write's own credit alone
+    assert (row.evidence_count, row.recall_count, row.last_recalled_at) == (1, 0, None)
     [row] = await overlay_usage_totals_many([row], ch=ch)
 
     # The write's own credit plus four evidence events.
