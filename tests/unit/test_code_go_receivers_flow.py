@@ -165,10 +165,10 @@ def test_an_unqualified_type_is_the_files_own_packages() -> None:
     pf = parsed["query_test.go"]
     returns = {s.qualified_name: s.return_type for f in parsed.values() for s in f.symbols}
     ctx = {"go_packages": go_package_context(pf, index), "go_method_sigs": {}}
-    callee_returns = {"Conn": returns["root.ch::Conn"]}
+    callee_returns = {"Conn": returns["/.ch::Conn"]}
     edges, misses = extract_edges_and_misses(pf, table, None, callee_returns, ctx)
     assert {(e.line, e.to_qualified_name, e.confidence) for e in edges} >= {
-        (4, "root.ch::Client::Do", 0.9),
+        (4, "/.ch::Client::Do", 0.9),
     }
     assert [m.callee_name for m in misses] == []
 

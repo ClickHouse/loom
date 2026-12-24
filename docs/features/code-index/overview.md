@@ -221,6 +221,22 @@ constant has one. A memory about code whose read of a constant has no edge does 
 that the constant changed, as it does for a function the code calls ([called code that
 changed](../../architecture/memory-architecture.md#called-code-that-changed)).
 
+Go definitions are named after their package, not their file: its directory with `.`
+between its parts, `.` and the package clause, `::`, then the name in the package, with
+`::` before a method's name (`Start` of the type `Server` of `package handler` in
+`svc/handler/` is `svc.handler.handler::Server::Start`). The package at the top of the
+repository is named after the top level, `/`: `Run` of `package main` in `main.go` is
+`/.main::Run`, and that of `root/main.go` is `root.main::Run`. A request names the
+definition of one file as `main.go:Run` or `main.go:/.main::Run`. The Go compiler tier
+names its rows the same way.
+
+Ruby, C#, Kotlin, Swift, PHP and Scala definitions are named after their file: its path
+with `.` between its parts and the extension dropped, `::`, then the name inside the file
+(`lib/billing/invoice.rb`'s `Invoice` is `lib.billing.invoice::Invoice`). A file at the top
+of the repository whose name holds no other `.` is named after the top level, `/`, and its
+name: `run` of `app.rb` is `/.app::run`, and that of `root/app.rb` is `root.app::run`. A
+request names the definition of one file as `app.rb:run` or `app.rb:/.app::run`.
+
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that
 declares it, and each holds only the members its own file declares. A Swift extension is
@@ -486,6 +502,18 @@ owed whether or not a cross-repository answer lists the repository under
 `calls_not_extracted`: that cause names only a repository that holds no call, reference or
 import at all, so one that also holds TypeScript, Python, Go or IDL code is not named.
 
+Terraform and HCL definitions are named as Terraform's expressions spell them
+(`var.region`, `local.tags`, `module.vpc`, `aws_s3_bucket.logs`) after their module, the
+file's directory with `.` between its parts: `var.region` of
+`infra/modules/vpc/variables.tf` is `infra.modules.vpc::var.region`. The files at the top
+of the repository are the module `/`, so `var.region` of `main.tf` is `/::var.region` and
+that of `root/variables.tf` is `root::var.region`. A reference binds to the definition in
+its own file, else to the one definition of its name in the repository among those whose
+module name holds a `.`: a reference in another file never binds to a definition at the
+top of the repository or in a directory just under it whose name holds no `.`, such as
+`infra/`. A request names the definition of one file as `main.tf:var.region` or
+`main.tf:/::var.region`.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
@@ -506,7 +534,88 @@ the repository under `calls_not_extracted`, unless the step above ran after ever
 ran that build. In a repository that also holds `.java`, `.kt` or `.kts` files, re-read
 those files with the `--paths-file` step above after `--languages scala`, which re-reads the
 Scala files only: their calls and bases that name Scala definitions bind only then. After a
-build that resolves Scala imports, run `--languages scala` again.
+build that resolves Scala imports, run `--languages scala` again. After upgrading to a
+build that names the top-level Terraform module `/`, re-read the `.tf` and `.hcl` files at
+the top of the repository once per namespace with `loom code backfill --paths-file` and
+`--embed` at the indexed commit, listed as in
+[repairs](../../operations/code-index-operations.md#repairs) with
+`grep -E '^[^/]+\.(tf|hcl)$'`, as soon as every replica runs the build. Once that run has
+finished, re-read the `.tf` and `.hcl` files directly in a `root/` directory the same way,
+listed with `grep -E '^root/[^/]+\.(tf|hcl)$'`. Until the first run, a top-level file keeps
+its `root::` definitions, but a pass that derives its edges again gives them `/::` ids, so
+`code.callers` and `code.callees` of its definitions can answer empty. On an earlier build,
+a top-level file and a file directly in `root/` that hold one definition, such as
+`root::var.region`, share its row, which names the file indexed last. When the new build
+reads the top-level file while that row names it, by a commit or the first run, it
+tombstones the row, and the definition in `root/` has none until the second run:
+`code.symbol` does not find it, and `loom code reconcile --heal` does not re-read the file,
+whose chunks are current. A [vocabulary code ref](../team-vocabulary.md#code-refs) written as
+`main.tf#root::var.region` is written again as `main.tf#/::var.region`.
+
+After upgrading to a build that names the definitions of a top-level Ruby, C#, Kotlin,
+Swift, PHP or Scala file after the top level `/` (`/.app::run` of `app.rb`), re-read the files
+of these languages at the top of the repository once per namespace with
+`loom code backfill --paths-file` and `--embed` at the indexed commit, listed as in
+[repairs](../../operations/code-index-operations.md#repairs) with
+`grep -iE '^([^/.]+\.(rb|rake|gemspec|cs|kt|kts|swift|php|scala|sc)|gemfile|rakefile)$'`, as
+soon as every replica runs the build. Once that run has finished, re-read the same way, with
+`--edges-second-pass` added, every file of these languages and every Java and Markdown file,
+listed with
+`grep -iE '\.(rb|rake|gemspec|cs|kt|kts|swift|php|scala|sc|java|md|markdown|mdc)$|(^|/)(gemfile|rakefile)$'`.
+A namespace that lists no file for the first run needs neither. Until the first run, a
+top-level file keeps its `root.` definitions, but a pass that derives its edges again gives
+them `/.` ids, so `code.callers` and `code.callees` of its definitions can answer empty.
+Until the second, a call, base or Markdown reference in another file names a top-level
+definition by the id it had before, so `code.callers` of the definition leaves it out. On an
+earlier build, a top-level file and the file of its name directly in a `root/` directory that
+hold one definition, such as `root.app::run`, share its row, which names the file indexed
+last. When the new build reads the top-level file while that row names it, by a commit or the
+first run, it tombstones the row, and the definition in `root/` has none until the second run
+reads that file: `code.symbol` does not find it, and `loom code reconcile --heal` does not
+re-read the file, whose chunks are current. A caller the second run reads before then finds
+one definition of the name, the top-level one, and binds it. The edge pass derives the edges
+of every listed file again once the run has read them all, so that call binds as it does
+with both definitions indexed. The pass parses each listed file a second time and writes only
+the edges that change; a run that runs it may start worker processes, and `--workers 1`
+keeps it in one. A C++ or Rust call that an earlier build derived while the new build served
+beside it can bind a top-level definition by its bare name, since the earlier build reads the
+`/.` scope as a native one, or find a name it bound alone ambiguous and bind none; either
+stays until the new build derives that file's edges again. The JVM tier's rows of a
+top-level Kotlin or Scala file keep the name its last pass gave them until a pass converts
+the file again. A memory linked to a top-level definition follows it to its new name the next
+time its file changes, and its link reads `moved`.
+
+After upgrading to a build that names the package at the top of the repository after the top
+level `/` (`/.main::Run` of `package main` in `main.go`), re-read the `.go` files at the top
+of the repository once per namespace with `loom code backfill --paths-file` and `--embed` at
+the indexed commit, listed as in
+[repairs](../../operations/code-index-operations.md#repairs) with `grep -E '^[^/]+\.go$'`,
+as soon as every replica runs the build. Once that run has finished, re-read the same way,
+with `--edges-second-pass` added, every Go and Markdown file, listed with
+`grep -iE '\.(go|md|markdown|mdc)$'`. A namespace that lists no file for the first run needs
+neither. Until the first run, a top-level file keeps its `root.` definitions, but a pass
+that derives the edges of that file, or of a file that imports its package, again looks for
+`/.` ones, so `code.callers` and `code.callees` of its definitions can answer empty. Until
+the second, a call, base or Markdown reference in another file names a top-level definition
+by the id it had before, so `code.callers` of the definition leaves it out. On an earlier
+build, a top-level package and the package of a `root/` directory that has the same package
+clause share the row of a definition both declare with one signature, such as
+`root.main::Run`, which names the file indexed last. When the new build reads the top-level
+file while that row names it, by a commit or the first run, it tombstones the row, and the
+definition in `root/` has none until the second run reads its file: `code.symbol` does not
+find it, and `loom code reconcile --heal` does not re-read the file, whose chunks are
+current. A caller of the `root/` package that the second run reads before then finds none of
+its definitions and can bind the top-level one by its bare name; the edge pass derives that
+call again once the run has read every listed file, and it binds the `root/` definition
+through its import. A Go call that an earlier build derived while the new build served
+beside it binds none of the renamed definitions, and the second run derives it again. A call
+in a file of another language that binds names across languages, such as C#, can bind a Go
+definition by its bare name; it keeps the id it named until the new build derives that
+file's edges again, since no run reads the file. The Go compiler tier's rows of a top-level
+package keep the name its last pass gave them until it converts that package's module again,
+which it does when a commit changes a `.go`, `go.mod` or `go.sum` file of the module. A
+memory linked to a top-level Go definition follows it to its new name the next time its file
+changes, and its link reads `moved`.
 
 ## How an agent uses it
 
@@ -655,8 +764,8 @@ generated from the same schemas.
   | `no_match`          | nothing resolved and the index cannot say why                            | true      |
 
   The first three are answers; no fallback grep is needed. `no_static_callers` does not mean
-  unused: `registrations` on `code.symbol` and `code.callers` says whether a table, an event
-  or a list holds the function.
+  unused: `registrations` beside it on `code.impact`, and on `code.symbol` and
+  `code.callers`, says whether a table, an event or a list holds the function.
 
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
   tier covers every seed file, no call site named like a seed was declined, no
@@ -676,7 +785,8 @@ generated from the same schemas.
   file that is read at the pull request's head. No static index sees dispatch through
   function pointers.
 - **A function without a caller can still be called.** One that only a table, an event or a
-  list holds has no edge. `registrations` on `code.symbol` and `code.callers` says where it
+  list holds has no edge. `registrations` on `code.symbol` and `code.callers`, and on
+  `code.impact`, `code.verify` and `code.edit_context` when they find no caller, says where it
   is registered, and, for an event or a signal in JavaScript, TypeScript and Python,
   `candidate_sites` says which calls may reach it
   ([structure and change](operations.md#structure-and-change)).

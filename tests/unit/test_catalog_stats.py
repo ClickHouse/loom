@@ -610,3 +610,60 @@ def test_a_follow_item_with_no_confirmed_waiting_channel_builds_no_notice(
     items = {r["item_key"]: r["confirmation"] for r in stores.rows("item")}
     assert items == {"channel:CA": "confirmed", "channel:CW": "pending_notice"}
     assert notices == []
+
+
+TEAM_ITEMS = [
+    {"type": "team", "id": "T1"},
+    {"type": "team", "id": "T2"},
+    {"type": "team", "id": "T3"},
+    {"type": "team", "id": "T4"},
+]
+TEAM_STATE = {
+    "linear_teams": {
+        "T1": {"name": "Engineering", "status": "ok", "private": ""},
+        "T2": {"name": "Security", "status": "private_withheld", "private": "1"},
+        # A private team the key's account no longer sees keeps `private` and its name.
+        "T3": {"name": "Legal", "status": "not_visible", "private": "1"},
+        "T4": {"name": "Support", "status": "not_visible", "private": ""},
+    }
+}
+
+
+def test_a_tracker_source_counts_its_issues_per_team_and_its_other_copies_by_source(
+    stores: Stores,
+) -> None:
+    stores.detail = TEAM_STATE
+    stores.groups = [_group("team:T1", 3), _group("", 2)]
+    _refresh(source(kind="linear", name="tracker", items=TEAM_ITEMS))
+    counts = {r["item_key"]: r["documents"] for r in stores.rows("count")}
+    assert counts == {"team:T1": 3, "": 2}
+    items = {r["item_key"]: r for r in stores.rows("item")}
+    assert items["team:T1"]["item_name"] == "Engineering"
+    # A private team withheld or no longer seen is no reader's: only admins see its item.
+    assert {k: r["item_private"] for k, r in items.items()} == {
+        "team:T1": False,
+        "team:T2": True,
+        "team:T3": True,
+        "team:T4": False,
+    }
+
+
+def test_a_tracker_source_in_the_mirror_keeps_every_team_item_private(stores: Stores) -> None:
+    stores.detail = {
+        "linear_teams": {"T1": {"name": "Engineering", "status": "ok", "private": "1"}}
+    }
+    stores.groups = [_group("team:T1", 2, MEMBER_LIST)]
+    options = {"private_teams": {"access": "members"}}
+    src = source(
+        kind="linear",
+        name="tracker",
+        items=TEAM_ITEMS[:1],
+        access=MIRRORED_ACCESS,
+        mirror=MIRROR,
+        kind_options=options,
+    )
+    _refresh(src)
+    [item] = stores.rows("item")
+    assert item["item_private"] and item["item_key"] == "team:T1"
+    [count] = stores.rows("count")
+    assert (count["item_key"], count["access_json"]) == ("team:T1", MEMBER_LIST)

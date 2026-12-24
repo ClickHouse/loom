@@ -84,11 +84,10 @@ function CostTable({ cost }: { cost: Cost }) {
     lines.push(["Total", cost.total]);
     cents.push(total);
   }
-  const estimated = lines.some(([, line]) => line.estimated);
   return (
     <div className="space-y-2">
       <div className="overflow-x-auto rounded-lg border border-border">
-        <table className="native-table text-sm tabular">
+        <table className="native-table text-sm tabular max-sm:[&_:is(th,td)]:px-2">
           <caption className="sr-only">What the session cost, in dollars and tokens</caption>
           <thead>
             <tr>
@@ -97,25 +96,28 @@ function CostTable({ cost }: { cost: Cost }) {
               <th scope="col">Input</th>
               <th scope="col">Output</th>
               <th scope="col">Embedding</th>
-              {estimated && <th scope="col">Note</th>}
             </tr>
           </thead>
           <tbody>
             {!cost.agent_model && (
               <tr>
                 <th scope="row">Agent model</th>
-                <td colSpan={estimated ? 5 : 4}>not reported</td>
+                <td colSpan={4}>not reported</td>
               </tr>
             )}
             {lines.map(([name, line], i) => (
               <tr key={name}>
-                <th scope="row">{name}</th>
+                <th scope="row">
+                  {name}
+                  {/* The total holds the estimated line, which says so itself. */}
+                  {line.estimated && line !== cost.total && (
+                    <span className="font-normal text-text-muted"> estimate</span>
+                  )}
+                </th>
                 <td>{dollars(cents[i], line.usd)}</td>
                 <td>{compactTokens(line.input_tokens)}</td>
                 <td>{compactTokens(line.output_tokens)}</td>
                 <td>{compactTokens(line.embedding_tokens)}</td>
-                {/* The total holds the estimated line, which says so itself. */}
-                {estimated && <td>{line.estimated && line !== cost.total && "estimate"}</td>}
               </tr>
             ))}
           </tbody>

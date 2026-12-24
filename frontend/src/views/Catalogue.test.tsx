@@ -1,16 +1,17 @@
 // The Library's Catalogue tab over a fake `fetch`: what a viewer and a namespace admin see
-// of the same catalogue and what each read asks for, the empty state for each, the reads
-// again on Refresh and after an Edit card dialog closes, a failed read with its request id,
-// a server without the op, every page read through `next.cursor`, and the read again after
-// a move of a card's mode advice is applied. The pages are the server-written answers of
-// catalog.fixture.json.
+// of the same catalogue and what each read asks for, the empty state's words and Show
+// Sources for each answer of who adds a source, the reads again on Refresh and after an
+// Edit card dialog closes, a failed read with its request id, a server without the op,
+// every page read through `next.cursor`, and the read again after a move of a card's mode
+// advice is applied, and a composite read's card left to the Composite reads section. The
+// pages are the server-written answers of catalog.fixture.json.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { KnowledgeCatalogOutput } from "../api/catalog";
+import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
-import { Catalogue, CATALOGUE_CUT, CATALOGUE_EMPTY_TITLE, LINT_ABSENT } from "./Catalogue";
+import { Catalogue, CATALOGUE_CUT, LINT_ABSENT, type WhoAdds } from "./Catalogue";
 
 // The dialog has its own tests: here it only has to open and close.
 vi.mock("../flows/SourceCardDialog", () => ({
@@ -23,7 +24,13 @@ vi.mock("../flows/SourceCardDialog", () => ({
   ),
 }));
 
+// The section reads its own list and has its own tests: here it only has to be rendered.
+vi.mock("./CatalogueComposites", () => ({
+  CatalogueComposites: () => <section aria-label="Composite reads" />,
+}));
+
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
+const COMPOSITE: CatalogCard = fixture.composite;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
 const WAIT = { timeout: 5000 };
@@ -48,10 +55,20 @@ const sent = () =>
 
 const onApplied = vi.fn();
 const onAbsent = vi.fn();
-const show = (admin: boolean) =>
+const onShowSources = vi.fn();
+const show = (admin: boolean, whoAdds: WhoAdds = null) =>
   render(
     <main>
-      <Catalogue org="acme" namespace="eng" admin={admin} onApplied={onApplied} onAbsent={onAbsent} />
+      <Catalogue
+        org="acme"
+        namespace="eng"
+        admin={admin}
+        noun="namespace"
+        whoAdds={whoAdds}
+        onShowSources={onShowSources}
+        onApplied={onApplied}
+        onAbsent={onAbsent}
+      />
     </main>,
   );
 
@@ -95,18 +112,29 @@ describe("the Catalogue tab", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when the empty state does not name the op in code, or tells a viewer to use a
-  // tab their role cannot add from.
+  // Fails when the empty state names the operation instead of the step in words, offers Show
+  // Sources to a reader the Sources tab offers no Add a source, words an instruction while
+  // adding is turned off, or makes Show Sources a second primary on the Library page.
   it.each([
-    [true, "Add one from the Sources tab, or call knowledge.source.add."],
-    [false, "A namespace admin adds sources with knowledge.source.add."],
-  ])("says how a source is added when there is none (admin %s)", async (admin, line) => {
+    ["you", "Add a source from the Sources tab.", true],
+    ["others", "The namespace's writers and admins add sources.", false],
+    [null, null, false],
+  ] as const)("says how a source is added when there is none (who adds: %s)", async (whoAdds, line, offered) => {
     answers = [page(EMPTY)];
-    show(admin);
-    expect(await screen.findByText(CATALOGUE_EMPTY_TITLE, {}, WAIT)).toBeInTheDocument();
-    const op = screen.getByText("knowledge.source.add");
-    expect(op.tagName).toBe("CODE");
-    expect(op.parentElement).toHaveTextContent(line);
+    const { baseElement } = show(false, whoAdds);
+    expect(await screen.findByText("No source in this namespace", {}, WAIT)).toBeInTheDocument();
+    if (line) expect(screen.getByText(line)).toBeVisible();
+    for (const other of ["Add a source from the Sources tab.", "The namespace's writers and admins add sources."])
+      if (other !== line) expect(screen.queryByText(other)).toBeNull();
+    expect(screen.queryByText(/knowledge\.source\.add/)).toBeNull();
+    const button = screen.queryByRole("button", { name: "Show Sources" });
+    expect(!!button).toBe(offered);
+    if (button) {
+      expect(button.className).toMatch(/secondary/);
+      await userEvent.click(button);
+      expect(onShowSources).toHaveBeenCalledTimes(1);
+    }
+    expect(await axeViolations(baseElement)).toEqual([]);
   });
 
   // Fails when Refresh, or a closed Edit card dialog, does not read the catalogue again.
@@ -154,7 +182,7 @@ describe("the Catalogue tab", () => {
     answers = [() => Response.json({ detail: "boom" }, { status: 500, headers: { "X-Request-Id": "req-123" } })];
     show(true);
     expect(await screen.findByText(/req-123/, {}, WAIT)).toBeInTheDocument();
-    expect(screen.queryByText(CATALOGUE_EMPTY_TITLE)).toBeNull();
+    expect(screen.queryByText("No source in this namespace")).toBeNull();
     expect(onAbsent).not.toHaveBeenCalled();
   });
 
@@ -183,6 +211,25 @@ describe("the Catalogue tab", () => {
       { org: "acme", namespace: "eng", lint: true, cursor: "c2" },
     ]);
     expect(screen.queryByText(CATALOGUE_CUT, { exact: false })).toBeNull();
+  });
+
+  // Fails when an approved composite read renders as a card in the grid as well as in its
+  // own section.
+  it("leaves a composite read's card to the Composite reads section", async () => {
+    answers = [page({ ...VIEWER, sources: [...VIEWER.sources, COMPOSITE] })];
+    show(false);
+    expect(await screen.findByRole("region", { name: "runbooks" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: COMPOSITE.name })).toBeNull();
+    expect(screen.getAllByRole("region", { name: "Composite reads" })).toHaveLength(1);
+  });
+
+  // Fails when a namespace whose only card is a composite read loses its empty line.
+  it("shows the empty line when the only card is a composite read", async () => {
+    answers = [page({ ...EMPTY, sources: [COMPOSITE] })];
+    show(true);
+    expect(await screen.findByText("No source in this namespace", {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: COMPOSITE.name })).toBeNull();
+    expect(screen.getByRole("region", { name: "Composite reads" })).toBeInTheDocument();
   });
 
   // Fails when an admin is not told that the server sent no lint, or a viewer is.

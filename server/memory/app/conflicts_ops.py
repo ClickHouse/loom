@@ -249,7 +249,11 @@ async def handle_conflicts_list(
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )
-    return ConflictsListOutput(rows=out_rows, next_before_version=next_before)
+    return ConflictsListOutput(
+        rows=out_rows,
+        next_before_version=next_before,
+        next_version_cursor=str(next_before) if next_before is not None else None,
+    )
 
 
 async def handle_conflicts_propose_revision(

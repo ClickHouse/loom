@@ -16,6 +16,7 @@ from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope
 from server.core.label_scope import LabelScope, Removal
+from server.memory.app import run_reads
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -117,6 +118,11 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
     assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})
 
 
+async def _no_shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
+    """No shadow holds a label set: the scope reads the removals alone."""
+    return {}
+
+
 async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -140,6 +146,7 @@ async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later
         namespace_labels._unread_at[ORG] -= settings.acl_watermark_poll_seconds
 
     monkeypatch.setattr(namespace_labels, "_load_removals", load)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     caplog.set_level(logging.INFO, logger=namespace_labels.__name__)
     for _ in range(3):
         assert (await ask()).summary_unread
@@ -175,7 +182,7 @@ async def test_an_org_past_the_bound_hides_every_row_that_carries_an_entry(
     ch.install(monkeypatch)
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope.summary_unread
-    (read,) = ch.statements(kind="query_all")
+    (read,) = ch.statements("FROM loom.label_removals", kind="query_all")
     assert "FINAL" in read.sql and read.params == {"org": ORG, "cap": 101}
 
 
@@ -336,7 +343,7 @@ async def test_boot_installs_the_loader(monkeypatch: pytest.MonkeyPatch) -> None
     take the plain filter."""
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {})
-    namespace_labels.install()
+    namespace_labels.install(bot_of=run_reads.bot_family)
     assert label_scope.installed() and label_scope.readiness_check().ok
     params: dict[str, Any] = {}
     sql = await label_scope.where(params, org=ORG, targets=["t"])

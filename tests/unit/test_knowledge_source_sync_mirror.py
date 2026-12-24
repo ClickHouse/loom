@@ -1146,3 +1146,40 @@ def test_home_refuses_an_access_this_build_does_not_know() -> None:
         home(_source(access="shared"))
     with pytest.raises(ValueError, match="mirror"):
         home(_mirrored())
+
+
+def test_refresh_lists_compares_each_list_with_the_committed_head_a_batch_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a list is compared with the row read rather than the committed head, a
+    copy behind its item widens, a copy the rule leaves alone is read or written, or a
+    batch's refusal is lost (`source_sync_mirror.refresh_lists`)."""
+    ann = access_list.AccessList(emails=("ann@example.com",))
+    both = access_list.AccessList(emails=("ann@example.com", "bob@example.com"))
+    rows = {"a": ann, "b": ann, "c": ann, "d": ann, "e": both}
+    targets = {"a": None, "b": both, "c": both, "d": access_list.UNREAD, "e": ann}
+    copies = [{"source_uri": u, "access_json": access_list.to_json(acl)} for u, acl in rows.items()]
+    read: list[list[str]] = []
+    written: list[dict[str, access_list.AccessList]] = []
+
+    async def _committed(org: str, namespace: str, uris: list[str]) -> dict[str, str]:
+        read.append(list(uris))
+        # A widening committed and not yet published: the row read still holds Ann alone.
+        return {"b": access_list.to_json(both)} if "b" in uris else {}
+
+    async def _write(src: Any, lists: dict[str, access_list.AccessList]) -> set[str]:
+        written.append(dict(lists))
+        return {"busy"} if "d" in lists else set()
+
+    monkeypatch.setattr(source_sync_mirror, "LISTS_READ_BATCH", 2)
+    monkeypatch.setattr(documents, "committed_lists", _committed)
+    monkeypatch.setattr(source_sync_mirror, "write_lists", _write)
+    src = dataclasses.replace(_mirrored(), mirror="acl-" + "c" * 24)
+    unwritten = asyncio.run(
+        source_sync_mirror.refresh_lists(
+            src, copies, lambda c: targets[c["source_uri"]], lambda c: c["source_uri"] == "c"
+        )
+    )
+    assert read == [["b", "c"], ["d", "e"]]
+    assert written == [{"d": access_list.UNREAD, "e": ann}]
+    assert unwritten == {"busy"}

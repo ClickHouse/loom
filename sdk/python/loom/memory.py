@@ -1006,7 +1006,12 @@ class MemoryClient:
         self.schema: MemorySchemaClient = MemorySchemaClient(agent)
 
     def _set_coalescer(self) -> _SetCoalescer | None:
-        if not bool(getattr(self._agent, "coalesce_sets", False)):
+        # A client that requires labelled writes sends each set as `memory.set`, the op
+        # that labels it: `memory.bulk_set` stores its rows unlabelled.
+        transport = getattr(self._agent, "transport", None)
+        if not bool(getattr(self._agent, "coalesce_sets", False)) or getattr(
+            transport, "require_write_labels", False
+        ):
             return None
         if self._coalescer is None or self._coalescer._transport is not self._agent.transport:
             self._coalescer = _SetCoalescer(self._agent.transport)
@@ -1173,6 +1178,8 @@ class MemoryClient:
         private: bool = False,
         labels: list[str] | None = None,
         derived_from_run: str = "",
+        stage: str | None = None,
+        only_for: str | None = None,
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1204,12 +1211,11 @@ class MemoryClient:
         NULL = still valid. Default reads drop a row past its `valid_to` the
         way they drop one past its TTL; `as_of` reads still see it.
 
-        `recheck_after_seconds` / `recheck_at`: when to look at a fact that may
-        change without notice again (a price, an owner, a rate limit). The row
-        stays served; past the time its reads carry `recheck_due: true`. A
-        cadence is due that long from now and again after each restatement,
-        new value or `verify`; `recheck_at` alone is one date, and with a
-        cadence its first. `clear_recheck=True` drops both.
+        `recheck_after_seconds` / `recheck_at`: when to look at a fact that may change without
+        notice again (a price, an owner, a rate limit). The row stays served; past the time its
+        reads carry `recheck_due: true`. A cadence is due that long from now and again after each
+        restatement, new value or `verify`; `recheck_at` alone is one date, and with a cadence
+        its first. `clear_recheck=True` drops both.
 
         `char_limit`: server-enforced cap on the stringified value length.
         Server returns 422 if exceeded.
@@ -1261,9 +1267,10 @@ class MemoryClient:
         written, with the closest registered verb in `suggest`). A note never
         means the write failed; nothing needs retrying.
 
-        `dry_run=True` runs the check and returns the verdict, peers and
-        `next` without writing anything — no row, no embedding, no audit
-        hash; `version` is 0 and `noop` is true.
+        `dry_run=True` runs the write's checks and returns the verdict, peers
+        and `next` without writing anything — no row, no embedding, no audit
+        hash; `version` is 0 and `noop` is true. A text the blacklist or an
+        earlier deletion refuses raises the `LoomError` (422) the write raises.
 
         `proposed=True` stores the fact as a proposal (`status: "proposed"`):
         not served by default, served to a read that passes `include_proposed`,
@@ -1289,6 +1296,17 @@ class MemoryClient:
         sends neither is stored with `label_checked: false`. A set with either
         is sent alone, never coalesced; a server a release behind ignores them
         and the SDK raises `NotAppliedError`.
+
+        `stage="undecided"` stores an idea nobody has settled ("maybe"): a search
+        serves it with that label and automatic recall leaves it out. None stores
+        it decided. `only_for` keeps a one-off ("for now") to the `"session"` the
+        call names or to its `"branch"` (tag it `branch:<name>`), under a key no
+        rule has; None applies a new memory everywhere, and the text of a scoped
+        memory said again keeps its scope (`memory.apply_everywhere` lifts it).
+        It never limits who can read the memory. A call that names no branch and
+        repository keeps it for the session, and one that names no session either
+        is refused (422, `SCOPE_UNKNOWN`). A set with `stage` or `only_for` is
+        sent and checked as one with `labels` is.
         """
         payload = self._set_payload(
             memory_key,
@@ -1321,7 +1339,14 @@ class MemoryClient:
             private=private,
             labels=labels,
             derived_from_run=derived_from_run,
+            stage=stage,
+            only_for=only_for,
         )
+        return await self._post_set(payload, files)
+
+    async def _post_set(self, payload: dict[str, Any], files: list[str] | None) -> MemorySetResult:
+        """Send one `set`'s payload and its `files`, gathered into a coalesced bulk write where
+        it may be."""
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
         coalescer = self._set_coalescer()
@@ -1457,10 +1482,12 @@ class MemoryClient:
         private: bool = False,
         labels: list[str] | None = None,
         derived_from_run: str = "",
+        stage: str | None = None,
+        only_for: str | None = None,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
-        instead of conflicting.
+        instead of conflicting. A pin decides, so `stage="undecided"` is refused.
 
         Returns the server response, as `set` does: a merged or no-op pin
         says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
@@ -1500,6 +1527,8 @@ class MemoryClient:
             private=private,
             labels=labels,
             derived_from_run=derived_from_run,
+            stage=stage,
+            only_for=only_for,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
@@ -2421,8 +2450,10 @@ class MemoryClient:
         key is listed when its newest version differs between the two: `kind` is
         `added`, `revised`, `retired`, `deleted` or `restored`, with
         `version_before` and `version_after`, `changed_at`, and the `actor`,
-        `source_class` and `source_trace` of the after version. No entry carries
-        a value: read the two texts with `get(key, version=...)`.
+        `source_class` and `source_trace` of the after version. The `actor` of a
+        `deleted` change is the writer of the removed version: the audit log
+        (`audit.list`) names who removed it. No entry carries a value: read the
+        two texts with `get(key, version=...)`.
 
         `agent`, `user_id` and `session_id` keep the list to one agent, user or
         session; left out, the list holds every one the token may read. `kinds`

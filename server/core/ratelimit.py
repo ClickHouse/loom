@@ -79,14 +79,15 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # that rewrite and not by the request.
     "skill.delete": "skill.delete",
     # A worker subject's reads (its poll for a turn, a page of what its source holds, a
-    # renewal of its turn's upstream share) and its writes (an upload, a commit): their
-    # own buckets, so a fleet of workers never spends a namespace's knowledge.add
-    # budget, and a poll storm never refuses a commit.
+    # renewal of its turn's upstream share) and its writes (an upload, a commit, a page of
+    # a source's users and groups): their own buckets, so a fleet of workers never spends
+    # a namespace's knowledge.add budget, and a poll storm never refuses a commit.
     "knowledge.source.worker.claim": "source.worker.poll",
     "knowledge.source.worker.stored": "source.worker.poll",
     "knowledge.source.worker.renew": "source.worker.poll",
     "knowledge.source.worker.put": "source.worker.write",
     "knowledge.source.worker.commit": "source.worker.write",
+    "knowledge.source.worker.put_identities": "source.worker.write",
     # A client's reports of its run's live state: their own bucket, so reports never
     # spend the budget of the ops filed under default (the run's own begin and close
     # among them), and a report storm stops at its own limit.
@@ -134,6 +135,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.access.explain",
         "knowledge.catalog",
+        "knowledge.composite.list",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "knowledge.covering",

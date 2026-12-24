@@ -22,7 +22,12 @@ class IssueFacts:
     master: bool = False  # the bug reproduces on the development branch
     opened_at: datetime | None = None  # a PR merged after it is not the culprit
     introduced: str = ""
-    caused: list[int] = field(default_factory=list)  # PRs the `caused_by` edges blame
+    # PRs a strong `caused_by` link names: the culprit, with no scan
+    caused: list[int] = field(default_factory=list)
+    # PRs a lead names (a link no trusted asserter wrote, or a tracker `caused_by` edge):
+    # ranked by the scan, never above a hit they tie
+    caused_leads: list[int] = field(default_factory=list)
+    cause_rows: dict[int, dict[str, Any]] = field(default_factory=dict)  # their tracker rows
     fixes: list[int] = field(default_factory=list)  # PRs whose `fixes` edge names the issue
     qa_ok: bool = True
     stats: dict[str, Any] = field(default_factory=dict)  # the issue corpus's vocabulary
@@ -55,9 +60,10 @@ class MarkStage:
 
 
 # `deadline_ms`: the instant the call answers by, and the optional stages it cut. An
-# optional stage (fix blame, marks, the duplicate check's wait, the rerank) waits no
-# longer than its own budget or what is left, whichever is less, and one that would start
-# with too little left is skipped. The scan itself always runs: it is the answer.
+# optional stage (the cause links' read, fix blame, marks, the duplicate check's wait, the
+# rerank) waits no longer than its own budget or what is left, whichever is less, and one
+# that would start with too little left is skipped. The scan itself always runs: it is
+# the answer.
 _DEADLINE: ContextVar[float | None] = ContextVar("bisect_deadline", default=None)
 _CUT: ContextVar[list[str] | None] = ContextVar("bisect_cut", default=None)
 # Less time left than this and the stage is not started.

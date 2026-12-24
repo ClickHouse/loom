@@ -1184,12 +1184,17 @@ export interface GrantEntry {
   granted_by: string;
   /** The person's other spellings whose rows folded onto this one. */
   also?: string[];
+  /** The field classes the person's grants let them read unmasked; an admin reads every
+   *  class. */
+  field_classes?: string[];
 }
 
 /** One page of a namespace's grants, newest first; `next_cursor` reads the next. */
 export interface GrantsPage {
   rows: GrantEntry[];
   next_cursor?: string | null;
+  /** Every field class the deployment defines, which a grant may list. */
+  defined_field_classes?: string[];
 }
 
 export async function listGrants(
@@ -1551,6 +1556,10 @@ export interface TokenCreated {
   capture_origin?: "claude-code" | "codex" | null;
   /** Set by `createToken` for a "My coding agent" token; the server does not send it. */
   personal?: boolean;
+  /** Whether the token searches your connected accounts live as you. Absent: a personal
+   *  token asked on that the previous build minted without it (`createToken` reads that
+   *  answer as false when off was asked). */
+  live_accounts?: boolean;
 }
 
 export interface BrowseEntry {

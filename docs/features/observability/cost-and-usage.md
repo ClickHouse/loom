@@ -366,7 +366,10 @@ loom call cost.summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["
 On the dashboard, **Usage** offers **By turn**, **By run** and **By session** when the
 server lists them in `group_by_values`. Each reads every namespace you can read, names
 `''` "undeclared", labels the response tokens as estimated, and finds a row by part of
-its id.
+its id. **By session** heads the cost **Loom $**: what Loom's own model calls for the session
+cost. The agent's own model cost is on the
+[session timeline](../code-index/agent-use.md#a-sessions-timeline), which the session's id
+opens over the same seven days.
 
 ## Daily spend caps
 
@@ -672,9 +675,10 @@ read of the session. Another person's own namespace adds nothing for an administ
 either, and when its owner shares it, only the owner sees sessions there. A session the
 caller sees nothing of answers `empty_reason: no_such_session`, the same as one that does
 not exist. A namespace whose grant could not be read counts as one the caller does not
-read, and the answer names it in `degraded` (`identity: session_reach_unverified`); when
-that leaves nothing to show, the request's row counts as the server's failure
-(`status_class: server`), not as a missing session.
+read, and one whose admin grant could not be read as one it does not administer, where it
+sees its own rows alone; the answer names either in `degraded`
+(`identity: session_reach_unverified`). When that leaves nothing to show, the request's row
+counts as the server's failure (`status_class: server`), not as a missing session.
 
 What a receipt leaves out:
 

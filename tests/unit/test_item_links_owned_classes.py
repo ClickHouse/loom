@@ -43,7 +43,9 @@ async def test_a_derive_without_extractors_writes_nothing_over_their_links(
     assert {asserter for asserter, _, _ in live} == {"extractor:docs/ticket_refs@1", "stated:text"}
     record = links.record(owner)
     assert record is not None
-    assert set(profiles.digest_parts(record["profile_digest"])) == {"extractors", "links"}
+    # with the `text` part every derive stamps, whatever the served-text gate reads
+    parts = set(profiles.digest_parts(record["profile_digest"]))
+    assert parts == {"extractors", "links", profiles.TEXT_CLASS}
     mark = links.mark()
     monkeypatch.setattr(
         item_links_write, "_CONTRIBUTORS", item_links_write._CONTRIBUTORS[_LINKS_ONLY]

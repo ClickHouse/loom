@@ -328,7 +328,12 @@ async def test_a_user_erasure_deletes_the_handles_of_their_search_cuts(
     from server.erasure.store import census
 
     residue = await census.residue_census(
-        org, "user_id", "frank@example.com", ch=get_client(), spellings=["frank@example.com"]
+        org,
+        "user_id",
+        "frank@example.com",
+        ch=get_client(),
+        contact_keys=[],
+        spellings=["frank@example.com"],
     )
     assert residue["loom.live_handles"] == 0
     frank = tokens["frank@example.com"]

@@ -55,6 +55,12 @@ def valid_id(value: str) -> bool:
     return bool(_ID_RE.fullmatch(value))
 
 
+def ends_turn(e: VendorError) -> bool:
+    """A rate limit or a refused token: every request with the token would meet it, so it
+    stops a sync turn, not one page."""
+    return isinstance(e, RateLimited) or e.status == 401
+
+
 def _valid_stamp(stamp: str) -> bool:
     """Whether `stamp` is a timestamp as the store reports it."""
     return bool(_STAMP_RE.fullmatch(stamp))
@@ -373,6 +379,7 @@ __all__ = [
     "data_source",
     "data_source_ids",
     "database",
+    "ends_turn",
     "first_pages",
     "page",
     "page_blocks",

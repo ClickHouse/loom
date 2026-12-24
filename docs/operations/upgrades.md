@@ -540,6 +540,25 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Field classes
+
+Migration 393 adds the field classes a grant lists, and Postgres migration 160 adds them
+to the Postgres grants ([field classes](../architecture/sharing.md#field-classes)). A
+build without them serves a classed value in clear and drops the classes of a grant it
+writes, so a `grants.create` that lists `field_classes`, and a source profile whose facet
+rule gains a `field_class`, answer 503 `rollout_incomplete` with `retry_after_s: 30`
+until every live replica runs migration 393. Finish the rollout, then declare classes.
+
+Before a rollback below migration 393, remove `field_class` from every source profile's
+facet rules (`knowledge.source.update`): the older build refuses a profile whose stored
+rule names one, so it derives nothing for that source. The older build also masks
+nothing, so first restrict each namespace whose readers must not see the values. The
+grant column stays, and the older build ignores it. Under the Postgres authority, also
+clear each grant's classes (`grants.create` with `field_classes: []`; `grants.list`
+names them): the older build's write of a grant keeps the classes stored on it, so a
+grant it revokes and writes again would list them once this build serves again. Grant
+the classes again after the upgrade.
+
 ## Access lists on a worker's uploads
 
 Migration 306 marks the first release that stores the access list a source worker sends
@@ -751,6 +770,25 @@ returned, and printed by `loom code stats`, without the user info of its URL, wh
 build stored it
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 731).
 
+## The entry a `loom code` command runs
+
+A `loom code` command that reads an entry, as `init`, `backfill`, `scip-full` and
+`backfill-prs` do, runs the entry of the org and namespace it addresses, passed or the
+defaults `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and exits with an error when no
+configured entry holds them. The exit gives the reason the configuration holds no such
+entry, or the flags of the entries the command can mean. An older build ran the first
+configured entry, where it was the org's, for a default namespace the org had no entry
+for, and its `init`, `backfill` and `scip-full` wrote that repository's index under the
+default namespace.
+
+Where `LOOM_CODE_NAMESPACE` names a namespace the org has no entry for, a script that
+runs such a command with no `--namespace` exits with that error after the upgrade: pass
+`--namespace` with the entry's namespace. `loom code stats` with no `--namespace`
+prints the state keys and the live row count of each table under the default namespace;
+rows there are the first entry's repository where an older command wrote them. An
+erasure of that namespace removes them with everything else stored under it
+([erase an index](code-index-operations.md#rollout-and-shutdown)).
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,
@@ -870,6 +908,21 @@ mapped source and the tracker feeds derive it so, and an edge end is the id over
    `tracker.contract` returns only once every replica runs this release: an earlier
    replica resolves an edge's far end by row id, and drops it when the row's id follows
    `upstream_id`.
+
+## Tracker bindings on Loom's store
+
+Migration 400 adds `qa_sources.store` and `qa_sources.store_spec`, which a
+[tracker binding on Loom's store](../features/tracker/loom-store.md) needs, and the
+materialized `documents.host_document_id` and `documents.host_created_at` columns, which
+fill on merge. An older replica reads every registry row as an external source and leaves a
+row with no host out of its snapshot. So `tracker.source.add` with `store: loom` answers
+503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, until every live replica
+runs migration 400 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 788).
+
+Before a rollback below this release, remove each binding on Loom's store with
+`tracker.source.remove` while this release serves. An older build drops its row from the
+registry snapshot, so its tracker namespaces read as unconfigured there, and that build
+cannot remove it. The columns the migration adds stay, and an older build ignores them.
 
 ## The reserved subject `public`
 
@@ -1027,8 +1080,8 @@ previous build, move what each holds to a namespace of another name, erase it
 Migration 350 adds the label columns to the head and dependent tables and creates the
 label state tables, and Postgres migration 151 adds their Postgres twins and the
 working-memory columns. While a replica of the previous build serves, it writes version
-rows without the columns; no build writes a label yet, so nothing is lost.
-`ops.capabilities` reports `write_labels: pending`. An op that is not read-only refuses an
+rows without the columns; no labelled row is written before every replica carries them, so
+nothing is lost. An op that is not read-only refuses an
 unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
 nothing, so a dry run sent to a replica that does not know it is never run for real.
 
@@ -1113,6 +1166,42 @@ refuses the reads of every bot that can write, and every `run.begin` whose run i
 recorded, a person's too, since its begin row is that insert; `loom doctor` and
 `/v1/health` say so (`run_reads_durability`). Configure the Postgres authority, or add a
 third replica.
+
+## Labelled writes
+
+`memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
+namespace in the target's derived shadow
+([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
+once every live replica runs migration 373. Until then such a write answers 503
+`OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
+whose label only removes namespaces waits for migration 350 the same way. The previous
+build runs migration 373 too, so labelled rows are stored while its replicas still serve.
+A replica of the previous build serves no shadow row to any read, so a labelled row stays
+hidden from it, but it computes no label: it stores the same write unlabelled in the
+target, where every reader of the target reads it, and names the label fields in
+`ignored_args`. `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending`
+until every live replica runs migration 394, which the previous build does not carry,
+and `enforced` after. A bot whose labelled writes must wait builds its client with
+`require_write_labels`, which holds those three ops until it reads `enforced`; every other
+write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
+whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
+Do not roll back below migration 350 once a labelled row is stored: a build before it
+reads a shadow as an ordinary namespace.
+
+## Person entries and people's writes
+
+A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
+`namespace.register` takes `label_person_writes`
+([rolling upgrades of labels](../architecture/labels.md#rolling-upgrades)). Two steps
+follow from builds that predate them:
+
+- Turn `label_person_writes` on only once every replica runs this release. An older
+  replica ignores the setting and stores a person's write in that namespace without what
+  their run read.
+- Once every replica runs this release, run again each user erasure that ran during the
+  rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
+  a label set that holds the user's entry in a bot's form, and its census does not count
+  that set.
 
 ## The speaker erasure request
 
@@ -1514,7 +1603,10 @@ Upgrading to the first release after 1.4 does not roll: it is
     text stays in `loom.knowledge_heads` until the erasure runs again, and a delivery it
     left is published again by the delivery worker
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). Do it before
-    retrying a parked delivery.
+    retrying a parked delivery or running
+    `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
+    head ClickHouse holds no row of except that of a document whose privacy removal is
+    purged.
 12. A deployment of the Postgres authority that moves to a build keeping knowledge
     ingestion jobs (`005_knowledge_jobs.sql`) or the dataset catalog
     (`007_knowledge_datasets.sql`) in Postgres, a roll forward after a rollback
@@ -2829,7 +2921,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 754). A namespace erasure the previous build runs leaves the
+(rule 792). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
@@ -2914,6 +3006,13 @@ truncate, delete the check worker's cursors
 (`DELETE FROM <LOOM_CH_DATABASE>.code_index_state WHERE org = '' AND namespace = 'link_target_check'`),
 so that the newer build checks every namespace's links again once it serves
 ([links](../architecture/links.md#target-checks), rule 751).
+Before rolling back to a build without derived rules (one before
+`385_namespace_ontology_derived.sql`), tombstone every derived rule: in each namespace,
+`namespace.list_ontology` with `kind: relation_verb` lists them with `derived` set, and
+`namespace.register_ontology` with `status: tombstoned` retires one. That build reads a
+rule as a relation verb with no relation fields, accepts links stated under its name, and
+a register it serves clears the rule
+([links](../architecture/links.md#derived-rules), rule 761).
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it

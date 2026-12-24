@@ -619,12 +619,14 @@ cx-99887766  ~/wt/api-2  Working: last activity just now                    code
 `loom runs show <run>` prints one run: its goal, its state with whose run it is, its
 client, branch and worktree and, on your own run, who sees it; then its summary, checks,
 requirements, commits and pull requests, intents, decisions and questions, its grade and
-its figures. `<run>` is a run id; the start of one, four characters or more, matched
-against the runs active or closed in the last day, which exits 2 listing the runs when
-it matches several and names the run it opened on standard error when its id is longer;
-or `.` or a directory, for your active run whose worktree holds it, the deepest of
-several. An id no run of the fleet starts with is read in `--namespace`, else in your
-token's namespace first, then in the rest of the fleet.
+its figures. The figures name the memories the run `used` and, when there are any, those
+that `misled` it and those it `likely used`; your own private notes among them, which
+only you see, are marked `(private)`. `<run>` is a run id; the start of one, four
+characters or more, matched against the runs active or closed in the last day, which
+exits 2 listing the runs when it matches several and names the run it opened on standard
+error when its id is longer; or `.` or a directory, for your active run whose worktree
+holds it, the deepest of several. An id no run of the fleet starts with is read in
+`--namespace`, else in your token's namespace first, then in the rest of the fleet.
 
 ### Runs of a pull request
 
@@ -1147,7 +1149,8 @@ can say what was used. These lists travel on `run.complete`:
 - **`memories_misled`** — the keys that sent the agent the wrong way. Each gets a `misled`
   event and one `harm` event, whatever the outcome: a run can succeed in spite of a
   memory. A failed run's `memories_used` get `harm` and no `misled`: a run that fails does
-  not say which memory was wrong.
+  not say which memory was wrong. In the SDKs' run handles, `run.misled(...)` (Python) and
+  `RunFinishOptions::memories_misled(...)` (Rust) name them.
 - **`memories_likely_used`** — at most 100 keys the session's client judges were used, from
   what it saw of the session. Each gets a `likely_used` event, which ranks no memory. The
   field is not listed over MCP: an agent knows what it used. The Claude Code and Codex
@@ -1244,8 +1247,8 @@ way, under the resend's run and token, before it is served: the namespaces its f
 call's handler noted, which the stored answer keeps, each one that call was admitted on,
 and the one the call addressed, else those its items name. The record is one waited insert that every ClickHouse replica can read
 (`loom.run_reads`, or its Postgres twin under the Postgres authority). It is kept so a
-run's writes can be labelled with what the run read; no write is labelled from it yet
-(`ops.capabilities` answers `write_labels: "pending"`).
+run's writes are labelled with what the run read
+([labelling a write from its run](#labelling-a-write-from-its-run)).
 
 - **The run.** A request's reads go under the run its `X-Loom-Run-Id` header names, else
   under its MCP session's run, when that run belongs to the caller's run family: the
@@ -1337,8 +1340,24 @@ holds an incomplete record that is not marked as such.
 `memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label from the
 writer's run and what the write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
 
-- **The run.** A bot's write reads its run's record and the runs it continues; when that
-  holds no read, its token run's. A person's write reads neither.
+- **The run.** A bot's write (its own token, a delegation it holds, a caller acting for a
+  person) reads its run's record and the runs it continues; when that holds no read, its
+  token run's. When the run did record reads, what only the token run read is left out
+  and named in the write's audit row (`token_run_excluded`). A person's write (their own
+  token, a personal agent's, a public client's) reads its run only in a namespace whose
+  admin registered it with `label_person_writes: true`; there a run that lost reads
+  refuses the write 503 `derivation_pending` until the person writes from a new run, and a
+  personal agent's write that sends no run, `derived_from_run`, `derived_from` or `labels`
+  is refused 422 `derivation_required` with `setting: label_person_writes`.
+- **One person.** A bot's write for the audience `user:<person>`, or from reads made for
+  it, is that person's: its label carries the person's entry, it stores the person as its
+  `user_id` (another named user is refused 422 `person_entry_user`), and it is served to
+  the person and to that bot reading for the person alone. A label names one person at
+  most (422 `label_too_wide`, `cause: persons`): write for one person per run.
+- **`derived_from_complete`**, from a bot registered with `--declares-derivation`, builds
+  the label from `derived_from` and `labels` alone; what the runs read beyond them is named
+  in the audit row (`excluded_reads`). From any other writer it is refused 422
+  `declares_derivation_required`.
 - **`derived_from_run`** cites another run whose reads the write derives from: one of the
   writer's family, or of a bot that names the writer its companion writer, begun within
   `LOOM_RUN_READS_RETENTION_DAYS`. Any other run answers 422 `derivation_unknown`, one body
@@ -1351,16 +1370,18 @@ writer's run and what the write declares ([labels](../architecture/labels.md#com
   the writer's personal collection.
 
 What every reader of the target reaches anyway is dropped. A write whose label is then
-empty is stored and answers `label_checked: true`. No labelled write is stored yet: a
-write whose label names a namespace is refused 422 `label_too_wide` with `cause:
-unstored`, naming them. A bot's write that declares nothing after a run that read nothing
-is stored unchecked on `memory.set` (`label_checked: false`) and refused 422
-`derivation_required` on `memory.pin` and `knowledge.upsert`. A bot's write that declares
-`labels: []` after its run read another namespace is refused 422 `derivation_required` on
-every op. Until every live replica records runs' reads, and while an older release serves
-again, a bot's write that declares nothing after a run that read nothing is stored
-unchecked on every op. A record, grant or item that cannot be read refuses the write 503
-`derivation_pending`; retry after `Retry-After`.
+empty is stored and answers `label_checked: true`. A write whose label names a namespace
+is stored in the target's derived shadow, served only to a reader of every namespace it
+names, under the target's name; its answer lists them in `input_namespaces`
+([labels](../architecture/labels.md#storing-a-labelled-write)). A bot's write that
+declares nothing after a run that read nothing is stored unchecked on `memory.set`
+(`label_checked: false`) and refused 422 `derivation_required` on `memory.pin` and
+`knowledge.upsert`. A bot's write that declares `labels: []` after its run read another
+namespace is refused 422 `derivation_required` on every op. Until every live replica
+records runs' reads, and while an older release serves again, a bot's write that declares
+nothing after a run that read nothing is stored unchecked on every op. A record, grant or
+item that cannot be read refuses the write 503 `derivation_pending`; retry after
+`Retry-After`.
 
 ## What a run read
 
@@ -2938,8 +2959,9 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         answer = await agent.memory.ask("what is the refund policy for annual plans?")
         run.used("policy/refunds/annual")  # used beyond what the answer cited
         hits = await agent.memory.search("refund exceptions for annual plans")
-        run.used(hits["results"][0])  # a hit: its key, with the version it prints
-        run.delivered("policy/refunds/annual", "policy/refunds/monthly")  # what the prompt showed
+        run.used(*hits[:1])  # a hit: its key, with the version it prints
+        run.delivered("policy/refunds/annual", *hits)  # what the prompt showed
+        run.misled("policy/refunds/2023")  # sent the run the wrong way
         run.final_response = answer["answer"]
 
     replay = await agent.run.get(run.run_id)

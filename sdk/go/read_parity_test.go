@@ -76,6 +76,9 @@ var parityCalls = map[string]parityCall{
 	"delegation.list": typedCall(func(ctx context.Context, c *Client, in DelegationListInput) (*DelegationListOutput, error) {
 		return c.Delegation.List(ctx, WithInput(in))
 	}),
+	"entity.history": typedCall(func(ctx context.Context, c *Client, in EntityHistoryInput) (*EntityHistoryOutput, error) {
+		return c.Entity.History(ctx, WithInput(in))
+	}),
 	"entity.suggestions": typedCall(func(ctx context.Context, c *Client, in EntitySuggestionsInput) (*EntitySuggestionsOutput, error) {
 		return c.Entity.Suggestions(ctx, WithInput(in))
 	}),
@@ -99,6 +102,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"knowledge.citations.check": typedCall(func(ctx context.Context, c *Client, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
 		return c.Knowledge.CitationsCheck(ctx, in)
+	}),
+	"knowledge.composite.list": typedCall(func(ctx context.Context, c *Client, in KnowledgeCompositeListInput) (*KnowledgeCompositeListOutput, error) {
+		return c.Knowledge.CompositeList(ctx, WithInput(in))
 	}),
 	"knowledge.get": typedCall(func(ctx context.Context, c *Client, in KnowledgeGetInput) (*KnowledgeGetOutput, error) {
 		return c.Knowledge.Get(ctx, "", WithInput(in))
@@ -141,6 +147,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"ops.incidents": typedCall(func(ctx context.Context, c *Client, in OpsIncidentsInput) (*OpsIncidentsOutput, error) {
 		return c.Ops.Incidents(ctx, WithInput(in))
+	}),
+	"org.identity_source": typedCall(func(ctx context.Context, c *Client, in OrgIdentitySourceInput) (*OrgIdentitySourceOutput, error) {
+		return c.Org.IdentitySource(ctx, WithInput(in))
 	}),
 	"search.query": typedCall(func(ctx context.Context, c *Client, in SearchQueryInput) (*SearchQueryOutput, error) {
 		return c.LoomSearch.Query(ctx, in.Query, WithInput(in))

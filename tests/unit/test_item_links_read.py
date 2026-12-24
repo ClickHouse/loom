@@ -17,6 +17,8 @@ from server.core.ch import current_query_tag, query_tag
 from server.core.errors import CursorFiltersChangedError, CursorInvalidError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.identity.domain import relations
+from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.app import document_reads, item_links_read, source_access
 from server.knowledge.app.item_links_read import (
@@ -28,8 +30,9 @@ from server.knowledge.app.item_links_read import (
     authority_terms,
     node_links,
 )
-from server.knowledge.domain.addresses import key
+from server.knowledge.domain.addresses import canonical, decision_address, key
 from server.knowledge.domain.item_links import (
+    LINEAGE_ASSERTER,
     LinkPosition,
     RowPosition,
     WalkCursor,
@@ -188,6 +191,8 @@ async def test_unknown_relation_is_refused_before_any_read(world: LinkWorld) -> 
         await world.get(SEED, relations=["shuts"])
     assert refused.value.extra == {"reason": "relation_unknown", "field": "links.relations"}
     assert "relation shuts is not registered here. Registered: " in str(refused.value)
+    # A read lists the decision relations, which it may name.
+    assert "decided_in" in str(refused.value)
     assert world.pages == []
 
 
@@ -229,20 +234,78 @@ def test_authority_terms_one_rule() -> None:
         t = authority_terms(scope, authority)  # type: ignore[arg-type]
         return t.where, t.served, dict(t.params)
 
+    # Under both rules a row under a decision relation's name or inverse is kept only as
+    # lineage asserted it.
+    reserved = (
+        "(relation NOT IN {reserved_relations:Array(String)} "
+        "OR asserter = {lineage_asserter:String})"
+    )
+    bound = {
+        "reserved_relations": [
+            "decided_from",
+            "decided_in",
+            "restated_by",
+            "restates",
+            "revised_by",
+            "revises",
+            "superseded_by",
+            "supersedes",
+        ],
+        "lineage_asserter": "lineage:decision",
+    }
     every = terms(EVERY_EXTRACTOR, "strong")
-    assert every[0] == "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:'))"
+    assert every[0] == (
+        f"{reserved} AND authority = 'strong' AND NOT (startsWith(asserter, 'extractor:'))"
+    )
     assert terms(EVERY_EXTRACTOR, "all") == (
-        "",
+        reserved,
         "if(startsWith(asserter, 'extractor:'), 'lead', toString(authority))",
-        {},
+        bound,
     )
     only = terms(StrongOnly(frozenset({("pub", "extractor:s/r@2")})), "all")
-    assert only[0] == ""
+    assert only[0] == reserved
     assert "{strong:Array(Tuple(String, String))}" in only[1]
-    assert only[2] == {"strong": [("pub", "extractor:s/r@2")]}
+    assert only[2] == {**bound, "strong": [("pub", "extractor:s/r@2")]}
+
+
+async def test_a_link_to_a_relation_listing_a_decision_inverse_reads_under_its_own_name(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace relation stored with a decision relation's inverse as its own
+    serves a link to the item under that inverse, as if decision lineage had stated it."""
+
+    async def registry(org: str, namespace: str) -> relations.RelationIndex:
+        return relations.index([RelationDef("amends", inverse="revised_by")])
+
+    monkeypatch.setattr(item_links_read, "load_relations", registry)
+    world.doc("docs/change.md")
+    world.link("docs/change.md", "docs/change.md", SEED, relation="amends")
+
+    [edge] = (await world.get(SEED))["edges"]
+    assert (edge["from"], edge["relation"], edge["direction"]) == ("docs/change.md", "amends", "in")
+    assert targets(await world.get(SEED, relations=["amends"])) == ["docs/change.md"]
 
 
 # --- what the reader may read -----------------------------------------------------------
+
+
+async def test_a_decisions_lineage_link_is_not_served_and_counts_nowhere(
+    world: LinkWorld,
+) -> None:
+    world.doc("docs/a.md")
+    world.link(SEED, SEED, "docs/a.md", relation="fixes")
+    before = await world.get(SEED, authority="all")
+    decision = decision_address("pub", "db-choice")
+    world.link(decision, SEED, decision, relation="decided_in", asserter=LINEAGE_ASSERTER)
+    world.link(decision, decision_address("pub", "db-choice", "v2"), decision_address(
+        "pub", "db-choice", "v1"), relation="supersedes", asserter=LINEAGE_ASSERTER)  # fmt: skip
+
+    for authority in ("all", "strong"):
+        graph = await world.get(SEED, authority=authority)
+        assert targets(graph) == ["docs/a.md"]
+        assert graph["nodes"][0]["degree"] == 1
+    assert await world.get(SEED, authority="all") == before
+    assert targets(await world.get(SEED, relations=["decided_in"])) == []
 
 
 async def test_a_link_is_served_only_to_a_reader_of_its_owner_and_both_ends(
@@ -279,7 +342,31 @@ async def links_of(
 ) -> item_links_read.NodeLinks:
     """`seed`'s strong links as `node_links` reads them, under the hub degree set now."""
     terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
-    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub))[seed]
+    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub, skip=()))[seed]
+
+
+async def test_stored_ends_are_kept_as_stored_and_every_owner_is_checked(
+    world: LinkWorld,
+) -> None:
+    """Fails when a read of stored ends drops a link whose other end no stored item holds,
+    or keeps one whose owner the reader cannot read: it checks the owners alone and
+    leaves each other end for its caller to check."""
+    pr = "https://code.example.com/acme/app/pull/7"  # no stored item holds it
+    world.doc("docs/owner.md", ns="restricted")
+    world.link(SEED, SEED, pr)
+    world.link("docs/owner.md", SEED, "docs/open.md", ns="restricted")
+    scope = await item_links_read.scope_for(ORG, "pub")
+    terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
+    seed = item_links_read.SeedRef("", "", SEED, "pub", (key(ORG, SEED),))
+
+    resolved = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub, skip=()))[seed]
+    stored = (
+        await node_links(scope, [seed], [], terms, 10, hub_degree=hub, skip=(), ends="stored")
+    )[seed]
+
+    assert resolved.links == []
+    assert [link.other_address for link in stored.links] == [canonical(pr)]
+    assert stored.resolved == {}
 
 
 @pytest.mark.parametrize("last_first", [False, True])
@@ -1116,19 +1203,35 @@ async def test_get_names_the_link_options_it_does_not_serve(
 
     world.skipped = ["far"]
     inp = KnowledgeGetInput(
-        org=ORG, namespace="pub", source_uri=SEED,
+        org=ORG, namespace="pub", items=[{"namespace": "pub", "source_uri": SEED}],
         links={"as_of": "2026-01-01T00:00:00Z", "derived": True, "depth": 6},
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 
     assert out.graph is not None and out.graph.nodes[0].address == SEED
-    assert out.ignored_args == ["links.derived"]
+    assert out.ignored_args == ["links.derived"]  # a read of several walks no derived rule
     assert [a.field for a in out.applied] == ["links.depth"]
     assert out.namespaces_unread_count == 1
+    assert "derived_warnings" not in out.graph.model_dump(mode="json")
+
+
+async def test_derived_is_served(world: LinkWorld) -> None:
+    """`links.derived` is served, not named in `ignored_args`: the graph always carries
+    `derived_warnings`, [] when no rule answered fewer links."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
+    out = KnowledgeGetOutput(found=True, source_uri=SEED)
+
+    await document_reads._links(inp, world.seed_row(SEED), out)
+
+    assert out.ignored_args is None
+    assert out.graph is not None
+    assert out.graph.model_dump(mode="json")["derived_warnings"] == []
 
 
 def test_a_graph_is_measured_as_the_fence_sends_it() -> None:
@@ -1415,23 +1518,33 @@ async def test_head_reads_bind_a_hop_in_chunks_that_each_fit_a_form_field(
 
 
 async def test_head_columns_reads_the_columns_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[bool, Any]] = []
+    seen: list[tuple[bool, Any, bool]] = []
 
     async def newest(
-        org: str, ns: str, uris: list[str], superseded: bool, ch: Any, columns: Any
+        org: str,
+        ns: str,
+        uris: list[str],
+        superseded: bool,
+        ch: Any,
+        columns: Any,
+        own_write: bool = False,
     ) -> Any:
-        seen.append((superseded, columns))
+        seen.append((superseded, columns, own_write))
         return {"a": {"superseded_at": None}, "b": {"superseded_at": AT}}
 
     monkeypatch.setattr(documents, "_newest", newest)
 
     both = await documents.head_columns(ORG, "pub", ["a", "b"], ("title", "version"), deleted=True)
     assert set(both) == {"a", "b"}
-    assert seen[-1] == (True, ("source_uri", "version", "superseded_at", "title"))
+    assert seen[-1] == (True, ("source_uri", "version", "superseded_at", "title"), False)
     assert set(await documents.head_columns(ORG, "pub", ["a", "b"], (), deleted=False)) == {"a"}
+    # `own_write` reaches the read as asked.
+    own = await documents.head_columns(ORG, "pub", ["a"], (), deleted=False, own_write=True)
+    assert set(own) == {"a"}
+    assert seen[-1] == (False, ("source_uri", "version", "superseded_at"), True)
     # `head_labels` is the same read over its own columns.
     assert set(await documents.head_labels(ORG, "pub", ["a", "b"])) == {"a"}
-    assert seen[-1] == (False, documents._HEAD_LABELS)
+    assert seen[-1] == (False, documents._HEAD_LABELS, False)
 
 
 async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(

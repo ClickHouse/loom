@@ -140,6 +140,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
         ["r-jan"],
     ]
     assert all(set(r) == sections.ALLOWLIST["audit"] for p in pages for r in p)
+    assert all(r["mirror"] is False for p in pages for r in p)
     assert scopes == ["acme"]
     mar, feb, jan = (
         (datetime(2026, 3, 1, tzinfo=UTC), window.until),

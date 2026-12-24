@@ -366,17 +366,19 @@ brief stored by an earlier build has the counts without it. When a tracker names
 record may rest on, the one bound to the code namespace or the one the record says it
 read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
 that tracker out of its `qa` section. When its classification cannot be read, the brief
-leaves them out too and is not stored, so the next read builds it again. When a read the
-touched functions rest on fails, they may be short or wrong: the brief's `code.impact` read
-(raised, or held a read back: `new_side_failed`, `placement_pending`), the drift read (a
-line may land on another definition) or the PR's diff: `git_diff:<error>`,
-`git_rev_parse:<error>` when the merge's first parent is unread, or `git_diff:unread` when
-an open PR's diff is empty though it changed files. When a read they are ranked by fails
-(the function rows, the caller counts or the fan-in, `fan_in:<error>`), the section may read
-the records of other functions than a full read would. The section lists that read in
-`failed` beside the records it read, so the brief is not stored. With no touched function,
-the section is `failed`, where a PR that touches no function the index holds has an `empty`
-section with verdict `no_symbols`.
+leaves them out too and is not stored, so the next read builds it again. When the tracker
+is a [binding on Loom's store](../tracker/loom-store.md), the tracker, history and blame
+sections answer each caller from its own reach, so the brief is never stored: the ingest
+builds none, and every read builds it. When a read the touched functions rest on fails,
+they may be short or wrong: the brief's `code.impact` read (raised, or held a read back:
+`new_side_failed`, `placement_pending`), the drift read (a line may land on another
+definition) or the PR's diff: `git_diff:<error>`, `git_rev_parse:<error>` when the merge's
+first parent is unread, or `git_diff:unread` when an open PR's diff is empty though it
+changed files. When a read they are ranked by fails (the function rows, the caller counts
+or the fan-in, `fan_in:<error>`), the section may read the records of other functions than
+a full read would. The section lists that read in `failed` beside the records it read, so
+the brief is not stored. With no touched function, the section is `failed`, where a PR
+that touches no function the index holds has an `empty` section with verdict `no_symbols`.
 
 The rows are ordered by what the PR changed. A regression PR that last touched lines this PR
 deletes or replaces in the row's file carries `lines_blamed`, the lines the `blame` section
@@ -916,7 +918,10 @@ rows, those with something to check first. It serves whole rows, `check` rows fi
 then constraints. `LOOM_CODE_REVIEW_BRIEF_RATIONALE_TOKENS` defaults to `0` (unlimited);
 a positive setting or request token budget trims whole rows to fit. Each row
 carries the pre-edit block's line for it with its value cut at the line length (source,
-`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. The
+`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. A
+copied row's text and a decision's source are fenced together on its line after the labels
+Loom writes and cut together so that the line, fence included, fits in 300 characters
+([copied text](../provenance.md#copied-text-reaching-a-model)). The
 line shows a code state that is not `fresh`; `code_state` holds the state of every row.
 When a served row has a code state, `fresh` too, the section's `note` says what it was
 compared with: the repository as Loom indexed it, not the caller's checkout. Each
@@ -1074,9 +1079,10 @@ other run is left out of the list and of every count.
   requirement ids it named) and up to ten `decisions`, the newest recorded under the run.
 - The brief's `rationale` section adds `run_rows`: those decisions as
   `{memory_key, namespace, kind, line, via: "run", run_id}`, `line` as
-  `<scenario> -> <outcome>` (at most 300 characters), in the order of `runs` and each
-  run's newest first. A key the section's served `rows` cite in the trunk code namespace,
-  or an earlier run row in the same namespace, is left out, and the list stops at
+  `<scenario> -> <outcome>` (at most 300 characters; a copied decision's line is cut,
+  then fenced whole, within them), in the order of `runs` and each run's newest first. A
+  key the section's served `rows` cite in the trunk code namespace, or an earlier run row
+  in the same namespace, is left out, and the list stops at
   `LOOM_CODE_REVIEW_BRIEF_RATIONALE_ROWS`: a decision a `token_budget` trimmed from
   `rows` is cited here when one of the runs recorded it. A decision a run recorded names
   no file, so `rows`, which are read by the PR's files, never hold it: `run_rows` is how
@@ -1191,7 +1197,8 @@ range's commits straight to the trunk (`pr_number` 0, `link_source: "direct"`): 
 with its goal, summary, requirements and their coverage, checks and its ten newest
 decisions, at most five runs a pull request and twenty in all. `related_decisions` holds up
 to five decisions and constraints of the repository's trunk code namespace linked to the
-file, as `memory.for_file` lists them.
+file, as `memory.for_file` lists them, each `line` cut at 300 characters and a copied
+row's text fenced on it ([copied text](../provenance.md#copied-text-reaching-a-model)).
 
 | `verdict`         | Meaning                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -1478,6 +1485,21 @@ broader and less precise investigation window.
 5. A report naming no fix and no issue borrows the fix of the issue the duplicate check
    matches, inside `LOOM_CODE_BISECT_DUPCHECK_TIMEOUT_S`.
 
+An issue's `caused_by` links can name the culprit before any scan. A strong link, one a
+trusted asserter wrote (such as a machine block whose author a source's trust policy
+names), makes the pull requests it names the candidates, `named_by: caused_by_edge`, and
+the verdict `graph_named`, with no scan. A lead, a link no trusted asserter wrote or a
+tracker `caused_by` edge, names no culprit: the scan runs, and the pull request the lead
+names carries `named_by: caused_by_lead`, keeps its scan score and ranks below every
+candidate the ranking ties it with. One the scan did not reach is listed last at 0.0
+when it was merged no later than the report and, when the scan has a release range or a
+time window, inside it, and counts as no hit for the verdict. With `rescan: true` the
+scan runs past a strong link too, and the pull request it names carries
+`named_by: caused_by_edge` where the scan ranks it, or last at 0.0, as no hit, when the
+scan does not reach it. A link counts only when the caller reads the item that asserts
+it and the tracker answers its pull request in the link's repository
+([authority in cause ranking](../../architecture/links.md#authority-in-cause-ranking)).
+
 Each candidate carries marks (backport, revert, reverted, re-land, whitespace- or
 rename-only, `touches_symbol` from the diff's hunk headers); `marks: false` returns the
 bare ranked list. Which paths count as source code is the tracker's
@@ -1549,7 +1571,9 @@ maintainers labelled for backport, per release branch, gaps first. The
 `code.backport_gap(exact, history)` per fix (`LOOM_CODE_BACKPORT_GAPS_ENABLED`, default
 on, effective only with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table.
 `wanted_only: false` includes unlabelled fixes. Every branch namespace is authorized
-before it is read, failing closed.
+before it is read, failing closed. The worker skips a trunk bound to a
+[tracker on Loom's store](../tracker/loom-store.md), which reads only for a signed-in
+caller, so such a trunk has no rows.
 
 ## Branch diff
 

@@ -46,6 +46,7 @@ class FakeTracker:
         self.teams: dict[str, dict[str, Any]] = {}
         self.issues: dict[str, dict[str, Any]] = {}
         self.comments: dict[str, list[dict[str, Any]]] = {}  # issue id -> its comments
+        self.members: dict[str, list[dict[str, Any]]] = {}  # team id -> its members
         self.sets: dict[str, dict[str, dict[str, Any]]] = {d: {} for d in _ROOTS.values()}
         self.requests: list[dict[str, Any]] = []
         # Answers that override the fake's, by operation name: a response or a callable,
@@ -112,6 +113,13 @@ class FakeTracker:
                 "botActor": None,
             }
         )
+
+    def member(self, team_id: str, n: int, *, active: bool = True) -> str:
+        """A member of the team, `person<n>@example.com`; answers the email."""
+        email = f"person{n}@example.com"
+        entry = {"id": uid(3000 + n), "email": email, "active": active}
+        self.members.setdefault(team_id, []).append(entry)
+        return email
 
     def node(self, data_set: str, n: int, *, updated: int, **kw: Any) -> str:
         """A node of `data_set`; `teams`, when given, names the teams that reach it (a
@@ -181,6 +189,14 @@ class FakeTracker:
             return self._page("issues", self._newest(issues), variables)
         if op == "CommentStream":
             return self._page("comments", self._comment_nodes(variables["filter"]), variables)
+        if op == "CommentIds":
+            live = [n for n in self._comment_nodes(variables["filter"]) if not n["archivedAt"]]
+            return self._page("comments", live, variables)
+        if op == "TeamMembers":
+            if variables["id"] not in self.teams:
+                return _not_found()
+            page = self._page("members", self.members.get(variables["id"], []), variables)
+            return self._data({"team": json.loads(page.content)["data"]})
         if op == "IssueComments":
             if variables["id"] not in self.issues:
                 return _not_found()
@@ -223,13 +239,16 @@ class FakeTracker:
         return _since_matches(issue, {"filter": filter})
 
     def _comment_nodes(self, filter: dict[str, Any]) -> list[dict[str, Any]]:
-        teams = (((filter.get("issue") or {}).get("team") or {}).get("id") or {}).get("in")
+        issue = filter.get("issue") or {}
+        ids = (issue.get("id") or {}).get("in")
+        teams = ((issue.get("team") or {}).get("id") or {}).get("in")
         since = ((filter.get("updatedAt") or {}).get("gt")) or ""
         nodes = [
             {**c, "issue": {"id": issue_id, "team": {"id": self.issues[issue_id]["team"]["id"]}}}
             for issue_id, comments in self.comments.items()
             for c in comments
             if issue_id in self.issues
+            and (ids is None or issue_id in ids)
             and (teams is None or self.issues[issue_id]["team"]["id"] in teams)
             and c["updatedAt"] > since
         ]

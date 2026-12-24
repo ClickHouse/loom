@@ -59,8 +59,9 @@ ORG = "acme"
 NAMESPACE = "team"
 _HEX = "abcdef0123456789"  # a commit sha, a batch id and a plain string at once
 
-# Inputs whose model validators need a specific combination the field
-# annotations cannot express.
+# Inputs the builder's placeholders fail: a validator's combination of fields, or one
+# field's own constraint (a `pattern`, a string's `min_length`, a field validator); or
+# what a transport serves, for the positive control (`erasure.request` on MCP).
 _BODIES: dict[str, dict[str, Any]] = {
     "memory.touch": {"memory_key": "k", "clear_expiry": True},
     "memory.apply": {"target": {"keys": ["k"]}},
@@ -132,6 +133,9 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
+    # The reviewed files' `content_sha256`, 64 lower-case hex characters, as `skill.get`
+    # answers it.
+    "skill.review": {"approved_sha256": "a" * 64},
     # A correction's id is `cor-`, 20 hex characters, a dash and the attempt in two digits.
     "knowledge.corrections.get": {"correction_id": "cor-0123456789abcdef0123-01"},
     "knowledge.corrections.cancel": {"correction_id": "cor-0123456789abcdef0123-01"},
@@ -220,6 +224,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
     # A live source's spec is approved by its digest, 64 lower-case hex characters.
     "live.source.approve": {"digest": "a" * 64},
+    # A composite read's version is approved by its digest likewise.
+    "knowledge.composite.approve": {"digest": "a" * 64},
     # A live request runs calls or reads a page of a handle, never both; a call names an
     # operation, or a live source with a statement.
     "live.query": {"calls": [{"op": "team/events/daily", "params": {}}]},
@@ -443,8 +449,11 @@ def _report(failures: list[str]) -> None:
 
 def test_every_op_has_a_body_its_input_model_accepts() -> None:
     """The matrix's own precondition: a refusal below is the gate's, not the
-    validator's. An op whose validators need a specific combination of
-    fields gets an entry in `_BODIES`."""
+    validator's. An op whose input the builder's placeholders fail gets an entry
+    in `_BODIES`: a validator's combination of fields, or one field's own
+    constraint (a `pattern`, a string's `min_length`, a field validator). So does
+    an op whose body must be what a transport serves, for the positive control
+    (`erasure.request` on MCP)."""
     failures = []
     for op in ALL_OPERATIONS:
         try:

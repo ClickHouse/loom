@@ -199,7 +199,17 @@ class _Docs:
         self.deferred_reads += 1
         return set(self.deferred)
 
-    async def retire(self, src: KnowledgeSource, uri: str, *, decided: Any) -> bool:
+    async def retire(
+        self,
+        src: KnowledgeSource,
+        uri: str,
+        *,
+        decided: Any,
+        expected_revision: int | None = None,
+    ) -> bool:
+        head = self.heads.get(uri)
+        if expected_revision is not None and (head is None or head.revision != expected_revision):
+            return False  # a delete's revision conflict: the copy is kept
         self.retired.append(uri)
         self._gone(uri)
         return True
@@ -753,8 +763,9 @@ def test_an_archived_thread_below_the_floor_moves_no_walk_and_no_reply_round_rea
 def test_a_live_write_takes_an_archived_address_over(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The live listing wins: once live sync rewrites an archived thread, its copy is
-    followed as any other and goes when Slack answers twice that it is gone."""
+    """The live listing wins: once live sync rewrites an archived thread, its write drops
+    the import's mark, and its copy is followed as any other and goes when Slack answers
+    twice that it is gone."""
     src = _added(world)
     ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
     _turn(world, src, monkeypatch)
@@ -766,6 +777,7 @@ def test_a_live_write_takes_an_archived_address_over(
     world.advance(3601)
     _turn(world, src, monkeypatch)
     assert docs.written()[-1] == uri and docs.rows[uri]["import_job"] == ""
+    assert "source_import_job" not in docs.items[-1][1].metadata
     _older_only(world, DESIGN)
     del world.slack.threads[(DESIGN, ts)]
     world.advance(900)
@@ -1688,6 +1700,9 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
         }
         return [json.dumps(times), json.dumps({"follow_pending_oldest": "C01"}), "not an object"]
 
+    async def _no_dues(consumer: str, *, limit: int) -> list[str]:
+        return []
+
     async def _copied(record: str) -> None:
         return None
 
@@ -1698,6 +1713,7 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_cursors, "require_done", _copied)
     monkeypatch.setattr(pg_sources, "slack_follow_details", _details)
+    monkeypatch.setattr(pg_sources, "unshare_due_bys", _no_dues)
     monkeypatch.setattr(sync_worker, "run_sync", _sync)
     monkeypatch.setattr(otel_probes, "_probe_client", _frozen)
     monkeypatch.setattr(otel_probes, "_slack_follow", None)

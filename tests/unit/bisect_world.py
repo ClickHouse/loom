@@ -86,6 +86,11 @@ class BisectSource:
         self.calls.append("items")
         return {n: self.issue for n in nums if n == self.issue["number"]}
 
+    async def items_by_ref(self, org: str, ns: str, refs: list[str]) -> dict[str, dict[str, Any]]:
+        self.calls.append("items")
+        held = f"{self.issue['repo']}#{self.issue['number']}"
+        return {r: self.issue for r in refs if r == held}
+
     async def edges_from(
         self, org: str, ns: str, refs: Any, rels: Any = None, *, budget_ms: Any = None
     ) -> list[dict[str, Any]]:

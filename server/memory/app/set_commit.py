@@ -31,6 +31,8 @@ from server.identity.domain.read_scope import (
 from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
+    UNLINKED_APART,
+    UNLINKED_NOT_YOURS,
     MemorySetPeer,
     set_next_hint,
     set_peer_excerpt,
@@ -49,19 +51,19 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, protection
-from server.memory.domain.conflicts import conflict_date, pinned_peer_text
+from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
     current_request_branch,
     current_request_lineage,
-    current_request_repo,
     parse_request_lineage,
+    repo_of_save,
 )
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_publish
+from server.memory.store import pg_publish, refusals
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -71,9 +73,10 @@ from server.memory.store.pg_memory import (
     Admission,
     AdmissionMoved,
     PeerErased,
+    heads_unchanged,
     write_recheck,
 )
-from server.memory.store.rows import MemoryRow, identity_key
+from server.memory.store.rows import IdentityKey, MemoryRow, identity_key
 from server.observability import degradations, invocation
 
 log = logging.getLogger(__name__)
@@ -86,29 +89,31 @@ def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
 
 def as_said[S: (MemorySetInput, _BulkSetEntry)](save: S, session: str) -> S:
     """A direct save with the tags its `stage` and `only_for` say (`fact_scope.said_tags`),
-    on the request's branch and repository and on its session: the request's lineage, else
-    the `session` the save names, else the conversation the client declared, which is all
-    a coding agent's MCP connection sends. A reserved tag the caller sent goes: it is never
-    stored (`carry_state`), so it names no scope to judge the row in."""
+    on the request's branch and repository, else those the save's own tags name, and on its
+    session: the request's lineage, else the `session` the save names, else the conversation
+    the client declared, which is all a coding agent's MCP connection sends. A reserved tag
+    the caller sent goes: it is never stored (`carry_state`), so it names no scope to judge
+    the row in."""
     if save.stage == "undecided" and save.pinned:
         raise ValidationError(
             "A pin decides: send stage='undecided' without pinned.",
             field="stage",
             memory_key=save.memory_key,
         )
+    branch, repo = current_request_branch(), repo_of_save(save.tags)
     tags = fact_scope.said_tags(
         carry_state(save.tags, ()),
         stage=save.stage,
         only_for=save.only_for,
         session=named(session) or parse_request_lineage(invocation.declared("conversation_id")),
         lineage=current_request_lineage(),
-        branch=current_request_branch(),
-        repo=current_request_repo(),
+        branch=branch,
+        repo=repo,
         memory_key=save.memory_key,
     )
     said = save.model_copy(update={"tags": tags})
     if save.only_for == "branch" and fact_scope.fact_scope_of(tags) == "session":
-        said._branch_unknown = True
+        said._branch_unknown = fact_scope.branch_advisory(save.tags, branch, repo)
     return said
 
 
@@ -328,9 +333,13 @@ class _SetWrite:
     # for a restatement of a pinned row is not, and who a new pin records as its maker.
     persons_pin: bool = False
     hold_mark: str = ""
-    # The key's head as read, under Postgres a deleted head too: what the commit holds
-    # the write to (`commit_set_rows`).
+    # The key's head as read where the row lands, of whichever label set wrote it, under
+    # Postgres a deleted head too: what the version is drawn above and the commit holds
+    # the write to (`commit_set_rows`). `existing` is the live head the write continues.
     head: Any = None
+    # For a write stored apart, the target's live head at the key, which a reader of both
+    # names is served the new row in place of.
+    target_head: Any = None
     writer_actor: str = ""
     source_class: str = ""
     # The evidence class the row stores: the caller's once every live process stores it,
@@ -365,6 +374,21 @@ class _SetWrite:
     max_distance: float = 0.0
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
+
+    @property
+    def stored_in(self) -> str:
+        """The namespace the row lands in: the target, or its derived shadow."""
+        return str(self.memory_row.get("namespace", self.input.namespace))
+
+    @property
+    def stored_apart(self) -> bool:
+        """The row lands in the target's derived shadow (a labelled write): what would
+        derive from it in the target's own tables (entity edges, stated relations, the
+        retirement or flag of the target's rows it would supersede, refine, contradict or
+        restate) is not written, so no reader of the target meets it. Rows of its own label
+        set, stored beside it, it retires as any write does, one of higher standing aside,
+        and it flags none (`_within_shadow`)."""
+        return self.stored_in != self.input.namespace
 
 
 async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
@@ -408,14 +432,25 @@ async def commit_set_rows(
     verdict was reached at. When they
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
-    write to: `pg_memory.write_recheck`."""
+    write to: `pg_memory.write_recheck`, and for a conditional write stored apart the
+    target's head it was checked against too (`_target_guard`)."""
     held = write_recheck(
         w.head, rows[0], compare=bool(w.input.if_match_sha256), restates=w.restated
     )
+    guard = _target_guard(w)
+    beside = heads_unchanged(guard)
+
+    def recheck(key: IdentityKey, head: dict[str, Any] | None) -> None:
+        if key in guard:
+            beside(key, head)
+        else:  # the memory.set's own key
+            held(head)
+
     admission = Admission(
         generations=dict(w.generations),
-        # One key: the memory.set's own.
-        recheck=lambda _key, head: held(head),
+        recheck=recheck,
+        head_keys=tuple(guard),
+        absent_keys=tuple(k for k, head in guard.items() if head is None),
     )
     if semantic and w.peer_rows is not None:
         admission.gap_check = pg_admission.set_gap_check(
@@ -461,6 +496,17 @@ async def commit_set_rows(
         raise VerdictStale() from moved
 
 
+def _target_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
+    """The target's live head a conditional write stored apart checked its precondition
+    against, by its key (None: no live head): the commit holds the write to it as an
+    unlabelled conditional write of the key is held, so a row created or changed there
+    since sends the write back. With no head read the commit judges the target's
+    generation too (`Admission.absent_keys`). Empty for any other write."""
+    if not (w.input.if_match_sha256 and w.stored_apart):
+        return {}
+    return {identity_key({**w.memory_row, "namespace": w.input.namespace}): w.target_head}
+
+
 def _read(w: _SetWrite) -> dict[str, MemoryRow]:
     """The live row the write read, by its key: a copy of it that committed while the
     write was in flight does not keep the write under it (`write_fence`)."""
@@ -474,7 +520,7 @@ async def _lift_before_insert(w: _SetWrite, ch: Any) -> None:
     removed, so it is refused."""
     await lift_before_insert(
         w.input.org,
-        w.input.namespace,
+        w.stored_in,
         [w.memory_row],
         [],
         conditional=bool(w.input.if_match_sha256),
@@ -493,7 +539,7 @@ async def _lift_after_insert(
     a copy does not."""
     await lift_after_insert(
         w.input.org,
-        w.input.namespace,
+        w.stored_in,
         [w.memory_row],
         embedding_rows or [],
         read=_read(w),
@@ -568,6 +614,9 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
 
     input = w.input
     moves = not _only_reinforces(w)
+    if w.stored_apart:  # no graph of its own: the follow of the rows it retired alone
+        await _relations_and_follow(w, ch)
+        return
 
     async def graph() -> None:
         if moves:
@@ -596,17 +645,18 @@ async def _relations_and_follow(w: _SetWrite, ch: Any) -> None:
     dropped), then the follow of the rows it retired, which sees the successor they
     state. A plain insert retires none."""
     input = w.input
-    await project_stated_relations(
-        w.memory_row,
-        input.value,
-        input.relations,
-        revised=w.had_existing_row,
-        op="memory.set",
-        ch=ch,
-    )
+    if not w.stored_apart:
+        await project_stated_relations(
+            w.memory_row,
+            input.value,
+            input.relations,
+            revised=w.had_existing_row,
+            op="memory.set",
+            ch=ch,
+        )
     follow_beside_response(
         org=input.org,
-        namespace=input.namespace,
+        namespace=w.stored_in,  # the rows the write retired are stored beside it
         pairs=w.follows,
         op="memory.set",
         agent=input.agent,
@@ -749,6 +799,15 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
             await fence_high([(identity_key(memory_row), int(memory_row["version"]))], ch=ch)
 
 
+async def _refuse_as_commit(w: _SetWrite, ch: Any) -> None:
+    """A dry run of a write that would insert its row: the refusal the commit's
+    refused-value check gives the row (`refusals.check_rows`), which nothing before the
+    commit reads. The commit runs that check after its admission, so a dry run runs it
+    after every other refusal it answers. A merge and a pinned rejection insert no row,
+    and are answered before it as the write answers them."""
+    await refusals.check_rows(ch, [w.memory_row])
+
+
 async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
     """Phase 7 of memory.set: the non-embedded write — one loom.memory row, no peers.
 
@@ -762,8 +821,9 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
     had_existing_row = w.had_existing_row
 
     if input.dry_run:
-        # Nothing to check (no embedding, no peers) and nothing written: the answer is "this
-        # would be a plain insert".
+        # No embedding and no peers to check, and nothing written: the answer is "this
+        # would be a plain insert", unless its commit would refuse the value.
+        await _refuse_as_commit(w, ch)
         return MemorySetOutput(
             retyped_from=retyped_from,
             version=0,
@@ -815,7 +875,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     if _graph_beside_answer(w):
         await _revision_graph_beside(w, ch)
         return
-    if not high or declared:
+    if (not high or declared) and not w.stored_apart:
         await asyncio.gather(
             *_entity_projection_tail(
                 input,
@@ -907,6 +967,7 @@ async def _set_conflict_verdict(
             write_scope=_write_scope(input),
             write_tags=input.tags or (),
             undecided=memory_stage.row_stage(w.memory_row) == "undecided",
+            label_set_id=_label_set_id(input),
             **check_kwargs,
         )
     # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
@@ -921,6 +982,8 @@ async def _set_conflict_verdict(
     )
     if w.held and conflict_result.verdict != "merge":  # a merge leaves the row as it is
         conflict_result = protection.undemoted(conflict_result, w.existing)
+    if w.stored_apart:
+        conflict_result = _within_shadow(conflict_result, w.stored_in)
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
@@ -992,8 +1055,32 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         user_id=input.user_id,
                         write_scope=_write_scope(input),
                         from_heads=True,
+                        label_set_id=_label_set_id(input),
                     )
     return str(policy)
+
+
+def _within_shadow(result: ConflictResult, shadow: str) -> ConflictResult:
+    """`result` for a write stored in `shadow`: a `refines` verdict over the peers stored
+    there alone, the rows of the write's own label set, which have its readers, and clear
+    with no such peer left: a retirement of a row of the target would show a reader of the
+    target alone a change made from what it may not read. A `conflict` is clear and flags
+    no row, since no operation settles a pair stored in a shadow and the conflict resolver
+    judges none, and so is the `conflict` a `refines` verdict lands as when a peer of
+    higher standing stays live (`apply_refines`, `refused_refines`)."""
+    if result.verdict not in ("conflict", "refines"):
+        return result
+    refined = [p for p in result.refined_peers if p.namespace == shadow]
+    if result.verdict == "refines" and refined:
+        peers = [p for p in result.peers if p.namespace == shadow]
+        return replace(result, peers=peers, refined_peers=refined)
+    return replace(result, verdict="clear", peers=[], refined_peers=[])
+
+
+def _label_set_id(input: MemorySetInput) -> int:
+    """The label set the write's row is stored with, 0 for an unlabelled one: its peers are
+    the rows of the same readers (`conflicts.check_on_commit`)."""
+    return input._label.label_set_id if input._label is not None else 0
 
 
 def _writers_own(row: Any, input: MemorySetInput) -> bool:
@@ -1091,14 +1178,22 @@ async def _set_merge(
             )
         ]
     # The facts named are the merged row's only when it is the writer's own: another's
-    # row would hold them open for as long as it lives.
+    # row would hold them open for as long as it lives. A write stored apart (a labelled
+    # one) adds no evidence and no fact to the row it merged into: the target's readers
+    # may not read what the write was derived from.
     own_row = existing if existing is not None and _writers_own(existing, input) else None
     merged_into_key = _merged_into_key(existing, input)
+    apart = w.stored_apart
+    unlinked = ""
+    if input.relations and apart:
+        unlinked = UNLINKED_APART
+    elif input.relations and own_row is None:
+        unlinked = UNLINKED_NOT_YOURS
     hint = set_next_hint(
         "merge",
         merge_peers,
         repeated_merge=repeated_merge,
-        relations_unlinked=bool(input.relations) and own_row is None,
+        relations_unlinked=unlinked,
         merged_into_key=merged_into_key,
         merged_into_user=_merged_into_user(existing, input) if merged_into_key else "",
     )
@@ -1125,9 +1220,9 @@ async def _set_merge(
         )
     # Auto-reinforce: bump evidence_count on the existing row when the
     # namespace policy is "auto_reinforce". Fire-and-forget.
-    if merged_into_id:  # never a row outside the read scope
+    if merged_into_id and not apart:  # never a row outside the read scope
         await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
-    if input.relations and own_row is not None:
+    if input.relations and own_row is not None and not apart:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.
         await project_stated_relations(
             own_row.model_dump(),
@@ -1261,11 +1356,11 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
     embedder, excerpt, embedding = w.embedder, w.excerpt, w.embedding
     key_embedding, key_text = w.key_embedding, w.key_text
     # Owed a judgement when the check asks the conflict resolver to look, or another
-    # session holds this key.
+    # session holds this key where the row lands.
     mark = await same_key_mark(
         conflict_result,
         org=input.org,
-        namespace=input.namespace,
+        namespace=w.stored_in,
         memory_row=memory_row,
         policy=_cfg.policy,
     )
@@ -1305,7 +1400,8 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
         after_write.index_late_rows([embedding_row], ch=ch)
 
     # Post-insert (so the new row's UUID exists for the cross-link): flag
-    # both the new row and every close-but-different peer as conflicted.
+    # both the new row and every close-but-different peer as conflicted. A write stored
+    # apart flags none (`_within_shadow`, `mark_peers_conflicted`).
     if conflict_result.verdict == "conflict":
         with traced("conflicts.mark_peers", peers=len(conflict_result.peers)):
             landed = await mark_peers_conflicted(
@@ -1330,7 +1426,7 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
         with traced("conflicts.apply_refines", peers=len(conflict_result.refined_peers)):
             await apply_refines(
                 org=input.org,
-                namespace=input.namespace,
+                namespace=w.stored_in,
                 new_memory_id=memory_id,
                 new_memory_key=input.memory_key,
                 refined_peers=conflict_result.refined_peers,
@@ -1340,6 +1436,8 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
                 flagged=w.flagged,
             )
         conflict_result = refused_refines(conflict_result, refused)
+        if w.stored_apart:
+            conflict_result = _within_shadow(conflict_result, w.stored_in)
     return conflict_result
 
 
@@ -1384,8 +1482,11 @@ async def _set_after_write(
         # none: its canonical answers for it.
         if duplicate_of_id:
             return 0
+        stored = input
+        if w.stored_apart:  # the chunks of a row in a shadow are the shadow's
+            stored = input.model_copy(update={"namespace": w.stored_in})
         return await _set_chunks.write_set_chunks_fail_open(
-            input, ch=ch, embedder=embedder, head=w.memory_row
+            stored, ch=ch, embedder=embedder, head=w.memory_row
         )
 
     # The restate probe reads beside them: it reads rows of other keys only, and flags
@@ -1492,8 +1593,10 @@ async def _set_post_insert(
         )
 
     _note_revised_value(w)
-    tail: list[Awaitable[Any]] = [_supersession(), _receipt_for_set(w, ch, verdict)]
-    if project:
+    tail: list[Awaitable[Any]] = [_receipt_for_set(w, ch, verdict)]
+    if not w.stored_apart:
+        tail.append(_supersession())
+    if project and not w.stored_apart:
         tail += _entity_projection_tail(
             input,
             memory_id=memory_id,

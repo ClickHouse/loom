@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
+from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
@@ -22,7 +23,9 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
+from server.identity.api.models_grants import FieldClassName
 from server.identity.domain.clean_up import CleanUpAuto
+from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
@@ -83,6 +86,17 @@ DownRankFactorField = Annotated[
         description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
         "namespace's archived hits by; null uses the server's "
         "search_archived_down_rank_factor.",
+    ),
+]
+
+# Whether reads may group by person-typed facets here, set by namespace.register and
+# collection.settings_set.
+FacetPersonGroupingField = Annotated[
+    GroupingPolicy | None,
+    Field(
+        description="`deny` refuses facet counts and facets group_by over person-typed "
+        "fields in this namespace, while a filter on one person still works; a new "
+        "namespace allows them, and null keeps the stored value."
     ),
 ]
 
@@ -361,16 +375,18 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    # A tool listing leaves '' out of the field's choices (`schema_empty`), so the text
+    # says what leaving the field out does, and names the empty string in words.
     clean_up_auto: CleanUpAuto | None = Field(
         default=None,
         description=(
-            "Whether Loom expires memories here on its own once a day: '' (the default) does "
-            "not, `misleading` expires those agents reported as misleading at least twice and "
-            "more often than used, `misleading_and_unused` also those served on 10 or more of "
-            "the last 90 days and never used. At most 50 a day, never one a person wrote, "
-            "changed, pinned or verified, and each can be restored for 14 days. Refused with "
-            "422 `RETENTION_APPLIES` where the namespace removes memories by age. None keeps "
-            "the stored choice."
+            "Whether Loom expires memories here daily; left out keeps the stored choice, the "
+            "empty string turns it off, `misleading` expires those agents reported as "
+            "misleading at least twice and more often than used, and `misleading_and_unused` "
+            "also those served on 10 or more of the last 90 days and never used. At most 50 a "
+            "day, never one a person wrote, changed, pinned or verified, and each can be "
+            "restored for 14 days. Refused with 422 `RETENTION_APPLIES` where the namespace "
+            "removes memories by age."
         ),
     )
     # The namespace's archive; each written once every replica runs its migration (503
@@ -382,8 +398,19 @@ class NamespaceRegisterInput(BaseModel):
     # each written once every replica runs its migration (503 `OVERLOADED` until then).
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
+    # Changed once every replica runs its migration (503 `OVERLOADED` until then).
+    facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    # A person's decision about people's writes, refused on MCP (`person_fields`).
+    label_person_writes: bool | None = Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Label people's writes in this namespace from their run's reads too. Default "
+            "unchanged (off)."
+        ),
+    )
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -410,6 +437,9 @@ class NamespaceRegisterOutput(BaseModel):
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
     attribution_preview: AttributionPreviewField = None
+    # Whether people's writes here are labelled from their runs' reads, as this call stores
+    # it (a dry run: would store it); None when the call did not name `label_person_writes`.
+    label_person_writes: bool | None = None
 
 
 class NamespaceListInput(PerItemInput, AudienceInput):
@@ -491,7 +521,8 @@ class ProtectedCounts(BaseModel):
 
 class NamespaceGetOutput(AudienceEcho):
     # False when the namespace has no registry row; every other field is then None, or
-    # 0 and false for the recording change time and the ownership fields.
+    # 0 and false for the recording change time and the ownership fields, false for
+    # `memory_protection_ready` and '' for `document_rules_note`.
     found: bool
     namespace: str
     # `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness).
@@ -630,6 +661,10 @@ class NamespaceGetOutput(AudienceEcho):
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
     attribution_opt_out: OptOutReadField = None
+    # `deny` when facet counts and facets group_by over person-typed fields are refused
+    # here (a stored value this build does not know reads as deny), else `allow`; None
+    # when not found.
+    facet_person_grouping: GroupingPolicy | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).
@@ -659,7 +694,8 @@ class NamespaceBrowseInput(ReplyResume, PerItemInput, AudienceInput):
     limit: int = Field(default=50, ge=1, le=500)
     # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
     # where the caller, or a delegated token's creator, holds a grant or request, or to a
-    # flat admin.
+    # flat admin (a delegated token only where its creator holds an admin grant in the
+    # org).
     include_closed: bool = False
     # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
     # lists every kind.
@@ -725,8 +761,9 @@ class NamespaceJoinOutput(BaseModel):
     status: str = "active"
     # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
-    # Active admins who can approve the pending request; empty when nothing is pending, or
-    # when the namespace has no admin and the request waits on the org's admins.
+    # Active admins who can approve the pending request, on a restricted namespace from a
+    # token whose own role there is admin; empty when nothing is pending, or when the
+    # namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime
@@ -901,7 +938,7 @@ class _SnapshotMemoryRow(BaseModel):
     memory_type: str
     value: str  # already-serialized JSON
     confidence: float
-    source_trace: str
+    source_trace: Annotated[str, CONTENT]
     pinned: bool
     pinned_by: str = ""
     expires_at: datetime | None = None
@@ -1005,6 +1042,12 @@ class _SnapshotGrantRow(BaseModel):
     subject: str
     role: str
     granted_by: str
+    # The field classes the grant lists; none in a snapshot an older build took. A
+    # restore writes them as grants.create does: each defined, once every live replica
+    # reads them.
+    field_classes: list[FieldClassName] = Field(
+        default_factory=list, max_length=MAX_GRANT_CLASSES, fail_fast=True
+    )
 
 
 class _SnapshotAuditRow(BaseModel):

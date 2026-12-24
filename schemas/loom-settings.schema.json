@@ -113,7 +113,7 @@
           "maximum": 64000,
           "minimum": 1000,
           "type": "integer",
-          "description": "Characters of the source catalogue in a corpus answer's system block; past it, item descriptions, then item names, then counts and dates are left out, and a line says so."
+          "description": "Characters of the source catalogue in a corpus answer's system block. A facet-fields line takes up to a quarter of it first; past the rest, item descriptions, then item names, then counts and dates are left out, and a line says so."
         },
         "assistant_concurrent_answers": {
           "default": 2,
@@ -2939,7 +2939,7 @@
           "default": 60.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an entry's chunk counts are cached while it is still building: they move then without a watermark moving."
+          "description": "Seconds an entry's chunk counts, and the compiler producers its tree calls for, are cached while it is still building: the counts move then without a watermark moving."
         },
         "code_status_ledger_passes_ttl_s": {
           "default": 15.0,
@@ -2957,7 +2957,7 @@
           "default": 600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an indexed entry's chunk counts are cached once it is no longer building."
+          "description": "Seconds an indexed entry's chunk counts, and the compiler producers its tree calls for, are cached once it is no longer building."
         },
         "code_status_symbol_stats_ttl_s": {
           "default": 600.0,
@@ -2969,7 +2969,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one (org, namespace)'s index status serves every caller before it is computed again."
+          "description": "Seconds one (org, namespace)'s index status serves every caller before it is computed again. The process computes a bounded number of statuses at a time, one at a time for each (org, namespace): a status that cannot start before it is one TTL old, counted from its date (taken before the state read it is built on), answers 503 OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for a listing refused on every call."
         },
         "code_summary_churn_days": {
           "default": 365,
@@ -3790,6 +3790,11 @@
           "type": "string",
           "description": "What facts.traverse's per-hop trim ranks by: `co_occur` (most co-mentioned pairs), `specificity` (via_co_occur / degree; request option only, it fills hop 1 with singletons) or `cosine` (via_co_occur / sqrt(degree))."
         },
+        "field_classes_custom": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated custom field classes, beside the built-in contact, customer_id and security_posture: lowercase letters, digits and _, starting with a letter, at most 64 characters and 64 names. A facet or grant naming a class defined in neither is refused (422). Removing a name refuses new uses only: stored ones still mask and unmask."
+        },
         "git_history": {
           "default": "local",
           "enum": [
@@ -4114,7 +4119,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
         },
         "jwt_trusted_issuers": {
           "default": "",
@@ -4146,12 +4151,26 @@
           "type": "integer",
           "description": "Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting."
         },
+        "knowledge_change_alias_commits_max": {
+          "default": 50,
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`."
+        },
         "knowledge_chunk_terms_behind_interval_seconds": {
           "default": 10,
           "maximum": 60,
           "minimum": 1,
           "type": "integer",
           "description": "Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at its budget with postings left to write (1 to 60)."
+        },
+        "knowledge_composite_max_parts": {
+          "default": 16,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most parts, 1 to 64, one composite read may declare; a declaration with more is refused with 422 `too_many_parts`, which names this setting. Raising it lets one live.query call of a composite run more reads."
         },
         "knowledge_connected_lease_ttl_s": {
           "default": 60.0,
@@ -4264,6 +4283,13 @@
           "type": "integer",
           "description": "The most `derived_from` sources one document write names (knowledge.add, upsert, a bulk_add entry), 1 to 1,000; a write naming more is refused with 422 `derived_from_limit`."
         },
+        "knowledge_derived_rule_max_path": {
+          "default": 3,
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most relation steps a derived rule's path holds, 1 to 4; a longer path is refused at register with 422 `derived_path_too_long`, and a rule stored longer before the limit was lowered is skipped at read with warning `rule_too_long`."
+        },
         "knowledge_document_purge_behind_interval_seconds": {
           "default": 30,
           "maximum": 600,
@@ -4325,7 +4351,7 @@
           "maximum": 1.0,
           "minimum": 0.5,
           "type": "number",
-          "description": "The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels show it below."
+          "description": "The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels put it under the floor."
         },
         "knowledge_extractors_per_source_max": {
           "default": 64,
@@ -4466,7 +4492,14 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit."
+          "description": "Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit. Also the groups of one mirrored source that admit one reader: past it no listed group of that source admits the reader, only an entry that names them, from the end of the source's next crawl publication or identity turn."
+        },
+        "knowledge_identity_nesting_max_depth": {
+          "default": 10,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most levels of groups held by groups that the org identity source's flattening walks from each group: a member reached only through a deeper path is not a member of that group, and each edge between groups the bound cuts is counted once per turn. 1 reads the groups a group holds directly."
         },
         "knowledge_ingest_enabled": {
           "default": true,
@@ -4513,7 +4546,7 @@
           "maximum": 100000,
           "minimum": 10,
           "type": "integer",
-          "description": "The visible links past which a node a links read reaches is a hub, listed and not walked through (an item read is always walked), and the links one read page takes per address key past the links a read wants, 10 to 100,000."
+          "description": "The visible links past which a node a links read reaches is a hub: listed, not walked through, and passed by no derived rule's path (an item read is always walked). Also the links one read page takes per address key past the links a read wants, 10 to 100,000."
         },
         "knowledge_links_per_item_max": {
           "default": 2000,
@@ -4541,7 +4574,7 @@
           "maximum": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting."
+          "description": "The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. A step of a derived rule from more items stops the rule's walk with warning `seeds`."
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,
@@ -4743,6 +4776,13 @@
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
         },
+        "knowledge_recording_account_max_users": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most active users the account of a recording source with an account scope may have, excluded users included. An account with more is refused at add and check, and ends each turn `too_many_users`, writing and retiring nothing."
+        },
         "knowledge_relation_attributes_max": {
           "default": 16,
           "maximum": 64,
@@ -4879,7 +4919,7 @@
           "maximum": 1.0,
           "minimum": 0.0,
           "type": "number",
-          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source of fewer than 20 copies is not held; 1 never holds."
+          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the share of a recording source's copies that its store deletions may remove while it follows the store: past it, none is removed until following is turned off. A source of fewer than 20 copies is not held; 1 never holds."
         },
         "knowledge_source_acl_max_entries": {
           "default": 10000,
@@ -4931,6 +4971,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
+        },
+        "knowledge_source_linear_comment_reconcile_days": {
+          "default": 7,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days between whole comment listings of a tracker team: a comment deleted upstream with no other change to its issue leaves the issue's copy within this many days."
         },
         "knowledge_source_max_documents": {
           "default": 500000,
@@ -5256,6 +5303,13 @@
           "minimum": 0.0,
           "type": "number",
           "description": "Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored."
+        },
+        "knowledge_unresolved_samples_max": {
+          "default": 20,
+          "maximum": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The distinct sample addresses each group of a source's unresolved-reference report lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none."
         },
         "knowledge_upload_max_bytes": {
           "default": 67108864,
@@ -6069,7 +6123,7 @@
         "memory_ask_precedents": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. A per-request precedents field overrides."
+          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one. A per-request precedents field overrides."
         },
         "memory_ask_precedents_fast_max_age_hours": {
           "default": 1,
@@ -6316,7 +6370,7 @@
           "maximum": 3600,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600)."
+          "description": "Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that stopped with namespaces left: more than its page of 500, or too little time before its deadline to take another (1 to 3600)."
         },
         "memory_clean_up_interval_s": {
           "default": 86400,
@@ -8293,7 +8347,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for each lock it takes (its namespace's, its org's rows) before it leaves the head to a later read."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
         },
         "pg_content_key_retire_interval_s": {
           "default": 86400,
@@ -9843,7 +9897,7 @@
         "tracker_live_bisect_budget_ms": {
           "default": 6000,
           "type": "integer",
-          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones."
+          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, and of the bisect's read of an issue's `caused_by` links, ms: triage steps, not interactive ones."
         },
         "tracker_live_budget_ms": {
           "default": 300,
@@ -9874,6 +9928,13 @@
           "default": 1.5,
           "type": "number",
           "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
+        },
+        "tracker_loom_store_cache_ttl_s": {
+          "default": 30.0,
+          "maximum": 300.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Seconds a tracker read over Loom's store serves its rows from the process cache; a deleted or erased document leaves tracker answers within this bound. 0 = no cache."
         },
         "tracker_patch_line_timeout_s": {
           "default": 3.0,

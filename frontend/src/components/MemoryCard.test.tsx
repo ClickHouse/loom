@@ -426,6 +426,12 @@ describe("MemoryCard scope", () => {
       },
       "branch feat/x merged",
     ],
+    // The server leaves out the branch of a tag that names none: the card does not print the tag.
+    [{ tags: ["scope:branch", "branch:Feature/Retry"], fact_scope: "branch" as const }, "one branch only"],
+    [
+      { tags: ["scope:branch", "branch:fix/#12"], fact_scope: "branch" as const, fact_scope_ended: true },
+      "branch merged",
+    ],
     // A server a release behind sends no scope fields: the card reads the tags.
     [{ tags: ["scope:branch", "branch:feat/y"] }, "branch feat/y only"],
     [{ tags: ["scope:person"] }, "applies to one person"],

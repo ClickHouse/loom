@@ -146,10 +146,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // address to the keys its view owns, so a reload or a copied link keeps the filters only
   // while they are listed here.
   "admin:activity": ["period", "actor", "event", "term"],
-  // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filter
-  // (`?filter=retired|stale`) and the term a worklist link opens at (`?term=<kind>/<name>`),
-  // which Structure drops once the term's row has the focus.
-  setup: ["tab", "filter", "term"],
+  // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filters
+  // (`?filter=retired|stale`, `?origin=namespace|seed`) and the term a worklist link opens at
+  // (`?term=<kind>/<name>`), which Structure drops once the term's row has the focus. The
+  // filters mean the same in every namespace, so a switch keeps them (not in SWITCH_CLEARS).
+  setup: ["tab", "filter", "origin", "term"],
   // Health carries its open tab, or a section, which opens on its tab scrolled to it
   // (`?tab=good`, `?tab=projections`).
   "admin:health": ["tab"],
@@ -784,6 +785,7 @@ export interface AppState {
       sessionId?: string;
       namespace?: string;
       exact?: boolean;
+      memoryId?: string;
       versions?: [string, string];
       from?: "session";
     },
@@ -1012,7 +1014,10 @@ export const useStore = create<AppState>((set, get) => ({
     const agent = opts?.agent || "";
     const owner =
       opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
-    const scope = opts?.namespace || opts?.exact ? { namespace: opts.namespace, exact: !!opts.exact } : null;
+    const scope =
+      opts?.namespace || opts?.exact || opts?.memoryId
+        ? { namespace: opts.namespace, exact: !!opts.exact, memoryId: opts.memoryId }
+        : null;
     set({
       inspectedMemoryKey,
       inspectedAgent: agent,

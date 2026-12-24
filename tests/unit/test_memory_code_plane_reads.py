@@ -324,6 +324,22 @@ async def test_symbol_lessons_are_whole_until_an_opt_in_budget_fits_them(monkeyp
     assert [row["memory_key"] for row in fitted] == ["short"]
 
 
+@pytest.mark.asyncio
+async def test_a_symbol_lesson_names_the_class_of_a_copied_memory_alone(monkeypatch) -> None:
+    """A lesson of a memory copied from outside Loom carries the memory's class, which
+    fences its text over MCP; a written memory's lesson names none."""
+    excerpts = [
+        dict(_excerpt("m1", "copied"), source_class="imported"),
+        dict(_excerpt("m2", "written"), source_class="asserted"),
+    ]
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    rows = await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
+    assert {r["memory_key"]: r.get("source_class") for r in rows} == {
+        "copied": "imported",
+        "written": None,
+    }
+
+
 def _names_changed_code(lesson: dict[str, Any]) -> dict[str, Any]:
     change = DependencyChange(path="src/b.py", symbol="src.b::f", changed_since="c" * 40)
     return lesson | dependency_fields([change], 0)

@@ -21,6 +21,7 @@ from server.memory.app import served_duplicates as sd
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.dedup import CanonicalRow, DuplicatePair, DuplicateStatus
+from server.memory.store.rows import MemoryRow
 
 # ---------------------------------------------------------------- predicate
 
@@ -464,12 +465,15 @@ async def test_repo_list_and_count_carry_the_predicate_only_when_asked() -> None
 # ---------------------------------------------------------------- memory.get / bulk_get
 
 
-def _row(status: str = "active", duplicate_of: str = "") -> SimpleNamespace:
+def _row(status: str = "active", duplicate_of: str = "") -> MemoryRow:
     now = datetime(2026, 9, 12, tzinfo=UTC)
-    return SimpleNamespace(
+    return MemoryRow(
         memory_id="11111111-1111-1111-1111-111111111111",
         org="o",
         namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
         memory_key="k",
         value={"t": 1},
         memory_type="semantic",
@@ -478,38 +482,9 @@ def _row(status: str = "active", duplicate_of: str = "") -> SimpleNamespace:
         created_at=now,
         updated_at=now,
         expires_at=None,
-        on_expire="",
-        expire_reason="",
-        valid_at=None,
-        valid_to=None,
-        temporal_anchor=None,
-        temporal_confidence=0.0,
         pinned=False,
-        actor="",
-        source_class="",
-        sensitivity="",
-        recall_count=0,
-        last_recalled_at=None,
-        evidence_count=1,
-        agent="a",
-        user_id="-",
-        session_id="-",
-        reinforcement_count=1,
-        last_reinforced_at=None,
-        tags=[],
-        entities=[],
         status=status,
         duplicate_of=duplicate_of,
-        source_trace="",
-        source_resource_id="",
-        run_id="-",
-        verified_by="",
-        verified_at=None,
-        verified_sha256="",
-        grounding="",
-        evidence="",
-        char_limit=None,
-        mentioned_at=None,
     )
 
 

@@ -355,8 +355,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="skill_draft",
         reason=(
-            "A saved revision of one of the namespace's skills is a draft: no reader is "
-            "served it until an admin publishes it or sends it back."
+            "Writers can approve another person's skill draft. An administrator can publish it, "
+            "send it back or approve it so the author can publish that revision."
         ),
         settle_op="skill.decide",
         settle_role="admin",

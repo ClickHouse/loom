@@ -316,6 +316,9 @@ and pull requests:
   [GitHub](github-feed.md) or [Linear](linear-feed.md);
 - or a job of the team's own, which writes rows of the [record contract](record-contract.md).
 
+A binding over [Loom's store](loom-store.md) needs none of them: it reads the documents,
+facets and links a Loom source already syncs into a set of namespaces.
+
 After each `sync` the feed records how the run ended, and `tracker.source.list` answers
 it as `feed` on the source's row:
 
@@ -428,6 +431,8 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
 - [Post task results to GitHub or Linear](../../guides/post-task-results.md): results go
   back through the team's own receiver; Loom reads trackers only
 - [Record contract](record-contract.md): tables, columns, aliases, mapping mode, sources
+- [Tracker binding over Loom's store](loom-store.md): the contract from Loom's own
+  documents, facets and links
 - [History and PRs](../code-index/history-and-prs.md): the code-plane ops that read a tracker
 - [Adding repositories](../code-index/repositories.md)
 - [The dashboard](../dashboard.md)

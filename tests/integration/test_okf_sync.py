@@ -11,14 +11,21 @@ another agent stay); every namespace into one folder and back under each row's w
 coming home to the namespace it was exported from; a row that names a source resource, which a
 second import leaves at its version and reinforcement count; a pinned row with files and an older
 row of its key, copied to another namespace, one beside its duplicates, one beside another
-user's row with its text, and one retired by a decision at the source; a copy deleted at
+user's row with its text, and one retired by a decision at the source; two concepts the
+target merges into rows of its own, one with a row's text and one that differs from a row
+in case and punctuation, which reinforce those rows once over three imports; a copy deleted at
 the target, which stays deleted and fails no run, beside one marked wrong there, which
 stays rejected until its content changes at the source; a copy a prune removed, whose text
 is written again when its concept returns or its key is renamed at the source, and which
 leaves the target's own row of that text editable; a raw chunk that quotes the deleted
-copy, which is left out while the chunk beside it is written; the chunks and digests of
+copy, which is left out while the chunk beside it is written; a raw chunk an import wrote,
+which carries the mark of its file, beside a chunk of the target's own, which keeps its
+source; the chunks and digests of
 one call under one user and under two, of which those that quote a text their own user
-deleted are left out and no other; rows the target stores with other tags or another type
+deleted are left out and no other; two tenants that both write and exchange their own rows
+through a folder each (`loom export --own`), for three rounds, through each delete and each
+edit of a copy, and when one of them holds copies only; rows the target stores with other
+tags or another type
 than the bundle sends, which are written once; and the commands with no token on a server
 without sign-in, as Loom Lite runs."""
 
@@ -36,9 +43,12 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain import okf_bundle as okf
+from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.procedural_contract import RETYPE_TAG
 from server.memory.domain.record_kinds import is_reserved
+from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
 SRC_ORG, DST_ORG = unique_org("okfsrc"), unique_org("okfdst")
@@ -692,6 +702,72 @@ def test_a_text_two_users_hold_is_copied_with_its_pin(
     }
 
 
+def test_a_merge_made_by_an_import_reinforces_its_row_once(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, tmp_path: Path
+) -> None:
+    """The target holds two rows of its own. The bundle holds the first row's text and the
+    second's in another case and punctuation, each under another key, so every import
+    sends both concepts and the target merges both. Three imports leave one `evidence`
+    event of the import's agent on each row, while a writer of the target that says the
+    first row's text again after each import reinforces it every time."""
+    url = control_plane_url
+    ns = f"okf-once-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    local = mint_test_token(org=DST_ORG, namespaces=[ns], subject="local-writer")
+    exact = "The billing export runs once a day, after the ledger closes."
+    near = "The cache for the search service is flushed after each deploy."
+    reworded = "the cache for the search service is flushed, after each deploy"
+    held: dict[str, str] = {}
+    for key, value in (("rules/billing-export", exact), ("rules/cache-flush", near)):
+        row = {"namespace": ns, "agent": "local", "memory_key": key, "value": value}
+        held[key] = str(_op(url, local, DST_ORG, "memory.set", row)["memory_id"])
+    billing, cache = held["rules/billing-export"], held["rules/cache-flush"]
+    for key, value in (("notes/billing-export", exact), ("notes/cache-flush", reworded)):
+        row = {"namespace": ns, "agent": "writer-a", "memory_key": key, "value": value}
+        _op(url, seed, SRC_ORG, "memory.set", row)
+    bundle = str(tmp_path / "bundle")
+    exp = ["export", "--org", SRC_ORG, "--namespace", ns, "--no-evidence"]
+    _loom(url, seed, *exp, "--out", bundle)
+
+    def evidence() -> dict[tuple[str, str], int]:
+        """The `evidence` events the target holds, per (row, agent)."""
+        rows = ch_client.query(
+            "SELECT toString(memory_id), agent, sum(event_count) FROM loom.memory_usage_events"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND event_type = 'evidence'"
+            " GROUP BY memory_id, agent",
+            parameters={"org": DST_ORG, "ns": ns},
+        ).result_rows
+        return {(str(mid), str(agent)): int(n) for mid, agent, n in rows}
+
+    imp = ["import", bundle, "--org", DST_ORG, "--namespace", ns, "--agent", "okf-sync"]
+    # A key that names the row's subject: a memory is embedded as its text with its key, and
+    # the conflict check finds the row to merge into by that vector. A key that shares nothing
+    # with the row's can put the test embedder's vector too far from it, and the write is
+    # then stored.
+    said = {
+        "namespace": ns,
+        "agent": "local",
+        "memory_key": "reviews/billing-export",
+        "value": exact,
+    }
+    for run in (1, 2, 3):
+        ran = _loom(url, writer, *imp)
+        assert "0 written, 0 unchanged, 0 failed, 2 merged into another key" in ran
+        # The server buffers a usage event before it stores it. This write's event is
+        # recorded after the import's, so once it is stored the import's are too.
+        assert _op(url, local, DST_ORG, "memory.set", said)["conflict_verdict"] == "merge"
+        wait_until(
+            lambda run=run: evidence().get((billing, "local")) == run,
+            description=f"the target's own restatement {run} to be stored",
+        )
+        assert evidence() == {
+            (billing, "okf-sync"): 1,
+            (cache, "okf-sync"): 1,
+            (billing, "local"): run,
+        }
+
+
 def test_a_conflict_settled_at_the_source_fails_no_copy_and_carries_no_retired_pin(
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
@@ -1091,6 +1167,70 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
     assert named == (["sess-deleted:0"], ["sess-deleted"])
 
 
+def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_keeps_its_source(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A bundle carries two raw chunks: one whose source its writer named, one stored
+    with the default source. The target holds a chunk of its own, of another session.
+    After one import and after two, the target serves each copy once, under the import's
+    agent, with `source_url` `okf:` and the path of its file in the bundle and every other
+    field as the source serves it, and its own chunk as it was written. An export of the
+    target then writes the mark in each copy's file and the own chunk's source in its
+    file."""
+    url = control_plane_url
+    ns = f"okf-mark-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    plan = {"namespace": ns, "agent": "writer-a", "memory_key": "plan", "memory_type": "semantic"}
+    _op(url, seed, SRC_ORG, "memory.set", {**plan, "value": "The release is cut on Thursday."})
+    named = {"session_id": "sess-named", "content": "The user said the release is on Thursday."}
+    named |= {"memory_keys": ["plan"], "line_start": 3, "line_end": 9}
+    plain = {"session_id": "sess-plain", "chunk_index": 2, "content": "A note about the ferry."}
+    sent = [{**named, "source_url": "transcript:sess-named"}, plain]
+    at_source = {"namespace": ns, "agent": "writer-a", "chunks": sent}
+    assert _op(url, seed, SRC_ORG, "memory.import_evidence", at_source)["chunks_written"] == 2
+    own = {"session_id": "sess-own", "content": "A note this Loom wrote about the harbour."}
+    at_target = {"namespace": ns, "agent": "local", "chunks": [own | {"source_url": "notes:own"}]}
+    assert _op(url, writer, DST_ORG, "memory.import_evidence", at_target)["chunks_written"] == 1
+
+    def served(token: str, org: str) -> dict[str, dict[str, Any]]:
+        """Each session's chunk as the Loom of `org` serves it."""
+        page = _op(url, token, org, "memory.export_evidence", {"namespace": ns})
+        assert len(page["chunks"]) == len({c["session_id"] for c in page["chunks"]})
+        return {c["session_id"]: c for c in page["chunks"]}
+
+    origin = served(seed, SRC_ORG)
+    sources = {session: c["source_url"] for session, c in origin.items()}
+    assert sources == {"sess-named": "transcript:sess-named", "sess-plain": "okf-import"}
+    before = served(writer, DST_ORG)
+    assert (before["sess-own"]["agent"], before["sess-own"]["source_url"]) == ("local", "notes:own")
+    bundle = tmp_path / "bundle"
+    _loom(url, seed, "export", "--org", SRC_ORG, "--namespace", ns, "--out", str(bundle))
+    files = {
+        "sess-named": "evidence/sess-named/00000.md",
+        "sess-plain": "evidence/sess-plain/00002.md",
+    }
+    assert all((bundle / rel).is_file() for rel in files.values())
+
+    marks = {session: f"okf:{rel}" for session, rel in files.items()}
+    # A copy differs from the chunk it copies in its agent, its source and its date.
+    copies = {
+        session: origin[session] | {"agent": "follow", "source_url": mark, "created_at": ""}
+        for session, mark in marks.items()
+    }
+    for _ in range(2):
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns, "--agent", "follow"]
+        assert "  evidence: 2/2 raw chunks (1 links), " in _loom(url, writer, *imp)
+        after = served(writer, DST_ORG)
+        assert after.pop("sess-own") == before["sess-own"]
+        assert {session: c | {"created_at": ""} for session, c in after.items()} == copies
+
+    back = tmp_path / "back"
+    _loom(url, writer, "export", "--org", DST_ORG, "--namespace", ns, "--out", str(back))
+    exported, _digests = okf_ev.parse_files(okf_lint.read_bundle(back))
+    assert {c.session_id: c.source_url for c in exported} == marks | {"sess-own": "notes:own"}
+
+
 @pytest.mark.parametrize("users", [("-",), ("ana", "ben")], ids=["one user", "two users"])
 def test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted(
     control_plane_url: str, mint_test_token: Any, users: tuple[str, ...]
@@ -1162,6 +1302,436 @@ def test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_
     assert sorted(fields(c) for c in page["chunks"]) == sorted(
         fields(c) for c in chunks if c not in left_out
     )
+
+
+class _Machine:
+    """One of two Looms that both write, as a tenant of the server under test: an org of
+    its own, a writer token, the agent it writes its own rows under, and a folder of its
+    name in the repository the two share."""
+
+    def __init__(self, url: str, mint: Any, name: str, agent: str, ns: str, repo: Path) -> None:
+        self.url, self.name, self.agent, self.ns, self.repo = url, name, agent, ns, repo
+        self.org = unique_org("okf" + name.replace("-", ""))
+        self.token = mint(org=self.org, namespaces=[ns], subject=name)
+        self.where = ["--org", self.org, "--namespace", ns]
+
+    def op(self, op: str, **body: Any) -> dict[str, Any]:
+        return _op(self.url, self.token, self.org, op, {"namespace": self.ns, **body})
+
+    def state(self, key: str, value: str, agent: str = "", **more: Any) -> None:
+        """`memory.set` of a fact, under this machine's own agent unless one is named."""
+        body = {"agent": agent or self.agent, "memory_key": key, "memory_type": "semantic"}
+        assert self.op("memory.set", **(body | more), value=value)["status"] == "active"
+
+    def row(self, agent: str, key: str) -> dict[str, Any]:
+        """The row `agent` holds at `key`. memory.get answers another agent's row of the
+        key when the agent asked for has none, which is not that row."""
+        got = self.op("memory.get", agent=agent, memory_key=key)
+        return got if got["found"] and got["agent"] == agent else {"found": False}
+
+    def rows(self) -> dict[tuple[str, str], str]:
+        """(agent, key) of each live row → `copy` for a row an import wrote, else `own`."""
+        every = {"agent": "*", "user_id": "*", "session_id": "*", "limit": 200}
+        return {
+            (e["agent"], e["memory_key"]): "copy" if e["source_trace"].startswith("okf:") else "own"
+            for e in self.op("memory.list", **every)["entries"]
+        }
+
+    def versions(self) -> dict[tuple[str, str], int]:
+        """(agent, key) of each live row → how many versions its history holds."""
+        every = {"agent": "*", "user_id": "*", "session_id": "*", "limit": 200}
+        return {
+            (e["agent"], e["memory_key"]): len(
+                self.op(
+                    "memory.history",
+                    agent=e["agent"],
+                    session_id=e["session_id"],
+                    memory_key=e["memory_key"],
+                )["rows"]
+            )
+            for e in self.op("memory.list", **every)["entries"]
+        }
+
+    def digests(self) -> list[tuple[str, str, str, list[str]]]:
+        """(agent, user, session, the keys it repeats) of each session digest stored here."""
+        page = self.op("memory.export_evidence", kind="digests")["digests"]
+        return sorted((d["agent"], d["user_id"], d["session_id"], d["derived_from"]) for d in page)
+
+    def folder(self) -> Path:
+        return self.repo / self.name / self.ns
+
+    def concepts(self) -> list[str]:
+        """The concept files of this machine's folder."""
+        files = okf_lint.read_bundle(self.folder())
+        return sorted(rel for rel in files if okf.is_concept_path(rel))
+
+    def import_from(self, other: _Machine, *, rc: int = 0) -> str:
+        """`loom import` of the other machine's folder, by the folder of the machine."""
+        imp = ["import", str(self.repo / other.name), *self.where, "--agent", f"okf-{other.name}"]
+        return _loom(self.url, self.token, *imp, "--prune", rc=rc)
+
+    def export_own(self) -> str:
+        out = ["--out", str(self.folder())]
+        return _loom(self.url, self.token, "export", "--own", *self.where, *out)
+
+    def turn(self, other: _Machine, *, rc: int = 0) -> tuple[str, str]:
+        """A run of this machine, as its lines without git: the import of the other
+        machine's folder, '' while that folder does not exist, then the export of its own
+        rows, which runs whatever the import exited with (`rc`)."""
+        has_folder = (self.repo / other.name).is_dir()
+        imported = self.import_from(other, rc=rc) if has_folder else ""
+        return imported, self.export_own()
+
+
+def _two_machines(url: str, mint: Any, tmp_path: Path, label: str) -> tuple[_Machine, _Machine]:
+    ns = f"okf-{label}-{uuid.uuid4().hex[:6]}"
+    repo = tmp_path / "repo"
+    return (
+        _Machine(url, mint, "dev-a", "ana", ns, repo),
+        _Machine(url, mint, "dev-b", "ben", ns, repo),
+    )
+
+
+def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_writes_none(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """Two tenants stand for two machines, each with rows of its own, one of them under a
+    key both hold, dev-a with a raw chunk and two session digests, one of a named session
+    and one of the default session, and dev-b with a digest of the default session.
+    Round 1: dev-a exports; dev-b exports, then imports dev-a's folder and exports.
+    Round 2: dev-a imports dev-b's folder. Round 3: nothing changed.
+    Fails when a machine does not end with its own rows and one copy of each of the
+    other's, when a copy, a copied chunk or the digest dev-b stored is in the folder of
+    the machine that holds it or comes back to the machine that wrote it, when dev-b
+    stores the digest of dev-a's named session or does not store that of the default
+    session under the import's agent, when its import does not count the two so, when an
+    export does not count the copies or name the evidence it left out, or when the round
+    with nothing changed adds a version to a row or changes a file. Each import sends
+    the folder's chunks and digests again, as any import does. The case also states what
+    the evidence export does with two digests of one session id: it serves the one
+    written last, so dev-b's own export writes dev-b's digest before dev-b stores dev-a's
+    and not after."""
+    a, b = _two_machines(control_plane_url, mint_test_token, tmp_path, "own")
+    texts = {
+        (a, "a-fact"): "The deploy window for the billing service opens on Tuesday at nine.",
+        (a, "shared"): "The on-call rota for the payments team changes every Monday morning.",
+        (b, "b-fact"): "The staging cluster for the ledger service runs three replicas.",
+        (b, "shared"): "The backup of the invoices database is verified each Sunday.",
+    }
+    for (machine, key), text in texts.items():
+        machine.state(key, text)
+    # A digest is stored beside the rows it repeats, word for word: one of a named
+    # session, and one of the default session, whose row has no user.
+    talk = "The retro for the ledger migration is held on the last Friday of the month."
+    a.state("a-talk", talk, session_id="sess-a")
+    chunk = {"session_id": "sess-a", "content": "The user said the window opens on Tuesday."}
+    chunk |= {"source_url": "transcript:sess-a", "memory_keys": ["a-fact"]}
+    named = {"session_id": "sess-a", "summary_text": talk}
+    named |= {"key_facts": [talk], "derived_from": ["a-talk"]}
+    fact = texts[(a, "a-fact")]
+    plain = {"session_id": "-", "summary_text": fact}
+    plain |= {"key_facts": [fact], "derived_from": ["a-fact"]}
+    stored = a.op("memory.import_evidence", agent="ana", chunks=[chunk], digests=[named, plain])
+    assert (stored["chunks_written"], stored["digests_written"]) == (1, 2), stored
+    # dev-b holds a digest of the default session too.
+    theirs = texts[(b, "b-fact")]
+    b_plain = {"session_id": "-", "summary_text": theirs}
+    b_plain |= {"key_facts": [theirs], "derived_from": ["b-fact"]}
+    assert b.op("memory.import_evidence", agent="ben", digests=[b_plain])["digests_written"] == 1
+
+    # Round 1: dev-b has no folder yet, so dev-a's run is its export alone.
+    skipped, exported = a.turn(b)
+    assert skipped == "" and "wrote 3 concepts, 1 raw chunks, 2 session digests, " in exported
+    assert "removed), 0 rows left out as copies (--own)" in exported
+    # Before dev-b has imported anything, its own export carries its digest.
+    b_digest = b.folder() / "digests" / "untitled.md"
+    assert "wrote 2 concepts, 0 raw chunks, 1 session digests, " in b.export_own()
+    assert b_digest.is_file() and b.digests() == [("ben", "-", "-", ["b-fact"])]
+    imported, exported = b.turn(a)
+    assert "3 written, 0 unchanged, 0 failed (" in imported
+    # Both digests are sent and embedded. The import stores a digest where it finds the
+    # rows the digest repeats, under its agent in the digest's own session, and the copies
+    # are in session `-`: the default session's digest is stored, the named session's not.
+    evidence = (
+        "  evidence: 1/1 raw chunks (1 links), "
+        "1/2 session digests re-embedded by the server, 1 skipped"
+    )
+    assert [line for line in imported.splitlines() if line.startswith("  evidence: ")] == [evidence]
+    # The evidence export serves one digest for each session id, the one written last:
+    # from here on the copy, which every import writes again.
+    assert b.digests() == [("okf-dev-a", "-", "-", ["a-fact"])]
+    # The digest dev-b stored repeats a copy, so it stays out of dev-b's folder, and
+    # dev-b's own digest of the session is no longer read: its file leaves the folder.
+    assert "wrote 2 concepts, 0 raw chunks, 0 session digests, " in exported
+    assert not b_digest.exists()
+    assert "removed), 3 rows left out as copies (--own)" in exported
+    left = (
+        "  --own left out 1 raw chunk(s) an import wrote or memory.set derived from a value, "
+        "1 session digest(s) not built from this Loom's own rows alone"
+    )
+    assert left in exported.splitlines()
+
+    # Round 2: dev-a takes dev-b's rows, and dev-b finds nothing new in dev-a's folder.
+    imported, exported = a.turn(b)
+    assert "2 written, 0 unchanged, 0 failed (" in imported
+    assert "removed), 2 rows left out as copies (--own)" in exported
+    assert "0 written, 3 unchanged, 0 failed (" in b.turn(a)[0]
+
+    own, copy = {"shared": "own"}, {"shared": "copy"}
+    assert a.rows() == {
+        **{("ana", key): kind for key, kind in ({"a-fact": "own", "a-talk": "own"} | own).items()},
+        **{("okf-dev-b", key): kind for key, kind in ({"b-fact": "copy"} | copy).items()},
+    }
+    assert b.rows() == {
+        **{("ben", key): kind for key, kind in ({"b-fact": "own"} | own).items()},
+        **{
+            ("okf-dev-a", key): kind
+            for key, kind in ({"a-fact": "copy", "a-talk": "copy"} | copy).items()
+        },
+    }
+    # Two texts under one key are two rows on each machine, and neither is flagged.
+    for machine, other, agent in ((a, b, "ana"), (b, a, "ben")):
+        mine, theirs = machine.row(agent, "shared"), machine.row(f"okf-{other.name}", "shared")
+        assert (mine["value"], mine["status"]) == (texts[(machine, "shared")], "active")
+        assert (theirs["value"], theirs["status"]) == (texts[(other, "shared")], "active")
+        assert theirs["source_trace"] == "okf:semantic/shared.md"
+    assert a.concepts() == ["semantic/a-fact.md", "semantic/a-talk.md", "semantic/shared.md"]
+    assert b.concepts() == ["semantic/b-fact.md", "semantic/shared.md"]
+    # dev-a's chunk is on dev-a once, as it was written; dev-b holds it with an import's
+    # mark, and dev-b's folder holds no evidence.
+    served = {m.name: m.op("memory.export_evidence")["chunks"] for m in (a, b)}
+    sources = {name: [(c["agent"], c["source_url"]) for c in page] for name, page in served.items()}
+    assert sources == {
+        "dev-a": [("ana", "transcript:sess-a")],
+        "dev-b": [("okf-dev-a", "okf:evidence/sess-a/00000.md")],
+    }
+    assert okf_ev.parse_files(okf_lint.read_bundle(b.folder())) == ([], [])
+    # dev-a's two digests are in dev-a's folder and stored on dev-a. dev-b stores the
+    # default session's, once, under the import's agent.
+    travelled = okf_ev.parse_files(okf_lint.read_bundle(a.folder()))[1]
+    assert sorted((d.session_id, d.derived_from) for d in travelled) == [
+        ("-", ["a-fact"]),
+        ("sess-a", ["a-talk"]),
+    ]
+    assert a.digests() == [("ana", "-", "-", ["a-fact"]), ("ana", "-", "sess-a", ["a-talk"])]
+    assert b.digests() == [("okf-dev-a", "-", "-", ["a-fact"])]
+
+    # Round 3: nothing changed on either machine.
+    def state() -> tuple[dict[str, str], list[dict[tuple[str, str], int]], list[Any]]:
+        days = [okf_lint.generation_pointer(okf_lint.read_bundle(m.folder())) for m in (a, b)]
+        files = okf_lint.read_bundle(a.repo)
+        return files, [a.versions(), b.versions()], [day["exported_at"] for day in days]
+
+    files, versions, days = state()
+    for machine, other, copies in ((a, b, 2), (b, a, 3)):
+        imported, exported = machine.turn(other)
+        assert f"0 written, {copies} unchanged, 0 failed (" in imported
+        assert ", 0 pruned" in imported
+        assert "(0 new files, " in exported
+        assert f", 0 removed), {copies} rows left out as copies (--own)" in exported
+    # The last import, dev-b's, sent dev-a's chunk and digests again.
+    assert evidence in imported.splitlines()
+    after, versions_after, days_after = state()
+    assert versions_after == versions
+    # The root index and the log carry the day of the export: a run past midnight
+    # rewrites those two files of each folder, and no other.
+    changed = {rel for rel in files.keys() | after.keys() if files.get(rel) != after.get(rel)}
+    dated = {f"{m.name}/{m.ns}/{name}" for m in (a, b) for name in ("index.md", "log.md")}
+    assert changed <= dated and (not changed or days_after != days)
+
+
+def test_a_delete_or_an_edit_reaches_the_other_machine_as_the_rule_for_each_says(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """Two machines hold each other's rows as copies. Then, each on a key of its own:
+    dev-a deletes a row it wrote and edits another; dev-b deletes a copy, edits one with
+    `memory.update` (the import's trace stays), rewrites two with `memory.set` under the
+    import's agent, and writes its own row under a key dev-a holds; dev-a deletes its row
+    of a fact both wrote with one text, under one key and under two.
+
+    Fails when a row deleted by its writer stays on the other machine or its text is
+    refused there; when a deleted copy fails a run, comes back, or changes anything on
+    the machine that wrote the row; when an edit that keeps the trace survives the next
+    import; when a copy rewritten under the import's agent is not carried by its
+    machine's own export, does not make each import there exit 1, or still does once its
+    writer changed the fact or the rewritten row was deleted; when two rows under one
+    key are fewer than two on either machine; or when a fact both machines wrote is gone
+    from the machine that kept its row."""
+    a, b = _two_machines(control_plane_url, mint_test_token, tmp_path, "rule")
+    said = {
+        "gone": "The cache for the search service is flushed after each deploy.",
+        "edited": "The rota for the support desk is published on the first of the month.",
+        "copy-deleted": "The archive of the audit log is rotated every ninety days.",
+        "copy-updated": "The canary for the checkout service takes five percent of traffic.",
+        "copy-rewritten": "The export of the ledger tables starts at two in the morning.",
+        "copy-reset": "The firewall of the build farm allows the artifact store only.",
+        "both": "The dashboards for the storage team are reviewed on Thursdays.",
+    }
+    one_key = "The pager for the gateway escalates after ten minutes without an answer."
+    two_keys = "The certificates of the mail relay are renewed thirty days before expiry."
+    for key, text in said.items():
+        a.state(key, text)
+    a.state("both-deleted", one_key)
+    a.state("a-twin", two_keys)
+    b.state("b-fact", "The runbook for the queue workers lives beside their manifests.")
+    b.state("both-deleted", one_key)
+    b.state("b-twin", two_keys)
+
+    def copy(machine: _Machine, other: _Machine, key: str) -> dict[str, Any]:
+        return machine.row(f"okf-{other.name}", key)
+
+    # Two rounds: each machine holds the other's rows. One text under two keys is one row
+    # on each machine, into which each import merges the other machine's concept.
+    a.turn(b)
+    imported, exported = b.turn(a)
+    assert "9 rows from the bundle" in imported
+    assert "8 written, 0 unchanged, 0 failed, 1 merged into another key (" in imported
+    assert "removed), 8 rows left out as copies (--own)" in exported
+    imported, _exported = a.turn(b)
+    assert "2 written, 0 unchanged, 0 failed, 1 merged into another key (" in imported
+    assert "0 written, 8 unchanged, 0 failed, 1 merged into another key (" in b.turn(a)[0]
+    assert not copy(b, a, "a-twin")["found"] and not copy(a, b, "b-twin")["found"]
+    assert copy(b, a, "both-deleted")["value"] == copy(a, b, "both-deleted")["value"] == one_key
+
+    edited = "The rota for the support desk is published on the last Friday of the month."
+    assert a.op("memory.delete", agent="ana", memory_key="gone")["tombstoned"]
+    a.state("edited", edited)
+    assert a.op("memory.delete", agent="ana", memory_key="both-deleted")["tombstoned"]
+    assert a.op("memory.delete", agent="ana", memory_key="a-twin")["tombstoned"]
+    theirs = {"agent": "okf-dev-a"}
+    assert b.op("memory.delete", **theirs, memory_key="copy-deleted")["tombstoned"]
+    updated = "The canary for the checkout service takes ten percent of traffic."
+    assert b.op("memory.update", **theirs, memory_key="copy-updated", value=updated)["updated"]
+    assert copy(b, a, "copy-updated")["source_trace"] == "okf:semantic/copy-updated.md"
+    rewritten = {
+        "copy-rewritten": "The export of the ledger tables starts at four in the morning.",
+        "copy-reset": "The firewall of the build farm allows the artifact store and the mirror.",
+    }
+    for key, text in rewritten.items():
+        b.state(key, text, agent="okf-dev-a")
+    assert not copy(b, a, "copy-rewritten")["source_trace"].startswith("okf:")
+    b.state("both", "The dashboards for the storage team are owned by the on-call engineer.")
+
+    # Round 3. dev-a refuses the text it deleted under another key, and its export
+    # removes the files of the three rows it deleted.
+    refused = "1 refused by a previous deletion"
+    imported, exported = a.turn(b)
+    assert "  skipped semantic/b-twin.md: refused by a previous deletion" in imported.splitlines()
+    assert f"0 written, 2 unchanged, 0 failed, {refused} (" in imported
+    assert ", 3 removed), 2 rows left out as copies (--own)" in exported
+    assert copy(a, b, "both-deleted")["status"] == "active"
+
+    # dev-b: the copies of the deleted rows are withdrawn, the edit arrives, the deleted
+    # copy stays deleted, the edit that kept the trace is written over, and the two rows
+    # rewritten under the import's agent are named and fail the run.
+    moved_on = [
+        f"  ✗ semantic/{key}.md: changed in Loom since the export, not written: "
+        "export again and re-apply any edit of this file"
+        for key in rewritten
+    ]
+    imported, exported = b.turn(a, rc=1)
+    lines = imported.splitlines()
+    assert "  skipped semantic/copy-deleted.md: refused by a previous deletion" in lines
+    assert all(line in lines for line in moved_on)
+    counted = f"0 failed, {refused}, 2 changed in Loom since the export ("
+    assert f"2 written, 1 unchanged, {counted}" in imported and ", 2 pruned" in imported
+    assert not copy(b, a, "gone")["found"] and not copy(b, a, "both-deleted")["found"]
+    assert copy(b, a, "edited")["value"] == edited
+    assert not copy(b, a, "copy-deleted")["found"]
+    assert copy(b, a, "copy-updated")["value"] == said["copy-updated"]
+    assert all(copy(b, a, key)["value"] == text for key, text in rewritten.items())
+    # The rows rewritten under the import's agent are dev-b's own, so its export has them.
+    assert "removed), 3 rows left out as copies (--own)" in exported
+    assert b.concepts() == sorted(
+        f"semantic/{key}.md"
+        for key in ("b-fact", "b-twin", "both", "both-deleted", "copy-reset", "copy-rewritten")
+    )
+    # The writer of a deleted copy sees nothing: its row and its file stay.
+    assert a.row("ana", "copy-deleted")["value"] == said["copy-deleted"]
+    assert "semantic/copy-deleted.md" in a.concepts()
+
+    # Round 4. dev-a gets copies of dev-b's row under the key both hold, and of its own
+    # two facts as dev-b rewrote them; dev-b's import fails again.
+    imported, exported = a.turn(b)
+    assert f"3 written, 2 unchanged, 0 failed, {refused} (" in imported
+    assert "removed), 5 rows left out as copies (--own)" in exported
+    assert all(copy(a, b, key)["value"] == text for key, text in rewritten.items())
+    assert a.row("ana", "both")["value"] == said["both"]
+    assert copy(a, b, "both")["value"].endswith("owned by the on-call engineer.")
+    assert copy(b, a, "both")["value"] == said["both"]
+    imported, _exported = b.turn(a, rc=1)
+    assert f"0 written, 3 unchanged, {counted}" in imported
+
+    # What ends the failure: the writer changes the fact, or the rewritten row is deleted.
+    changed = "The export of the ledger tables starts at three in the morning."
+    a.state("copy-rewritten", changed)
+    assert b.op("memory.delete", **theirs, memory_key="copy-reset")["tombstoned"]
+    a.turn(b)
+    imported, exported = b.turn(a)
+    assert f"2 written, 3 unchanged, 0 failed, {refused} (" in imported
+    restored = {"copy-rewritten": changed, "copy-reset": said["copy-reset"]}
+    for key, text in restored.items():
+        back = copy(b, a, key)
+        assert (back["value"], back["source_trace"]) == (text, f"okf:semantic/{key}.md")
+    assert ", 2 removed), 5 rows left out as copies (--own)" in exported
+    imported, _exported = a.turn(b)
+    assert ", 2 pruned" in imported
+    assert not any(copy(a, b, key)["found"] for key in rewritten)
+
+    kept = ("edited", "copy-deleted", "copy-updated", "copy-rewritten", "copy-reset", "both")
+    held = ("b-fact", "both-deleted", "both")
+    assert a.rows() == {
+        **{("ana", key): "own" for key in kept},
+        **{("okf-dev-b", key): "copy" for key in held},
+    }
+    assert b.rows() == {
+        **{("ben", key): "own" for key in (*held, "b-twin")},
+        **{("okf-dev-a", key): "copy" for key in kept if key != "copy-deleted"},
+    }
+    # A prune refuses no text: dev-b's own row of the fact dev-a deleted is still edited.
+    mine = {"agent": "ben", "memory_key": "both-deleted"}
+    assert b.op("memory.update", **mine, tags=["reviewed"])["updated"]
+
+
+def test_a_machine_that_holds_copies_only_exports_an_empty_folder_which_the_other_imports(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """dev-b deletes the last row it wrote, moves one of its copies to another key and
+    sets another, a decision, aside. Fails when its own export then writes a concept,
+    the moved or the set-aside copy included, or is not marked complete; when dev-a's
+    import of that folder by the machine's folder does not withdraw the copy of the
+    deleted row and exit 0; or when the import of the namespace's folder by its own
+    path is not refused."""
+    a, b = _two_machines(control_plane_url, mint_test_token, tmp_path, "empty")
+    a.state("plan", "The release of the billing service is cut on Thursday.")
+    decided = {"memory_type": "decision", "tags": ["decision", "decision:proposed"]}
+    a.state("choice", "The ledger writes take a row lock before the batch starts.", **decided)
+    b.state("b-last", "The mirror of the package index is refreshed every hour.")
+    a.turn(b)
+    b.turn(a)
+    a.turn(b)
+    assert a.rows()[("okf-dev-b", "b-last")] == "copy"
+
+    assert b.op("memory.delete", agent="ben", memory_key="b-last")["tombstoned"]
+    theirs = {"agent": "okf-dev-a"}
+    b.op("memory.move", **theirs, from_key="plan", to_key="plan-moved", keep_redirect=False)
+    aside = b.op("memory.set_aside", **theirs, memory_key="choice", reason="priority")
+    assert [row["changed"] for row in aside["rows"]] == [True]
+    assert b.rows() == {("okf-dev-a", "plan-moved"): "copy", ("okf-dev-a", "choice"): "copy"}
+
+    exported = b.export_own()
+    assert "wrote 0 concepts, " in exported
+    # The file of the deleted row and the index of the type folder it leaves empty.
+    assert ", 2 removed), 2 rows left out as copies (--own)" in exported
+    pointer = okf_lint.generation_pointer(okf_lint.read_bundle(b.folder()))
+    assert (pointer["concepts"], pointer["complete"], b.concepts()) == (0, True, [])
+
+    by_path = ["import", str(b.folder()), *a.where, "--agent", "okf-dev-b", "--prune"]
+    refusal = _loom(a.url, a.token, *by_path, rc=2)
+    assert "refusing to prune: the bundle has no concepts" in refusal
+    assert a.rows()[("okf-dev-b", "b-last")] == "copy"
+    assert ", 1 pruned" in a.import_from(b)
+    assert a.rows() == {("ana", "plan"): "own", ("ana", "choice"): "own"}
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

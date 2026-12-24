@@ -63,9 +63,9 @@ class _CH:
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        if "groupArray((namespace, rank))" in sql:  # the cap's grant read
+        if "groupArray((namespace, rank, classes))" in sql:  # the cap's grant read
             self.grant_reads += 1
-            grants = [(ns, grant_rank(self._live(ns))) for ns in self.grants]
+            grants = [(ns, grant_rank(self._live(ns)), []) for ns in self.grants]
             return {"grants": grants, "spellings": self.spellings or [(params or {})["sub"]]}
         # The exact-subject grant read, which misses a grant held under another case.
         self.exact_reads += 1
@@ -382,7 +382,7 @@ def test_a_stale_exact_grant_read_does_not_loosen_the_cap(
     read = ch.query_one
 
     async def _stale(sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        if "groupArray((namespace, rank))" in sql:
+        if "groupArray((namespace, rank, classes))" in sql:
             return await read(sql, params)
         return {"role": "writer"}  # a replica that has not seen the revoke
 

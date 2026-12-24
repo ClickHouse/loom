@@ -22,7 +22,7 @@ from server.memory.store.rows import read_memory_value
 
 log = logging.getLogger(__name__)
 
-# not a setting: rows come oldest first and the home is the first own one
+# not a setting: rows come oldest first and the home is the first row `person_owns` passes
 # (`server.memory.app.private_notes.home_of`), so the bound drops only namespaces newer
 # than the home, unless this many older names have one of the prefixes but not the
 # person's own form

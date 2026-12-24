@@ -88,6 +88,7 @@ __all__ = [
     "census_class",
     "classify",
     "content_fields",
+    "content_names",
     "field_key",
     "record_fields",
     "returns_content",
@@ -192,8 +193,9 @@ _READ: Final = (
     "namespace.confirm_ontology", "namespace.get", "namespace.guide_get",
     "namespace.guide_history", "namespace.guide_set", "namespace.list",
     "namespace.list_categories", "namespace.list_mine", "namespace.list_ontology",
-    "namespace.register_ontology", "namespace.search_categories", "namespace.summary",
-    "namespace.taxonomy", "namespace.try_ontology", "namespace.tune", "namespace.validate",
+    "namespace.ontology_verbs", "namespace.register_ontology", "namespace.search_categories",
+    "namespace.set_inherited_ontology", "namespace.summary", "namespace.taxonomy",
+    "namespace.try_ontology", "namespace.tune", "namespace.validate",
     "namespace.worklist", "observe.record", "ops.projection_failures.list", "org.model_calls",
     "org.set_model_calls",
     "policy.list", "policy.set", "procedure.evolve", "procedure.fork", "procedure.list",
@@ -272,6 +274,21 @@ def classify(model: type[BaseModel]) -> list[FieldVerdict]:
 def content_fields(model: type[BaseModel]) -> list[str]:
     """The paths of `model`'s content fields."""
     return [v.path for v in _verdicts(model) if v.verdict == "content"]
+
+
+@functools.cache
+def content_names(model: type[BaseModel]) -> frozenset[str]:
+    """The names of `model`'s own fields that hold content, by the rules `classify` applies
+    to each, for a walk over an answer that visits every model it nests."""
+    out = set()
+    for name, tp, tagged in _fields(model):
+        shape = _Shape(tagged=tagged)
+        _scan(tp, "", shape)
+        if (shape.text or shape.tagged) and _verdict(
+            model, name, name, shape.tagged
+        ).verdict == "content":
+            out.add(name)
+    return frozenset(out)
 
 
 def unclassified(model: type[BaseModel]) -> list[FieldVerdict]:

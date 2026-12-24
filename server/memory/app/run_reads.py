@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol
 from pydantic import BaseModel
 
 from server.auth import bot_flags, machines, namespace_labels, own_namespace, reach
-from server.core import grant_cache, instances, naming, pg
+from server.core import grant_cache, instances, label_scope, naming, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms, to_naive_utc
 from server.core.diagnostics import public_diagnostics
@@ -144,9 +144,13 @@ def _reader(p: Principal, ident: Ident) -> Reader:
     return (ident.namespace, ident.session_id, tuple(_subjects(p, ident)))
 
 
-def _subjects(p: Principal, ident: Ident) -> list[str]:
+def _subjects(p: Principal, ident: Ident, namespace: str = "") -> list[str]:
     return subjects_of(
-        user_id=ident.user_id, actor=ident.actor, family=p.family, principal_set=p.principal_set
+        user_id=ident.user_id,
+        actor=ident.actor,
+        family=p.family,
+        principal_set=p.principal_set,
+        namespace=namespace,
     )
 
 
@@ -168,12 +172,33 @@ def claims_of(auth: AuthInfo) -> Claims:
         reads_as_creator=bool(auth.reads_as_creator),
         bot_flagged=bool(auth.bot_flags.in_token()),
         person=own_namespace.person_behind(auth),
+        credential_kind=str(auth.credential_kind or ""),
     )
 
 
 def principal(auth: AuthInfo | None) -> Principal | None:
     """The writer of a request; None with auth off."""
     return labels.principal_of(None if auth is None else claims_of(auth))
+
+
+def credential_kind(auth: AuthInfo) -> str:
+    """The kind of credential a request writes as (`labels.writer_of`): the kind its token
+    names, else the kind its other claims show, and a bot's kind for a caller acting for a
+    person, whatever its token names."""
+    return labels.writer_of(claims_of(auth))[1]
+
+
+def bot_family(auth: AuthInfo) -> str:
+    """The run family of a request that follows the bot rules, '' for a person's: the bot
+    a person entry of its label names (`namespace_labels.install`)."""
+    p = principal(auth)
+    return p.family if p is not None and p.rule == "bot" else ""
+
+
+def working_bot(p: Principal | None) -> str:
+    """The registered bot whose working namespaces a request reads in place of themselves
+    (`served_entries`): its bot's name when it follows the bot rules, else ''."""
+    return p.bot_name if p is not None and p.rule == "bot" else ""
 
 
 @dataclass(slots=True)
@@ -379,8 +404,9 @@ async def record_replay(
     so the record takes what the first call's handler noted it served from, which its
     stored answer keeps (`served`), as `served_names` takes a handler's notes, beside
     each namespace the first call's handler was admitted on (`checked`): a superset of
-    what the first call recorded."""
-    await _record_served(rec, op, namespace, Served(set(served)), answer, checked)
+    what the first call recorded. The stored answer keeps no label columns of its rows,
+    so each of those namespaces records what any row of it could carry (`_replayed`)."""
+    await _record_served(rec, op, namespace, Served(set(served)), answer, checked, replay=True)
 
 
 async def _record_served(
@@ -390,26 +416,75 @@ async def _record_served(
     served: Served,
     answer: Any,
     checked: Iterable[str] = (),
+    *,
+    replay: bool = False,
 ) -> None:
     try:
         names = served_names(op, namespace, served, answer) | set(checked)
     except AnswerTooLarge:
         await _failed(rec, op, ANSWER_TOO_LARGE)
         return
-    await _record(rec, op, names)
+    if replay:
+        await _replayed(rec.org, served, names)
+    elif not served.namespaces and not _served_none(op, answer):
+        # A handler that noted no row may still have served one of each shadow its label
+        # scopes let in: every set the request reads there.
+        served.fallback_shadows.update(served.admitted)
+    await _record(rec, op, names, served)
 
 
-async def _record(rec: Recording, op: Operation, names: set[str]) -> None:
-    """Store `names` as the reads of `rec`'s run keys; a record not stored goes to
+# The answer fields that hold every row a reply of these content ops serves: a keyed
+# read's `found`, the items of a search, a history or a timeline. An answer whose fields
+# are all empty served no row (`_served_none`).
+_SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
+    "memory.get": ("found",),
+    "memory.search": ("results", "taken_up_results", "private_results"),
+    "memory.history": ("rows",),
+    "memory.timeline": ("events",),
+    "knowledge.get": ("found",),
+    "knowledge.search": ("results", "rows", "facet_counts", "glossary"),
+}
+
+
+def _served_none(op: Operation, answer: Any) -> bool:
+    """Whether `answer` says its reply served no row: each field of it that holds the rows
+    a reply of `op` serves is empty (`_SERVED_IN`). False for any other op, and for an
+    answer without those fields."""
+    fields = _SERVED_IN.get(op.name)
+    return fields is not None and not any(getattr(answer, f, True) for f in fields)
+
+
+async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
+    """Note on `served` what any row of `names` could carry, for a replayed answer whose
+    rows' label columns are not kept: each one's target removals, and each set the request
+    reads in its shadow (`label_scope.scope`)."""
+    targets = sorted({naming.target_of(n) for n in names if n and n != "-"})
+    if not targets:
+        return
+    scope = await label_scope.scope(org, targets)
+    served.fallback_targets.update(targets)
+    served.fallback_shadows.update(scope.shadows)
+    served.fallback_shadows.update(scope.capped)
+    for shadow, ids in scope.shadows.items():
+        served.admitted.setdefault(shadow, set()).update(ids)
+    for shadow, entries in label_scope.sql_admitted(scope).items():
+        served.capped.setdefault(shadow, set()).update(entries)
+
+
+async def _record(rec: Recording, op: Operation, names: set[str], served: Served) -> None:
+    """Store `names`, and what the label columns of the rows of `served` add
+    (`label_entries`), as the reads of `rec`'s run keys; a record not stored goes to
     `_failed`."""
     p, ident = rec.principal, rec.ident
-    names = {naming.target_of(n) if naming.is_shadow(n) else n for n in names if n and n != "-"}
+    names = {naming.target_of(n) for n in (*names, *served.fallback_shadows) if n and n != "-"}
     if not names:
         return
     try:
         # Read on every reply, before `_seen`: a namespace erasure gives the namespace a
         # new incarnation and deletes its rows, so a read after it is a row to write again.
-        entries = await _entries(rec.org, names)
+        entries = await _entries(rec.org, names, bot=working_bot(p))
+        if label_held := await label_entries(rec.org, served):
+            entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
     except namespace_labels.LabelStateUnavailable as e:
         await _failed(rec, op, "label_state", e)
         return
@@ -507,13 +582,17 @@ def served_names(op: Operation, namespace: str | None, served: Served, answer: A
     other, those its handler noted, else the namespace of each item of its answer
     (`answer_namespaces`) and the one the gate checked, the request's or the plane's
     default: the reply has told the caller, at the least, what that one holds or lacks.
-    Raises `AnswerTooLarge`."""
+    Each item of the answer it takes is noted on `served` as a row whose label columns the
+    record has not seen (`fallback_shadows`, `fallback_targets`). Raises `AnswerTooLarge`."""
     gated = _gated(op, namespace)
     if gated and addresses_one(op):
         return served.namespaces | gated
     if served.namespaces:
         return set(served.namespaces)
-    return answer_namespaces(answer) | gated
+    items = answer_namespaces(answer)
+    for n in items:
+        (served.fallback_shadows if naming.is_shadow(n) else served.fallback_targets).add(n)
+    return items | gated
 
 
 def _gated(op: Operation, namespace: str | None) -> set[str]:
@@ -587,11 +666,11 @@ async def _keys(org: str, p: Principal, audience: str) -> tuple[list[str], str]:
     return keys, begins
 
 
-async def _entries(org: str, names: Iterable[str]) -> list[ServedEntry]:
+async def _entries(org: str, names: Iterable[str], *, bot: str = "") -> list[ServedEntry]:
     """Each namespace served with its incarnation, and each namespace its default label
-    names with that one's."""
+    names with that one's, a working namespace of `bot` as `served_entries` reads it."""
     served = list(names)
-    return served_entries(await label_state(org, served), served)
+    return served_entries(await label_state(org, served), served, bot=bot)
 
 
 async def label_state(
@@ -612,16 +691,92 @@ async def label_state(
 
 
 def served_entries(
-    known: Mapping[str, NamespaceLabelFacts], names: Iterable[str]
+    known: Mapping[str, NamespaceLabelFacts], names: Iterable[str], *, bot: str = ""
 ) -> list[ServedEntry]:
     """What a read of each of `names` records, from their `label_state`: its own entry
-    and those of the namespaces its default label names."""
+    and those of the namespaces its default label names. A working namespace of `bot` (its
+    `working_for` names the bot, and it has a default label) passes on its default label
+    in place of itself: its rows' own labels are recorded beside it (`label_entries`)."""
     found = {
         ServedEntry(n, int(known[n].incarnation))
         for name in names
-        for n in (name, *known[name].default_label)
+        for n in (*_own_entry(name, known[name], bot), *known[name].default_label)
     }
     return sorted(found, key=lambda e: (e.namespace, e.incarnation))
+
+
+def _own_entry(name: str, f: NamespaceLabelFacts, bot: str) -> tuple[str, ...]:
+    """`name` as a read of it records itself: none for a working namespace of `bot`."""
+    return () if bot and bot in f.working_for and f.default_label else (name,)
+
+
+async def label_entries(org: str, served: Served) -> set[ServedEntry]:
+    """What the label columns of the served rows add to the record: each entry of each
+    shadow row's label set, read again for a set this process has not seen, a person
+    entry at incarnation 0; the namespace part of each removal a row carries. A shadow
+    noted without set ids records every set the request may read there, and a target or
+    shadow noted without removals every removal of its target's summary, each counted
+    (`loom.run.reads_label_fallback`). On a shadow whose sets its statements judged in SQL
+    (`Served.capped`), a set the loader did not read records every entry the request held
+    there, which that set is made of. LabelStateUnavailable when a set or the summary
+    cannot be read, or a shadow row's set is not found: the record fails closed."""
+    out = {_served_entry(e) for e in served.removals}
+    wanted: dict[str, set[int]] = {}
+    for shadow, set_id in served.label_sets:
+        wanted.setdefault(shadow, set()).add(set_id)
+    for shadow in served.fallback_shadows:
+        wanted.setdefault(shadow, set()).update(served.admitted.get(shadow, ()))
+        # The statement may have served a set the loader did not read.
+        out |= {_served_entry(e) for e in served.capped.get(shadow, ())}
+        metrics.count_run_reads_label_fallback("shadow")
+    if wanted:
+        out |= {_served_entry(e) for e in await _set_entries(org, wanted, served.capped)}
+    for _ in served.fallback_targets:
+        metrics.count_run_reads_label_fallback("target")
+    # A shadow row's removals are its target's too.
+    summary = served.fallback_targets | {naming.target_of(s) for s in served.fallback_shadows}
+    if summary:
+        held = await namespace_labels.removal_holders(org, summary)
+        out |= {ServedEntry(ns, inc) for ns, inc in held}
+    return out
+
+
+async def _set_entries(
+    org: str, wanted: Mapping[str, set[int]], capped: Mapping[str, set[str]]
+) -> set[str]:
+    """The entries of each `(shadow, label set ids)` of `wanted`: from what this process
+    holds, then once more from the store for a shadow that lacks one of its ids. A set of
+    a `capped` shadow that one read did not load is made of that shadow's held entries."""
+    out: set[str] = set()
+    for attempt in (0, 1):
+        try:
+            sets = await namespace_labels.shadow_sets(org, wanted)
+        except Exception as e:  # an unread set fails the record, never records fewer entries
+            raise namespace_labels.LabelStateUnavailable() from e
+        missing: dict[str, set[int]] = {}
+        for shadow, ids in wanted.items():
+            held = dict(sets[shadow].sets) if shadow in sets else {}
+            for set_id in ids:
+                if set_id in held:
+                    out.update(held[set_id])
+                elif shadow in capped:
+                    out.update(capped[shadow])
+                else:
+                    missing.setdefault(shadow, set()).add(set_id)
+        if not missing:
+            return out
+        if attempt:
+            break
+        for shadow in missing:
+            namespace_labels.drop_shadow_sets(org, shadow)
+        wanted = missing
+    raise namespace_labels.LabelStateUnavailable()
+
+
+def _served_entry(entry: str) -> ServedEntry:
+    """A label or removal entry (`<ns>#<inc>`) as a recorded read; a person entry whole, at
+    incarnation 0."""
+    return ServedEntry(*label_scope.entry_parts(entry))
 
 
 def identity(input_obj: Any, p: Principal, namespace: str | None = None) -> Ident:
@@ -676,7 +831,7 @@ def _row(
         "session_id": ident.session_id,
         "session_namespace": ident.namespace,
         "actor": ident.actor,
-        "subjects": _subjects(p, ident),
+        "subjects": _subjects(p, ident, namespace),
         "first_read_at": now,
         "expires_at": expires,
     }
@@ -822,12 +977,18 @@ async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
     runs, each once; a chain that holds more, grown past the limit after its links were
     checked (a run it continues took a parent later), reads as truncated. Raises
     `RunReadsUnavailable`."""
-    reads = _reads()
     begin_row, walked = await asyncio.gather(
-        reads.begin_of(org, key), label_reads(org, key, chain=chain)
+        _reads().begin_of(org, key), marked_reads(org, key, chain=chain)
     )
-    marked = await reads.incomplete_of(org, walked.chain, PARENT_CHAIN_MAX + 1)
-    return replace(walked, begin=begin_row, incomplete=walked.incomplete or bool(marked))
+    return replace(walked, begin=begin_row)
+
+
+async def marked_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
+    """`label_reads` with the separate marker read `reads_of` adds, without the begin row:
+    for a write that a run's lost reads refuse. Raises `RunReadsUnavailable`."""
+    walked = await label_reads(org, key, chain=chain)
+    marked = await _reads().incomplete_of(org, walked.chain, PARENT_CHAIN_MAX + 1)
+    return replace(walked, incomplete=walked.incomplete or bool(marked))
 
 
 async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
@@ -900,19 +1061,21 @@ DERIVATION_UNKNOWN_TEXT: Final = (
 )
 
 
-async def cited(org: str, run_id: str, p: Principal) -> RunReads:
-    """The record of the run a write cites (`derived_from_run`), with the runs it continues.
-    Raises `DerivationUnknownError`, in one text for every case, for a run with no begin row
-    in this org, one begun before the record's retention, and one of another family whose
-    bot has not named the writer its companion writer; `RunReadsUnavailable` when the
-    record cannot be read."""
+async def cited(org: str, run_id: str, p: Principal, *, marked: bool = False) -> RunReads:
+    """The record of the run a write cites (`derived_from_run`), with the runs it continues
+    and its begin row; with `marked`, its markers too (`marked_reads`), for a write that a
+    run's lost reads refuse. Raises `DerivationUnknownError`, in one text for
+    every case, for a run with no begin row in this org, one begun before the record's
+    retention, and one of another family whose bot has not named the writer its companion
+    writer; `RunReadsUnavailable` when the record cannot be read."""
     b = await family_of_run(org, run_id)
     oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
     if b is None or to_naive_utc(b.began_at) < oldest:
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
     if b.family != p.family and not await companion_of(org, b.family, p.family):
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
-    return await label_reads(org, labels.run_key(run_id), chain=True)
+    read = marked_reads if marked else label_reads
+    return replace(await read(org, labels.run_key(run_id), chain=True), begin=b)
 
 
 async def companion_of(org: str, parent_family: str, child_family: str) -> bool:

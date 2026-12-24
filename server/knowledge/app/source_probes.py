@@ -122,9 +122,23 @@ class Probe:
     # the token reads past meetings' participants, else `unavailable` with the scope.
     participants: Literal["", "available", "unavailable"] = ""
     missing_scope: str = ""
+    # Recording: each option the source was given that the token cannot serve, as
+    # `{feature, scope}` (`source_sync_recording.missing_scopes`); the participant scope
+    # stays in `missing_scope`.
+    missing_scopes: list[dict[str, str]] = field(default_factory=list)
     # Recording read by scope: the people whose meetings it reads, exclusions removed;
-    # None otherwise.
+    # None otherwise. An account's past its first users page may count excluded people
+    # (`users_estimated`).
     users: int | None = None
+    # Recording account scope: True when `users` may count excluded people past the
+    # first page of the account's users, which the probe did not read.
+    users_estimated: bool = False
+    # Recording account scope: the bound (`knowledge_recording_account_max_users`) its
+    # active users are over; None within it (`too_many_users_refusal`).
+    over_bound: int | None = None
+    # Recording account scope: the user-listing scope the token lacks, '' when it holds
+    # one (`users_scope_refusal`).
+    users_scope: str = ""
     # Recording read by scope: the index in `config.users` of the first person looked up
     # whom the store does not know; None when it knows each (`unknown_user_refusal`).
     unknown_user: int | None = None
@@ -513,13 +527,34 @@ async def _probe_recording(
     try:
         # A stored provider this build no longer reads is refused by name before any request.
         session = await source_sync_recording.open_session(str(config.get("provider")), credential)
+        # From the token's scopes: no request reads a participant.
+        people = source_sync_recording.participants_state(session)
         rs = recording_scope.parse(config)[0]
         read = recording_scope.first_named(config, rs)
-        unknown = None
+        unknown, account = None, None
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
-        else:
+        elif rs.scope == "users":
             unknown = await _look_up(session.token, read[:PROBE_USERS])
+            found, lost = await _probe_users(session.token, read, rs.backfill_days), []
+        else:
+            if lacking := recording.lacking(session.scopes, recording.USER_LIST_SCOPES):
+                # Named before the users listing, whose 403 reads as a refused credential.
+                return Probe(
+                    documents=0,
+                    participants=people.state,
+                    missing_scope=people.missing_scope,
+                    users_scope=lacking,
+                )
+            account = await _probe_account(session.token, rs)
+            if account.over_bound is not None:
+                return Probe(
+                    documents=0,
+                    participants=people.state,
+                    missing_scope=people.missing_scope,
+                    over_bound=account.over_bound,
+                )
+            read = account.first
             found, lost = await _probe_users(session.token, read, rs.backfill_days), []
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
@@ -529,17 +564,52 @@ async def _probe_recording(
         raise SourceUnreachable(f"{lost[0]}; check the id and that the account can see it")
     found.sort(key=lambda r: r["modifiedTime"], reverse=True)
     titles = [r["name"] for r in found[:SAMPLE_TITLES]]
-    # From the token's scopes: no request reads a participant.
-    people = source_sync_recording.participants_state(session)
+    users = len(read) if account is None else account.users
     return Probe(
         documents=min(len(found), PROBE_DOCUMENTS),
         sample=titles,
         more=len(found) > PROBE_DOCUMENTS,
         participants=people.state,
         missing_scope=people.missing_scope,
-        users=len(read) if rs.scope != "ids" else None,
+        missing_scopes=source_sync_recording.missing_scopes(session.scopes, rs),
+        users=users if rs.scope != "ids" else None,
+        users_estimated=account is not None and account.estimated,
         unknown_user=unknown,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Account:
+    """What a probe reads of an account scope's users."""
+
+    # The active users read, exclusions removed; at most `len(exclude_users)` high for an
+    # account the probe did not read whole (`estimated`).
+    users: int
+    estimated: bool
+    # The first user read who is not excluded, as `_probe_users` takes one: [] for none.
+    first: list[tuple[int, str]]
+    over_bound: int | None = None
+
+
+async def _probe_account(token: str, rs: recording_scope.RecordingScope) -> _Account:
+    """An account scope's users as a probe counts them, within the probe's time bound: the
+    first users page, its total the count; the users listing walked on from it, capped one
+    past the bound, only when the store answers no total and has more than one page. An
+    account over `knowledge_recording_account_max_users` answers the bound."""
+    from server.clients import recording
+
+    bound = int(settings.knowledge_recording_account_max_users)
+    try:
+        found = await recording.list_users(token, max_users=bound + 1, count_only=True)
+    except recording.PageTokenExpired:
+        raise SourceUnreachable("the store refused a page token; retry") from None
+    count = found.total if found.total is not None else len(found.users)
+    if count > bound:
+        return _Account(count, False, [], over_bound=bound)
+    ex = rs.exclude_users
+    kept = [u.id for u in found.users if u.id and not {u.id, u.email} & ex]
+    excluded = sum(1 for u in found.users if {u.id, u.email} & ex)
+    return _Account(count - excluded, not found.complete and bool(ex), [(0, u) for u in kept[:1]])
 
 
 async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
@@ -601,11 +671,39 @@ def unknown_user_refusal(found: Probe) -> BadConfigError | None:
     )
 
 
+def users_scope_refusal(found: Probe) -> BadConfigError | None:
+    """The refusal of a probe that found an account scope's credential unable to list the
+    account's users, which every turn of it reads first; None when it can. An add, an
+    update and a rotation refuse with it and a check answers it as unreachable, before
+    anything is stored or listed."""
+    if not found.users_scope:
+        return None
+    return BadConfigError(
+        recording_scope.USERS_SCOPE_TEXT.format(scope=found.users_scope),
+        reason="users_scope_required",
+    )
+
+
+def too_many_users_refusal(found: Probe) -> BadConfigError | None:
+    """The refusal of a probe that found an account scope with more active users than
+    `knowledge_recording_account_max_users`, which every turn of it would end on; None
+    when it found none. An add and an update refuse with it, a check answers it as
+    unreachable and a scheduled probe records it unreachable, before anything is stored
+    or listed."""
+    if found.over_bound is None:
+        return None
+    return BadConfigError(
+        recording_scope.TOO_MANY_USERS_TEXT.format(bound=found.over_bound),
+        reason="too_many_users",
+    )
+
+
 async def _probe_github(
     items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
 ) -> Probe:
-    """Mint the installation's token, refusing one that holds more than reads of issues and
-    metadata, check each item is one the installation reads, and sample the first item a
+    """Mint the installation's token, refusing any permission beyond read, a missing read
+    of issues or metadata, and a missing `pull_requests` read when an item sets `pulls`,
+    check each item is one the installation reads, and sample the first item a
     turn reads (`GITHUB_ATTESTED`): a page of its SAMPLE_TITLES issues and pull requests
     changed last, the pull requests left out. The installation's list is read as far as it
     names the items, a few pages at most; each repository it does not name is looked up:
@@ -625,7 +723,7 @@ async def _probe_github(
             return await _github_repository(inst, key)
 
     try:
-        inst = await _github_installation(app, checks)
+        inst = await _github_installation(app, checks, pulls=any(map(github.takes_pulls, items)))
         listed, _complete = await github_issues.installed_repositories(
             inst, keys, pages=_PROBE_REPOSITORY_PAGES
         )
@@ -688,9 +786,13 @@ def _github_app(credential: Credential, checks: list[CheckLine]) -> Application:
         ) from None
 
 
-async def _github_installation(app: Application, checks: list[CheckLine]) -> Installation:
+async def _github_installation(
+    app: Application, checks: list[CheckLine], *, pulls: bool
+) -> Installation:
     """The installation's token, minted, with the credential's and the permissions' lines;
-    a refused mint adds the line it failed at and raises as the client does."""
+    a refused mint adds the line it failed at and raises as the client does. With `pulls`
+    (an item sets it), an installation that does not read pull requests is refused
+    (`permission_refused`, naming that read)."""
     from server.clients import github_issues
 
     answers = f"The App key signs and installation {app.installation_id} answers"
@@ -707,6 +809,14 @@ async def _github_installation(app: Application, checks: list[CheckLine]) -> Ins
         )
         raise
     checks.append(CheckLine("credential", "passed", answers))
+    if pulls and not github.pulls_readable(inst.permissions):
+        names = [f"{github.PULLS_PERMISSION}:read"]
+        checks.append(CheckLine("permissions", "refused", _PULLS_LINE))
+        raise CredentialRefused(
+            "the installation must read pull requests for an item that sets pulls: "
+            + ", ".join(names),
+            detail={"reason": "permission_refused", "permissions": names, "checks": _wire(checks)},
+        )
     held = ", ".join(f"{k}: {v}" for k, v in sorted(inst.permissions.items()))
     checks.append(CheckLine("permissions", "passed", _cut(held)))
     return inst
@@ -734,6 +844,7 @@ def _require_repositories(
 
 
 _CREDENTIAL_FORM_LINE = "The credential is not a GitHub App's id, installation id and private key"
+_PULLS_LINE = "pull_requests: read is missing: an item that sets pulls reads pull requests"
 # What a private repository's checklist line asks for, refused on an add or update that
 # reads one without the attestation.
 PRIVATE_LINE = "a person states the namespace's readers are their audience"
@@ -1054,5 +1165,7 @@ __all__ = [
     "probe",
     "resolve",
     "sample",
+    "too_many_users_refusal",
     "unknown_user_refusal",
+    "users_scope_refusal",
 ]

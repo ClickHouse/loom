@@ -195,6 +195,14 @@ on the message. `Category` says whose move it is (`input`, `auth`, `capacity`, `
 reached, `TIMEOUT` when the call ran past `Timeout` (30 s by default). Cancelling through your own
 `CancellationToken` throws `OperationCanceledException`, as elsewhere in .NET.
 
+A save sent with `private` true, through `SetAsync` or as `memory.set` or `memory.pin` through
+`CallAsync`, throws `LoomException` with code `PRIVATE_NOT_KEPT` when the answer does not say
+`private: true`. A server that keeps no
+[private notes](../../docs/features/namespaces-and-sharing.md#private-notes), such as an older
+build during a rolling upgrade, stored the text for everyone who reads the namespace. The message
+names the namespace and the key, and `Detail` is the answer. The client deletes nothing: delete
+the memory there or tell the person. The error is not retryable, and a `dry_run` is not checked.
+
 ```csharp
 try
 {

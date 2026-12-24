@@ -874,12 +874,16 @@ OS thread. The default async feature set does not include the blocking client.
   iterator.
 - **Record one run.** Start with `client.start_run(...)`, use the handle's
   bound client for the work, and finish the run explicitly. A run labels
-  calls without narrowing search to the run.
+  calls without narrowing search to the run. `run.used(keys)` names the
+  memories it used, and `RunFinishOptions::memories_misled(keys)` those that
+  sent it the wrong way.
 - **Authenticate a workload.** Pass `MachineLogin` as the credential provider
   to exchange a workload identity for a Loom token without a stored user login.
 - **Expose tools to a model.** Use `tool_definitions` to supply tool schemas
   to the model and `client.tools()` to dispatch its calls through the
-  configured client.
+  configured client. A memory `loom_recall` returns carries the marks that say
+  how far it holds, and the caller's private notes are among the memories
+  ([the fields](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md#what-loom_recall-returns)).
 
 ## Examples
 

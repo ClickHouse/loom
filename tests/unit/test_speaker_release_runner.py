@@ -551,3 +551,35 @@ async def test_document_residue_flags_a_returned_turn_and_a_row_below_the_head(
     assert await residue(ORG, NS, se, [PLANNING, STANDUP], removed, mirror=False) == {PLANNING}
     world.below[(NS, STANDUP)] = 1
     assert await residue(ORG, NS, se, [STANDUP], {}, mirror=False) == {STANDUP}
+
+
+# Fails when the release finishes a held document whose head ClickHouse does not hold at
+# its version: neither load answers a row of it, so it is judged purged whole, the keys
+# its row names and every row of the `erased` document are purged and its row is done,
+# while that head holds the person's turns. Its row waits and nothing of it is purged.
+async def test_a_released_document_whose_head_clickhouse_does_not_hold_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    world.below_head(sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
+    erased = speaker_items.dumps({"rev": 0, "deleted": False})
+    world.item_store[(sw.ERASURE_ID, "erased", NS, PLANNING)] = erased
+    key = sw.decision("k1", PLANNING).key
+    world.stored_keys.add(key)
+    rows = world.rows([PLANNING, STANDUP], ENTRY)
+    rows[0]["decision_keys"] = [key_text(key)]
+    asked: list[tuple[str, list[str]]] = []
+
+    async def unpublished(org: str, ns: str, uris: Sequence[str]) -> list[str]:
+        asked.append((ns, list(uris)))
+        return [PLANNING]
+
+    monkeypatch.setattr(speaker_documents, "unpublished_heads", unpublished)
+    run = await hold_waits._run_groups(ORG, NS, {("speaker", sw.ERASURE_ID): rows}, None)
+    assert world.purged_keys == [] and key in world.stored_keys
+    assert f"purge_headless:{PLANNING}" not in world.calls
+    assert (NS, PLANNING) in world.versions and world.below[(NS, PLANNING)] == 1
+    assert run.left and dict(run.finished) == {"speaker": [rows[1]]}
+    assert world.rewritten == [STANDUP]
+    assert asked == [(NS, [PLANNING, STANDUP])]

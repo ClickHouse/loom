@@ -46,6 +46,7 @@ from server.erasure.store.predicates import (
     MISS_ASKER,
     NS_EQ,
     NS_IN,
+    ORG_IDENTITY_MEMBERS,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
@@ -1203,6 +1204,20 @@ async def delete_copy_rules_by_namespace(
     return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
 
 
+async def delete_org_identity_members_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of an org identity membership row that still names one of the user's
+    `spellings`: the older versions the user erasure's rewrite left behind."""
+    return await delete_scoped(
+        "loom.knowledge_group_members",
+        org=org,
+        scope_where=ORG_IDENTITY_MEMBERS,
+        params={"spellings": [s.lower() for s in spellings if s]},
+        ch=ch,
+    )
+
+
 async def delete_group_members_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1565,7 +1580,10 @@ async def delete_skills_by_namespace(
 ) -> int:
     """Every act on every skill of the namespace: the text of each revision, and the
     notes and names its writers and reviewers left."""
-    return await delete_scoped(
+    reviews = await delete_scoped(
+        "loom.skill_reviews", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+    return reviews + await delete_scoped(
         "loom.skills", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 

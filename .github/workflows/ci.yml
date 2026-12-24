@@ -303,9 +303,11 @@ jobs:
 
   unit-coverage:
     name: pytest unit coverage, floors and bench
-    needs: [validate-ref, unit]
+    needs: [validate-ref, clickhouse, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,6 +343,14 @@ jobs:
       # and supervisor modules (tests/inventory/coverage_floors.toml).
       - name: branch-coverage floors
         run: python -m tests.inventory.coverage_floors coverage.json
+      # The clickhouse binary, as clickhouse-local, for the harness tests that run their
+      # load and query-log SQL; the run's release, as in the unit job.
+      - name: Install the clickhouse binary
+        run: |
+          id=$(docker create "$LOOM_CLICKHOUSE_IMAGE")
+          sudo docker cp -L "$id:/usr/bin/clickhouse" /usr/local/bin/clickhouse
+          docker rm "$id" >/dev/null
+          clickhouse local --query "SELECT version()"
       # The published benchmark harnesses' scoring and dataset readers.
       - name: pytest bench harnesses
         run: pytest bench -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
@@ -1903,6 +1913,8 @@ jobs:
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
+          tests/integration/test_label_sets_pg.py
+          tests/integration/test_label_shadow_reads.py::test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -1911,8 +1923,11 @@ jobs:
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
           tests/integration/test_namespace_register_owner.py
+          tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
+          tests/integration/test_grant_field_classes.py
+          tests/integration/test_field_class_masking.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
@@ -1960,6 +1975,7 @@ jobs:
           tests/integration/test_check_document.py
           tests/integration/test_erasure_legal_holds.py
           tests/integration/test_speaker_erasure.py
+          tests/integration/test_speaker_erasure_derived.py
           tests/integration/test_knowledge_get.py
           tests/integration/test_knowledge_grep.py::test_grep_under_the_postgres_authority
           tests/integration/test_knowledge_covering.py::test_postgres_deleted_head_is_not_covered
@@ -1998,6 +2014,7 @@ jobs:
           tests/integration/test_required_suite_batches.py
           tests/integration/test_required_suite_shared_rows.py
           tests/integration/test_review_policy.py
+          tests/integration/test_facet_person_grouping.py::test_the_policy_holds_under_the_postgres_authority
           tests/integration/test_memory_by_id.py
           tests/integration/test_label_lapse_reads.py
           tests/integration/test_memory_bulk.py
@@ -2023,6 +2040,7 @@ jobs:
           tests/integration/test_restore_drill.py
           tests/integration/test_two_replica_recovery.py
           tests/integration/test_restore_erases_again.py
+          tests/integration/test_copy_refusal_names_rows.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
@@ -2172,6 +2190,7 @@ jobs:
           tests/integration/test_mode_steps_pg.py
           tests/integration/test_delete_checks_boot_pg.py
           tests/integration/test_memory_refusal_policy.py::test_a_withdrawn_version_refuses_no_text_and_comes_back
+          tests/integration/test_memory_refusal_policy.py::test_a_dry_run_of_a_deleted_value_answers_the_refusal_of_the_write
           tests/integration/test_run_claims_pg.py
           tests/integration/test_knowledge_uploads_pg.py
           tests/integration/test_pg_threads_pg.py
@@ -2249,6 +2268,7 @@ jobs:
           tests/integration/test_curator_status.py::test_a_reported_document_is_listed_only_while_the_namespace_holds_it
           tests/integration/test_definition_disputes.py::test_two_hundred_requests_on_one_claim_do_not_hide_another_claims
           tests/integration/test_definition_disputes.py::test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_report_statement
+          tests/integration/test_dispute_mark_rows.py::test_under_the_postgres_authority_a_listed_definition_serves_a_trailing_claim_at_its_head
           tests/integration/test_schema_check_runs.py::test_a_report_cites_a_drift_result_and_a_second_tenant_cannot_resolve_it
           tests/integration/test_namespace_worklist.py::test_open_reports_are_listed_to_an_admin_oldest_first
           tests/integration/test_namespace_worklist.py::test_a_writer_and_a_viewer_get_the_report_kind_in_not_listed

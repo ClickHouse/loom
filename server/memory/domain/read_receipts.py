@@ -101,13 +101,17 @@ class Noted(NamedTuple):
     """The revision a read held: a memory row's version and content hash, or a document's
     revision and stored version. An empty hash and a zero version read as not recorded.
     `withheld` marks a hash the read left out on purpose (a redacted or high-sensitivity
-    row): no other note of that version adds it. The mark stays in the notes and is never
-    stored."""
+    row): no other note of that version adds it. `by_version` marks a revision the answer
+    carries as an item with its version, beside the rows it names by key (another
+    definition a served one's guidance carries): it is the revision of no row named
+    alone, unless a note without the mark holds the same version. Both marks stay in the
+    notes and are never stored."""
 
     version: int = 0
     sha256: str = ""
     doc_version: int = 0
     withheld: bool = False
+    by_version: bool = False
 
 
 # The revisions noted for each (kind, namespace, key), by version: one key can hold a row
@@ -124,7 +128,8 @@ _SEVERAL = -1
 def add_note(notes: Notes, kind: str, namespace: str, key: str, noted: Noted) -> None:
     """Keep `noted` for the item. A second note of the same version adds what the first
     lacked: one leg reads a row's hash and another only its version. A hash either read
-    withheld stays out: the row was redacted or labelled between the two reads."""
+    withheld stays out: the row was redacted or labelled between the two reads. The
+    version stays `by_version` only while every note of it is."""
     held = notes.setdefault((kind, namespace, key), {})
     earlier = held.get(noted.version)
     if earlier is not None:
@@ -133,6 +138,7 @@ def add_note(notes: Notes, kind: str, namespace: str, key: str, noted: Noted) ->
             earlier.sha256 or noted.sha256,
             _agreed(earlier.doc_version, noted.doc_version),
             earlier.withheld or noted.withheld,
+            earlier.by_version and noted.by_version,
         )
     held[noted.version] = noted._replace(sha256="") if noted.withheld else noted
 
@@ -146,8 +152,8 @@ def _agreed(earlier: int, later: int) -> int:
 
 def _stored(noted: Noted) -> Noted:
     """`noted` as a receipt stores it: a stored version the notes disagree on is 0, and
-    the mark of a withheld hash is dropped."""
-    return noted._replace(doc_version=max(noted.doc_version, 0), withheld=False)
+    the marks of a withheld hash and of a revision named by its version are dropped."""
+    return noted._replace(doc_version=max(noted.doc_version, 0), withheld=False, by_version=False)
 
 
 def revision_of(item: Item, notes: Notes) -> Noted | None:
@@ -156,14 +162,17 @@ def revision_of(item: Item, notes: Notes) -> Noted | None:
     An answer that carries the item's version records that version, with what a note of
     it adds: the hash, or a document's stored version; with no note of it, the hash the
     answer carries for the item (`Item.sha256`), if any. An answer that names the row alone
-    takes what the notes of its key agree on. One table's version of a row is not
-    another's (a search document is rewritten at its own version), so the notes agree
-    when they all carry one hash; the version is recorded when only one was noted. Notes
-    that do not agree leave the revision not recorded."""
+    takes what the notes of its key agree on, those of a revision the answer carries by
+    its version left out (`Noted.by_version`): a listed definition whose key another
+    listed definition's guidance carries at a later version keeps the revision the
+    listing read. One table's version of a row is not another's (a search document is
+    rewritten at its own version), so the notes agree when they all carry one hash; the
+    version is recorded when only one was noted. Notes that do not agree leave the
+    revision not recorded."""
     held = notes.get((item.kind, item.namespace, item.key), {})
     if item.version is not None:
         return _stored(held.get(item.version) or Noted(item.version, item.sha256))
-    rows = [noted for version, noted in held.items() if version]
+    rows = [noted for version, noted in held.items() if version and not noted.by_version]
     if not rows:
         return NOT_RECORDED if held else None
     if len(rows) == 1:

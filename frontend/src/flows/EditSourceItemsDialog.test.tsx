@@ -380,6 +380,54 @@ describe("EditSourceItemsDialog", () => {
     }
   });
 
+  it("sets a page store source's unshare bound in hours and minutes, and says what a refusal names", async () => {
+    const pages = {
+      ...SOURCE,
+      kind: "notion",
+      credential_mode: "shared" as const,
+      owned_by_caller: false,
+      access: "namespace" as const,
+      items: [{ type: "page", id: "0123456789abcdef0123456789abcdef" }],
+      kind_options: { author_tags: null, unshare_bound_s: 21_600 },
+    };
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message:
+          "unshare_bound_s: two id passes a bound must list the 100,000 pages its integration shares within a quarter of its rate budget; set at least 5,340 s",
+        detail: { reason: "cadence_unmeetable", smallest_s: 5340, binds: "rate" },
+      }),
+    );
+    open(pages);
+    const hours = screen.getByRole("spinbutton", { name: "Unshare bound (hours)" });
+    const minutes = screen.getByRole("spinbutton", { name: "Unshare bound (minutes)" });
+    expect(hours).toHaveValue(6);
+    expect(minutes).toHaveValue(0);
+    fireEvent.input(hours, { target: { value: "0" } });
+    fireEvent.input(minutes, { target: { value: "10" } });
+    expect(screen.getByText(/Unshare bound: 15 min to 7 days/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    fireEvent.input(hours, { target: { value: "2" } });
+    fireEvent.input(minutes, { target: { value: "30" } });
+    await review();
+    expect(await screen.findByText(/unshare bound set to 2 h 30 min/)).toBeInTheDocument();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { unshare_bound_s: 9000 },
+    });
+    // The refusal wrote nothing: the form names the smallest bound in hours and minutes.
+    expect(
+      await screen.findByText(/rate budget holds an unshare bound of 1 h 29 min at the least/),
+    ).toBeInTheDocument();
+    cleanup();
+
+    // Another kind, and a server that does not answer the bound, have no field.
+    open({ ...pages, kind_options: { author_tags: null } });
+    expect(screen.queryByRole("spinbutton", { name: "Unshare bound (hours)" })).toBeNull();
+  });
+
   it("keeps the dialog open while an incremental save is pending", async () => {
     let reject!: (error: Error) => void;
     vi.mocked(updateKnowledgeSource).mockImplementationOnce(
@@ -476,5 +524,79 @@ describe("a GitHub source's edit", () => {
     fireEvent.input(field, { target: { value: "acme/secret acme/web" } });
     expect(screen.queryByRole("checkbox", { name: statement })).toBeNull();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  it("turns a repository's pull requests on by sending its whole held item with pulls", async () => {
+    const held = { type: "repository", id: "acme/api", owner: "acme", name: "api", ignore_labels: ["wontfix"] };
+    const { onClose } = open({ ...GITHUB, items: [held] });
+    const pulls = screen.getByRole("switch", { name: "Pull requests of acme/api" });
+    expect(pulls).not.toBeChecked();
+    await userEvent.click(pulls);
+    await review();
+    expect(await screen.findByText(/pull requests turned on for acme\/api/)).toBeVisible();
+    expect(screen.queryByText(/Turning pull requests off/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(parseKnowledgeSourceLinks).not.toHaveBeenCalled();
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [{ ...held, pulls: true }] });
+  });
+
+  it("names the stored pull requests that turning them off removes", async () => {
+    const held = { type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true };
+    const off =
+      "Turning pull requests off removes 3 stored pull requests of acme/api and their links. Turning them back on reads them again.";
+    const { onClose } = open({
+      ...GITHUB,
+      items: [held],
+      sync: {
+        ...GITHUB.sync!,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 10,
+            pull_documents: 3,
+            pulls_status: "ok",
+          },
+        ],
+      },
+    });
+    const pulls = screen.getByRole("switch", { name: "Pull requests of acme/api" });
+    expect(pulls).toBeChecked();
+    await userEvent.click(pulls);
+    expect(pulls).toHaveAccessibleDescription(off);
+    await review();
+    expect(await screen.findByText(/pull requests turned off for acme\/api/)).toHaveTextContent(off);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const { pulls: _, ...kept } = held;
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [kept] });
+  });
+
+  it("tells a repository whose installation cannot read pull requests, and sends nothing for it", () => {
+    open({
+      ...GITHUB,
+      items: [{ type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true }],
+      sync: {
+        ...GITHUB.sync!,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 4,
+            pull_documents: 0,
+            pulls_status: "missing_permission",
+          },
+        ],
+      },
+    });
+    expect(screen.getByRole("switch", { name: "Pull requests of acme/api" })).toHaveAccessibleDescription(
+      "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.",
+    );
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
   });
 });

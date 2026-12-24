@@ -84,10 +84,9 @@ async def _drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
     repos = await _repositories(run, out)
     if not repos:
         return []
+    # Every origin: a seed relation's name and aliases are taken too (`name_taken`).
     listed = await handle_namespace_list_ontology(
-        NamespaceListOntologyInput(
-            org=i.org, namespace=i.namespace, status=None, origin="namespace"
-        )
+        NamespaceListOntologyInput(org=i.org, namespace=i.namespace, status=None)
     )
     taken = {key_text(n) for e in listed.entries for n in (e.name, *e.aliases)}
     taken |= {

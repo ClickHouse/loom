@@ -20,7 +20,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, label_scope, namespace_write_marks
+from server.core import governance_journal, label_scope, namespace_write_marks, request_work
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -658,6 +658,12 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         # A further reading takes more revisions than the page holds.
         more, listed = True, listed[: input.limit]
         last = listed[-1].version
+    for r in listed:  # the run's record takes each listed version's label columns
+        request_work.note_served_row(
+            r.namespace or input.namespace,
+            label_set_id=r.label_set_id,
+            reach_removed=r.reach_removed,
+        )
     next_cursor = None
     if more and listed:
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
@@ -739,6 +745,7 @@ async def fetch_timeline(
     SELECT
         memory_key, memory_type, content_excerpt, version,
         valid_at, created_at, namespace, agent, user_id, session_id{named},
+        label_set_id, reach_removed,
         count() OVER () AS total_matching
     FROM loom.memory_embeddings FINAL
     WHERE {" AND ".join(where_clauses)}
@@ -791,6 +798,12 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
         order=input.order,
         scope=scope,
     )
+    for r in rows:  # the run's record takes each served row's label columns
+        request_work.note_served_row(
+            str(r["namespace"]),
+            label_set_id=r.get("label_set_id"),
+            reach_removed=r.get("reach_removed"),
+        )
 
     # An event's receipt takes the version of the search document read here. The statement
     # selects no hash: a redacted row's stored hash is the removed text's.

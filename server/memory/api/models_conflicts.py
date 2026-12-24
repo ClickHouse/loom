@@ -111,6 +111,8 @@ class ConflictsListOutput(AudienceEcho):
     # The version of the last row the page listed, in `rows` or left out: pass it as
     # `before_version` for the next page; null on the last page.
     next_before_version: int | None = None
+    # The same cursor as decimal text for readers whose JSON numbers lose precision.
+    next_version_cursor: str | None = None
     # The live conflicted rows of the namespace; set on a count_only call.
     total: int | None = None
     # The open conflicts in the same scope, as a person decides them: two conflicted rows

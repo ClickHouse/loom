@@ -106,6 +106,8 @@ STORED: dict[str, Any] = {
     "visibility": "private",
     "retention_days": 0,
     "review_policy": "off",
+    "memory_protection": "off",
+    "clean_up_auto": "",
     "curator_mode": "findings",
     "reminder_inbox": "",
     "proposal_policy": MANUAL,
@@ -871,18 +873,21 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
 ) -> None:
     assert set(cli_namespace.POLICY_FIELDS) <= set(NamespaceGetOutput.model_fields)
     assert set(cli_namespace.POLICY_FIELDS) <= set(NamespaceRegisterInput.model_fields)
+    assert set(cli_namespace.POLICY_FIELDS) <= set(STORED)
     # A line break in a stored text stays on the field's line.
     server.row["description"] = "Support team notes\nand runbooks"
     code, out, err = _run(capsys, "show", "support")
     assert (code, err) == (0, "")
     lines = out.split("\n")
-    assert lines[:15] == [
+    expected = [
         "support",
         _shown("owner_email", "alice@example.com"),
         _shown("tags", '["team"]'),
         _shown("visibility", "private"),
         _shown("retention_days", "0"),
         _shown("review_policy", "off"),
+        _shown("memory_protection", "off"),
+        _shown("clean_up_auto", '""'),
         _shown("curator_mode", "findings"),
         _shown("reminder_inbox", '""'),
         _shown("proposal_policy", json.dumps(MANUAL)),
@@ -893,11 +898,12 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
         _shown("kind", "memory"),
         _shown("description", "Support team notes\\nand runbooks"),
     ]
+    assert lines[: len(expected)] == expected
     # Then every other field of the answer, in the order served, one line each.
     (served,) = server.answers
     rest = [name for name in served if name not in cli_namespace.POLICY_FIELDS]
     rest = [name for name in rest if name not in ("found", "namespace")]
-    assert [line.split()[0] for line in lines[13:-1]] == rest
+    assert [line.split()[0] for line in lines[lines.index("") + 1 : -1]] == rest
     assert lines[-1] == ""
     assert server.calls == [(GET, SUPPORT)]
 
@@ -913,7 +919,8 @@ def test_show_prints_no_line_for_a_field_the_server_does_not_serve(
     assert (code, err) == (0, "degraded: guide_unread\n")
     names = [line.split()[0] for line in out.split("\n") if line.startswith("  ")]
     assert "user_corrections" not in names and "degraded" not in names
-    assert names[:10] == [n for n in cli_namespace.POLICY_FIELDS if n != "user_corrections"]
+    policy = [n for n in cli_namespace.POLICY_FIELDS if n != "user_corrections"]
+    assert names[: len(policy)] == policy
     code, out, err = _run(capsys, "show", "support", "--json")
     assert (code, err) == (0, "")
     assert json.loads(out) == server.answers[-1]
@@ -980,6 +987,24 @@ def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
     assert (code, err) == (0, "")
     sent = {**SUPPORT, **owner, "tags": ["x", "y"], "reminder_inbox": ""}
     assert server.calls[-1] == (REGISTER, sent)
+
+
+def test_set_sends_label_person_writes_with_the_stored_owner_and_tags(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`namespace.get` serves no `label_person_writes`, so the setting is sent whenever it
+    is given, beside the owner and tags the operation requires; the answer echoes it."""
+    server.registered["label_person_writes"] = True
+    code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "sent namespace.register for support:",
+        "  label_person_writes  (not served) -> true",
+        "",
+    ]
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    sent = {**SUPPORT, **owner, "label_person_writes": True}
+    assert server.calls == [(GET, SUPPORT), (REGISTER, sent)]
 
 
 def test_set_lays_an_object_over_the_stored_one(
@@ -2268,6 +2293,17 @@ def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:
         "attribution_opt_out_add": ["Name <email>"],
         "dry_run": True,
     }
+
+
+def test_the_command_an_mcp_refusal_names_for_label_person_writes_parses() -> None:
+    """The command the MCP refusal of `label_person_writes` names runs as written."""
+    from server.transport import mcp_op
+
+    instead = mcp_op._PERSON_FIELD_INSTEAD["label_person_writes"]
+    (command,) = re.findall(r"`(loom [^`]+)`", instead)
+    named = cli_commands.parsed(command.replace("<ns>", "support").replace("<org>", "acme"))
+    assert (named.action, named.namespace, named.org) == ("set", "support", "acme")
+    assert named.token_fields == {"label_person_writes": True} and not named.dry_run
 
 
 def test_the_set_help_names_the_two_steps_of_an_opt_out_change(

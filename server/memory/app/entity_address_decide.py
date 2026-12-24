@@ -32,6 +32,7 @@ from contextlib import nullcontext
 from typing import Any, Final
 
 from server.auth.authz import row_reach
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.machines import fleet_at_cached
 from server.core import cursor_envelope, namespace_write_marks
 from server.core.ch import sequential_reads, statement_timeout
@@ -73,7 +74,7 @@ from server.memory.domain.entity_suggest import PairRow
 from server.memory.domain.provenance import source_class_for
 from server.memory.store import entity_pairs
 from server.memory.store import entity_records as records_store
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.operations.base import Role
 from server.settings import settings
 
@@ -560,7 +561,13 @@ async def history_for_address(input: EntityHistoryInput) -> EntityHistoryOutput:
     )
     after = history_cursor.decode(input.cursor, digest, by_entity=True) if input.cursor else {}
     before = after.get("decisions")
-    admin = not input.cursor and await row_reach(org, ns, Role.ADMIN) is True
+    admin = False
+    if not input.cursor:  # only the first page carries suggestions
+        reach = await row_reach(org, ns, Role.ADMIN)
+        if reach is None:  # unread: leave them out and mark the request the server's
+            note_answered_unverified()
+            degradations.partial("identity", "address_suggestions_unverified")
+        admin = reach is True
     suggestions: list[PairRow] = []
     decided: dict[PairKey, PairRow] = {}
     fresh = await identity_app.decisions_in_window(org, ns)

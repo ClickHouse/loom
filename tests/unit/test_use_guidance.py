@@ -171,3 +171,40 @@ def test_re_deciding_keeps_the_pursuit_reason(pursuit: str, reason: str) -> None
     guidance = guidance_for_row(ROW, code_state="fresh", pursuit=pursuit)
     for again in (at_code_state(guidance, "changed"), with_dispute(guidance, "none", None)):
         assert (again.next_step, again.reasons[0]) == ("inspect_only", reason)
+
+
+def test_a_guidance_decided_for_another_code_state_keeps_its_dispute_object() -> None:
+    """Fails when a disputed definition served for a branch its links were not checked
+    on reads `unresolved` and names no other claim."""
+    from server.memory.domain.use_guidance import (
+        CodeState,
+        DefinitionDisputeDetail,
+        OtherClaim,
+        at_code_state,
+        with_dispute,
+    )
+
+    other = OtherClaim(
+        memory_key="definition/b",
+        memory_id="b" * 32,
+        version=3,
+        content_sha256=SHA,
+        actor="agent:writer",
+        term="Active user",
+        applies_to={},
+        body="Signed in within 90 days.",
+    )
+    detail = DefinitionDisputeDetail(
+        state="suspected", names=["active user"], applies_to={}, others=[other], incomplete=False
+    )
+    disputed = with_dispute(guidance_for_row(ROW, code_state="fresh"), "unresolved", detail)
+    states: tuple[CodeState, ...] = ("unknown", "changed", "fresh")
+    for state in states:
+        again = at_code_state(disputed, state)
+        assert again.freshness.code == state
+        assert (again.dispute, again.next_step) == ("unresolved", "clarify_dispute")
+        assert again.definition_dispute == detail
+        assert again.model_dump()["definition_dispute"]["others"][0]["memory_key"] == "definition/b"
+    # a guidance with no object gains none
+    plain = at_code_state(guidance_for_row(ROW, code_state="fresh"), "unknown")
+    assert plain.definition_dispute is None and "definition_dispute" not in plain.model_dump()

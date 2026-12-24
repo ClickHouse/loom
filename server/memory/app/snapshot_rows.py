@@ -27,7 +27,8 @@ from server.memory.app import suite_holds
 from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.store import pg_memory, pg_publish, protection_gate
+from server.memory.domain.refused_rows import RefusedRows
+from server.memory.store import pg_memory, pg_publish, protection_gate, refusals
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import identity_key
 from server.settings import settings
@@ -271,6 +272,28 @@ async def refuse_recheck_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
         await pg_publish.refuse_recheck_before_rollout(rows)
 
 
+def _batch_rows() -> int:
+    """The rows one batch of a restore checks and commits."""
+    return settings.pg_restore_batch_rows if pg.enabled() else settings.ch_restore_batch_rows
+
+
+async def refuse_forgotten(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
+    """Refuse a restore whose rows hold a value the target's writers deleted, naming
+    those rows, before its first batch. The write fence refuses such a value at the
+    batch that holds it, naming no row, once the batches before it are in. The ledger
+    is read a batch at a time, as the fence reads it; the fence still refuses a deletion
+    that lands after this read."""
+    refused = RefusedRows()
+    step = _batch_rows()
+    for start in range(0, len(rows), step):
+        batch = rows[start : start + step]
+        _, gone = await refusals.without_forgotten(ch, batch, batch)
+        for row in gone:
+            refused.add(row)
+    if refused.total:
+        raise refused.forgotten()
+
+
 async def insert_version_rows(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -288,11 +311,11 @@ async def insert_version_rows(
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 
-    policy = await blacklist_guard.enforce_rows(rows)
+    policy = await blacklist_guard.enforce_named(rows)
     # Every row of the call before its first batch: each batch's commit checks only its
     # own rows, after the batches before it are in.
     await refuse_recheck_rollout(rows)
-    step = settings.pg_restore_batch_rows if pg.enabled() else settings.ch_restore_batch_rows
+    step = _batch_rows()
     publish_now, left = True, 0
 
     async def commit(batch: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:

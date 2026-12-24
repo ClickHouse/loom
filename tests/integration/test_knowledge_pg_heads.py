@@ -15,7 +15,6 @@ import os
 import time
 import uuid
 from collections.abc import AsyncIterator
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -494,9 +493,8 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
     of the namespace and, for each, every tenant's owed deliveries. The statements' shape
     keeps both owed reads on the source's own deliveries and each one's head by its key,
     the read of sources with a copy owed (`owed_prefixes`) on each source's own deliveries
-    up to its first, and the read of heads at addresses (`heads`) and the drop of a head
-    that owes nothing (`drop_unbacked`) on the heads asked and each one's own
-    deliveries."""
+    up to its first, and the read of heads at addresses (`heads`) on the heads asked and
+    each one's own deliveries."""
     from server.core import pg
     from server.knowledge.domain.assigned_source import assigned_prefix
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -510,23 +508,11 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
         sent.append((sql, args))
         return []
 
-    async def sent_alone(sql: str, *args: Any) -> str:
-        return ""  # the drop's lock and key statements, which read no heads
-
-    @contextlib.asynccontextmanager
-    async def recording() -> AsyncIterator[Any]:
-        # The drop takes its lock in a savepoint (`transaction`), then deletes the head.
-        yield SimpleNamespace(
-            fetchval=record, execute=sent_alone, transaction=contextlib.nullcontext
-        )
-
     monkeypatch.setattr(pg, "fetch", record)
-    monkeypatch.setattr(pg, "transaction", recording)
     asked = [p + name for name in "xyzv"]
     await pg_documents.owed_heads(org, ns, p, sync, "", 500, tombstones=True)
     await pg_documents.owed_heads_at(org, ns, asked, sync)
     await pg_documents.heads(org, ns, asked)
-    await pg_documents.drop_unbacked(org, ns, p + "x", 2)
     await pg_documents.owed_prefixes(org, ns, [p, near, far], sync)
 
     # Every row below is rolled back, and with it the column statistics.
@@ -562,7 +548,7 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
         ]
     finally:
         await quiet.rollback()
-    owed, owed_at, heads_at, dropped, prefixes = answers
+    owed, owed_at, heads_at, prefixes = answers
     assert [[r["source_uri"] for r in rows] for rows in (owed, owed_at)] == [
         [p + "x", p + "y"],
         [p + "x"],
@@ -574,7 +560,6 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
         p + "z": True,
         p + "v": False,
     }
-    assert dropped == []
     assert sorted(r["lo"] for r in prefixes) == sorted([p, near])  # far's are other orgs'
 
     # The range read ends before the next prefix; the read at addresses, at the last one.
@@ -595,15 +580,9 @@ async def test_head_reads_keep_to_the_rows_asked_under_statistics_of_a_quiet_que
     at_version = ("source_uri = h.source_uri", "version = h.version")
     assert _by_key(found, "knowledge_deliveries_pkey", *at_version), walked
     assert found["Actual Loops"] == 4 and _rows_read(found) <= 1, walked
-    # The drop of x's head: that head by its key, and its one delivery by its key.
-    found, head, walked = _scans(plans[3])
-    assert _by_key(head, "knowledge_heads_pkey", "source_uri = "), walked
-    assert (head["Actual Loops"], _rows_read(head)) == (1, 1), walked
-    assert _by_key(found, "knowledge_deliveries_pkey", "source_uri = h.source_uri"), walked
-    assert (found["Actual Loops"], _rows_read(found)) == (1, 1), walked
     # The sources with a copy owed: each one's range by the key, read to its first owed
     # copy (v's parked older version, then x; near's first), never the rest of near's 300.
-    found, head, walked = _scans(plans[4])
+    found, head, walked = _scans(plans[3])
     assert _by_key(found, "knowledge_deliveries_pkey", "source_uri >= ", "source_uri < "), walked
     assert found["Actual Loops"] == 3 and _rows_read(found) <= 2, walked
     assert _by_key(head, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
@@ -1041,23 +1020,46 @@ async def test_a_newer_row_a_build_without_heads_wrote_is_served_and_adopted(
     assert got["content"] == "Written with one again."
 
 
+async def _answer(
+    url: str, mint: Any, org: str, ns: str, op: str, body: dict[str, Any]
+) -> httpx.Response:
+    """The server's answer to a writer's call, whatever its status."""
+    token = mint(org=org, namespaces=["*"], roles=["writer"])
+    async with httpx.AsyncClient(base_url=url, timeout=120) as c:
+        return await c.post(
+            f"/v1/{op}",
+            json={"org": org, "namespace": ns, **body},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+
 async def test_a_source_a_build_without_heads_erased_is_not_served_from_its_head(
-    call: Any, pg_conn: Any, org: str, ns: str, ch_client: Any
+    call: Any,
+    pg_conn: Any,
+    org: str,
+    ns: str,
+    ch_client: Any,
+    control_plane_url: str,
+    mint_test_token: Any,
 ) -> None:
     """An older replica's erasure removes the source's ClickHouse rows and leaves its
-    head: the head owes nothing, so the read drops it, and the source can be written
-    again."""
+    head: the head owes nothing, so the read answers as for a missing document and
+    leaves the head, and a write of the source answers 409."""
     uri = "docs/erased.md"
     await call("knowledge.add", {"source_uri": uri, "content": "Erased by an older build."})
+    head = await _head(pg_conn, org, ns, uri)
+    assert head is not None
     ch_client.command(
         "DELETE FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}",
         parameters={"org": org, "ns": ns},
     )
     assert not (await call("knowledge.get", {"source_uri": uri}))["found"]
-    assert await _head(pg_conn, org, ns, uri) is None
+    assert await _head(pg_conn, org, ns, uri) == head
 
-    await call("knowledge.add", {"source_uri": uri, "content": "Written again."})
-    assert (await call("knowledge.get", {"source_uri": uri}))["content"] == "Written again."
+    again = {"source_uri": uri, "content": "Written again."}
+    refused = await _answer(control_plane_url, mint_test_token, org, ns, "knowledge.add", again)
+    assert refused.status_code == 409, refused.text[:400]
+    assert await _head(pg_conn, org, ns, uri) == head
 
 
 async def test_of_two_first_commits_of_a_source_one_is_refused(
@@ -1310,8 +1312,8 @@ async def test_a_head_an_older_builds_user_purge_deleted_is_not_served_over_an_o
     call: Any, pg_conn: Any, org: str, ns: str, ch_client: Any
 ) -> None:
     """An older build's user purge deletes the user's rows and stamps another writer's
-    older version deleted: the head, at the purged version and owing nothing, is
-    dropped, and the document reads as deleted."""
+    older version deleted: the head, at the purged version and owing nothing, is not
+    served and stays, and the document reads as deleted."""
     from server.knowledge.store import documents as documents_repo
 
     uri = "docs/two-writers.md"
@@ -1346,7 +1348,7 @@ async def test_a_head_an_older_builds_user_purge_deleted_is_not_served_over_an_o
     ):
         ch_client.command(sql, parameters={"org": org, "ns": ns}, settings={"mutations_sync": 2})
     assert not (await call("knowledge.get", {"source_uri": uri}))["found"]
-    assert await _head(pg_conn, org, ns, uri) is None
+    assert await _head(pg_conn, org, ns, uri) == head
     # A merge may have folded Bob's older version into Alice's before the purge: then no
     # row is left, as after a purge of the only writer. Either way the head serves nothing.
     gone = await documents_repo.get_one(org, ns, uri, include_superseded=True)
@@ -1463,19 +1465,74 @@ async def _publish_by(
     return int(row["version"])
 
 
-async def test_a_settled_delivery_does_not_keep_a_head_whose_row_an_older_build_purged(
+async def test_a_settled_delivery_does_not_serve_a_head_whose_row_an_older_build_purged(
     call: Any, pg_conn: Any, org: str, ns: str, ch_client: Any
 ) -> None:
     """A publication the worker took over stays settled for the insert bound, but owes
-    nothing: an older build's purge of the row drops the head at once."""
+    nothing: after an older build's purge of the row the head is not served, and the read
+    leaves it."""
     uri = "docs/settled-purged.md"
-    await _publish_by(pg_conn, org, ns, uri, "-", taken_over=True)
+    version = await _publish_by(pg_conn, org, ns, uri, "-", taken_over=True)
     ch_client.command(
         "DELETE FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}",
         parameters={"org": org, "ns": ns},
     )
     assert not (await call("knowledge.get", {"source_uri": uri}))["found"]
-    assert await _head(pg_conn, org, ns, uri) is None
+    head = await _head(pg_conn, org, ns, uri)
+    assert head is not None and head["version"] == version
+
+
+class _NoRows:
+    """A ClickHouse that holds no row of any source."""
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        return []
+
+
+async def test_a_full_read_leaves_a_head_that_owes_nothing_and_clickhouse_lacks(
+    pg_conn: Any, org: str, ns: str
+) -> None:
+    """A head that owes nothing, its delivery settled, and a ClickHouse that answers no
+    row of its source: the full read answers no document and leaves the head, its
+    delivery and the org's document count, and a first commit of the source is refused.
+    Fails when the read deletes the head or takes it from the count."""
+    from server.core import org_quota
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store import pg_documents
+
+    async def stored() -> tuple[Any, ...]:
+        head = await _head(pg_conn, org, ns, uri)
+        deliveries = await pg_conn.fetch(
+            "SELECT version, settled FROM loom.knowledge_deliveries "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = $3 ORDER BY version",
+            org,
+            ns,
+            uri,
+        )
+        counted = await pg_conn.fetchval(org_quota.COUNT_SQL, org, org_quota.DOCUMENTS)
+        return head, [tuple(d.values()) for d in deliveries], int(counted)
+
+    uri = "docs/settled-unbacked.md"
+    version = await _publish_by(pg_conn, org, ns, uri, "-", taken_over=True)
+    before = await stored()
+    assert before[0] is not None and before[0]["version"] == version
+    assert before[1:] == ([(version, True)], 1)
+
+    assert await documents_repo.get_one(org, ns, uri, ch=_NoRows()) is None
+    assert await documents_repo.get_many_by_uris(org, ns, [uri], ch=_NoRows()) == []
+    assert await stored() == before
+
+    first = documents_repo.build_document_row(
+        prior=None,
+        org=org,
+        namespace=ns,
+        source_uri=uri,
+        content="A first text of the source.",
+        version=documents_repo.version_past(version),
+    )
+    with pytest.raises(pg_documents.HeadMoved):
+        await pg_documents.commit([first], over={}, targets={uri: pg_documents.DOCUMENT_ROW})
+    assert await stored() == before
 
 
 async def test_text_postgres_cannot_store_is_kept_exactly_and_the_document_deletes(
@@ -1683,6 +1740,75 @@ async def test_an_unpublished_commit_keeps_its_original_from_the_sweep(
     assert await steps_memory._others_owed_originals(org, "alice", [(ns, sha)]) == set()
     await blob_gc.sweep_namespace(org, ns, 0)
     assert sha not in (await blobs.unreferenced(org, ns, 0, 10)).shas  # swept
+
+
+async def test_a_users_unpublished_commit_names_its_original_for_that_users_release(
+    pg_conn: Any, org: str, ns: str
+) -> None:
+    """`steps_pg.users_unstored_originals` on real rows: a commit of a user's whose
+    delivery is not settled answers its original for that user and namespace, and
+    nothing for another user, for another namespace, for the user's commit in the same
+    namespace of another org, once the delivery is settled, or once it is deleted."""
+    from server.erasure.store import steps_pg
+    from server.knowledge.store import blobs, pg_documents
+    from server.knowledge.store import documents as documents_repo
+
+    async def owed(of: str, uri: str, sha: str) -> dict[str, Any]:
+        """bob's commit at `uri` in the org `of`, which names the original `sha`."""
+        row = documents_repo.build_document_row(
+            prior=None,
+            org=of,
+            namespace=ns,
+            source_uri=uri,
+            content="Its row is still owed.",
+            version=time.time_ns(),
+            blob_path=sha,
+            user_id="bob",
+        )
+        await pg_documents.commit([row], over={}, targets={uri: pg_documents.DOCUMENT_ROW})
+        await pg_conn.execute(  # owed for the whole test: no worker publishes it meanwhile
+            "UPDATE loom.knowledge_deliveries SET lease_until = now() + interval '1 hour' "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            of,
+            ns,
+            uri,
+        )
+        return row
+
+    async def named(user: str, namespace: str) -> set[tuple[str, str]]:
+        rows = await steps_pg.users_unstored_originals(org, user, namespace)
+        return {(r["namespace"], r["sha"]) for r in rows}
+
+    sha = await blobs.put(org, ns, f"unstored {uuid.uuid4()}".encode())
+    row = await owed(org, "docs/unstored-original.md", sha)
+    taken_over = await owed(org, "docs/unstored-settled.md", "e" * 64)
+    other_org = unique_org("pgdocs")
+    elsewhere = await owed(other_org, "docs/unstored-original.md", "f" * 64)
+    assert await named("bob", ns) == {(ns, sha), (ns, "e" * 64)}
+    assert await named("alice", ns) == set()
+    assert await named("bob", f"{ns}-other") == set()
+    await pg_conn.execute(  # the worker's claim, under the next token
+        "UPDATE loom.knowledge_deliveries SET lease_token = 2 "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        taken_over["source_uri"],
+    )
+    await pg_documents.complete(
+        org, ns, taken_over["source_uri"], int(taken_over["version"]), token=2
+    )
+    kept_settled = await pg_conn.fetchval(
+        "SELECT settled FROM loom.knowledge_deliveries "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        taken_over["source_uri"],
+    )
+    assert kept_settled is True  # the row stays until its sweep
+    assert await named("bob", ns) == {(ns, sha)}  # settled: published
+    await pg_documents.complete_own([row])
+    assert await named("bob", ns) == set()
+    await pg_documents.complete_own([elsewhere])
 
 
 async def test_a_settled_delivery_and_an_artifact_alone_are_read_as_the_fragment_says(

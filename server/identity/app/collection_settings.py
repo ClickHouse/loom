@@ -1,6 +1,7 @@
 """A collection's settings stored in its directory row: its archive (the date it is
-archived from, the namespaces that replace it, the down-rank factor of its hits) and its
-attribution opt-out list (`attribution_settings`)."""
+archived from, the namespaces that replace it, the down-rank factor of its hits), its
+attribution opt-out list (`attribution_settings`) and whether reads may group by its
+person facets (`facet_grouping`)."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from server.identity.api.models_collections import (
     CollectionSettingsSetInput,
     CollectionSettingsSetOutput,
 )
-from server.identity.app import attribution_settings, namespace_lifecycle
+from server.identity.app import attribution_settings, facet_grouping, namespace_lifecycle
 from server.identity.store import collections as collections_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app.provenance import writer_actor
@@ -34,7 +35,13 @@ async def handle_collection_settings_set(
     answers the preview and writes nothing."""
     org, namespace = input.org, input.namespace
     patch = namespace_lifecycle.patch_of(input)
-    if not patch and not attribution_settings.changes(input) and not input.dry_run:
+    grouping = input.facet_person_grouping
+    if (
+        not patch
+        and grouping is None
+        and not attribution_settings.changes(input)
+        and not input.dry_run
+    ):
         raise ValidationError("supply at least one collection setting")
     if not sharing.is_collection(namespace) or sharing.is_personal(namespace):
         raise ValidationError("collection settings require a non-personal collection")
@@ -49,23 +56,31 @@ async def handle_collection_settings_set(
         opt_out = await attribution_settings.plan(input, row, ch, actor=writer_actor())
         if input.dry_run or (opt_out is not None and not opt_out.confirmed):
             return await _answer(input, row, False, opt_out)
+        grouped_was = facet_grouping.policy_of(row)
+        regrouped = await facet_grouping.admit(grouping, row, ch)
         held = namespace_lifecycle.stored(row)
-        changed = any(held[key] != value for key, value in patch.items())
+        changed = regrouped or any(held[key] != value for key, value in patch.items())
+        if regrouped:
+            patch = {**patch, "facet_person_grouping": grouping}
         if opt_out is not None:
             patch, changed = {**patch, **opt_out.column()}, True
         if changed:
             stamp = max(naive_utc_now_seconds(), row["updated_at"])
             new = {**row, **patch, "updated_at": stamp}
-            # A changed opt-out list is in the table before the call answers: the next
-            # meeting write, through any replica, reads it.
+            # A changed opt-out list or person grouping is in the table before the call
+            # answers: the next meeting write or search, through any replica, reads it.
             written = await namespace_rows.write(
                 org,
                 [new],
                 edit=lambda held: held and {**held, **patch},
                 ch=ch,
-                settings=committed_insert_settings() if opt_out is not None else None,
+                settings=committed_insert_settings() if opt_out is not None or regrouped else None,
             )
             row = written[0] if written else row
+            if regrouped:
+                await facet_grouping.record_change(
+                    org, namespace, grouped_was, facet_grouping.policy_of(new), actor=writer_actor()
+                )
     if opt_out is not None:
         await attribution_settings.after_write(org, namespace, opt_out, actor=writer_actor())
     return await _answer(input, row, changed, opt_out)
