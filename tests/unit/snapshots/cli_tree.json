@@ -17966,7 +17966,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "the person's account in a source that names authors by account, as the source writes it, such as the code-host login github:octo (repeatable)",
+               "help": "the person's account in a source that names authors by account, as the source writes it: a code-host login (github:octo) or a user id (github:id:<number>, linear:<user id>, notion:<user id>) (repeatable)",
                "metavar": "KIND:ID"
               },
               {

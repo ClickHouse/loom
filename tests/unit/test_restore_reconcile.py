@@ -4427,6 +4427,7 @@ async def _saga_steps_run(monkeypatch: pytest.MonkeyPatch, scope_type: str, scop
     monkeypatch.setattr(ledger, "insert_request_checkpoint", none)
     monkeypatch.setattr(pg_ledger, "reopen", none)
     monkeypatch.setattr(namespace_write_marks, "bump", none)
+    monkeypatch.setattr(saga, "pin_person_hashes", none)  # no directory to read
     row: Any = {"org": "o", "id": _open([])["id"], "scope_type": scope_type}
     if scope_type == "user_id":
         await saga._saga_user_id("o", scope, completed=set(), row=row, verify={})

@@ -408,7 +408,9 @@ async def test_a_user_s_postings_are_erased_page_by_page_in_every_namespace(
     }
 
     async def residue() -> int:
-        found = await census.table_residue("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+        found = await census.table_residue(
+            "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+        )  # type: ignore[arg-type]
         return found["loom.chunk_terms"]
 
     assert await residue() == 3
@@ -473,7 +475,9 @@ async def test_a_user_s_chunk_rows_stay_while_a_term_row_of_their_chunks_does(
     left = {("other", "a2", 7, ""), ("other", "a2", 7, "alpha"), ("other", "a2", 7, "three")}
 
     async def residue() -> int:
-        found = await census.table_residue("o", "user_id", "alice", ch=ch, spellings=["alice"])
+        found = await census.table_residue(
+            "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+        )
         return found["loom.chunk_terms"]
 
     ch.lost = frozenset({"other"})
@@ -549,5 +553,7 @@ async def test_a_chunk_written_between_the_count_and_the_second_delete_leaves_no
 
     assert await _postings(ch) == kept
     for scope, value in (("user_id", "alice"), ("namespace", "n")):
-        found = await census.table_residue("o", scope, value, ch=ch, spellings=[value])
+        found = await census.table_residue(
+            "o", scope, value, ch=ch, contact_keys=[], spellings=[value]
+        )
         assert found["loom.chunk_terms"] == 0, scope

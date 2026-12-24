@@ -126,6 +126,7 @@ from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
+from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.vector_copy import CopyRows
@@ -183,6 +184,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    entity_person_erasure,
     run_reads,
 )
 from server.memory.store import (
@@ -439,7 +441,7 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=("docs",)),
+        scope=SimpleNamespace(namespaces=("docs",), emails=()),
         namespaces=(),
         recorded=recorded,
         person=HashedPerson(
@@ -1344,6 +1346,23 @@ async def _finding_confirmation(client: _SettingsRecorder) -> None:
     await _finding_writer(client, write)
 
 
+async def _lineage_erase(client: _SettingsRecorder) -> None:
+    """A decision's lineage erase: the read of its lineage rows, live and tombstoned,
+    which chooses the keys it deletes."""
+
+    async def opened() -> bool:
+        return True
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(item_links_write, "links_open", opened)
+        await item_links_write.assert_lineage_links(
+            ItemRef("acme", "team", decision_address("team", "deploy_day"), 0),
+            (),
+            writer=Writer(actor="ops@example.com", source_class="derived"),
+            erase=True,
+        )
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -1374,6 +1393,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "user_id",
         "ada",
         ch=c,  # type: ignore[arg-type]
+        contact_keys=[],
         spellings=["ada"],
     ),
     "speaker erasure census": _speaker_census,
@@ -1541,6 +1561,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erased user's alias addresses": lambda c: alias_rows.addresses_of(
         "acme", ["ada", "ada@example.com"], c
     ),
+    # A person's entity records, which name every row the person erasure deletes, and the
+    # counts of those rows left, which gate the records' delete and pass the census.
+    "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
+    "person entity rows left": lambda c: saga_steps.entity_person_residue("acme", ["k"], ["eng"]),
     "org deletion count": _org_deletion_count,
     "repository add registry read": _repo_add_registry_read,
     "erased receipt markers": _receipt_marking,
@@ -1912,8 +1936,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision people read": lambda c: decision_people_read.naming(
         "acme", ["team"], ["k1"], limit=10
     ),
-    # A source's removal, a refused one's records and a deleted item's retraction choose
-    # the link rows they retract or leave to derive again.
+    # A source's removal, a refused one's records, a deleted item's retraction and a
+    # decision's lineage erase choose the link rows they retract, delete or leave to
+    # derive again.
     "removed source's link retraction": lambda c: item_links.retract_source_rows(
         "acme",
         "docs",
@@ -1952,6 +1977,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # links they read under the finding's lease.
     "finding record write": _finding_record_written,
     "finding confirmation": _finding_confirmation,
+    "decision lineage erase": _lineage_erase,
     # The sources retired in the last day are those the governance pass may retract.
     "sources retired since": lambda c: source_store.retired_since(
         datetime(2026, 1, 1, tzinfo=UTC),

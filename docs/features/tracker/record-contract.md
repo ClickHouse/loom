@@ -350,7 +350,9 @@ rows of one relation between the same two items are one link. Loom matches the s
 value exactly, without the case folding the registry applies to an upstream spelling: a
 view writes `fixes`, not `Fixes` or `fixed-by`. A spelling that no accepted or retired
 relation in the registry maps to is not served, and neither is an inverse such as
-`fixed_by`: write the edge from the PR to the issue as `fixes`.
+`fixed_by`: write the edge from the PR to the issue as `fixes`. A decision relation's
+spelling, such as `supersedes` or `decided_in`, is never served: only Loom writes those
+links, from decision lineage.
 
 A view writes an item's `id` with the template's expression and an edge's ends by the
 ends' `source_id`, since an edge carries no upstream id; [item ids](#item-ids) lists every

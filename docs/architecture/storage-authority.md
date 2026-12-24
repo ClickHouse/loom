@@ -237,7 +237,7 @@ that moves it.
 | `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, and the Postgres steps that committed (`pg_steps`, each in its step's transaction), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS`                                                                                                                                                                                                       |
+| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, the Postgres steps that committed (`pg_steps`, each in its step's transaction) and a user erasure's pinned person hashes (`person_hashes`), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS`                                                                                                                                               |
 | `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `loom.conversation_threads`             | `(org, namespace, thread_id)`                              | each conversation thread's head: its title, metadata, run, user and times, changed in place, and whether it shows the titler's work; ClickHouse's table of the name is its projection ([storage layout](storage-layout.md#conversation-state))                                                                                                                                                                                                                                                                                                                                                |
 | `loom.threads_backfill`                 | one row                                                    | when the copy of ClickHouse's thread rows into the heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -2286,10 +2286,29 @@ retry runs at once. Keys are kept for 24 hours; a retry after that is a new requ
 
 ## Erasure
 
-The first step that erases is `pg_memory.delete` (`server/erasure/store/steps_pg.py`);
-a namespace erasure only stops the namespace's document sources before it. The step
-(`steps_pg._erase_once`) removes the scope in pages: transactions of at most
-`pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
+A user or namespace erasure runs `memory.refusals` (`server/erasure/store/refusals.py`)
+before every step that deletes (`server/erasure/app/saga_steps.py`); `pg_memory.delete`
+records the refusals of the history each page removes, and `memory.refusals.delivered`
+those of the five tables a delivery writes, as described below. In a user erasure the
+first step that deletes is `pg_memory.delete` (`server/erasure/store/steps_pg.py`). A
+namespace erasure first records the namespace's new incarnation
+(`namespace_incarnations.bump`), which deletes nothing, then runs `memory.refusals`, and
+then these steps, in this order, before `pg_memory.delete`:
+
+- `pg_knowledge_sources.retire`: retires the namespace's document sources, clearing their
+  credentials; deletes their retention controls, changes, kept items, exclusion rules and
+  cards in ClickHouse, and their queued retirements and exclusion lists in Postgres
+  (`knowledge_source_retirements`, `knowledge_source_exclusions`);
+- `knowledge_sources.retire`: retires the source rows a first boot left in ClickHouse, and
+  deletes those controls, changes, kept items, rules and cards again;
+- `media_jobs.cut`: counts the scope's audio and video jobs that wait for or run their
+  transcription, its mirrors' too, and deletes nothing;
+- `archive_imports.delete`: deletes the namespace's archive import jobs and decisions;
+- `knowledge_source_push.delete` and `pg_source_push.delete`: delete the namespace's
+  source push setup in ClickHouse and in Postgres.
+
+`pg_memory.delete` (`steps_pg._erase_once`) removes the scope in pages: transactions of
+at most `pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
 revisions is a page of its own), so a page's hold grows with the page, not the scope,
 except a user page's read of its dependents, which scans the consolidated heads of its
 namespaces (no index on the tags bounds it).
@@ -2685,9 +2704,10 @@ authority, each with its audit row, and the answer does not count them; their
 
 The record of a deleted requirement, hypothesis, experiment or decision row is retired
 once its tombstone is committed, as a target of its delivery of its own
-(`DECISION_RECORD`, apart from the memory row a search reads): the request's publish or
-a publication lane retires it (`pg_publish.retire_kind_records`, a namespace and kind at a
-time, under the kind's schema), so a commit whose answer was lost loses its record too.
+(`DECISION_RECORD`, apart from the memory row a search reads): a publication lane retires
+it, which the writer does not wait for (`pg_publish.retire_kind_records`, a namespace and
+kind at a time, under the kind's schema), so a commit whose answer was lost loses its
+record too.
 The retirement keeps a record whose writer the authority holds live with a row of that
 kind, and copies only records below a version it draws just before reading the live
 writers (within the hosts' clock skew, as every version is), so a row recorded again

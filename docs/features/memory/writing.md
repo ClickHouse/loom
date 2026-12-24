@@ -1931,7 +1931,9 @@ loom call memory.record.query --namespace eng schema_name=finding filters.item=i
 The finding is the row whose `memory_key` is the address's last segment percent-decoded:
 `record:eng/finding/finding%3A3f9a` names the key `finding:3f9a`. A record is shown only
 to a reader of its own namespace whose token is not bounded to one user and whose label
-scope leaves out no row of the namespace, and only while it is active.
+scope leaves out no row of the namespace, and only while it is active. When the records
+cannot be read, the links read answers without the findings' links and names
+`knowledge: finding_records_unread` in `degraded`.
 
 A person who administers the namespace confirms the link they read. In the dashboard, the
 document view's **Links** section lists the finding with **Show leads** on, as

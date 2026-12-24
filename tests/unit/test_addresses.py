@@ -16,12 +16,18 @@ from server.core.keyed_hash import CONTACT_RE, contains_contact
 from server.knowledge.domain import addresses
 from server.knowledge.domain.addresses import (
     ADDRESS_CHARS_MAX,
+    DECISION_END,
     ENTITY_KEY_CHARS_MAX,
+    RECORD_END,
+    DecisionRef,
     EntityRef,
     canonical,
+    decision_address,
+    endpoint_token,
     entity_address,
     is_person_address,
     key,
+    parse_decision_address,
     parse_entity,
     person_address,
     strip_mirror,
@@ -232,3 +238,61 @@ def test_strip_mirror() -> None:
     assert strip_mirror(f"kb://docs/a.md#{SID}", [other]) == f"kb://docs/a.md#{SID}"
     assert strip_mirror(f"kb://docs/a.md#{SID}", [tag, other]) == f"kb://docs/a.md#{SID}"
     assert strip_mirror("kb://docs/a.md", [tag]) == "kb://docs/a.md"
+
+
+@pytest.mark.parametrize(
+    ("namespace", "memory_key", "version"),
+    [
+        ("eng", "db-choice", ""),
+        ("eng", "db-choice", "v1"),
+        ("team/eng", "a/b?c#d", "2026 05"),
+        ("eng", "100% sure", "x/y"),
+        ("ingénierie", "décision", ""),
+    ],
+)
+def test_a_decision_address_reads_back_its_parts(
+    namespace: str, memory_key: str, version: str
+) -> None:
+    address = decision_address(namespace, memory_key, version)
+    assert address.startswith("decision:") and address.count("/") == (2 if version else 1)
+    assert parse_decision_address(address) == DecisionRef(namespace, memory_key, version)
+    assert canonical(address) == address
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "decision:eng",
+        "decision:eng/a/b/c",
+        "decision:eng//v1",
+        "decision:/key",
+        "decision:eng/key/",
+        "decision:eng/a%2fb",
+        "decision:eng/a b",
+        "decision:eng/%FF",
+        "decision:eng/a%20b%",
+        "kb://eng/key",
+        "Decision:eng/key",
+    ],
+)
+def test_a_decision_address_has_one_spelling(address: str) -> None:
+    assert parse_decision_address(address) is None
+
+
+def test_a_decision_address_needs_its_parts_and_fits_the_address_limit() -> None:
+    for parts in (("", "key"), ("eng", "")):
+        with pytest.raises(ValueError, match="address_invalid"):
+            decision_address(*parts)
+    with pytest.raises(ValueError, match="address_invalid"):
+        decision_address("eng", "k" * ADDRESS_CHARS_MAX)
+    assert parse_decision_address("decision:eng/" + "k" * ADDRESS_CHARS_MAX) is None
+
+
+def test_each_end_has_its_endpoint_token() -> None:
+    """Fails when the link writer and the finding check read one end as two kinds."""
+    assert endpoint_token("issue://example/app/2") == "item"
+    assert endpoint_token("entity:service/billing") == "entity:service"
+    assert endpoint_token(decision_address("eng", "db-choice", "v1")) == DECISION_END
+    assert endpoint_token("record:eng/finding/k") == RECORD_END
+    # a spelling no decision address has is an item of unknown kind
+    assert endpoint_token("decision:eng/a%2fb") == "item"
