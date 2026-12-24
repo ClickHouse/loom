@@ -443,6 +443,23 @@ def test_a_delivery_of_a_document_whose_removal_reads_purged_is_parked_unsent(
     assert said.endswith(pg_delivery.PURGED_NOT_PUBLISHED)
 
 
+def test_the_warning_of_a_withheld_delivery_escapes_its_org_and_namespace(
+    store: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The warning writes the org and the namespace of a withheld delivery escaped: a
+    value that holds a line break reads as its escaped form, so the warning stays one
+    line. Fails when either is logged as stored."""
+    org, ns = "org-a\nx", "a\rb"
+    store["due"].append(_delivery(ONE, org=org, ns=ns, version=PURGED_NS - 1, doc_id=DOC_2))
+    store["records"].append(_record(DOC_1, org=org, ns=ns))
+    with caplog.at_level(logging.WARNING, logger=pg_delivery.log.name):
+        assert asyncio.run(pg_delivery.publish_due(10)) == (1, 0, 1)
+    assert store["failed"] == [(ONE, True)] and store["published"] == []
+    (said,) = [r.getMessage() for r in caplog.records]
+    assert "\n" not in said and "\r" not in said
+    assert rf"org-a\nx/a\rb {address_sha256(ONE)} " in said
+
+
 def test_a_withheld_delivery_made_due_again_is_parked_again_while_its_record_is_kept(
     store: Any,
 ) -> None:
