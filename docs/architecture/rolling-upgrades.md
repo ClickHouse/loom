@@ -19265,8 +19265,6 @@ in ClickHouse as before.
      `tests/unit/test_memory_expiry.py` and `tests/unit/test_projection_repair_jobs.py`
      check N's side; the mixed-version gate does not check this rule.
 
-## What checks them
-
 805. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
      `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
      echo in both answers, `source_class` on `memory.clean_up`'s rows). N classes as
