@@ -34,7 +34,7 @@ import contextlib
 import json
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -56,6 +56,7 @@ from server.knowledge.app import (
     boilerplate,
     item_derive,
     item_links_write,
+    key_outputs,
     mirrors,
     source_profile,
     writes,
@@ -64,7 +65,7 @@ from server.knowledge.app.item_derive import KEYS_PER_READ, WORKER, run_pass
 from server.knowledge.domain import item_derive as domain
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.item_derive import REPAIR_EVERY_S, DeriveState, Phase
-from server.knowledge.domain.item_links import AliasReason
+from server.knowledge.domain.item_links import AliasReason, ItemRef
 from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
     SERVED_TEXT,
@@ -174,7 +175,10 @@ class _World:
         self.profiles[src.source_id] = StoredProfile(profile, version)
 
     def wanted(self, src: KnowledgeSource) -> dict[str, str]:
-        return item_derive._wanted(self.profiles[src.source_id], src.kind, self.served_on)
+        # a kind with no gate reads open
+        return item_derive._wanted(
+            self.profiles[src.source_id], src.kind, links=True, served_text_open=self.served_on
+        )
 
     def doc(
         self,
@@ -695,6 +699,26 @@ async def test_page_derives_only_behind_items(world: _World) -> None:
     assert (st.phase, st.done, st.total, st.profile_version) == (Phase.IDLE, 5, 5, 2)
 
 
+async def test_a_kind_gate_that_cannot_be_read_marks_nothing_due(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _src()
+    world.source(src, PLAIN, 1)
+    world.doc(src, "kb://1")
+    world.settled(src)
+    world.profiles[src.source_id] = StoredProfile(PLAIN, 2)
+    world.record(src, "kb://1", {"links": "old"})
+    before = world.state(src)
+
+    async def unread(kind: str) -> None:
+        return None
+
+    monkeypatch.setattr(source_profile, "kind_gate", unread)
+    await _run()
+    # no lap starts and no item is derived until the gate reads again
+    assert world.derived == [] and world.state(src) == before
+
+
 async def test_the_cursor_stops_at_the_last_examined_key(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -852,6 +876,40 @@ async def test_keys_already_right_derive_without_a_rewrite(world: _World) -> Non
     assert world.keys_checked == {"kb://a": (1, world.wanted(src)[KEYS_CLASS])}
     stamped = {**world.wanted(src), TEXT_CLASS: SERVED_TEXT}  # whatever the gate reads
     assert digest_text(stamped) == world.records[(ORG, NS, "kb://a")].profile_digest
+
+
+async def test_a_github_record_a_sync_write_keyed_stays_current_once_the_gate_opens(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kind's default container rule applies to the derive's classes alone: a github
+    source with a key output of its own and no container rule wants the `keys` digest a
+    sync write stamps (`key_outputs.key_profile`, under the source's own profile). A
+    defect: the pass wants the digest with the default container, so every lap reads the
+    text of each item a sync wrote and stamps the other digest."""
+
+    async def opened(kind: str) -> bool:
+        return True
+
+    monkeypatch.setattr(source_profile, "kind_gate", opened)
+    src = replace(_src(), kind="github")
+    uri = "github://acme/api/issues/3"
+    world.source(src, KEYED, 2)
+    world.doc(src, uri, "The export failed with error 62.")
+    stored = world.profiles[src.source_id]
+
+    async def for_item(*_: Any) -> tuple[ItemRef, StoredProfile]:
+        return ItemRef(ORG, NS, uri, 1, src.name), stored
+
+    monkeypatch.setattr(source_profile, "for_item", for_item)
+    written = await key_outputs.key_profile(
+        ORG, NS, actor=SYNC_WORKER_ACTOR, source_uri=uri, tags=[copy_tag(src)]
+    )
+    assert written is not None and written.digest
+    assert source_profile.kind_rules(stored, "github", links=True).applied.profile.container
+    world.record(src, uri, {**world.wanted(src), KEYS_CLASS: written.digest})
+    result, _ = await _run()
+    assert world.upserts == [] and world.derived == [] and world.keys_checked == {}
+    assert result.counted.key_texts_read == 0
 
 
 async def test_head_moved_is_not_a_failure(world: _World) -> None:
@@ -1647,6 +1705,30 @@ async def test_a_cancel_answers_the_counts_only_of_a_source_shown_to_its_namespa
     }
     _key, control_key = item_derive_keys(drive)
     assert world.states[(ORG, MIRROR, control_key)]["source_id"] == drive.source_id
+
+
+async def test_a_cancel_or_resume_is_refused_while_the_kind_gate_cannot_be_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def read(src: KnowledgeSource) -> StoredProfile:
+        return world.profiles[src.source_id]
+
+    async def unread(kind: str) -> None:
+        return None
+
+    monkeypatch.setattr(source_profile, "read", read)
+    monkeypatch.setattr(source_profile, "kind_gate", unread)
+    src = _src()
+    world.source(src, PLAIN, 2)
+    lap = DeriveState(src.source_id, profile_version=2)
+    lap.start(Phase.BACKFILL, 2, world.wanted(src), 1.0)
+    key, control_key = item_derive_keys(src)
+    world.states[(ORG, NS, key)] = lap.stored()
+    for action in ("cancel", "resume"):
+        with pytest.raises(OverloadedError) as e:
+            await item_derive.set_derivation(src, action)
+        assert e.value.extra["reason"] == "rollout_incomplete"
+    assert (ORG, NS, control_key) not in world.states
 
 
 # -- the repair of an idle source

@@ -84,7 +84,7 @@ def no_blacklisted_values(monkeypatch):
     encoded values and commit generations are covered in test_blacklist_restore_paths."""
     from server.memory.app import blacklist_guard
 
-    async def allow(rows, *, policy=None):
+    async def allow(rows, *, policy=None, refused=None):
         return {}
 
     async def capture(org):
@@ -377,6 +377,44 @@ def _no_lifecycle_read() -> Iterator[None]:
     lifecycle.read = unread  # type: ignore[assignment]
     yield
     lifecycle.read = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_field_classes() -> Iterator[Any]:
+    """No org declares a field class, so no read masks anything and none reads the
+    declarations; a test of masking replaces them with
+    `monkeypatch.setattr(field_masking, "org_classes", ...)`, and a test of the
+    declarations cache asks for this fixture, whose value is the real lookup. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.core.field_classes import OrgClasses
+    from server.knowledge.app import field_masking
+
+    async def none(org: str) -> OrgClasses:
+        return OrgClasses()
+
+    real = field_masking.org_classes
+    field_masking.org_classes = none  # type: ignore[assignment]
+    yield real
+    field_masking.org_classes = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_namespace_soft_deleted() -> Iterator[None]:
+    """An op addressed by a memory id reads the org's soft-deleted namespaces, which hold
+    no id, and answers as for a missing id when the directory cannot be read. A unit
+    test has no connected client: here none is soft-deleted, with no read; a test of a
+    deleted holder replaces the read with
+    `monkeypatch.setattr(id_namespace, "soft_deleted", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.memory.app import id_namespace
+
+    async def none_deleted(org: str) -> frozenset[str]:
+        return frozenset()
+
+    real = id_namespace.soft_deleted
+    id_namespace.soft_deleted = none_deleted  # type: ignore[assignment]
+    yield
+    id_namespace.soft_deleted = real  # type: ignore[assignment]
 
 
 @pytest.fixture
@@ -1535,7 +1573,12 @@ def apply_saved_configuration(monkeypatch: pytest.MonkeyPatch) -> Iterator[Calla
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
     private = settings.__pydantic_private__
     assert private is not None
-    for name in ("_llm_provider_source", "_dashboard_embedding", "_dashboard_local_llm_root"):
+    for name in (
+        "_llm_provider_source",
+        "_dashboard_embedding",
+        "_dashboard_local_llm_root",
+        "_dashboard_llm_fields",
+    ):
         monkeypatch.setitem(private, name, private[name])
 
     def _apply(embedding: dict[str, Any], keys: dict[str, str], *, llm: bool = True) -> None:
@@ -1906,11 +1949,11 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
-    """An extraction write, and an instance import, read the refusal policy for the
-    values they are about to write (`refusals.without_forgotten`). Their unit tests stub
-    the writer and hold no policy, so the read finds nothing deleted unless a test is
-    marked `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of
-    the settings guard."""
+    """An extraction write, an instance import, a namespace restore and a namespace
+    rollback read the refusal policy for the values they are about to write
+    (`refusals.without_forgotten`). Their unit tests stub the writer and hold no policy,
+    so the read finds nothing deleted unless a test is marked `deleted_value_check`. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
     if request.node.get_closest_marker("deleted_value_check"):
         yield
         return

@@ -55,6 +55,7 @@ from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.registrations import reach
+from tests.unit._group_read import answered
 from tests.unit.connected_account_fake import Account, connect
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -1250,10 +1251,12 @@ def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource])
             raise identity
         return identity
 
-    async def group_members(org: str, groups: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    async def group_members(
+        org: str, groups: list[tuple[str, str, str]], emails: frozenset[str]
+    ) -> list[dict[str, Any]]:
         if isinstance(world["groups"], Exception):
             raise world["groups"]
-        return world["groups"]
+        return answered(world["groups"], emails)
 
     monkeypatch.setattr(gdrive, "parse_service_account", lambda credential: object())
     monkeypatch.setattr(gdrive, "access_token", access_token)

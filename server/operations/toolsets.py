@@ -78,6 +78,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # An admin's inventory of stored credentials, read on the dashboard or the CLI:
         # nothing a chat needs, and no credential an agent should be shown.
         "credentials.list",
+        # A namespace admin confirms an agent's finding: a confirmation says a person
+        # decided it.
+        "knowledge.links.confirm",
         # A person removes a live source and its stored credential.
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.

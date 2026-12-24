@@ -2283,6 +2283,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.links.audit", body, **options),
         )
 
+    async def links_confirm(
+        self, body: _ops.KnowledgeLinksConfirmBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLinksConfirmOutput:
+        """`knowledge.links.confirm`."""
+        return cast(
+            "_ops.KnowledgeLinksConfirmOutput",
+            await self._agent.call("knowledge.links.confirm", body, **options),
+        )
+
     async def list(
         self, body: _ops.KnowledgeListBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeListOutput:
@@ -2655,6 +2664,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceWorkerPutOutput",
             await self._agent.call("knowledge.source.worker.put", body, **options),
+        )
+
+    async def source_worker_put_identities(
+        self, body: _ops.KnowledgeSourceWorkerPutIdentitiesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutIdentitiesOutput:
+        """`knowledge.source.worker.put_identities`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutIdentitiesOutput",
+            await self._agent.call("knowledge.source.worker.put_identities", body, **options),
         )
 
     async def source_worker_renew(

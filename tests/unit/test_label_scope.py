@@ -371,3 +371,91 @@ def test_admits_keeps_the_rows_the_condition_keeps(
     ]
     assert [int(r["i"]) for r in got] == expected
     assert not re.search(r"'[a-z]#", condition)
+
+
+# The property past the bound and on a capped shadow: the shadow's term reads its sets in a
+# subquery of `loom.label_sets`, and `admits` applies the same rule to a head row's entries.
+_SETS = {5: ("r1#0",), 9: ("r1#0", "r2#0"), 11: ("r3#0",)}
+_HEAD_ROWS = st.lists(
+    st.tuples(st.sampled_from(["c", "c~derived", "d~derived"]), st.sampled_from(sorted(_SETS))),
+    min_size=1,
+    max_size=10,
+)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse-local")
+@settings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    rows=_HEAD_ROWS,
+    allowed=st.frozensets(st.sampled_from(["r1#0", "r2#0", "r3#0"])),
+    capped=st.booleans(),
+    loaded=st.frozensets(st.sampled_from(sorted(_SETS))),
+)
+def test_past_the_bound_admits_keeps_the_rows_the_subquery_keeps(
+    rows: list[tuple[str, int]], allowed: frozenset[str], capped: bool, loaded: frozenset[int]
+) -> None:
+    """Fails when `admits` and a shadow's subquery term disagree on a head row: over the
+    bound the loader holds every readable set, and on a capped shadow only some of them,
+    while the term judges every set of the shadow by what the request holds."""
+    from unittest import mock
+
+    admit = label_scope.AdmitContext(allowed)
+    readable = [i for i, entries in _SETS.items() if label_scope.set_admitted(entries, admit)]
+    held = tuple(i for i in readable if i in loaded) if capped else tuple(readable)
+    scope = LabelScope(
+        targets=("c",),
+        shadows={"c~derived": held} if held else {},
+        capped=frozenset({"c~derived"}) if capped else frozenset(),
+        org="acme",
+        admit=admit,
+    )
+    with mock.patch.object(label_scope, "SHADOW_IDS_BOUND_MAX", 0):
+        params: dict[str, Any] = {}
+        condition = label_scope.namespaces_sql(scope, params)
+        kept = [
+            i
+            for i, (ns, set_id) in enumerate(rows)
+            if label_scope.admits(
+                {"namespace": ns, "label_set_id": set_id, "input_namespaces": _SETS[set_id]},
+                scope,
+            )
+        ]
+    sets = ", ".join(
+        f"('acme', '{shadow}', {i}, {list(entries)})"
+        for shadow in ("c~derived", "d~derived")
+        for i, entries in _SETS.items()
+    )
+    values = ", ".join(
+        f"({i}, '{ns}', {set_id}, {list(_SETS[set_id])})" for i, (ns, set_id) in enumerate(rows)
+    )
+    got = clickhouse_local.run(
+        [
+            clickhouse_local.ddl("label_sets"),
+            "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces)"
+            f" VALUES {sets}",
+            "CREATE TABLE loom.t (i UInt32, namespace String, label_set_id UInt64,"
+            " input_namespaces Array(String), reach_removed Array(String)) ENGINE = Memory",
+            f"INSERT INTO loom.t (i, namespace, label_set_id, input_namespaces) VALUES {values}",
+        ],
+        f"SELECT i FROM loom.t WHERE {condition} ORDER BY i",
+        params,
+    )
+    assert [int(r["i"]) for r in got] == kept
+    if held or capped:
+        assert "loom.label_sets" in condition
+
+
+def test_a_dependent_row_of_a_set_the_loader_did_not_read_is_left_out() -> None:
+    """Fails when `admits` lets in a row that carries no entries (a chunk, a search
+    document) of a capped shadow's set the loader did not read: it cannot tell the set's
+    entries, so it reads fewer rows than the term, never more."""
+    scope = LabelScope(
+        targets=("c",),
+        capped=frozenset({"c~derived"}),
+        org="acme",
+        admit=label_scope.AdmitContext(frozenset({"r1#0"})),
+    )
+    head = {"namespace": "c~derived", "label_set_id": 5, "input_namespaces": ["r1#0"]}
+    assert label_scope.admits(head, scope)
+    assert not label_scope.admits({**head, "input_namespaces": ["r1#0", "r2#0"]}, scope)
+    assert not label_scope.admits({"namespace": "c~derived", "label_set_id": 5}, scope)

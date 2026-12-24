@@ -71,6 +71,7 @@ from server.knowledge.domain.source_probe_state import ProbeStatus
 from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
+    IDENTITY_KIND_PATTERN,
     LINEAR_DATA_SETS,
     LINEAR_DEFAULT_INCLUDE,
     MAX_BACKFILL_DAYS,
@@ -410,9 +411,10 @@ _PROFILE_IN = (
     "Changes to the source's link profile: metadata fields that declare links, URL links "
     "from text, person edges (off by default), reference extractors and the container "
     "rule bare references resolve in, trusted origins, facet rules that read typed "
-    "field values of each item, machine blocks that set facets and state links, and strip "
-    "rules that remove template text before an item is stored. Each key sent replaces "
-    "that part, a key left out keeps it, [] clears a list and container null clears the "
+    "field values of each item, machine blocks that set facets and state links, strip "
+    "rules that remove template text before an item is stored, and, for a github source, "
+    "backport rules that link a backport to its original. Each key sent replaces that "
+    "part, a key left out keeps it, [] clears a list and container null clears the "
     "container rule. Changing it needs a namespace admin."
 )
 
@@ -531,6 +533,9 @@ class PreviewItem(BaseModel):
     # The item's address; a mirrored copy's without its source suffix.
     source_uri: str
     title: Annotated[str, CONTENT] = ""
+    # How the item's text came to be stored (`imported` for one a source copied), so that
+    # over MCP the text this preview quotes of it is fenced as the item's own text is.
+    source_class: str = ""
     # The links it would gain, at most 20.
     added: list[PreviewLink] = Field(default_factory=list)
     # The links it keeps with a new authority, trust entry or attributes, as they would
@@ -1436,6 +1441,45 @@ class KnowledgeSourceBlockIssue(BaseModel):
     )
 
 
+class KnowledgeSourceIdentities(BaseModel):
+    """The identity clock of a source whose worker reads its users and groups."""
+
+    read_at: str = Field(
+        default="",
+        description="When the last whole identity turn (one that read every user and "
+        "group) started, ISO UTC; empty when none has. Each group admits its members while "
+        "its own membership row, and its source's over-cap row, were read within the "
+        "source's permission_lag_bound_s: a turn that does not end whole still refreshes "
+        "the groups it sent and the over-cap row.",
+    )
+    status: str = Field(
+        default="",
+        description="How the last identity turn ended: ok, partial (not every user or group "
+        "was read, or the over-cap readers could not be counted), rate_limited, failed or "
+        "no_identity_reader (the worker runs no reader of users and groups for the source); "
+        "empty before the first. A turn is failed from its claim until its last page lands: "
+        "while it runs, and once its lease lapsed with no last page.",
+    )
+    users: int = Field(
+        default=0, description="Users the last identity turn sent, so far while it runs."
+    )
+    groups: int = Field(
+        default=0, description="Groups the last identity turn sent, so far while it runs."
+    )
+    users_status: str = Field(
+        default="",
+        description="How the last identity turn recorded its users: ok; kind_unknown (the "
+        "namespace defines no entity kind of the source's identity_kind, so no user was "
+        "recorded); records_pending (entity records could not be written then, and the next "
+        "turn sends the users again); empty before any page.",
+    )
+    due_at: str = Field(
+        default="",
+        description="When the next identity turn may start, ISO UTC: half the bound after "
+        "read_at, later after a turn that did not end ok.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1775,6 +1819,7 @@ class KnowledgeSourceSync(BaseModel):
         description="The links the last sync pass did not store because the namespace's "
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "derived_relation (a derived rule's name, under which no link is stored), "
+        "relation_reserved (a decision relation, which only decision lineage writes), "
         "endpoint_type or self_link. Empty when none was.",
     )
     facets_written: int = Field(
@@ -1929,6 +1974,11 @@ class KnowledgeSourceSync(BaseModel):
     # switched_off, switch_unread, no_model, held, held:<code> or pass_bound. '' when
     # none.
     extract_error: str = ""
+    identities: KnowledgeSourceIdentities | None = Field(
+        default=None,
+        description="Only for a source assigned to a worker subject with identity_stream on: "
+        "its identity turns, which read its users and groups; null for every other source.",
+    )
 
 
 class KnowledgeSourceAccessRule(BaseModel):
@@ -2578,6 +2628,10 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
+    # Whether this deployment lets a linear source keep private teams for their members
+    # (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources
+    # here; False otherwise. The kind option is private_teams access members.
+    linear_private_team_members: bool = False
     revoked_sources: list[KnowledgeSourceRevoked] = Field(
         default_factory=list,
         description="The sources `sources` no longer lists whose copies are being purged "
@@ -3591,6 +3645,13 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # lookup answers; none of them is known as a person. Answered with `reads_as`; None
     # where it is.
     reads_as_unchecked: list[str] | None = None
+    # Whether the worker of a source assigned to a worker subject also reads its users and
+    # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every
+    # other source.
+    identity_stream: bool = False
+    # With `identity_stream`: the entity kind the source's users are recorded as; ''
+    # otherwise.
+    identity_kind: str = ""
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -4136,6 +4197,21 @@ class WorkerAssignFields(BaseModel):
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null: off for a new source, kept for a held one."
+    )
+    identity_stream: bool | None = Field(
+        None,
+        description="Whether the worker also reads the source's users and groups, in identity "
+        "turns of their own under the source's upstream budget: users become entity records "
+        "of `identity_kind` in this namespace, and a mirrored source's group memberships "
+        "admit their members to copies whose access list names the group while the "
+        "memberships are within the source's permission_lag_bound_s. null: off for a new "
+        "source, kept for a held one.",
+    )
+    identity_kind: str | None = Field(
+        None,
+        pattern=f"^{IDENTITY_KIND_PATTERN.pattern}$",
+        description="The entity kind the source's users are recorded as, a kind the "
+        "namespace's ontology defines. null: person for a new source, kept for a held one.",
     )
     preview_sha256: str = Field(
         "",

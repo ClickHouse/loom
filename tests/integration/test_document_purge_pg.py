@@ -3,11 +3,13 @@ LOOM_STORAGE_AUTHORITY=postgres: a purged document has no head or delivery left 
 Postgres, the removed `doc_id` and every older one ClickHouse still holds are kept as
 evidence, and a write built from a version read before the purge is refused
 (`DocumentErased`), so nothing republishes it. On a database of the test's own, a head
-the purge's floors did not account for keeps its rows (`pg_documents.locked_floors`), and
-an ingestion job created since the removal stays.
+the purge's floors did not account for keeps its rows (`pg_documents.locked_floors`), an
+ingestion job created since the removal stays, and the reconcile after a Postgres restore
+deletes the head and the deliveries below each floor it is given
+(`pg_documents.drop_purged`).
 
-The first case is skipped against a server of the ClickHouse authority; the second
-needs LOOM_PG_DSN only.
+The first case is skipped against a server of the ClickHouse authority; the others need
+LOOM_PG_DSN only.
 """
 
 from __future__ import annotations
@@ -240,3 +242,120 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
         "o", "ns", ["gone.md", "back.md"], [4, 5], [True, False], [removed, removed]
     )
     assert left == [("gone.md", "pg:loom.knowledge_jobs", 1)]
+
+
+# The namespace the reconcile's delete is given, as (org, namespace), and the address of
+# its purged document, which two other namespaces hold a document at too.
+_HERE = ("org-a", "a")
+_ONE = "doc://made-up/one"
+
+
+def _text(uri: str, version: int, doc_id: str, at: tuple[str, str] = _HERE) -> dict[str, Any]:
+    """A live row of `uri` at `version` in the namespace `at` that carries the document id
+    `doc_id`."""
+    return {
+        "org": at[0],
+        "namespace": at[1],
+        "source_uri": uri,
+        "version": version,
+        "revision": version,
+        "doc_id": doc_id,
+        "content": f"The text of {uri} at version {version}.",
+        "user_id": "-",
+        "superseded_at": None,
+    }
+
+
+async def _held(conn: Any, at: tuple[str, str] = _HERE) -> dict[str, Any]:
+    """What Postgres holds of the namespace `at`: its heads and its deliveries as (address,
+    version), the ids of its content keys and the document ids kept as deletion evidence,
+    with its org's document count."""
+    from server.core import org_quota
+
+    async def versions(table: str) -> set[tuple[str, int]]:
+        rows = await conn.fetch(
+            f"SELECT source_uri, version FROM loom.{table} WHERE org = $1 AND namespace = $2",
+            *at,
+        )
+        return {(r["source_uri"], r["version"]) for r in rows}
+
+    scope = "WHERE org = $1 AND namespace = $2"
+    keys = await conn.fetch(f"SELECT key_id FROM loom.content_keys {scope}", *at)
+    evidence = await conn.fetch(f"SELECT doc_id FROM loom.erased_documents {scope}", *at)
+    return {
+        "heads": await versions("knowledge_heads"),
+        "deliveries": await versions("knowledge_deliveries"),
+        "keys": {r["key_id"] for r in keys},
+        "evidence": {r["doc_id"] for r in evidence},
+        "documents": int(await conn.fetchval(org_quota.COUNT_SQL, at[0], org_quota.DOCUMENTS)),
+    }
+
+
+async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head_it_keeps(
+    own_pg: Any,
+) -> None:
+    """`doc://made-up/one` and `kept.md` of org-a's namespace a each hold a head at version
+    2 and the deliveries of versions 1 and 2, as two commits leave them. The first text of
+    `doc://made-up/one` carries another document id than its head; `kept.md` carries one
+    id at both versions. Namespace b of org-a and namespace a of org-b each hold a
+    document at `doc://made-up/one` too, with its delivery and its key.
+    `pg_documents.drop_purged` takes, for org-a's namespace a, the floor of
+    `doc://made-up/one` one past its head's version and the floor of `kept.md` at its
+    head's. `doc://made-up/one` keeps no head, delivery or content key there, both its ids
+    are deletion evidence and it leaves the org's document count. `kept.md` keeps its
+    head, its delivery of version 2 and its key and loses its delivery of version 1, and
+    its id is no deletion evidence: a write built from it commits. The other two
+    namespaces keep their head, delivery and key, and no id of theirs is deletion
+    evidence. The delete of the key marks org-a owed a retirement of its wrap, and org-b
+    is not marked. Fails when the delivery delete compares a version with its floor
+    another way, when the id of a head that stays is kept as evidence, when a delete
+    reaches the address in another namespace or another org, or when the transaction
+    that deletes a key leaves its org unmarked."""
+    from server.knowledge.domain.sealed_documents import name_key_id
+    from server.knowledge.store import pg_documents
+
+    async def commit(rows: list[dict[str, Any]], over: dict[str, int]) -> None:
+        targets = {r["source_uri"]: pg_documents.DOCUMENT_ROW for r in rows}
+        await pg_documents.commit(rows, over=over, targets=targets)
+
+    async def owed() -> dict[str, bool]:
+        rows = await own_pg.fetch(
+            "SELECT org, owed_since IS NOT NULL AS owed FROM loom.content_key_retirements"
+        )
+        return {r["org"]: r["owed"] for r in rows}
+
+    await commit([_text(_ONE, 1, "p-1"), _text("kept.md", 1, "k")], {})
+    await commit([_text(_ONE, 2, "p-2"), _text("kept.md", 2, "k")], {_ONE: 1, "kept.md": 1})
+    beside = [("org-a", "b"), ("org-b", "a")]
+    for at in beside:
+        await commit([_text(_ONE, 1, f"n-{at[0]}-{at[1]}", at)], {})
+    other = {
+        "heads": {(_ONE, 1)},
+        "deliveries": {(_ONE, 1)},
+        "keys": {name_key_id(_ONE)},
+        "evidence": set(),
+    }
+    assert await _held(own_pg) == {
+        "heads": {(_ONE, 2), ("kept.md", 2)},
+        "deliveries": {(_ONE, 1), (_ONE, 2), ("kept.md", 1), ("kept.md", 2)},
+        "keys": {name_key_id(_ONE), name_key_id("kept.md")},
+        "evidence": set(),
+        "documents": 3,
+    }
+    assert await _held(own_pg, beside[0]) == other | {"documents": 3}
+    assert await _held(own_pg, beside[1]) == other | {"documents": 1}
+    assert await owed() == {"org-a": False, "org-b": False}
+
+    assert await pg_documents.drop_purged(*_HERE, [(_ONE, 3), ("kept.md", 2)]) == 1
+    assert await owed() == {"org-a": True, "org-b": False}
+    assert await _held(own_pg) == {
+        "heads": {("kept.md", 2)},
+        "deliveries": {("kept.md", 2)},
+        "keys": {name_key_id("kept.md")},
+        "evidence": {"p-1", "p-2"},
+        "documents": 2,
+    }
+    assert await _held(own_pg, beside[0]) == other | {"documents": 2}
+    assert await _held(own_pg, beside[1]) == other | {"documents": 1}
+    await commit([_text("kept.md", 3, "k")], {"kept.md": 2})
+    assert (await _held(own_pg))["heads"] == {("kept.md", 3)}

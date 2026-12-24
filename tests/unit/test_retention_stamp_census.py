@@ -64,6 +64,10 @@ COMPUTED_TARGETS = {
         "the audit removal markers, outside namespace retention: each dropped at its own "
         "`drop_after`"
     ),
+    ("server/erasure/store/steps_ledgers.py", "<module>"): (
+        "the entity pairs, outside namespace retention: a user erasure writes each pair "
+        "row that names the user again in its own (org, namespace)"
+    ),
     ("server/erasure/store/steps_memory.py", "<module>"): (
         "the alias map, outside namespace retention: a user erasure maps a mention as "
         "itself in its own (org, namespace)"
@@ -90,6 +94,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/item_links.py", "<module>"): (
         "a source removal's retraction into the link, alias and derivation tables, outside "
         "namespace retention: each row copied within its own (org, namespace)"
+    ),
+    ("server/knowledge/store/link_audits.py", "_retire"): (
+        "the link audit labels, outside namespace retention: a retire writes each live "
+        "sample and label again one version up in its own (org, namespace)"
     ),
     ("server/knowledge/store/pg_blobs.py", "record_upload"): "the Postgres upload records",
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",

@@ -135,9 +135,13 @@ once per `go.mod` directory (or the `MODULES_FILE` list a merge touched, NUL-sep
 so a module directory ending in a newline survives) and converts each through the same
 `scip_to_delta.py`. scip-go's symbols
 (`scip-go gomod <module> <version> <pkg>/<Name>#|().`) parse through the
-generic descriptor grammar, no scheme branch: `<module>/<pkg>::<Name>`
-functions, `class` structs, `calls` / `inherits` / `overrides` edges. The
-parser tier (lang_go) folds with them by path, bare name and line.
+generic descriptor grammar, with the package path of a repository module
+named as the fast tier's lane names it (`lang_go.go_scope`): the package's
+directory dotted, then its clause (`lib.proto.proto::Block::Rows`), and the
+top level `/` for a package at the top (`/.clickhouse::Open`). A dependency's
+symbol keeps `<module>/<pkg>::<Name>`. They give functions, `class` structs,
+and `calls` / `inherits` / `overrides` edges. The parser tier (lang_go) folds
+with them by path, bare name and line.
 
 A single-module repository is the case of one `go.mod` at the root: that
 module's directory is `.`, its path prefix is empty, and in `DELTA_OUT_DIR`
@@ -470,7 +474,7 @@ unreadable pin skips it with its reason, and so does owning no Scala source outs
 meta-build). Without `sbt` on the harness's `PATH` the harness passes `--missing sbt` to
 `jvm_roots.py roots`, and every sbt root is skipped with
 `sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR`. A Scala document's
-qualified name is its path's dotted scope (`root.` before an undotted one) and the
+qualified name is its path's dotted scope (`/.` before an undotted one) and the
 descriptor chain joined by `.`, without the `<File>$package` object Scala 3 wraps
 top-level definitions in, as the fast tier's Scala lane names it;
 `tests/fixtures/scip_jvm/sbt2` and `sbt3` are a Scala 2 and a Scala 3 build.
@@ -487,7 +491,7 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   `java-mod.src.main.java.example.App::App.main`), so the tiers fold by
   qualified name;
 - a Kotlin document's names are the fast tier's Kotlin lane spelling: the
-  path's `dotted_scope` (`root.` in front of an undotted scope, as for Scala),
+  path's `dotted_scope` (`/.` in front of an undotted scope, as for Scala),
   then the chain joined with `::`
   (`app/src/main/kotlin/com/acme/Item.kt`'s `price` is
   `app.src.main.kotlin.com.acme.Item::Item::price`). The facade of the

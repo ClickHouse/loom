@@ -2520,7 +2520,9 @@ CREATE TABLE IF NOT EXISTS loom.discussion_turns
         Float32,
         Int64)),
     `version` UInt64,
-    INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4
+    `person_keys` Array(String) DEFAULT [],
+    INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, revision)
@@ -3364,7 +3366,8 @@ CREATE TABLE IF NOT EXISTS loom.entity_records
     INDEX idx_name_keys name_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_match_keys match_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX idx_version version TYPE minmax GRANULARITY 1
+    INDEX idx_version version TYPE minmax GRANULARITY 1,
+    INDEX idx_user user_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, kind, key)
@@ -5773,7 +5776,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_schemas
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `created_at` DateTime DEFAULT now(),
     `created_by` String DEFAULT '',
-    `tombstoned_at` Nullable(DateTime) DEFAULT NULL
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `link_json` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)
@@ -6298,7 +6302,8 @@ CREATE TABLE IF NOT EXISTS loom.namespace_grants
     `version` UInt64,
     `status` LowCardinality(String) DEFAULT 'active',
     `pending_role` LowCardinality(Nullable(String)) DEFAULT NULL,
-    `pending_since` Nullable(DateTime) DEFAULT NULL
+    `pending_since` Nullable(DateTime) DEFAULT NULL,
+    `field_classes` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
@@ -6559,7 +6564,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `archived_down_rank_factor` Nullable(Float32),
     `attribution_opt_out` String DEFAULT '[]',
     `memory_protection` LowCardinality(String) DEFAULT '',
-    `clean_up_auto` LowCardinality(String) DEFAULT ''
+    `clean_up_auto` LowCardinality(String) DEFAULT '',
+    `facet_person_grouping` LowCardinality(String) DEFAULT 'allow'
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

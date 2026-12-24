@@ -3,9 +3,10 @@ normalised, which section or fence it reads, and the values a block facet takes 
 item's counted block. A defect these fail on: two traces that differ only in addresses,
 line numbers or template arguments signed apart, a frame index or `at` read as part of
 the frame, a fence of another info string read, a frame filter ignored, a frame read
-from a passage the text hides, a signature dropped for a passage cut out beside its
-frames or given across one cut out between them, a normaliser that is not linear in its
-input, and a block by an unlisted author setting a facet."""
+from a passage the text hides or from a line a cut falls inside, a signature dropped for
+a passage cut out beside its frames or given across one cut out between them, a
+normaliser that is not linear in its input, and a block by an unlisted author setting a
+facet."""
 
 from __future__ import annotations
 
@@ -54,12 +55,16 @@ def test_a_frame_drops_what_changes_between_runs(line: str, frame: str) -> None:
 
 
 def test_two_traces_that_differ_only_in_addresses_and_lines_sign_alike() -> None:
-    a = ["#0 0x0001 in run<int>(x) a.cc:10", "#1 0x0002 in main() a.cc:20"]
-    b = ["#0 0x00ff in run<long>(y, z) a.cc:99", "#1 0x0abc in main() a.cc:7"]
-    sign = [stack_signature(facets.stack_frames(t, 5)) for t in (a, b)]
-    assert sign[0] == sign[1] and len(sign[0]) == 16
-    other = ["#0 0x0001 in stop<int>(x) a.cc:10", "#1 0x0002 in main() a.cc:20"]
-    assert stack_signature(facets.stack_frames(other, 5)) != sign[0]
+    rule = _rule("sig", {"kind": "stack_signature", "fence": "trace", "frames": 5})
+
+    def signed(*frames: str) -> Any:
+        (v,) = _run("```trace\n" + "\n".join(frames) + "\n```\n", rule).values
+        return v.value
+
+    a = signed("#0 0x0001 in run<int>(x) a.cc:10", "#1 0x0002 in main() a.cc:20")
+    b = signed("#0 0x00ff in run<long>(y, z) a.cc:99", "#1 0x0abc in main() a.cc:7")
+    assert a == b and len(a) == 16
+    assert signed("#0 0x0001 in stop<int>(x) a.cc:10", "#1 0x0002 in main() a.cc:20") != a
 
 
 TRACE = (
@@ -117,7 +122,7 @@ def test_a_line_the_text_hides_is_no_frame() -> None:
     item = FacetInput("t", TRACE, {}, detect_sections(TRACE), (hidden,))
     (read,) = extract(item, [rule], limit=64).values
     assert read.value != shown.value  # its top frame is the load one now
-    assert read.value == stack_signature(facets.stack_frames(["#1 0x0a in load(y) l.cc:8"], 1))
+    assert read.value == stack_signature([normal_frame("#1 0x0a in load(y) l.cc:8")])
 
 
 def _cut_at(rule: FacetRule, *joins: int) -> facets.FacetResult:
@@ -159,6 +164,31 @@ def test_a_passage_cut_out_between_frames_signs_nothing() -> None:
     titled = _rule("sig", {"kind": "stack_signature", "heading": "Stack trace", "frames": 3})
     assert _cut_at(titled, TRACE.index("#1 0x02") - 1).values == []
     assert len(_cut_at(titled, TRACE.index("#2 0x03")).values) == 1
+
+
+def _line_at(start: int) -> tuple[str, int, int]:
+    """TRACE's line that starts at `start`, with its span."""
+    end = TRACE.index("\n", start)
+    return TRACE[start:end], start, end
+
+
+def test_a_line_a_cut_falls_inside_is_no_frame() -> None:
+    """A line a passage was cut out of is skipped, as a line the text hides is: with the
+    cut inside the top frame line, the value comes from the frames after it; inside the
+    last frame line, with no frame after it, the value covers fewer frames. Neither span
+    covers the cut, so no hidden text reaches the value."""
+    inner = {"kind": "stack_signature", "heading": "Stack trace", "frames": 2}
+    titled = _rule("sig", {**inner, "frame_pattern": "^#"})
+    (after,) = _cut_at(titled, TRACE.index("#0 0x01") + 3).values
+    load, start, _ = _line_at(TRACE.index("#1 0x02"))
+    main, _, end = _line_at(TRACE.index("#2 0x03"))
+    assert after.value == stack_signature([normal_frame(load), normal_frame(main)])
+    assert after.explain["span"] == [start, end]
+    fenced = _rule("sig", {"kind": "stack_signature", "fence": "trace", "frames": 2})
+    (fewer,) = _cut_at(fenced, TRACE.index("#1 0x0a") + 3).values
+    parse, start, end = _line_at(TRACE.index("#0 0x09"))
+    assert fewer.value == stack_signature([normal_frame(parse)])
+    assert fewer.explain["span"] == [start, end]
 
 
 def test_a_mebibyte_of_nested_brackets_normalises_in_linear_time() -> None:

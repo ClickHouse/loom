@@ -1,8 +1,8 @@
 """What a speaker preview reads of the knowledge plane: the meetings, chats and other
 turn-mapped documents that may hold one person's turns, each with its text and turn map,
 the sources of the namespaces it searches, the chat member ids stored beside the person's
-emails, and the Slack member ids of the person's emails
-(docs/architecture/speaker-erasure.md).
+emails or on a participant whose stored identity holds their keys, and the Slack member
+ids of the person's emails (docs/architecture/speaker-erasure.md).
 
 Turn maps come through `discussion_reads`, the one app-layer turn-map reader. No role is
 checked here: the caller passes namespaces it has authorized, never a reserved one.
@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.clients import slack
+from server.core import pg
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
@@ -49,6 +50,7 @@ from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
 from server.knowledge.domain.removals import Removal, privacy_removal
 from server.knowledge.domain.sources import (
+    CHAT_KIND,
     MIRRORED_ACCESS,
     SOURCE_METADATA_OWNERS,
     KnowledgeSource,
@@ -66,7 +68,13 @@ from server.knowledge.store import speaker_matches as store
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
-from server.knowledge.store.speaker_matches import LabelCount, Pending, StoredId, TitleHit
+from server.knowledge.store.speaker_matches import (
+    IdentifiedId,
+    LabelCount,
+    Pending,
+    StoredId,
+    TitleHit,
+)
 from server.llm import customer
 from server.memory.app.provenance import acting_as
 from server.memory.domain.lineage import item_time_of, item_type_of
@@ -86,6 +94,10 @@ PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
+# not a setting: upstream ids S10 answers a namespace, chat member ids and user ids
+# together; past it the person's email is a shared address (a team mailbox), whose
+# accounts are other people's
+MAX_IDENTIFIED_IDS = 100
 # not a setting: the mirrors one preview counts worker sources' copies in, each in one
 # ClickHouse statement for every 500 of its sources and, under Postgres, one more before
 MAX_MIRRORS_COUNTED = 200
@@ -96,6 +108,18 @@ _EMAIL_SCOPE = "users:read.email"
 class OwedHeadsTooMany(Exception):
     """More heads of a namespace wait for delivery to ClickHouse than one read lists: a
     partial list would leave documents out, so the namespace is not searched."""
+
+
+@dataclass(frozen=True, slots=True)
+class IdentifiedIds:
+    """What S10 found in the namespaces it read in full: each chat member id once per email
+    whose person key its participant holds, as S8 answers an id stored beside an email;
+    each user id of another kind once; and the namespaces past MAX_IDENTIFIED_IDS, which
+    answer none of their ids."""
+
+    member_ids: tuple[StoredId, ...] = ()
+    upstream_ids: tuple[IdentifiedId, ...] = ()
+    capped: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +235,32 @@ async def stored_ids(
     return [r for r in rows if r.namespace not in cut], cut
 
 
+async def identified_ids(
+    org: str, namespaces: Sequence[str], keyed: Mapping[str, str]
+) -> IdentifiedIds:
+    """S10: the upstream ids the maps of `namespaces` hold on a participant whose stored
+    person identity holds one of the person keys of `keyed` (person key -> the email it
+    is drawn from), at most MAX_IDENTIFIED_IDS a namespace. S10 reads one id past the
+    bound a namespace: a namespace that holds it answers none of its ids, and no other
+    namespace's share shrinks."""
+    rows = await store.identified_ids(
+        org, namespaces, sorted(keyed), limit_by=MAX_IDENTIFIED_IDS + 1
+    )
+    held = Counter(r.namespace for r in rows)
+    capped = frozenset(ns for ns, n in held.items() if n > MAX_IDENTIFIED_IDS)
+    kept = [r for r in rows if r.namespace not in capped]
+    return IdentifiedIds(
+        member_ids=tuple(
+            StoredId(r.namespace, r.id, keyed[k])
+            for r in kept
+            if r.kind == CHAT_KIND
+            for k in r.keys
+        ),
+        upstream_ids=tuple(r for r in kept if r.kind != CHAT_KIND),
+        capped=capped,
+    )
+
+
 async def owed_heads(org: str, ns: str) -> list[OwedHead]:
     """The heads of `ns`, live and tombstone, whose `loom.documents` row ClickHouse is
     still owed under the Postgres authority, each with its map's speaker keys; a head
@@ -292,6 +342,23 @@ async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), include_superseded=True)
     return await _loaded(org, ns, [r for r in rows if r.superseded_at is not None])
+
+
+async def unpublished_heads(org: str, ns: str, uris: Sequence[str]) -> list[str]:
+    """Under the Postgres authority, the sources of `uris` with a head, live or deleted,
+    newer than the row the full read answers, or that it answers no row of: a head
+    ClickHouse does not hold at its version, which `load_current` and `load_deleted`
+    leave out until the reconcile after a ClickHouse restore publishes it. One read of
+    the heads, and for those that answer one of the versions the full read finds."""
+    if not uris or not pg.enabled():
+        return []
+    heads = await documents_store.document_heads(org, ns, list(uris), deleted=True, own_write=True)
+    if not heads:
+        return []
+    read = await documents_store.head_facts(org, ns, sorted(heads))
+    return sorted(
+        u for u, head in heads.items() if int(read.get(u, {}).get("version", 0)) < head.version
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -599,6 +666,8 @@ def _miss(team: _Workspace | None) -> SlackMissReason | None:
 __all__ = [
     "MAX_OWED_HEADS",
     "HeadLabel",
+    "IdentifiedId",
+    "IdentifiedIds",
     "LabelCount",
     "LoadedDoc",
     "OwedHead",
@@ -616,6 +685,7 @@ __all__ = [
     "deleted_candidate_uris",
     "discussion_namespaces",
     "heads_of",
+    "identified_ids",
     "label_counts",
     "load_current",
     "load_deleted",

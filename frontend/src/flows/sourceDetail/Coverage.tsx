@@ -1,4 +1,5 @@
 import { Button } from "@clickhouse/click-ui/Button";
+import { Icon } from "@clickhouse/click-ui/Icon";
 import {
   canReadAgain,
   channelLabel,
@@ -320,7 +321,12 @@ function Repositories({ repositories }: { repositories: KnowledgeSourceRepositor
   );
 }
 
-/** A tracker source's teams: each one's name and key, its status and its counts. */
+/** What the lock beside a private team says to a screen reader. */
+export const PRIVATE_TEAM_LABEL = "Private team";
+
+/** A tracker source's teams: each one's name and key, a lock for a private one, its status
+ *  and its counts, and, to a caller the server shows a private team in full (its members
+ *  and a platform admin), how its members were read, in words (`teamLine`). */
 function TrackerTeams({ detail }: { detail: KnowledgeSourceDetail }) {
   const teams = detail.teams ?? [];
   return (
@@ -329,6 +335,11 @@ function TrackerTeams({ detail }: { detail: KnowledgeSourceDetail }) {
       <ul className="space-y-1 text-sm">
         {teams.map((t) => (
           <li key={t.id}>
+            {t.private && (
+              <span role="img" aria-label={PRIVATE_TEAM_LABEL} className="mr-1 inline-flex align-middle">
+                <Icon name="lock" size="xs" color="var(--color-text-muted)" aria-hidden="true" />
+              </span>
+            )}
             <span className="font-medium">{t.name || t.id}</span>
             {t.key && <span className="text-text-muted"> ({t.key})</span>}: {teamLine(t)}
           </li>

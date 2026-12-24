@@ -2164,6 +2164,29 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerPutOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker.put", &request, options)
     }
+    /// Call `knowledge.source.worker.put_identities`.
+    pub fn knowledge_source_worker_put_identities(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutIdentitiesInput,
+    ) -> Result<crate::KnowledgeSourceWorkerPutIdentitiesOutput, crate::Error> {
+        self.knowledge_source_worker_put_identities_with_options(
+            request,
+            crate::CallOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.put_identities` with per-request options and metadata.
+    pub fn knowledge_source_worker_put_identities_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutIdentitiesInput,
+        options: crate::CallOptions,
+    ) -> Result<
+        crate::CallResult<crate::KnowledgeSourceWorkerPutIdentitiesOutput>,
+        crate::CallFailure,
+    > {
+        self.call("knowledge.source.worker.put_identities", &request, options)
+    }
     /// Call `knowledge.source.worker.renew`.
     pub fn knowledge_source_worker_renew(
         &self,
@@ -2683,6 +2706,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeSourceHeldOutput>, crate::CallFailure> {
         self.call("knowledge.source.held", &request, options)
+    }
+    /// Call `knowledge.links.confirm`.
+    pub fn knowledge_links_confirm(
+        &self,
+        request: crate::KnowledgeLinksConfirmInput,
+    ) -> Result<crate::KnowledgeLinksConfirmOutput, crate::Error> {
+        self.knowledge_links_confirm_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.links.confirm` with per-request options and metadata.
+    pub fn knowledge_links_confirm_with_options(
+        &self,
+        request: crate::KnowledgeLinksConfirmInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLinksConfirmOutput>, crate::CallFailure> {
+        self.call("knowledge.links.confirm", &request, options)
     }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(

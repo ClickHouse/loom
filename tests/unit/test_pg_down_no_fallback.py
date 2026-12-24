@@ -237,6 +237,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.source.worker.commit",
         {"org": "o", "namespace": "n", "name": "src", "claim": "c", "seq": 1},
     ),
+    # The status reads the source it names from the registry, Postgres's under its
+    # authority, before its label counts.
+    "knowledge.links.audit": (
+        "knowledge.links.audit",
+        {"org": "o", "namespace": "n", "source": "src", "extractor": "e1"},
+    ),
     # The namespace's index state is Postgres's under its authority: each op reads it
     # first, and a set writes its method there.
     "knowledge.vector_search_set": (
@@ -275,6 +281,10 @@ _DOCUMENTS_DROPPED = (
 EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
+            # A namespace's composite reads are rows of `loom.knowledge_composites`.
+            "knowledge.composite.list",
+            "knowledge.composite.remove",
+            "knowledge.composite.set",
             "knowledge.corrections.get",
             "knowledge.corrections.list",
             "knowledge.dedup_resolve",
@@ -405,7 +415,9 @@ EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "knowledge.composite.approve",
             "knowledge.draft_decide",
+            "knowledge.links.confirm",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",

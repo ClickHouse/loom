@@ -526,6 +526,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.export": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.list": (
@@ -612,6 +613,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.list_invites": (
@@ -625,6 +627,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "grants.resolve": ("sdk_method",),
     "grants.revoke": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.share_agent": ("sdk_method",),
@@ -845,6 +848,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.links.confirm": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.list": (
         "sdk_method",
         "dashboard",
@@ -1028,6 +1035,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "knowledge.source.worker.put_identities": ("sdk_method",),
     "knowledge.source.worker.renew": ("sdk_method",),
     "knowledge.source.worker.stored": (
         "sdk_method",
@@ -1422,7 +1430,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.record.write": ("sdk_method",),
+    "memory.record.write": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "memory.redact": (
         "sdk_method",
         "dashboard",
@@ -1544,6 +1555,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory_schema.propose": ("sdk_method",),
     "memory_schema.register": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "mentor.brief": (
@@ -1660,6 +1672,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "namespace.search_categories": ("sdk_method",),
     "namespace.snapshot": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.summary": ("sdk_method",),

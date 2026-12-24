@@ -781,8 +781,8 @@ async def _list_by_score(
     sql = f"""
         SELECT
             memory_id, memory_key, memory_type, confidence, version,
-            created_at, expires_at, on_expire, valid_at, pinned, pinned_by, status,
-            evidence_count, recall_count, last_recalled_at,
+            created_at, expires_at, on_expire, tombstoned_at, valid_at, pinned, pinned_by,
+            status, evidence_count, recall_count, last_recalled_at,
             tags, entities, files, source_trace, sensitivity,
             verified_by, verified_sha256, verified_at, verified_via, confirmed_at,
             content_sha256, agent, user_id, session_id, actor, redacted_at,

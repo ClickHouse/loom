@@ -13,10 +13,12 @@ from server.core import pg
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import ASSIGNMENT
+from server.knowledge.domain.group_cap import ALL_READERS, CAP_GROUP
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
 from server.knowledge.domain.source_fields import DATE_KEY, dated_at
 from server.knowledge.store import pg_sources
+from server.knowledge.store.group_members import GROUPS
 from server.knowledge.store.pg_documents import decode_row
 from server.knowledge.store.source_documents import COPY_SOURCE_SQL, MIRROR_COPY_SQL
 from server.settings import settings
@@ -228,16 +230,34 @@ async def metadata(
 
 
 async def group_members(
-    org: str, groups: list[tuple[str, str, str]], *, ch: _CHClient | None = None
+    org: str,
+    groups: list[tuple[str, str, str]],
+    emails: frozenset[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    if not groups:
+    """The membership rows of the (mirror, source id, group) `groups`, each with whether
+    it names one of the reader's verified `emails` (`holds`, each member compared with
+    its spaces trimmed and lower-cased), and for an over-cap row (group `CAP_GROUP`)
+    whether it names every reader (`everyone`). No member leaves the store."""
+    wanted = sorted(set(groups))
+    if not wanted:
         return []
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_id, `group`, members, read_at, deleted "
-        "FROM loom.knowledge_group_members FINAL WHERE org = {org:String} "
+        "SELECT namespace, source_id, `group`, read_at, deleted, "
+        "arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members) AS holds, "
+        "`group` = {cap_group:String} AND has(members, {all:String}) AS everyone "
+        f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
         "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))} "
         "LIMIT {limit:UInt32}",
-        params={"org": org, "groups": sorted(set(groups)), "limit": len(set(groups))},
+        params={
+            "org": org,
+            "groups": wanted,
+            "emails": sorted(emails),
+            "cap_group": CAP_GROUP,
+            "all": ALL_READERS,
+            "limit": len(wanted),
+        },
     )
 
 

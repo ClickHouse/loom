@@ -56,11 +56,14 @@ STORED = [
         "description": "what it is",
     }
 ]
+# A declared link as `loom.memory_schemas.link_json` holds it; the copy carries it as text.
+LINK_JSON = '{"address_field":"item","relation":"suspected_cause","title_field":"summary"}'
 ROW = {
     "schema_id": SID,
     "name": "ticket",
     "description": json.dumps("a ticket"),
     "status": "active",
+    "link_json": "",
     "fields": json.dumps(STORED),
 }
 
@@ -161,8 +164,9 @@ def test_a_register_writes_one_row_with_its_fields_as_json_text(fake_pg: FakePG)
     assert kind == "execute"
     assert sql.startswith("INSERT INTO loom.record_schemas")
     assert "ON CONFLICT (org, namespace, name) DO UPDATE SET schema_id = EXCLUDED.schema_id" in sql
-    *key, schema_id, description, status, version, created_by, fields = args
+    *key, schema_id, description, status, version, created_by, fields, link_json = args
     assert (*key, schema_id, status, version) == (ORG, NS, "ticket", SID, "active", 7)
+    assert link_json == ""
     assert (json.loads(description), json.loads(created_by)) == ("a ticket", "ana")
     stored = json.loads(fields)
     assert [f["field_name"] for f in stored] == ["score", "state", "title"]
@@ -217,13 +221,14 @@ def test_the_record_write_reads_the_schema_with_its_fields_in_one_statement(
 ) -> None:
     """The fields come from the row the schema read returned, so a register between two
     reads cannot pair the schema with no fields."""
-    fake_pg.on("SELECT schema_id::text", {**ROW})
+    fake_pg.on("SELECT schema_id::text", {**ROW, "link_json": LINK_JSON})
     schema = asyncio.run(h._schema_by_name(ORG, NS, "ticket"))
     assert schema is not None
     fields = asyncio.run(h._schema_fields(ORG, NS, schema))
 
     assert schema == {"schema_id": SID, "name": "ticket", "description": "a ticket"} | {
         "status": "active",
+        "link_json": LINK_JSON,
         "fields": STORED,
     }
     assert fields == STORED
@@ -390,6 +395,7 @@ def _ch_row(org: str, name: str, schema_id: str, **changes: Any) -> dict[str, An
         "name": name,
         "description": "d",
         "status": "active",
+        "link_json": "",
         "version": 5,
         "created_at": datetime(2026, 1, 2, 3, 4, 5),
         "created_by": "human:ana",
@@ -468,7 +474,14 @@ def test_the_copy_step_writes_each_name_and_leaves_an_unstorable_one_in_clickhou
 ) -> None:
     rows = [
         _ch_row(ORG, "a\x00b", ch_path.OTHER),
-        _ch_row(ORG, "ticket", SID, description="x\x00y", tombstoned_at=datetime(2026, 2, 1)),
+        _ch_row(
+            ORG,
+            "ticket",
+            SID,
+            description="x\x00y",
+            tombstoned_at=datetime(2026, 2, 1),
+            link_json=LINK_JSON,
+        ),
     ]
     ch = _copy_ch(rows, [_ch_field(ORG, SID, "title")], full=True)
     step = boot_copy.mode_step(ch, _no_deletions)
@@ -476,7 +489,8 @@ def test_the_copy_step_writes_each_name_and_leaves_an_unstorable_one_in_clickhou
         written, last = _run(step, json.dumps(["", "", ""]))
 
     ((org, namespace, name, schema_id, description, status, version, *rest),) = written
-    created_by, fields, at, gone = rest
+    created_by, fields, link_json, at, gone = rest
+    assert link_json == LINK_JSON
     assert (org, namespace, name, schema_id) == (ORG, NS, "ticket", SID)
     assert (status, version) == ("active", 5)
     assert json.loads(description) == "x\x00y" and json.loads(created_by) == "human:ana"

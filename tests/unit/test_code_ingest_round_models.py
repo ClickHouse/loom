@@ -238,7 +238,9 @@ class _Probe(_Repo):
         self.reads.append(f"text:{path}")
         return ""
 
-    async def symbols_by_name(self, org: str, ns: str, name: str) -> list:
+    async def symbols_by_name(
+        self, org: str, ns: str, name: str, *, limit: int = 20, path: str = ""
+    ) -> list:
         self.reads.append(f"byname:{name}")
         return []
 
@@ -263,6 +265,27 @@ def test_a_read_of_a_buffered_path_flushes_first(monkeypatch: pytest.MonkeyPatch
     asyncio.run(run())
 
 
+def test_a_read_given_an_empty_path_flushes_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`symbols_by_name` reads every file when its `path` is '', so a call that passes one
+    is not scoped to a file: the round writes the buffer first."""
+    import inspect
+
+    from server.code.store.index import CodeRepo
+
+    real = inspect.signature(CodeRepo.symbols_by_name).parameters
+    assert list(inspect.signature(_Probe.symbols_by_name).parameters) == list(real)
+    repo, reads = _buffered(monkeypatch)
+
+    async def run() -> None:
+        await reads.insert_rows("code_symbols", [{"path": "src/a.h", "name": "f"}])
+        await reads.symbols_by_name("o", "code-ns", "f", path="src/other.cpp")
+        assert repo.inserts == [], "another path cannot see the buffer"
+        await reads.symbols_by_name("o", "code-ns", "f", path="")
+        assert [t for t, _ in repo.inserts] == ["code_symbols"], "every file: flushed"
+
+    asyncio.run(run())
+
+
 def test_a_read_that_is_not_path_scoped_flushes_first(monkeypatch: pytest.MonkeyPatch) -> None:
     repo, reads = _buffered(monkeypatch)
 
@@ -270,6 +293,35 @@ def test_a_read_that_is_not_path_scoped_flushes_first(monkeypatch: pytest.Monkey
         await reads.insert_rows("code_symbols", [{"path": "src/a.h", "name": "f"}])
         await reads.symbols_by_name("o", "code-ns", "f")
         assert [t for t, _ in repo.inserts] == ["code_symbols"]
+
+    asyncio.run(run())
+
+
+def test_a_symbol_read_that_leaves_files_out_flushes_first() -> None:
+    """`ids_defined_outside` answers from every file but those it leaves out, so a buffered
+    row of another file can change its answer: the round writes the buffer first."""
+    import inspect
+
+    from server.code.store.index import CodeRepo
+
+    class _Outside(_Probe):
+        async def ids_defined_outside(
+            self, org: str, ns: str, keys: list[tuple[str, str]], excluded: set[str]
+        ) -> set[str]:
+            self.reads.append(f"outside after {len(self.inserts)} inserts")
+            return set()
+
+    real = inspect.signature(CodeRepo.ids_defined_outside).parameters
+    assert list(inspect.signature(_Outside.ids_defined_outside).parameters) == list(real)
+    repo = _Outside()
+    reads = RoundReads(repo, "o", "code-ns")
+    row = {"path": "src/b.cpp", "name": "f", "qualified_name": "pkg::f", "symbol_id": "s1"}
+
+    async def run() -> None:
+        await reads.insert_rows("code_symbols", [row])
+        await reads.ids_defined_outside("o", "code-ns", [("pkg::f", "s1")], {"src/a.cpp"})
+        assert [t for t, _ in repo.inserts] == ["code_symbols"]
+        assert repo.reads == ["outside after 1 inserts"], "written before the read"
 
     asyncio.run(run())
 
@@ -330,8 +382,9 @@ def test_a_header_and_a_path_are_read_once_per_round_until_written(
 
 
 # The flush rule trusts a `path` / `paths` parameter to mean "reads rows of
-# these paths only". Every CodeRepo read with one must filter on it — or be
-# named here with why it cannot see a buffered row.
+# these paths only", and an empty `paths` list to read no file. Every CodeRepo
+# read with one must filter on it, and must not drop that filter on a
+# conditional on `paths` — or be named here with why it cannot see a buffered row.
 _PATH_PARAM_REVIEWED = {
     "chunks_full_by_ids": "WHERE (org, namespace, embedding_model, path, chunk_id) IN …",
     "types_for_paths": "delegates to functions_for_paths(paths)",
@@ -359,12 +412,14 @@ def test_every_path_scoped_repository_read_filters_on_its_paths() -> None:
     unconfirmed = []
     for name, fn in inspect.getmembers(CodeRepo, inspect.iscoroutinefunction):
         params = inspect.signature(fn).parameters
-        if "path" not in params and "paths" not in params:
+        if ("path" not in params and "paths" not in params) or name in _PATH_PARAM_REVIEWED:
             continue
         src = inspect.getsource(fn)
-        if re.search(r"\b\w*path\s*(=|IN)\s*\{\{?paths?:", src) or name in _PATH_PARAM_REVIEWED:
-            continue
-        unconfirmed.append(name)
+        filters = re.search(r"\b\w*path\s*(=|IN)\s*\{\{?paths?:", src)
+        # `... if paths else ""` reads every file for an empty list, which the rule
+        # reads as naming no buffered path; `if paths is None` keeps `[]` scoped.
+        if not filters or re.search(r"\bif\s+paths\b(?!\s+is\b)", src):
+            unconfirmed.append(name)
     assert unconfirmed == [], (
         "a CodeRepo read with a path/paths parameter the round buffer's flush rule "
         f"cannot trust: {unconfirmed}"

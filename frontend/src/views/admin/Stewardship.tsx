@@ -20,6 +20,8 @@ import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { Chip, TipTarget, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { queueReadSignal } from "./queueReadSignal";
+import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { docsCount, docsText } from "../../lib/docsText";
@@ -167,7 +169,7 @@ export function StewardshipPanel() {
         setList(null);
         return;
       }
-      listStewardship(scope, { mine, problemsOnly, states, limit: LISTED, signal })
+      listStewardship(scope, { mine, problemsOnly, states, limit: LISTED, signal: queueReadSignal(signal) })
         .then((r) => live() && setList(r))
         .catch((e: unknown) => live() && setError(e))
         .finally(() => live() && setAnswered(asked));
@@ -295,11 +297,12 @@ export function StewardshipPanel() {
         <ListState
           kind="empty"
           icon="users"
-          title="No stewards yet"
+          title={fallback ? "No items assigned for review" : "No stewards yet"}
+          actions={!assignReason && <ReviewItemLinks />}
           description={
             assignReason
               ? "A namespace admin names a steward for a shared memory or a document."
-              : "Name who answers for a shared memory or a document and how often it is reviewed: open a memory and choose Stewardship from its More menu, or choose it from a document's menu in Documents."
+              : "Choose Stewardship from a shared memory or document’s menu. Assign a writer, admin or group and set a review interval. A fallback steward alone does not add items here."
           }
         />
       ) : (

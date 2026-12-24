@@ -61,7 +61,10 @@ and answers `documents_pending` 0, as for any mirrored source. An assigned sourc
 its own rule for who removes it and what the answer counts.
 `knowledge.source.check`, `rotate`, `push_configure`, `push_status` and
 `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, and so does `update`
-for any change but `paused`, which pauses or resumes it. `sync_now` records a refresh
+for a change the source does not take, where the field's own refusal does not answer
+first; `paused`, which pauses or resumes it, is one of
+[the changes it takes](../features/knowledge.md#what-update-changes-on-a-worker-source).
+`sync_now` records a refresh
 request for a registration that keeps copies
 ([pause, resume and refresh on request](mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request))
 and for an assigned source. The refusal
@@ -394,7 +397,12 @@ A `slack` source's count is its token check, one page of the app's channels and 
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `github` source's count is the installation's token, one page of the repositories the
 installation reaches and one page of issues updated since the last turn for each
-repository, so its count is two more than its repositories.
+repository: two more than its repositories while that page of 100 names every one of
+them, and one more for each further page of the listing or each repository a listing
+that stops early leaves to be looked up. The token request has no documented rate. A
+source with an item that sets `pulls` also ends the turn with its
+[revalidation](#revalidation) pass, which reads again each stored open pull request whose
+copy is due.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -621,8 +629,9 @@ the sealed registration's `worker_registration`
   lives in the namespace's mirror, read only by the readers its list admits while the
   list is younger than the source's `permission_lag_bound_s`
   ([access lists on worker uploads](access-lists.md)). `access_rule` answers
-  `source_permission_checked` with the limit `groups_not_expanded`, or `unavailable`
-  (`auth_off`) on a deployment without sign-in, where no reader can be told apart.
+  `source_permission_checked`, with the limit `groups_not_expanded` unless the source's
+  [identity stream](access-lists.md#identity-stream) is on, or `unavailable` (`auth_off`)
+  on a deployment without sign-in, where no reader can be told apart.
 
 A call that leaves `access` out assigns a new source as `namespace`, and keeps a held
 source's access and bound, so a pause or an item change never switches either. One that
@@ -740,7 +749,12 @@ The worker subject syncs its sources one turn at a time. `knowledge.source.worke
 ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document,
 `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source and
 `knowledge.source.worker.renew` (experimental) renews the turn's upstream share. Loom
-runs no reader and holds no credential: the worker lists and fetches.
+runs no reader and holds no credential: the worker lists and fetches. A source assigned
+with `identity_stream` also has identity turns, claimed before a due document turn by a
+claim that lists `identities` in `kinds` and paces its reads: the worker reads the
+source's users and groups and sends them with
+`knowledge.source.worker.put_identities` (experimental), and its last page ends the turn
+in place of a commit ([identity stream](access-lists.md#identity-stream)).
 
 **Who is answered.** A claim is answered by assignment, and across the org only where
 the caller's token holds the writer role on the source's namespace; a commit needs the
@@ -3122,7 +3136,13 @@ no Postgres migration), written by the turn of the source that owns the document
   turns tombstone the rest. Until a dropped group's tombstone lands, its row still admits
   its members. A connected or `shared` mirrored source reads no directory and expands no
   group, so a file shared with its readers only through a group shows only to the people
-  whose own account listed it.
+  whose own account listed it. A worker source's memberships come from its
+  [identity stream](access-lists.md#identity-stream), and a row admits its members while
+  the stream is on and the row is within the source's `permission_lag_bound_s`. Each
+  publication, and the last page of each identity turn, also writes the source's
+  over-cap row: a reader in more of the source's groups than
+  `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` is admitted there only by an entry that
+  names them, and a group is no fresher than that row.
 - `domains` and `anyone`: a domain or public permission the store marks discoverable. A
   link-only share (one the store marks not discoverable) is left out: it lets someone
   who holds the link open the file, not find it.
@@ -3261,8 +3281,10 @@ mirrored source shared by the namespace or assigned to a worker subject, to
 stored in the source's options). A copy of that source admits the bot when its list names
 a mapped email, or a mapped group whose members row of the source is current and not
 deleted, whoever its members are: the mapping says the bot reads as the group, and the
-row says the group still exists upstream. A source assigned to a worker subject reads no
-membership, so its mapped groups admit nobody. The bot is never admitted as a list's
+row says the group still exists upstream. A source assigned to a worker subject has its
+memberships read only while its identity stream is on, each row current within the
+source's own bound, so its mapped groups admit nobody while the stream is off. The bot
+is never admitted as a list's
 owner or through a domain; an `anyone` list admits it as it admits every reader. A
 delegation token of the bot, its agents' tokens and a bot acting for a person read no
 mapping and cost no row read. A token alone cannot tell a bot from another service
@@ -4393,12 +4415,16 @@ deployment's operator creates and installs:
   repository's pull requests. Its listing names it as an issue's names an issue, so its
   revision, ignore lists, waits and retries are an issue's; a changed one is read by
   itself in one GraphQL query (`github_issues.pull_detail`): its state, draft flag,
-  branches, merge time and merge commit, its labels, its latest 100 reviews and its
-  latest 100 comments, then older comment pages as an issue's, until the bodies read,
-  the reviews' included, reach the byte bound. Reviews have no older page: a query that
-  a server error let answer only at a smaller size has them read again by themselves at
-  the size it asked, and the pull request waits unwritten while that read fails, so a
-  copy never holds fewer reviews because a request failed. It is composed as an issue is
+  branches, head and merge commits, merge time, its labels, the first 50 issues it
+  closes, its latest 100 reviews, its latest 100 comments and its latest 100 commits,
+  then older comment pages as an issue's, until the bodies read, the reviews' included,
+  reach the byte bound, and older commit pages until
+  `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` commits are read, never more pages than that
+  many commits fill and none past a page with no commit. Reviews have no older page: a
+  query that a server error let answer only at a smaller size has them read again by
+  themselves at the size it asked, and the pull request waits unwritten while that read
+  fails, so a copy never holds fewer reviews because a request failed. It is composed as
+  an issue is
   (`kinds.github_pulls`), with head lines `Pull request: <base> ← <head>` and, once
   merged, `Merged:` and `Merge commit:`; a draft reads `open (draft)`, and its state tag
   is `state:open`, `state:closed` or `state:merged`. Its reviews are turns among its
@@ -4409,17 +4435,63 @@ deployment's operator creates and installs:
   `source_draft`, `source_merged_at`, `source_base_ref`, `source_head_ref` and
   `source_merge_commit`, each only when set, which the kind's default facet rules read
   (`kinds.github.DEFAULT_PROFILE`: `state`, `merged_at`, `base_ref`, `head_ref` and
-  `merge_commit`), and `source_text_sha256`, its composed text's SHA-256. A default rule
-  whose id or field one of the source's own facet rules states, one this build does not
-  read included, is left to the source's rule (`source_profile.default_facets`), and the
-  defaults are never stored, so the profile a source shows holds its own rules alone. The
-  fields of the defaults a source applies are declared as its own rules' fields are
-  (`facet_reads.declared_of`), so a search's `facets` and `facet_counts`, a document
-  set's facet filters and the `facet_fields` of `knowledge.source.list` take them. The
-  sweep never asks for a stored pull
+  `merge_commit`), `source_text_sha256`, its composed text's SHA-256, and the facts its
+  links are derived from (`github_pulls.change_facts`): `source_closes`, the addresses of
+  the issues it closes, each in its own repository, while it is open or merged (one
+  closed unmerged closes nothing), and `source_commits`, its merge commit, its head
+  commit and then its other commits newest first, each once as a lower-case full hash,
+  at most `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX`, with `source_commits_omitted`
+  counting those that bound and the read left out. A default facet rule whose id or
+  field one of the source's own facet rules states, one this build does not read
+  included, is left to the source's rule (`source_profile.default_facets`), and the
+  defaults are never stored, so the profile a source shows holds its own rules alone.
+  The fields of the default facets a source applies are declared as its own rules'
+  fields are (`facet_reads.declared_of`), so a search's `facets` and `facet_counts`, a
+  document set's facet filters and the `facet_fields` of `knowledge.source.list` take
+  them. The sweep never asks for a stored pull
   request, since GitHub neither deletes nor transfers one; its copy is retired by its
   rule or its repository's scope. Each one written adds 1 to
   `loom.knowledge.change_requests_written`.
+- **Facts that become links.** An issue's comment query also asks, on its first page,
+  its latest 20 duplicate marks and unmarks while its REST `state_reason` is `duplicate`,
+  and, in a repository whose pull requests the turn reads, the first 25 pull requests
+  that close it; an installation that does not read pull requests is never asked them,
+  since GitHub then refuses the whole query. So an issue with no comment costs a query
+  when it has one of these to ask. GitHub answers an item that these facts, or a pull
+  request's closing references, name in a repository the installation may not read as
+  null, with a `FORBIDDEN` or `NOT_FOUND` error at its path beside the rest of the
+  answer. That item is left out and the rest is read (`github_issues._elsewhere`); an
+  error anywhere else, the field itself or its count included, still fails the read.
+  The issue's metadata stores `source_duplicate_of`, each item the latest mark or unmark
+  of this issue names as kept and marks it (at most 5), and `source_closed_by`, the
+  addresses of those pull requests that are open or merged, since GitHub lists one
+  closed unmerged too, each only when it has a value (`kinds.github.issue_facts`). Once
+  every live replica runs `kinds.github.GITHUB_LINKS_MIGRATION`, a derive of a github
+  item applies the kind's default field rules over these keys (`closes`, `closed_by`,
+  whose `fixed_by` is stored as the pull request's `fixes` link, and `duplicate_of`),
+  their trust entries, the `commit_references` extractor and a container rule reading
+  `owner` and `repo` of an issue's or a pull request's address, and runs the kind's own
+  derive (`kinds.github.derive_extra`, built for the source's profile before the wave's
+  contributors run, with the commit bound read and the backport patterns compiled): a
+  pull request a sync wrote aliases each `github://<owner>/<repo>/commit/<hash>` of its
+  `source_commits` to itself (`external_key`), so a commit an item names resolves to the
+  pull request that holds it (one that several hold, to the one that aliased it last),
+  and the source's backport rules link it to the original it carries (`backport_of`,
+  asserter `field:backports`). A backport rule this build cannot compile decides
+  nothing: no later rule is tried, and the stored `field:backports` link is kept as
+  stored, as an extractor's links are when this build does not run it. A read of the
+  pull request's own links takes at most 64 of the addresses it is aliased by
+  (`store.item_links.ALIASES_READ_MAX`),
+  its own lookup alias among them, in key order, so with the commit bound raised past
+  63 a link toward one of its commits, the merge and head commits included, may show
+  on the linking item alone. While the fleet the kind's gate reads cannot be read
+  (`source_profile.kind_gate`), a derive of a github item writes nothing and its record
+  reads `pending`, since a derive under either answer would retract the links and
+  aliases the other asserts. An issue's facts, and so the links of its own, are read
+  again only when its listing names it again, once its `updated_at` moves, as its
+  closing does; a mark taken back that does not move it leaves its link until the
+  issue's next change. A revalidation of an open pull request reads its commits past
+  the detail's own page only when its text changed and it is written again.
 - **Turning pull requests on and off.** The first turn that reads a repository's pull
   requests, after `pulls` is set or the installation gains the permission, lists the
   repository whole from its first issue (`phase: list`), since its listing of changes
@@ -4474,10 +4546,11 @@ deployment's operator creates and installs:
   GitHub's numeric user id as `id:<n>` (`store_kind: github`; the turn map's
   `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a
   login of digits, which the code plane's change history keys as `github:<login>`. A bot
-  or App account is marked non-human. The person preview does not match these keys yet
-  (`KindSpec.authors_unkeyed`): it answers a `github` source `no_author_ids`, and a
-  person's login given as a name finds their issues and comments by their turns' labels
-  when it holds at least three letters, the least a name may hold
+  or App account is marked non-human. The person preview matches these keys by the user
+  id given as an upstream id (`KindSpec.author_id_form`, `github:id:<number>`), and
+  answers a `github` source `no_author_ids` while the request gives none; a person's
+  login given as a name also finds their issues and comments by their turns' labels when
+  it holds at least three letters, the least a name may hold
   (`person_hash.MIN_NAME_CHARS`); a shorter login finds none. Every write goes through
   `native_write.write_native`, which runs the speaker suppression, so a person erasure's
   keep-out leaves the turns of a person it names out of every later write
@@ -4918,8 +4991,10 @@ projects only. The turn is `source_sync_linear_teams`.
   `linear://<organization>/issue/<id>`, titled `<identifier> <title>`, linked to its
   page, with its comments as turns (`kinds.issues.compose_issue`), each author a
   participant keyed by the tracker's user id (`uid:linear:<id>`, an integration marked
-  non-human). Its tags are `team:`, `project:`, `state:`, `label:` and `priority:`. A
-  project, a project update and a customer request are plain documents at
+  non-human), which a person preview matches by the id given as `linear:<user id>`. Its
+  tags are `team:`, `project:`, `state:`, `label:` and `priority:`. A project, a project
+  update and a customer request are plain documents, which name their authors by display
+  name alone, at
   `linear://<organization>/project/<id>`, `project-update/<id>` and
   `customer-request/<id>`; a project document lives at its own link, as a project item's
   do. An address names the organization and the node, never the team, so an issue moved
@@ -5004,12 +5079,15 @@ projects only. The turn is `source_sync_linear_teams`.
   keeps each private team's copies in the namespace's mirror for the team's members, and
   `access: "namespace"` reads them for every reader of the namespace once the person
   adding the source attests it (`private_teams_attested`, person-only, its statement's
-  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI). Members
-  access needs sign-in and `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons
-  `members_need_auth` and `mirrored_sources_off`); namespace access without the
-  attestation, or the attestation without it, is refused (`private_teams_not_attested`,
-  `private_teams_attested`). An update that names either option is refused
-  (`access_fixed`): changing who reads the copies takes a new source.
+  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI, the
+  dashboard's **Private teams** choice). Members access needs sign-in and
+  `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons `members_need_auth` and
+  `mirrored_sources_off`); `knowledge.source.list` answers `linear_private_team_members`
+  from the same check, to a caller who may add sources, and the dashboard offers the
+  members choice by it. Namespace access without the attestation, or the attestation
+  without it, is refused (`private_teams_not_attested`, `private_teams_attested`). An
+  update that names either option is refused (`access_fixed`): changing who reads the
+  copies takes a new source.
 - **Members access.** Every turn of a source in the mirror reads private teams' members,
   every page, up to `knowledge_source_acl_max_entries`: a team past it is
   `members_over_limit` and one whose read fails is `unread`, and either admits nobody to

@@ -679,9 +679,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   `excluded`, paused or not.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
-  verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A bot reading on
-  its own token passes as the principals the source's `reads_as` mapping names for its
+  verified identity, the list's owner and the source's group evidence within the
+  source's bound (`source_access.membership_bound_s`: an assigned source's
+  `permission_lag_bound_s` while its identity stream is on, and none while it is off;
+  another source's `knowledge_source_acl_stale_seconds`), as a mirror read admits a
+  copy: a group admits no caller the source's over-cap row names, and nobody while that
+  row is `*` ([identity stream](access-lists.md#identity-stream)). A bot reading on its
+  own token passes as the principals the source's `reads_as` mapping names for its
   labels, as a mirror read admits it
   ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
   identity passes only a list open to anyone. A connected source's list also

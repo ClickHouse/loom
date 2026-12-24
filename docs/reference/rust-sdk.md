@@ -257,6 +257,13 @@ metadata keeps the answer's `ignored_args`. For an operation whose checked field
 include `audience`, an answer that does not echo the audience the request sent
 is not applied either.
 
+`Error::PastTimeNotAnswered { op, fields }` reports an answer with no past-time
+`coverage` block to a request that carried a time field (`known_as_of`, `as_of`):
+the server that answered did not read the field and served today's state, as an
+older build does during a rolling upgrade. `fields` names the time fields sent.
+It is `Dependency` and retryable
+([past-time reads](../features/memory/past-time-reads.md#a-client-checks-the-coverage)).
+
 The default timeout is 60 seconds per HTTP attempt, including the response
 body. Call options override client defaults for one call. Retries after
 dispatch require declared idempotence. Declared idempotent writes reuse one
@@ -404,6 +411,17 @@ Use one store for one conversation and give it to every client of that
 conversation. Clones share it: `with_retry`, `with_automatic_capture` and a run
 handle. The blocking client has the same three methods: `session_protection`
 and `declare_session_protection` on its builder, and `with_automatic_capture`.
+
+## Labelled writes
+
+`.require_write_labels(true)` on the builder sends `memory.set`, `memory.pin` and
+`knowledge.upsert` only once `ops.capabilities` reads `write_labels` `enforced`. Until then
+such a call fails with `Error::NotApplied` whose `fields` is `["write_labels"]` and whose
+`stored` is false, and sends nothing. `enforced` is kept for the client's life and its
+clones, `pending` for `WRITE_LABELS_PENDING_FOR` (30 s). `Capabilities::write_labels`
+holds the value a `permissions` call read. Every other write of content (`knowledge.add`,
+`memory.bulk_set`, `memory.update`, `memory.update_by_id`) computes no label and is sent
+and stored unlabelled whatever the option. The blocking builder takes the same option.
 
 ## Blocking client
 

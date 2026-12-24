@@ -42,6 +42,7 @@ import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./Sour
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
+import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import { SourceChecklist } from "./SourceChecklist";
 import {
@@ -297,6 +298,10 @@ type AddSourceProps = DialogProps & {
   /** `knowledge.source.list`'s `slack_private_channels`: a slack source may read private
    *  channels of a restricted place. */
   slackPrivateChannels?: boolean;
+  /** `knowledge.source.list`'s `linear_private_team_members`: a tracker source of teams may
+   *  keep its private teams for each team's members. With a `destination`, the answer of the
+   *  list of the place picked. */
+  linearPrivateTeamMembers?: boolean;
 };
 
 export function AddSourceDialog(props: AddSourceProps) {
@@ -318,6 +323,7 @@ function SourceRegistration({
   allowShared: fixedShared = true,
   destination,
   slackPrivateChannels = false,
+  linearPrivateTeamMembers = false,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
   const noun = destination?.noun ?? openedNoun;
@@ -452,10 +458,20 @@ function SourceRegistration({
   useEffect(() => {
     // The line belongs to the pick whose audience changed.
     setAudienceChanged(false);
+    // Each statement is given for the place picked: the tracker's and the github source's
+    // name its readers, and the notice the slack members were told names its title.
+    setForm((f) =>
+      f.privateTeamsAttested || f.privateAttested || f.membersNotified
+        ? { ...f, privateTeamsAttested: false, privateAttested: false, membersNotified: false }
+        : f,
+    );
   }, [picked]);
-  // Once the failed Add has let go of the buttons, Check is where the person goes next.
+  // Once the failed Add has let go of the buttons, the person goes next to the tracker's
+  // statement it cleared, which keeps Check off while the form shows it, else to Check.
   useEffect(() => {
-    if (audienceChanged && busy === null) checkButton.current?.querySelector("button")?.focus();
+    if (!audienceChanged || busy !== null) return;
+    const statement = document.getElementById(PRIVATE_TEAMS_ATTESTED_ID);
+    (statement ?? checkButton.current?.querySelector("button"))?.focus();
   }, [audienceChanged, busy]);
   // A worker subject's connection has no kind and no credential: only the name is the
   // add form's to check, once it holds text.
@@ -472,7 +488,9 @@ function SourceRegistration({
   const accountReady = !connected || account.ready;
   const currentFingerprint = useRef(fingerprint);
   currentFingerprint.current = fingerprint;
-  const usesLinks = form.inputMode === "links" && !sharedOnlyKind(form.kind) && !notionWorkspace(form);
+  // A tracker source of teams sends its items, as the form shows no links field for it.
+  const usesLinks =
+    form.inputMode === "links" && !sharedOnlyKind(form.kind) && !notionWorkspace(form) && !linearTeams(form);
   const previewReady = !usesLinks || (preview?.fingerprint === fingerprint && preview.valid);
   // The check answered for the form, account and destination as they are now.
   const answered =
@@ -504,6 +522,10 @@ function SourceRegistration({
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
   }, [privateOffered, form.privateChannels, form.audienceAttested]);
+  // Member access to a tracker's private teams goes with the list that offered it.
+  useEffect(() => {
+    if (!linearPrivateTeamMembers && form.privateTeams === "members") setForm((f) => ({ ...f, privateTeams: "" }));
+  }, [linearPrivateTeamMembers, form.privateTeams]);
   const audience = form.privateChannels !== "namespace" || form.audienceAttested;
   const attested = !slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience);
   // A github source: the checklist this check answered, and the person's statement for the
@@ -552,6 +574,14 @@ function SourceRegistration({
         if (!current()) return;
         if (audience.kind !== "same") {
           setChecked(null);
+          // The tracker's and the github source's statements were given for the readers the
+          // check listed, which this read did not confirm: they are given again. The slack
+          // notice names the title, which did not change.
+          setForm((f) =>
+            f.privateTeamsAttested || f.privateAttested
+              ? { ...f, privateTeamsAttested: false, privateAttested: false }
+              : f,
+          );
           if (audience.kind === "changed") setAudienceChanged(true);
           else setError(audience.words);
           return;
@@ -731,6 +761,7 @@ function SourceRegistration({
         destination={destination}
         repos={repos}
         restricted={restricted}
+        teamMembers={linearPrivateTeamMembers}
         slackPrivate={
           <SlackPrivateChannels
             form={form}

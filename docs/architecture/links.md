@@ -380,8 +380,55 @@ with `origin: namespace`; its `origin` input lists one of the two.
 | `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
 | `member_of`    | `has_member`    | any        | any            |                                       |
 | `moved_to`     | `moved_from`    | item       | item           |                                       |
+| `decided_in`   | `decided_from`  | item       | decision       | reserved; direction item to decision  |
+| `supersedes`   | `superseded_by` | decision   | decision       | reserved                              |
+| `restates`     | `restated_by`   | decision   | decision       | reserved                              |
+| `revises`      | `revised_by`    | decision   | decision       | reserved                              |
 
-No seed relation states a direction, an attribute or a cardinality.
+A decision end is `item:decision`, a decision address
+([decision addresses](#decision-addresses-and-lineage-links)). Only `decided_in` states a
+direction, and no seed relation states an attribute or a cardinality.
+
+The last four are the decision relations, of authority class `strong`. Only decision
+lineage writes links under them, and a namespace cannot take their names over:
+
+- a registration that gives one of the names relation fields or a derived rule is refused
+  `relation_reserved`, unless it retires the row; a memory verb of the name registers as
+  any memory verb does, and links still read the seed entry;
+- a link under any of their spellings, from a declaration, a profile field rule, an
+  extractor output, a block field or a finding schema's `link`, is refused
+  `relation_reserved`, and a source profile or a schema that names one is refused at its
+  write;
+- the index keeps the seed entry over any namespace row of the name, and leaves out a
+  namespace relation named as one of their names or inverses with every spelling it
+  lists; a namespace relation that lists one of their spellings as its inverse or an
+  alias is served without that spelling, so a link to it reads under its own name. The
+  server log warns of a relation left out and of a spelling lost;
+- a read serves a row under one of their names or inverses only when the lineage
+  asserter wrote it.
+
+`namespace.list_ontology` answers the four with `reserved: true` and never lists a
+namespace row of their names in their place; that row is listed with
+`origin: namespace`, and the register answers it as stored. `shadowed: true` marks a
+live namespace relation, one with relation fields or a derived rule, that shares a
+spelling with a decision relation: on a seed entry, the namespace's row of its name; on
+a namespace entry, a relation named as one of their inverses, or one that lists one of
+their spellings as its inverse or an alias. A plain memory verb of one of the names is
+the memory plane's alone and is not shadowed.
+
+A namespace that registered one of the four names, or one of their inverses, as a
+relation or a memory verb under a build that allowed it loses that name for links: its
+stored links are no longer served, the next derive of each item tombstones them, and a
+profile or a schema that still names it is refused until it names another relation. A
+relation also loses every other spelling it lists. The way out is to register the
+relation under another name, point the profiles and schemas at it (a profile change
+derives the stored items again, so the links come back under the new name), and retire
+the old relation: from its Structure menu for a decision relation's name, with the
+row's **Retire** for an inverse. A relation that lists one of their spellings as its
+inverse or an alias keeps its name and loses that spelling: an edit gives it another,
+since an edit that keeps it is refused `relation_alias_conflict`. A retire is a
+registration with status `tombstoned`, which keeps the stored fields and is never
+refused for a decision relation's spelling.
 
 A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
 seed's. An entry of a seed name whose seven relation fields are all at their defaults,
@@ -410,7 +457,8 @@ runs every stated link through them before it stores one
 `normalise` turns a stated link into its stored form. A spelling the index does not hold,
 or a pending relation, is refused `relation_unknown`; a retired one, `relation_retired`;
 a derived rule's name, `derived_relation`, since a rule's links are computed at read
-([derived rules](#derived-rules)).
+([derived rules](#derived-rules)). A decision relation is refused `relation_reserved`
+unless decision lineage writes it (`lineage`, [seed vocabulary](#seed-vocabulary)).
 An inverse spelling swaps the ends and stores the link under the relation's name, as
 does a forward spelling whose ends fit the relation's direction only the other way
 round. A link from an address to itself is refused `self_link`, and an end outside the
@@ -431,9 +479,11 @@ stored edges stay served; every edge answers its relation's name. It compares th
 `rel_type` with those spellings exactly, with no case folding, so a view writes them as
 registered: lower-case, with underscores. Rows of one relation between the same two items
 are one link, and a reader's row limit counts links. Accepted and retired relations are
-served, a pending one or a memory verb never; an inverse spelling, or one no served
-relation maps, is not served
-([record contract](../features/tracker/record-contract.md#required-tables)).
+served, a pending one, a memory verb or a decision relation never; an inverse spelling, or
+one no served relation maps, is not served
+([record contract](../features/tracker/record-contract.md#required-tables)). A decision
+relation's spelling maps to none, even one a namespace relation lists, since an edge row
+is not decision lineage.
 
 ### Limits, audit and upgrades
 
@@ -522,6 +572,30 @@ thing:
 Each cut trims what it leaves, so a canonical address is its own canonical form and has
 the key of every spelling of it.
 
+### Decision addresses and lineage links
+
+A decision is addressed as `decision:<namespace>/<memory key>`, and one of its versions
+as `decision:<namespace>/<memory key>/<version>` (`decision_address`). Each part is
+percent-encoded with nothing left safe, so a `/`, `?`, `#` or `%` in a key stays inside
+its part and an address has one spelling: `parse_decision_address` answers the parts only
+for that spelling, and None for one or more than three parts, an empty part, a
+lower-case escape or another scheme. The namespace is the one the decision is read under,
+a collection and never its mirror. An endpoint of such an address is `item:decision`.
+
+`assert_lineage_links` in `server/knowledge/app/item_links_write.py` writes a decision's
+lineage: `decided_in` from each source item to the decision, `supersedes` from a version
+to the version it replaced, and `restates` or `revises` from the decision to an earlier
+decision of another scope. It replaces the decision's whole set of lineage links as any
+writer replaces its class, each row `declared` and settled strong by the class (rule
+`relation:<name>`), asserted by `lineage:decision` and owned by the decision address. A
+set that does not fit its decision (`check_lineage`) raises ValueError, a caller's bug.
+With `erase`, every version of each lineage key the decision holds outside the set,
+whether this call or an earlier one tombstoned it, is deleted with lightweight deletes,
+the end rows first, and the reads that choose those keys are decision reads; `[]` with
+`erase` leaves no row the decision owns. No Loom path calls the writer: a test holds the
+list of modules that may call it, which is empty, and checks that only the link writer
+passes `lineage` to `normalise` or `plan`.
+
 An entity key holding a contact, such as an email address, is refused
 (`contact_in_clear`): no entity address holds a contact in clear. The contact rule is
 `server/core/keyed_hash.py`'s, which the person keep-out list of erasure reads too.
@@ -559,7 +633,21 @@ strong links first, and counts the rest as capped.
 | derive     | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
 | unsourced  | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
 | retraction | every class and every alias                                            | when a document is deleted or retired                               |
-| a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links` and `assert_aliases`; no op calls them yet           |
+| a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
+
+`assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
+is given and tombstones the owned keys it names, touching no other row of the owner, so
+one person's assertion is written or retracted beside another person's of the same
+class. Each assertion passes the registry as above; the per-item cap does not apply. An
+agent's finding, a record of a schema that declares `link`
+([findings as links](../features/memory/writing.md#findings-as-links)), is owned by its
+record's address, `record:<namespace>/<schema>/<key>`. A record write asserts the agent's
+link with `assert_links` over the `agent:` class and retracts with `assert_exact` the
+confirmations of a link it moved or of another user's record; `knowledge.links.confirm`
+writes one person's decided assertion with `assert_exact`. Both hold one lease per
+finding and read the record's head under it (`server/knowledge/app/findings.py`). A
+write whose record is no longer the key's newest active one asserts nothing: a later
+write of the key links it, and a record erased or retired since needs no link.
 
 A derive reads each written source item's stored row, never a fetch: its contributors
 (`Contributor`) read the text an agent's read serves of it, tags and fields with the
@@ -809,6 +897,30 @@ clear, and both read the stored row only. A worker's copy, at an assigned source
 address, derives with `link_edges` off: its source takes no profile, and its items are
 its worker's.
 
+**Kind rules.** A source kind may ship default rules (`KindSpec.default_profile`), which
+a derive applies under the source's own (`source_profile.with_defaults`, never stored),
+and its own derive (`KindSpec.derive_extra`), a contributor of the `links` class under
+`field:` asserters that may also assert aliases. `kind_rules` builds that derive for the
+source's applied profile on the event loop, before the wave's contributors run in a
+worker thread, so what it reads past its input, a setting or a compiled pattern, is read
+there, as the facet rules' patterns are. A digest comparison, such as the re-derivation
+pass's or a dry run's of the stored profile, reads the applied profile alone
+(`applied_profile`), which builds no derive. The default rules and the kind's own derive
+both change what a derive writes, so a kind's default field rules, trust entries,
+extractors and container rule, and its own derive, apply only once every live replica
+runs the kind's `links_gate` (`source_profile.kind_gate`, read once a wave and given to
+`kind_rules` for both); before that a derive applies the kind's facet rules alone,
+without the profile's backport rules, under the class digests the previous build
+computes, so the two builds do not retract each other's links. The `keys` class is
+digested under the source's own profile, which a write keys its chunks under
+(`key_outputs.key_profile`), never with the kind's defaults, so a default container rule
+moves only the derive's classes. While the fleet cannot be read, a wave with an item of
+the kind fails before it writes, its records read `pending`, and the re-derivation pass
+marks none of the kind's sources due: a derive under either answer would retract what
+the other asserts. The `github` kind's own derive aliases a synced pull request's
+commits to it (`external_key`) and asserts its backport link
+([a GitHub source](document-sources.md#a-github-source)).
+
 **Trust.** Each contributor builds a link's origin with `trust_policy.origin_of` (the
 rule id, the field, the item's canonical address and its stored author) and asks
 `trust_policy.decide`, which answers `strong` and the id of the first entry whose set
@@ -875,7 +987,7 @@ stored copy again. `behind` marks a copy whose record's digest differs from the 
 profile's for the classes this build derives (`derive_classes`), so a profile change
 derives unchanged copies again from their stored rows; a class another build runs is not
 compared, nor the `keys` class, which a derive from a stored row cannot bring current
-(`applied_classes` holds both, and the re-derivation brings `keys` current, as
+(`applied_digests` holds both, and the re-derivation brings `keys` current, as
 [re-deriving after a profile change](#re-deriving-after-a-profile-change) says), and a
 build that runs no class marks none behind. A
 profile row that does not decode, or a read of the profiles that fails, fails the wave,
@@ -1289,9 +1401,11 @@ the rows stored strong and not downgraded; with `all` it keeps every row, a down
 row served as `lead`. A row is downgraded when its asserter is an extractor version the
 scope does not let serve strong links ([extractor audits](#extractor-audits)):
 `EVERY_EXTRACTOR` for every `extractor:` asserter, or `StrongOnly` for every one but the
-pairs it names; every scope binds one of them. The term is one of two fixed SQL texts
-with every value bound, and it filters in the statement,
-before the rows are joined, so a strong link read with `strong` lists no lead asserter.
+pairs it names; every scope binds one of them. Under both, a row of a decision relation
+is kept only when `lineage:decision` asserted it, so a row another writer stored under one
+of their names, such as an earlier build's, is never served. The term is one of two fixed
+SQL texts with every value bound, and it filters in the statement, before the rows are
+joined, so a strong link read with `strong` lists no lead asserter.
 
 ### The end read
 
@@ -1360,10 +1474,11 @@ withheld from reads (`link_targets.readable`) and its label scope admits the row
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
 copy is never read. A row is kept only when its owner is live and readable and its other
 end resolved, and only then is it joined into a link and counted: `degree`, a cut's
-`remaining` and every cursor count readable links alone. A node shows the namespace a
-reader reads an item in, a mirrored copy's registration rather than its mirror, and
-never a copy's suffix, and the kind of source that wrote it, read once for the seed and
-the nodes an answer serves.
+`remaining` and every cursor count readable links alone. A decision address resolves to
+no head and its owner has none, so a lineage row is dropped and counted nowhere. A node
+shows the namespace a reader reads an item in, a mirrored copy's registration rather than
+its mirror, and never a copy's suffix, and the kind of source that wrote it, read once for
+the seed and the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
 as the item asserting a served link, keeps the admission its check returned. A link
@@ -1372,6 +1487,21 @@ that serves a copy's links without the link that reached the copy still holds it
 proof. The answer retains their proof (`source_publication`), which checks each copy
 again before the answer is sent, so access that ends between the read and the answer
 refuses it, as for every other read that serves a copy.
+
+A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
+than a document head, as an owner and as an other end (`findings.resolve_records`): one
+keyed head read of the records for every finding address of the batch and one schema read
+per distinct schema, gathered, and neither when the batch holds no finding address. The
+record is a live node of kind `record` in its own namespace, titled with its title
+field's text (at most 200 characters) or `<schema>/<key>`. It resolves only in a
+namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no record)
+whose rows the reader's label scope leaves none out of (`LabelScope.leaves_out`: the
+record's own label columns are not read), only for a token not bounded to one user, since
+records are keyed with no user, and only while the record is active. Otherwise, and when either read fails, the finding's links
+are dropped and the read still answers; when a read fails, `degraded` names
+`knowledge: finding_records_unread`. A row a finding owns is kept when its record
+resolves in the row's namespace, which then counts as the namespace of an item asserting
+the link the reader may read.
 
 ### Joining, order and cursors
 
@@ -1763,7 +1893,7 @@ lap starts (`domain.item_derive.due`):
 - as a backfill, when the profile's version passes the version the last lap targeted:
   an apply that changed the profile;
 - as a catch-up, while no lap runs, when the class digests this build applies
-  (`applied_classes`: `links`, `extractors`, `facets`, `blocks` and `keys`) differ from
+  (`applied_digests`: `links`, `extractors`, `facets`, `blocks` and `keys`) differ from
   those the last lap targeted: the first lap once the link writers run, a build that
   applies a new class, a new version of a shipped extractor, or the `text` part once
   every replica derives from the text a read serves
@@ -2175,16 +2305,17 @@ missing required key or a value outside its `enums`), `block_untrusted` and
 lookup that fails raises before anything is written, so the wave is tried again.
 
 A `stack_signature` facet rule hashes the first frames of a section or a fenced block,
-each normalised by one linear scan. The value's span runs from the first frame line read
-to the last, so a passage cut out between them gives no value, and one cut out elsewhere
-in the section leaves it. A `dictionary` facet rule names the codes another field holds
-through a dataset stored in the source's registration namespace: after the contributors
-return, the derive asks `facet_dictionaries.lookup_many` once a namespace for every code
-of the wave, one catalog read and one keyed read of the served snapshot's rows per
-dataset (`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two rows hold takes the
-first name, a row whose name cell is empty passed over, its slot columns sent as
-`Identifier` parameters), both cached a minute. A dataset with no served snapshot is not
-cached, so the next apply or wave after its ingest reads it.
+each normalised by one linear scan. A line a passage was cut out of is no frame. The
+value's span runs from the first frame line read to the last, so a passage cut out
+between them gives no value, and one cut out elsewhere in the section leaves it. A
+`dictionary` facet rule names the codes another field holds through a dataset stored in
+the source's registration namespace: after the contributors return, the derive asks
+`facet_dictionaries.lookup_many` once a namespace for every code of the wave, one
+catalog read and one keyed read of the served snapshot's rows per dataset
+(`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two rows hold takes the first
+name, a row whose name cell is empty passed over, its slot columns sent as `Identifier`
+parameters), both cached a minute. A dataset with no served snapshot is not cached, so
+the next apply or wave after its ingest reads it.
 
 A profile's `boilerplate` rules run in the sync's `write_document`, before the upsert
 input is built: the stored text holds none of it, hidden passages and the turn map are
@@ -2314,18 +2445,20 @@ counts none twice.
 lookup per link.
 
 **Erasure fence.** A turn reads nothing but a fence a cut turn left (below) while an
-erasure that reaches its namespace is open, any user erasure of the org included. A page
-that read before an erasure began or ended deletes, after its insert, the rows whose
-link `item_links` no longer holds, and ends the turn with its cursor where it was. The
-delete counts as done once every active replica applied it, so a replica that is down
-holds back no turn. A page with nothing to write ends it the same way, so no cursor is
-written while such an erasure runs. The keys of a page's rows are written to the
-namespace's fence row in one write before its first insert, and cleared at the end of
-the turn. The row names each item, asserter and relation once, with the two key numbers
-of each of its links, about 45 bytes a link. A turn cut between an insert and its check,
-by a failed statement or a stopped process, leaves them there, and the namespace's next
-turn, an attempt in the same pass included, first deletes the rows of those keys whose
-link is gone.
+erasure that reaches its namespace is open: the namespace's own, any user erasure of the
+org, and a speaker erasure whose entity step reaches the namespace, every namespace
+under an org-wide confirmation and the stored scope's under a namespace admin's
+(`scopes.may_cover_links`). A page that read before an erasure began or ended deletes,
+after its insert, the rows whose link `item_links` no longer holds, and ends the turn
+with its cursor where it was. The delete counts as done once every active replica
+applied it, so a replica that is down holds back no turn. A page with nothing to write
+ends it the same way, so no cursor is written while such an erasure runs. The keys of a
+page's rows are written to the namespace's fence row in one write before its first
+insert, and cleared at the end of the turn. The row names each item, asserter and
+relation once, with the two key numbers of each of its links, about 45 bytes a link. A
+turn cut between an insert and its check, by a failed statement or a stopped process,
+leaves them there, and the namespace's next turn, an attempt in the same pass included,
+first deletes the rows of those keys whose link is gone.
 
 **Cursors.** The worker keeps a namespace's cursor and its fence in two
 `loom.code_index_state` rows of the state namespace `link_target_check`, keyed by the
@@ -2421,8 +2554,12 @@ user wrote would let a read of the newest version serve an older one again. A ke
 read from both tables of a pair, so a run that stopped between two deletes finds what it
 left on the retry. A link's check row goes with the link, after it in each key chunk, and
 its keys are read from the check table too, so a run that stopped between the two finds
-it. Another item's link that names an erased address stays: that item's own text states
-it.
+it. Another item's link that names an erased address stays, since that item's own text
+states it, unless it is a mention of one of the person's entity addresses, which the
+entity step deletes (below). A decision's lineage rows are `item_links` and
+`item_link_ends` rows its address owns: the namespace step reaches them in the decision's
+collection or in its mirror, and the user step by the `user_id` of the writer that stated
+them.
 
 A person erasure (a `speaker` scope) binds none of these steps. Its rewrite of a
 source's item is a write of the item, which derives it again from the rewritten text, so
@@ -2431,6 +2568,23 @@ then reaches the tables as any privacy purge does (below): a removed document's 
 from all nine, and below each rewritten head the keys its owner no longer asserts. The
 person's link ends, aliases, person facet values and
 `person:` assertions go in a `user_id` erasure of the person.
+
+Both erasures of a person also run the entity step (`entity.erase_person` in a user
+saga, `speaker.entities` in a speaker saga; `server/erasure/store/steps_entities.py`),
+which plans from the person's entity records
+([entity identity](entity-identity.md#erasure)). By address key, it deletes every
+mention link (`relation = 'mentions'`) to one of the person's entity addresses that no
+record outside the plan holds: their record addresses, the declared and lookup alias
+addresses their records own, and the mention addresses a `same` decision tied to them.
+Both end rows go, then the link row and its check row. It deletes the entity alias rows
+(`entity:` canonical addresses) that the person's records and decisions own, or that are
+keyed by one of their addresses in the namespace where it is theirs, by whole key from
+both alias tables. Its reach is every namespace of the org for a user erasure and for a
+speaker erasure an org admin confirmed, and the stored scope's namespaces for one a
+namespace admin confirmed. These rows carry `user_id` `-`, so no user predicate of the
+census matches them: the step counts what it left before it deletes the records, and a
+speaker erasure's residue plans again and counts them. The step binds no legal hold: a
+held document's mention links of the person go too.
 
 A legal hold keeps a held owner's rows. A link, check or alias row belongs to the item
 that asserts it, so its hold kind is `owner_doc`, which names the row by
@@ -2541,6 +2695,16 @@ unfiltered, without counts; the SDKs raise their not-applied error and the dashb
 says that not every filter was applied. The filters and counts read only tables every
 build of this schema holds.
 
+A build that predates the decision relations knows none of the four names: it refuses a
+link under one as `relation_unknown` unless the namespace registered the name. A relation
+registration it accepts under one, with relation fields or a derived rule, is ignored by
+a later build's link registry, which lists it as shadowed; a memory verb registration is
+not shadowed and serves memory extraction alone. Its reads drop decision ends, and a
+later build's read serves no row of the four names but a lineage one, so nothing another
+writer stores under them is served.
+Its `namespace.list_ontology` answers without `reserved` and `shadowed`, which the
+dashboard reads as false. No table or column changes.
+
 A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a
 move retracts nothing, and the earlier build retracts nothing either. The rows those
@@ -2622,7 +2786,7 @@ build writes is erased by this one.
   `pending_items`, `holds_items`, `retract_source_rows`, `mark_source_pending` and the
   inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
-  `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
+  `assert_links`, `assert_exact`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
   `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `record_move`,
   `preview_plan`.
 - `server/knowledge/domain/source_profile.py`: `SourceProfile`, `LinkFieldRule`,
@@ -2661,6 +2825,10 @@ build writes is erased by this one.
   `downgrade_for`, `due_versions`, `fill_serving`, `below_floor_count`.
 - `server/knowledge/app/links_expand.py`: `prepare`, `following`, `decorate` and
   `shed_linked`, a search's `expand.links`.
+- `server/knowledge/domain/findings.py`: `SchemaLink`, `parse_link`, `loads_link`,
+  `link_relation`, `finding_address`, `parse_finding_address`, `finding_title`; and
+  `server/knowledge/app/findings.py`: `check_link`, `prepare`, `record_written`,
+  `handle_knowledge_links_confirm`, `resolve_records`, an agent's finding.
 - `server/knowledge/api/models_links.py`: `LinksRequest`, `ExpandRequest`, the `graph`
   models and `LinkedItem`.
 - `server/erasure/store/steps_item_links.py`: the namespace and user erasure steps.

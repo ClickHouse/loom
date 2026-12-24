@@ -38,7 +38,7 @@ import itertools
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal, Protocol, cast
+from typing import Any, ClassVar, Literal, Protocol, cast
 
 from server.auth import authz, sharing
 from server.auth.context import current_auth, principal_of
@@ -168,8 +168,10 @@ class IndexLine:
 
 
 class CardProvider(Protocol):
-    """Cards of another type (a repository set, a registration) for every answer, read for
-    the request's principal (`current_auth`), and their index lines, read for no one."""
+    """Cards of one other type (a registration, a composite read) for every answer, read
+    for the request's principal (`current_auth`), and their index lines, read for no one."""
+
+    card_type: ClassVar[CardType]  # the type of every card `cards` returns
 
     async def cards(
         self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()
@@ -1145,14 +1147,17 @@ async def provided_cards(
     sources: Sequence[str] = (),
     source_kinds: Sequence[str] = (),
     parts: frozenset[CatalogField] | None = None,
+    card_type: CardType | None = None,
 ) -> list[CatalogCard]:
     """Every registered provider's cards of `namespaces` as the request's principal reads
-    them. Each provider builds only the cards `sources` names (`CardProvider.cards`'
-    `names`), and the kinds in `source_kinds`, when given, narrow them as a source's card
-    is narrowed. A provider fills no optional part but `mode`, which `parts` without it
-    leaves out."""
+    them, or only the cards of the provider of `card_type` when given. Each provider
+    builds only the cards `sources` names (`CardProvider.cards`' `names`), and the kinds
+    in `source_kinds`, when given, narrow them as a source's card is narrowed. A provider
+    fills no optional part but `mode`, which `parts` without it leaves out."""
     cards: list[CatalogCard] = []
     for provider in _providers:
+        if card_type is not None and provider.card_type != card_type:
+            continue
         cards += [
             c
             for c in await provider.cards(org, namespaces, names=sources)
@@ -1169,7 +1174,7 @@ async def full_card(
 ) -> CatalogCard | None:
     """The one card of `card_type` named `card` as the request's principal reads it: a
     source's from the namespace's sources, every part but the contract filled and every
-    item listed, another type's from the providers; None when it is absent."""
+    item listed, another type's from the provider of that type; None when it is absent."""
     return await _one_card(org, namespace, card, card_type, parts=None)
 
 
@@ -1189,12 +1194,17 @@ async def _one_card(
     parts: frozenset[CatalogField] | None,
 ) -> CatalogCard | None:
     """The card of `card_type` named `card`, filling only `parts` (every part but the
-    contract with None); None when the request's principal is shown none."""
+    contract with None); None when the request's principal is shown none. Only the
+    provider of `card_type` is asked: another provider's card of the name, such as a
+    composite whose namespace's reach could not be verified, leaves no note on a look-up
+    of a registration (`catalog_probe.check_shown`). No provider gives a repository
+    set's card, so its look-up reads nothing and answers None."""
     if card_type == "source":
         found = await cards_for(org, [namespace], sources=[card], parts=parts)
     else:
-        provided = await provided_cards(org, [namespace], sources=[card], parts=parts)
-        found = [c for c in provided if c.type == card_type]
+        found = await provided_cards(
+            org, [namespace], sources=[card], parts=parts, card_type=card_type
+        )
     return found[0] if found else None
 
 
