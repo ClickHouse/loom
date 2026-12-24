@@ -505,6 +505,118 @@ def test_a_deleted_member_selects_the_member_whose_file_list_holds_its_files(
     assert [p for p in out.stdout.decode().split("\0") if p] == members
 
 
+def _color_projects(root: Path, app_files: list[str]) -> None:
+    """The root names `app` and `lib`. `app` lists `app_files`, and `lib` lists blue.ts and
+    `../app/x.ts`; each maps `@target` to its own color file, which x.ts imports, so
+    tsc 5.9.3 `--traceResolution` resolves the import to red.ts under `app` and to blue.ts
+    under `lib`."""
+    references = [{"path": "app"}, {"path": "lib"}]
+    _write(root, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    app = {"compilerOptions": {"paths": {"@target": ["./red.ts"]}}, "files": app_files}
+    _write(root, "app/tsconfig.json", json.dumps(app))
+    lib = {"compilerOptions": {"paths": {"@target": ["./blue.ts"]}}}
+    _write(root, "lib/tsconfig.json", json.dumps({**lib, "files": ["blue.ts", "../app/x.ts"]}))
+    _write(root, "app/keep.ts", "export const keep = 1;\n")
+    _write(root, "app/red.ts", 'export const color = "red";\n')
+    _write(root, "lib/blue.ts", 'export const color = "blue";\n')
+    _write(root, "app/x.ts", 'import { color } from "@target";\nexport const x = color;\n')
+
+
+def test_a_config_that_drops_a_file_selects_the_project_that_owns_it_now(tmp_path: Path) -> None:
+    """`app` and `lib` both list `app/x.ts`, which `app` owns, as its directory holds it,
+    and the window drops x.ts from app's `files`: `lib` owns it at the head, and its run
+    alone gives the merge x.ts's document, its import resolved to blue.ts, so the filter
+    rebuilds `lib` beside `app`, where the directory rule rebuilds `app` alone and the
+    merge would keep the rows of x.ts that `app` compiled against red.ts. A window that
+    edits lib's config gives `app` no file it did not own, and rebuilds `lib` alone."""
+    _color_projects(tmp_path, ["keep.ts", "x.ts", "red.ts"])
+    _commit(tmp_path, "base")
+    _color_projects(tmp_path, ["keep.ts", "red.ts"])
+    head = _commit(tmp_path, "app drops x.ts")
+    assert _selected(tmp_path, ["app", "lib"], "app/tsconfig.json", base=f"{head}~1") == [
+        "app",
+        "lib",
+    ]
+    lib = json.loads((tmp_path / "lib/tsconfig.json").read_text())
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({**lib, "compilerOptions": {}}))
+    head = _commit(tmp_path, "lib drops its alias")
+    assert _selected(tmp_path, ["app", "lib"], "lib/tsconfig.json", base=f"{head}~1") == ["lib"]
+
+
+def test_a_deleted_member_selects_the_project_that_owns_a_file_it_listed_elsewhere(
+    tmp_path: Path,
+) -> None:
+    """`app` and `lib` both list `shared/s.ts`, which neither directory holds, so `app`
+    owns it, its name first among holders of one depth. The window deletes app's config:
+    `lib` owns s.ts at the head, so the filter rebuilds `lib` for it, though no member's
+    directory holds s.ts and app's own directory holds no file `lib` lists."""
+    references = [{"path": "app"}, {"path": "lib"}]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts", "../shared/s.ts"]}))
+    _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"files": ["l.ts", "../shared/s.ts"]}))
+    _write(tmp_path, "lib/l.ts", "export const l = 1;\n")
+    _write(tmp_path, "shared/s.ts", "export const s = 1;\n")
+    _commit(tmp_path, "base")
+    (tmp_path / "app/tsconfig.json").unlink()
+    head = _commit(tmp_path, "app's config goes")
+    selected = _selected(
+        tmp_path, ["app", "lib"], "app/tsconfig.json", base=f"{head}~1", deleted=True
+    )
+    assert selected == ["app", "lib"]
+
+
+def test_a_config_that_drops_a_file_selects_an_errored_project_that_owns_it_now(
+    tmp_path: Path,
+) -> None:
+    """`lib`'s config names an option tsc 5.9.3 rejects (TS5025), and `app` lists
+    `../lib/x.ts`: `app` owns x.ts while it lists it, an error-free holder before one
+    scip-typescript refuses, though lib's directory holds the file. The window drops x.ts
+    from app's `files`, and `lib` owns it at the head, so the filter rebuilds `lib`, whose
+    failed run keeps x.ts's rows marked stale, where the merge would keep them as current."""
+    references = [{"path": "app"}, {"path": "lib"}]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts", "../lib/x.ts"]}))
+    _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+    lib = {"compilerOptions": {"strictt": True}, "files": ["x.ts"]}
+    _write(tmp_path, "lib/tsconfig.json", json.dumps(lib))
+    _write(tmp_path, "lib/x.ts", "export const x = 1;\n")
+    _commit(tmp_path, "base")
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts"]}))
+    head = _commit(tmp_path, "app drops x.ts")
+    assert _selected(tmp_path, ["app", "lib"], "app/tsconfig.json", base=f"{head}~1") == [
+        "app",
+        "lib",
+    ]
+
+
+def test_a_config_that_drops_a_reference_selects_the_project_that_owns_its_files_now(
+    tmp_path: Path,
+) -> None:
+    """`web` references `core`, no member, which lists x.ts, and `lib` lists `../core/x.ts`
+    too: `core` owns it, as its directory holds it, and web's run emits it. The window drops
+    the reference, and `lib` owns x.ts at the head, though `web` comes after `lib` by name
+    and its directory holds neither: the base names `core` among web's references, which
+    the head does not, so the filter rebuilds `lib` for the files `core` owned. A window
+    that edits web's config and keeps the reference rebuilds `web` alone."""
+    references = [{"path": "web"}, {"path": "lib"}]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    web = {"files": ["w.ts"], "references": [{"path": "../core"}]}
+    _write(tmp_path, "web/tsconfig.json", json.dumps(web))
+    _write(tmp_path, "core/tsconfig.json", json.dumps({"files": ["x.ts"]}))
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"files": ["l.ts", "../core/x.ts"]}))
+    for path in ("web/w.ts", "core/x.ts", "lib/l.ts"):
+        _write(tmp_path, path, "export const v = 1;\n")
+    _commit(tmp_path, "base")
+    _write(tmp_path, "web/tsconfig.json", json.dumps({**web, "compilerOptions": {"strict": True}}))
+    head = _commit(tmp_path, "web is strict")
+    assert _selected(tmp_path, ["web", "lib"], "web/tsconfig.json", base=f"{head}~1") == ["web"]
+    _write(tmp_path, "web/tsconfig.json", json.dumps({"files": ["w.ts"]}))
+    head = _commit(tmp_path, "web drops core")
+    selected = _selected(tmp_path, ["web", "lib"], "web/tsconfig.json", base=f"{head}~1")
+    assert selected == ["web", "lib"]
+
+
 def test_a_window_that_drops_a_workspace_member_through_a_manifest_link_keeps_the_full_set(
     tmp_path: Path,
 ) -> None:

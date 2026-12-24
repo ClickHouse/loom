@@ -33,7 +33,9 @@ cannot read it fails with a message. This module turns the oracle into:
   import a package's own files make by its name, or a `#` import, adds the members
   whose configs make it (`sources_moved_for`). A changed source
   that lies in no member's directory selects the members whose compiler file
-  list holds it.
+  list holds it, and a changed or deleted config the members that run each
+  project that can own a file it listed, or one a reference it dropped named
+  (`taken_over`).
 * `plan`: each project of the members' reference closures runs once; a
   project with references runs through a generated config that extends it
   without them, and the merge is told which members' walks reached each run.
@@ -1326,23 +1328,28 @@ def _owners_for_pool(tree: _Tree, checkout: Path | None, names: dict[str, str]) 
             groups.setdefault(key, []).append((rel, name))
     owners: dict[str, str] = {}
     for key, entries in groups.items():
-        order: list[str] = []
-        for _rel, name in entries:
-            if name not in order:
-                order.append(name)
-        # scip-typescript refuses a config with any non-18003 diagnostic and
-        # indexes nothing; a clean co-emitter must own the file, and an errored
-        # config keeps ownership only when no clean holder exists.
-        clean = [name for name in order if name not in errored]
-        pool = clean or order
-        in_scope = [name for name in pool if project_owns(name, key)]
-        pool = in_scope or pool
-        chosen = min(pool, key=lambda name: (-scope_specificity(name), posix_path(name)))
+        order = list(dict.fromkeys(name for _rel, name in entries))
+        chosen = min(order, key=lambda name: _owner_rank(name, key, name in errored))
         for rel, _name in entries:
             owners[rel] = chosen
         owners.setdefault(key, chosen)
     tree._ownership_cache[cache_key] = owners
     return owners
+
+
+def _owner_rank(name: str, path: str, errored: bool) -> tuple[bool, bool, int, str]:
+    """Where the project `name` stands among the holders of `path` (`_owners_for_pool`),
+    the least first. scip-typescript refuses a config with any non-18003 diagnostic and
+    indexes nothing, so a clean holder owns the file before an `errored` one; then one
+    whose directory holds the file, then by `_holder_order`."""
+    specificity, spelled = _holder_order(name)
+    return (errored, not project_owns(name, path), specificity, spelled)
+
+
+def _holder_order(name: str) -> tuple[int, str]:
+    """The order of holders that `_owner_rank` falls back on, the least first: the most
+    specific project, then the first by name."""
+    return (-scope_specificity(name), posix_path(name))
 
 
 def ownership_of(
@@ -3886,14 +3893,6 @@ def _heirs(project: str, present: list[str]) -> list[str]:
     return [other for other in holders if scope_specificity(other) == best]
 
 
-def _files_in(checkout: Path, members: list[str]) -> list[str]:
-    """The tracked files in the directories of `members`; none without a member."""
-    if not members:
-        return []
-    tracked = _tracked_paths(checkout) or []
-    return [path for path in tracked if any(project_owns(m, path) for m in members)]
-
-
 def _in_tree(checkout: Path, project: str) -> bool:
     """Whether the checkout holds `project`, a config file or a directory, as the
     harness tests a member before it indexes it."""
@@ -3901,20 +3900,117 @@ def _in_tree(checkout: Path, project: str) -> bool:
     return path.is_file() or path.is_dir()
 
 
+def taken_over(
+    tree: _Tree,
+    checkout: Path | None,
+    projects: list[str],
+    changed_paths: Iterable[str],
+    base: str | None = None,
+) -> set[str]:
+    """The projects of the ownership pool (`ownership_of`) that can own at the head a file
+    that a project whose config the window changes or deletes owned at the base: a config
+    that stops listing a file, or one that goes, leaves the file to the next of its holders
+    wherever it lies, and the merge reads its document from that project's run alone
+    (`rebuilt_by`). Such a config is a tsconfig or a jsconfig, or a member's own config
+    whatever it is named, and its project is the one its path names (`_config_project_name`).
+    So is each project of the closure of a reference such a config named at `base` and
+    names no longer (`_dropped_references`), which leaves the pool with the files it owned.
+    The base's file lists are not read, so such a project could have listed any file: a
+    file counts where the project, as a clean holder, comes before the file's owner at the
+    head (`_owner_rank`). That is each file of an errored owner, each file the project's
+    directory holds and its owner's does not, and each file both directories hold, or
+    neither does, whose owner `_holder_order` puts after the project. The owned files are
+    sorted once, so each such project reads the files below its own directory and the
+    owners of a file their own directory does not hold."""
+    stops = {_member_stop_config(project) for project in projects}
+    configs = [
+        path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
+    ]
+    if not configs:
+        return set()
+    givers = {_config_project_name(path) for path in configs}
+    if base and checkout is not None:
+        givers |= _dropped_references(tree, checkout, base, configs)
+    names = _ownership_pool(tree, checkout, projects)
+    owner_of = _owners_for_pool(tree, checkout, names)
+    errored = {
+        name
+        for name, config in names.items()
+        if (entry := tree.entry(config)) is not None and entry["parsed"] and entry["errors"]
+    }
+    order = {name: _holder_order(name) for name in {*owner_of.values(), *givers}}
+    taken = {owner for owner in owner_of.values() if owner in errored}
+    paths = sorted(owner_of)
+    stray = {owner for path, owner in owner_of.items() if not project_owns(owner, path)}
+    for giver in givers:
+        scope = project_scope(giver)
+        inside = paths
+        if scope != ".":  # the paths below `scope/`, as "0" is the character after "/"
+            low, high = (bisect.bisect_left(paths, f"{scope}{end}") for end in "/0")
+            inside = paths[low:high]
+        for path in inside:
+            owner = owner_of[path]
+            if owner != giver and (order[giver] < order[owner] or not project_owns(owner, path)):
+                taken.add(owner)
+        taken.update(owner for owner in stray if owner != giver and order[giver] < order[owner])
+    return taken
+
+
+def _dropped_references(tree: _Tree, checkout: Path, base: str, configs: list[str]) -> set[str]:
+    """The projects of the reference closures at the head (`_closure_configs`) of the
+    projects inside the checkout that the `references` of `configs` named at `base` and
+    their parsed configs at the head do not (`projectReferences`): one config each of
+    `configs` that the base holds is read there, through the links on its way
+    (`_followed_at`), as TypeScript reads it, and one that does not hold JSON names none."""
+    found, _unread = _followed_at(checkout, base, configs)
+    blobs = dict(_read_blobs(checkout, list(found.values())))
+    dropped: set[str] = set()
+    for config, oid in found.items():
+        try:
+            data = load_tsconfig(Path(config), blobs[oid])
+        except (ValueError, RecursionError):  # no JSON object, or one nested too deep
+            continue
+        entry = tree.entry(config)
+        named = (
+            {_member_config(ref, checkout) for ref in entry["projectReferences"]}
+            if entry is not None and entry["parsed"]
+            else set()
+        )
+        references = data.get("references")
+        for item in references if isinstance(references, list) else []:
+            if (rel := _reference_path(item)) is None:
+                continue
+            project = posix_path(os.path.normpath(os.path.join(_config_dir(config), rel)))
+            if os.path.isabs(project) or project == ".." or project.startswith("../"):
+                continue
+            if _member_config(project, checkout) not in named:
+                closure = _closure_configs(tree, project, checkout)
+                dropped.update(_config_project_name(path) for path in closure)
+    return dropped
+
+
 def members_listing(
-    tree: _Tree, checkout: Path, projects: list[str], changed_paths: list[str]
+    tree: _Tree,
+    checkout: Path,
+    projects: list[str],
+    changed_paths: list[str],
+    owners: Collection[str] = (),
 ) -> list[str]:
-    """The members whose runs emit a changed source's document as the merge keeps it: the
-    document comes from the project `ownership_of` names, wherever the file lies, and the plan
-    says which members run that project (`ProjectRun.emitter`). `select_projects_for_delta`
-    looks only at directories, and a config may list a file from anywhere."""
+    """The members whose runs emit a changed source's document as the merge keeps it, or
+    that of a file one of `owners` owns (`taken_over`): the document comes from the
+    project `ownership_of` names, wherever the file lies, and the plan says which members
+    run that project (`ProjectRun.emitter`). `select_projects_for_delta` looks only at
+    directories, and a config may list a file from anywhere."""
     owner_of = ownership_of(tree, checkout, projects)
-    owners = {owner_of.get(posix_path(path)) for path in changed_paths if is_typescript_path(path)}
+    wanted = {
+        *owners,
+        *(owner_of.get(posix_path(path)) for path in changed_paths if is_typescript_path(path)),
+    }
     runs, merge = plan_project_runs(checkout, projects, tree=tree)
     emitting = {
         member
         for index, member in merge
-        if project_identity(runs[index].emitter, checkout) in owners
+        if project_identity(runs[index].emitter, checkout) in wanted
     }
     return [project for project in projects if project in emitting]
 
@@ -4393,6 +4489,7 @@ def main(argv: list[str] | None = None) -> int:
         hubs: frozenset[str] = frozenset()
         moved = False
         own: frozenset[str] = frozenset()  # projects a moved own-name import is of
+        taken: set[str] = set()  # projects a changed config can leave a file to
         try:
             if args.umbrella and args.checkout:
                 hubs = umbrella_configs(args.checkout, args.tree)
@@ -4421,6 +4518,11 @@ def main(argv: list[str] | None = None) -> int:
                         paths=args.workspace_paths,
                     )
                     moved, own = found.aliased, found.by_name
+            if tree is not None and not moved:
+                # the rule below looks only at directories, and a config the window
+                # changes or deletes, a member's the tree no longer holds among them, can
+                # leave a file it listed to another project wherever the file lies
+                taken = taken_over(tree, args.checkout, list(args.projects), changed, args.base)
         except subprocess.CalledProcessError as e:  # the base, which git cannot read
             print(f"filter: {e}: {e.stderr.decode(errors='replace').strip()}", file=sys.stderr)
             return 2
@@ -4439,11 +4541,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         projects += [p for p in args.projects if p in own and p not in projects]
         if tree is not None:
-            # the rule above looks only at directories; see `members_listing`. A selected
-            # member the tree does not hold compiles nothing now, so a file in its
-            # directory is the document of the member whose file list holds it, if any.
-            gone = _files_in(args.checkout, [p for p in projects if p in missing])
-            listed = members_listing(tree, args.checkout, list(args.projects), changed + gone)
+            # the rule above looks only at directories; see `members_listing`
+            listed = members_listing(tree, args.checkout, list(args.projects), changed, taken)
             projects = [p for p in args.projects if p in projects or p in listed]
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads

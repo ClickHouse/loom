@@ -1320,9 +1320,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   each live document the new index lacks but a failed member's files, which stay marked
   stale. A member whose config is gone owns nothing. A file it named belongs to the most
   specific member above it if one is, such as `app` for `app/worker/build.json`, and to the
-  member whose compiler file list holds it: a window that selects the gone member rebuilds
-  those too, whatever the config was named, and keeps the file's document while one of
-  them compiles it. A rebuild, of every member or of
+  project whose compiler file list holds it. A config the window changes or deletes, a
+  tsconfig, a jsconfig or a member's own config whatever it is named, can so leave a file
+  it listed to another project that lists it, as `app` leaves `app/x.ts` to `lib`, which
+  lists `../app/x.ts`, when x.ts leaves app's `files`, and so can a reference it names no
+  longer, for the files of the project it named. The base's file lists are not read: the
+  window rebuilds each member whose run emits a project that owns a file at the head that
+  the changed config's project, or a project of the dropped reference's closure, would own
+  if it listed the file (an error-free project before one with a config diagnostic, then
+  one whose directory holds the file, then the most specific, then the first by name), and
+  keeps the file's document while one of them compiles it. A rebuild, of every member or of
   fewer, lists a file no member is left to own as deleted itself, and an upload retires
   its rows too. A member a rebuild selects brings each member whose config shares its directory
   (`app/build.json` and `app/test.json`): a file there may be either's, so a file one

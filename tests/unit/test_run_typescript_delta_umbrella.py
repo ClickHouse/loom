@@ -2515,6 +2515,43 @@ def test_a_file_a_config_stopped_listing_outside_its_directory_is_retired(tmp_pa
     assert delta["deleted_files"] == ["app/x.ts"]
 
 
+def test_a_file_a_config_drops_takes_its_document_from_the_project_that_owns_it_now(
+    tmp_path: Path,
+) -> None:
+    """`app` lists keep.ts, x.ts and red.ts, and `lib` lists blue.ts and `../app/x.ts`; each
+    maps `@target` to its own color file, which x.ts imports. The window drops x.ts from
+    app's `files`: tsc 5.9.3 then resolves the import to blue.ts under `lib`, which owns
+    x.ts at the head, so the window rebuilds `lib` beside `app`, and the delta holds the
+    document of x.ts that lib's run gives, where the merge would keep the rows `app`
+    compiled against red.ts while `lib` did not run."""
+    references = [{"path": "app"}, {"path": "lib"}]
+    app = {"compilerOptions": {"paths": {"@target": ["./red.ts"]}}}
+    lib = {"compilerOptions": {"paths": {"@target": ["./blue.ts"]}}}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "app/tsconfig.json": json.dumps({**app, "files": ["keep.ts", "x.ts", "red.ts"]}),
+            "app/keep.ts": "export const keep = 1;\n",
+            "app/red.ts": 'export const color = "red";\n',
+            "app/x.ts": 'import { color } from "@target";\nexport const x = color;\n',
+            "lib/tsconfig.json": json.dumps({**lib, "files": ["blue.ts", "../app/x.ts"]}),
+            "lib/blue.ts": 'export const color = "blue";\n',
+        },
+    )
+    (repo / "app/tsconfig.json").write_text(json.dumps({**app, "files": ["keep.ts", "red.ts"]}))
+    head = _commit(repo, "app stops listing x")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["app", "lib"]
+    assert sorted(f["path"] for f in delta["files"]) == [
+        "app/keep.ts",
+        "app/red.ts",
+        "app/x.ts",
+        "lib/blue.ts",
+    ]
+    assert delta["deleted_files"] == []
+
+
 def test_a_moved_file_that_drops_a_covered_member_rebuilds_every_member(tmp_path: Path) -> None:
     """The root's include covers `packages/*/src`, so `a` and `b`, whose configs list `src`
     and `test`, are members (`_covered_umbrella`). The window moves a's one source to `lib`:
