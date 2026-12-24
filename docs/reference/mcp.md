@@ -862,7 +862,7 @@ does.
 
 | Option                | Listed | Does                                                                                              |
 | --------------------- | ------ | ------------------------------------------------------------------------------------------------- |
-| `query`               | yes    | Words or a question; empty lists documents newest first under `contains` or a filter.             |
+| `query`               | yes    | Words or a question; empty lists the items matching `contains` or a filter, newest first.         |
 | `top_k`               | yes    | Most hits per section; past `search_top_k_max` it is served at that value and named in `applied`. |
 | `contains`            | yes    | Exact text every hit holds, in any case; the sections that cannot hold text are skipped.          |
 | `contains_whole`      | yes    | With `contains`, a match only as a whole identifier.                                              |
@@ -1009,10 +1009,11 @@ values of `search_top_k_max`, `knowledge_fetch_max_items`,
 `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
 numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
-`loom_op` there names the help call, routes a count of documents matching text to
-`insights.query` with `doc_sets`, says issues and releases are read with `loom_search`
-and `loom_fetch`, and gives a `knowledge.catalog` call as its example, all within its
-first 280 characters, then the empty-result sentence. It names no write op.
+`loom_op` there routes a count of documents matching text to `insights.query` with
+`doc_sets` and a count of items by facet value to `knowledge.query`, says issues and
+releases are read with `loom_search` and `loom_fetch`, names the help call and gives a
+`knowledge.catalog` call as its example, all within the 280 characters the `compact` and
+`plugin` profiles keep, then the empty-result sentence. It names no write op.
 
 `tests/unit/test_docs_tool_examples.py` checks every example call marked
 `<!-- example: tool=<tool> toolset=<toolset> -->` on this page, in

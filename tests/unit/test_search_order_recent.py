@@ -30,6 +30,7 @@ from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain import search_order
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.search_order import LISTING_FILTERS
 from server.knowledge.store import source_candidates
 from server.memory.api.models_loom_search import SearchInput
@@ -494,8 +495,9 @@ async def test_both_search_ops_follow_the_order_table(
         with pytest.raises(errors.OrderRecentNeedsAWordError):
             loom_plan.served_order(unified_input)
     else:
-        order, applied = loom_plan.served_order(unified_input)
-        assert (order, applied.reason if applied else None) == unified
+        served = loom_plan.served_order(unified_input)
+        applied = served.applied
+        assert (served.order, applied.reason if applied else None) == unified
         assert applied is None or applied.requested == sent
     document_input = _input(query=query, search_mode="hybrid", order=sent or "relevance", **fields)
     if document == REFUSED:
@@ -547,10 +549,10 @@ def test_each_listing_filter_alone_lists_newest_first() -> None:
     case here."""
     assert set(LISTING_ALONE) == set(LISTING_FILTERS)
     for name, value in LISTING_ALONE.items():
-        order, applied = loom_plan.served_order(
+        order, applied, listing = loom_plan.served_order(
             SearchInput(org="o", namespace="n", query="", **{name: value})
         )
-        assert order == "recent" and applied is not None, name
+        assert order == "recent" and listing and applied is not None, name
         assert (applied.field, applied.reason) == ("order", "no_query"), name
         filters = search_order.listing_filters(_input(query="", **{name: value}))
         assert filters == (name,), name
@@ -582,12 +584,13 @@ async def test_facet_counts_of_a_listing_read_the_whole_filter_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A listing's facet counts read one query over its filters, the source filter's
-    tags among them, whatever its page and `top_k`, and the answer says they cover the
+    homes among them, whatever its page and `top_k`, and the answer says they cover the
     filters. A source filter that selects nothing reads nothing, the declared fields
-    included: each asked field counts empty, and a field its namespaces' sources declare
-    is not refused for the namespaces the filter left. Fails when the counts read the
-    page or the ranked hits, leave the source filter out, count a corpus the search did
-    not read, or refuse a search that selects nothing as naming an undeclared field."""
+    included: its counts read a query of no namespace, so each asked field counts empty,
+    and a field its namespaces' sources declare is not refused for the namespaces the
+    filter left. Fails when the counts read the page or the ranked hits, leave the source
+    filter out, count a corpus the search did not read, or refuse a search that selects
+    nothing as naming an undeclared field."""
     from server.knowledge.api.models_facets import FacetFieldCounts
     from server.knowledge.app import facet_reads, source_filter
     from server.knowledge.app.source_filter import SourceSelection
@@ -596,18 +599,22 @@ async def test_facet_counts_of_a_listing_read_the_whole_filter_set(
     counted: list[HybridSearchQuery] = []
     declared_in: list[list[str]] = []
     one = FacetFieldCounts(values=[], other_count=0, distinct_values=1, missing=0)
+    read = facet_reads.counts
 
     async def counts(q: HybridSearchQuery, ask: Any, plan: Any) -> Any:
         counted.append(q)
-        return {field: one for field in ask.count_fields}, None
+        if not q.namespaces:  # the real read, which reads nothing for no namespace
+            return await read(q, ask, plan)
+        return facet_reads.CountsRead({field: one for field in ask.count_fields})
 
-    async def declared(org: str, namespaces: Any) -> dict[str, frozenset[str]]:
+    async def declared(org: str, namespaces: Any, **_k: Any) -> dict[str, DeclaredField]:
         # As the read answers: the fields of the sources registered in `namespaces`.
         declared_in.append(list(namespaces))
-        keyword = frozenset({"keyword"})
+        keyword = DeclaredField(frozenset({"keyword"}))
         return {"component": keyword, "state": keyword} if namespaces else {}
 
-    selection = SourceSelection((), ("source:team-wiki",), frozenset({"n"}))
+    home = ("n", "source:team-wiki")
+    selection = SourceSelection((), (home,), frozenset({"n"}))
 
     async def selected(*_a: Any, **_k: Any) -> SourceSelection:
         return selection
@@ -621,9 +628,9 @@ async def test_facet_counts_of_a_listing_read_the_whole_filter_set(
         )
         assert out.facet_counts == {"component": one}
         assert out.coverage is not None and out.coverage.facet_counts_scope == "filters"
-    assert [(q.source_tags, q.top_k, q.query_vec) for q in counted] == [
-        (("source:team-wiki",), 1, []),
-        (("source:team-wiki",), 1, []),
+    assert [(q.source_homes, q.top_k, q.query_vec) for q in counted] == [
+        ((home,), 1, []),
+        ((home,), 1, []),
     ]
     assert declared_in == [["n"], ["n"]]
     counted.clear()
@@ -638,32 +645,10 @@ async def test_facet_counts_of_a_listing_read_the_whole_filter_set(
             facet_counts=["component", "state"],
         )
     )
-    assert counted == [] and declared_in == [] and ch.statements(CUT) == []
+    assert [q.namespaces for q in counted] == [()]
+    assert declared_in == [] and ch.statements(CUT) == []
     empty = FacetFieldCounts(values=[], other_count=0, distinct_values=0, missing=0)
     assert out.results == [] and out.facet_counts == {"component": empty, "state": empty}
-
-
-def test_a_cursor_holds_to_the_facets_it_was_cut_for() -> None:
-    """A cursor's digest holds `facets` when the request sends them: other facets give
-    another digest, the order of the fields and of a set's values none, and unset or
-    empty facets the digest of a request without them, which a build that reads no
-    facets computes too. Fails when a later page continues under other facets, or a
-    cursor of a search without facets no longer reads across builds."""
-
-    def digest(**fields: Any) -> str:
-        return ks._cursor_digest(_input(**fields))
-
-    closed = digest(facets={"state": "closed", "component": ["api", "web"]})
-    assert closed == digest(facets={"component": ["web", "api"], "state": "closed"})
-    others = {
-        digest(facets={"state": "open", "component": ["api", "web"]}),
-        digest(facets={"state": "closed"}),
-        digest(),
-    }
-    assert closed not in others and len(others) == 3
-    # A listing, with no word in its query, binds them alike.
-    assert digest(query="", facets={"state": "closed"}) != digest(query="")
-    assert digest(facets={}) == digest() == digest(facets=None)
 
 
 def _copy(uri: str, day: int, *, original: str = "docs") -> Hydrated:

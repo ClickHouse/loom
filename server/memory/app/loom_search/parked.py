@@ -1252,12 +1252,12 @@ async def _listed_on(
     `recheck_permissions` included, over the scope the caller reads now (a named set's
     readable names, `named`, checked once for the page), and its cursor is the next
     page's. When it does not run the listing keeps its cursor, and the facet counts the
-    first call asked for are read alone (`_counted_alone`). When it fails
-    the listing ends there, its coverage naming the leg that failed: a next page from the
-    same cursor would repeat the failure, and the caller searches again. A source the
-    first call named that is gone selects nothing (`build_plan`'s `continued`) and
-    changes the scope's digest. Nothing is read for a first call that searched no
-    documents, whose note holds neither a cursor nor a scope."""
+    first call asked for are read alone (`_counted_alone`). When it fails the listing
+    ends there, its coverage naming the leg that failed: a next page from the same cursor
+    would repeat the failure, and the caller searches again. A source the first call
+    named that is gone selects nothing (`build_plan`'s `continued`) and changes the
+    scope's digest. Nothing is read for a first call that searched no documents, whose
+    note holds neither a cursor nor a scope."""
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.memory.app.loom_search.fanout import SERVED_APPLIED, search_sections
     from server.memory.app.loom_search.plan import build_plan
@@ -1274,7 +1274,6 @@ async def _listed_on(
     coverage: Coverage | None = None
     applied: tuple[Applied, ...] = ()
     counted = Counted()
-    prepared, read = plan.knowledge if plan.knowledge is not None else (None, None)
     if note.cursor is not None and room > 0:
         payload, coverage = await search_sections(plan, BudgetDeadline())
         section = payload["knowledge"]
@@ -1288,8 +1287,8 @@ async def _listed_on(
     elif asked.facet_counts and plan.knowledge is not None:
         counted = await _counted_alone(*plan.knowledge)
     changed = None
-    if isinstance(prepared, RepoSearchRequest) and read is not None:
-        changed = await _changed(prepared.base, read, note)
+    if plan.knowledge is not None and isinstance(plan.knowledge[0], RepoSearchRequest):
+        changed = await _changed(plan.knowledge[0].base, plan.knowledge[1], note)
     return _ListedOn(note, section, coverage, changed, applied, counted)
 
 

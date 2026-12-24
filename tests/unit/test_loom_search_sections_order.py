@@ -111,6 +111,7 @@ RECENT = ("skipped", "order_recent")
                     "conversations": FILTERED,
                     "tracker": FILTERED,
                     "live": FILTERED,
+                    "catalog": FILTERED,
                 },
             )
             for name, value in (
