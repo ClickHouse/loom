@@ -207,6 +207,7 @@ server/knowledge/app/drafts.py::_token_creator::1                               
 server/knowledge/app/extractors.py::answers.answered::timeout::1                       answer  # a service that does not answer its capabilities within timeout_s is down: False is what the outage check asks
 server/knowledge/app/extractors.py::capabilities_refresh_loop::1                       logged_only_nonanswer  # the hidden-text snapshot's refresh loop: a failed refresh is logged, and health and ops.capabilities keep the last snapshot
 server/knowledge/app/extractors.py::refresh_hidden_text_routes.read::timeout::1        answer  # a service not read in time is kept with hidden_text None, the value ops.capabilities answers for a route whose capabilities were not read
+server/knowledge/app/facet_reads.py::joined::1                                         noted_by_caller  # the search's coverage answers the leg facet_counts unavailable, with the reason
 server/knowledge/app/fresh_reads.py::_masked_title::1                                  fail_closed  # unread allow patterns mask every value of a fresh title the screen reads as a credential
 server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
 server/knowledge/app/gaps.py::erasure_since::1                                         fail_closed  # an unread ledger counts as an erasure: the draft, source change or miss is refused
