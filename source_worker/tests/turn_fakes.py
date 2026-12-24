@@ -16,6 +16,18 @@ from loom_source_worker.sync_types import Listed, Page, SourceReader, SyncDocume
 DIGEST = "d" * 64
 
 
+def closed(schema: Any) -> Any:
+    """`schema` with every object closed, so a field the op does not declare is refused."""
+    if isinstance(schema, list):
+        return [closed(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {key: closed(value) for key, value in schema.items()}
+    if "properties" in schema:
+        out["additionalProperties"] = False
+    return out
+
+
 class Loom:
     """`LoomOps` for one source, `team/wiki`. `due` claims answer a turn and the rest
     answer `none`; an op named in `fails` raises instead of answering."""
