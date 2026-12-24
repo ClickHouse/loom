@@ -75,6 +75,9 @@ class Delegated:
     delegation_id: str = ""
     # The parent's bound audience (`aud_principal`): a child never reads for a wider one.
     aud_principal: str = ""
+    # The kind of credential the child is (the `ck` claim, `principals.CREDENTIAL_KINDS`),
+    # which decides the label rules its writes follow.
+    credential_kind: str = ""
 
     @property
     def ttl_days(self) -> int:
@@ -125,6 +128,7 @@ class Delegated:
             act=self.act or None,
             delegation_id=self.delegation_id or None,
             aud_principal=self.aud_principal,
+            credential_kind=self.credential_kind,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -150,6 +154,7 @@ class Delegated:
             act=self.act,
             delegation_id=self.delegation_id,
             aud_principal=self.aud_principal,
+            credential_kind=self.credential_kind,
         )
 
     def writes(self, namespace: str) -> bool:
@@ -223,6 +228,7 @@ async def delegate(
     scoped: bool,
     ttl_seconds: int | None,
     is_service_account: bool,
+    credential_kind: str = "",
     ends_with_session: bool = False,
 ) -> Delegated:
     """The child `parent` may mint in `org`. `requested` maps each namespace,
@@ -235,7 +241,8 @@ async def delegate(
     it (`loom.service_accounts`). `ends_with_session` also names a first-party
     sign-in session among the child's `parents`, so the child ends at sign-out as
     a third-party client's always does (the assistant's per-answer token). A list
-    child that may write its parent's `saves_to` namespace saves there too. Raises
+    child that may write its parent's `saves_to` namespace saves there too.
+    `credential_kind`: the kind of credential the child is (the `ck` claim). Raises
     403 AUTH_INSUFFICIENT naming what was refused."""
     child_org = _child_org(parent, org)
     if parent.is_service_account and not is_service_account:
@@ -284,6 +291,7 @@ async def delegate(
         act=parent.act,
         delegation_id=parent.delegation_id,
         aud_principal=parent.aud_principal,
+        credential_kind=credential_kind,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent
     # `_expand_wildcard` does not narrow) takes none from its parent either.

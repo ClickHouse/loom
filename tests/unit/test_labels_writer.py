@@ -9,7 +9,7 @@ from server.memory.domain.labels import Claims, principal_of, run_key, token_run
 # (claims, rule, kind, family, delegator)
 CASES = [
     pytest.param(
-        Claims("ana@example.com", token_id="t2", act="sa:app", public_client=True),
+        Claims("ana@example.com", token_id="t2", act="sa:app", credential_kind="public_client"),
         "person",
         "public_client",
         "ana@example.com",

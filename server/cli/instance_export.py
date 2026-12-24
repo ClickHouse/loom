@@ -22,7 +22,7 @@ from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core import pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
@@ -515,21 +515,31 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 
 async def _memories(
     w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
-) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
-    """Every live head of each namespace, as the snapshot payload's rows plus their org
-    and namespace; returns each (org, user id) of an end user they name, and each (org,
-    subject) of a verifier or locker."""
-    from server.core.naming import is_anonymous_user
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]], list[dict[str, Any]]]:
+    """Every live head of each namespace and of its derived shadow, as the snapshot
+    payload's rows (a labelled row with its entries, which place it on import) plus their
+    org and namespace; returns each (org, user id) of an end user they name, each (org,
+    subject) of a verifier or locker, and the left-behind rows of the shadow rows it left
+    out. A shadow row stays behind unless its label set is one the export read, before the
+    rows, as carrying no per-item entries: the bundle carries a label as its entries alone,
+    and the target would serve a row whose label carries items by them."""
+    from server.core.naming import is_anonymous_user, shadow_of
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
 
     keep = _SnapshotMemoryRow.model_fields
     users: set[tuple[str, str]] = set()
     actors: set[tuple[str, str]] = set()
+    left_out: list[dict[str, Any]] = []
     with w.section("memories") as sink:
         for org, names in selected.items():
-            for ns in names:
-                async for r in memory_heads(ch, org, ns):
+            for ns, name in ((n, stored) for n in names for stored in (n, shadow_of(n))):
+                plain = await _plain_label_sets(ch, org, name) if name != ns else None
+                behind = 0
+                async for r in memory_heads(ch, org, name):
+                    if plain is not None and int(r.get("label_set_id") or 0) not in plain:
+                        behind += 1
+                        continue
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
@@ -537,7 +547,38 @@ async def _memories(
                     for col in ("verified_by", "locked_by"):
                         if who := subject_of(str(r.get(col) or "")):
                             actors.add((org, who))
-    return users, actors
+                if behind:
+                    left_out.append(
+                        {"kind": "memories_with_items", "org": org, "namespace": ns, "n": behind}
+                    )
+    return users, actors, left_out
+
+
+async def _plain_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
+    """The ids of the label sets of `shadow` that carry no items, read where the label sets
+    live, as a decision with sequential consistency. A label set is stored before any row
+    that carries it, so a row whose set is not among them carries items, or a set stored
+    since."""
+    from server.core.set_ids import u64
+
+    if pg.enabled():
+        if pg.unstorable((org, shadow)):
+            return frozenset()
+        rows = await pg.fetch(
+            "SELECT label_set_id FROM loom.label_sets "
+            "WHERE org = $1 AND namespace = $2 AND item_set_id = 0",
+            org,
+            shadow,
+        )
+        return frozenset(u64(int(r["label_set_id"])) for r in rows)
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT label_set_id FROM loom.label_sets FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND item_set_id = 0",
+            params={"org": org, "ns": shadow},
+            settings=decision_settings(),
+        )
+    return frozenset(int(r["label_set_id"]) for r in rows)
 
 
 async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
@@ -560,8 +601,8 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
             after = identity_key(page[-1])
     async for r in stream_rows(
         ch,
-        f"SELECT toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} FROM loom.memory FINAL "
-        f"{usage_join('namespace')} "
+        "SELECT toString(memory_id) AS memory_id, label_set_id, "
+        f"{SNAPSHOT_SELECT} FROM loom.memory FINAL {usage_join('namespace')} "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
         {"org": org, "ns": ns},
     ):
@@ -585,12 +626,13 @@ async def _documents(
                 # An end user's document stays behind: the writer takes its user from the
                 # caller's token only, so the target could not erase it as theirs. So does
                 # a synced copy while a source of its namespace writes it again or retires it
-                # (`_RESYNCED`).
+                # (`_RESYNCED`), and one that carries removals, which the writer would store
+                # with none (`_NO_REMOVALS`).
                 async for d in stream_rows(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
                     "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
-                    f"AND NOT ({synced})",
+                    f"AND NOT ({synced}) AND {_NO_REMOVALS}",
                     {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org], **resynced},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
@@ -682,6 +724,9 @@ _TYPED_LIVE_VALUE = (
     f"WHERE {_SCOPE}) AND {TYPE_HOLDER_SQL})"
 )
 # What the import does not write, counted per namespace: (kind, table, its live rows).
+# A document the import writes: `knowledge.upsert` labels the import's own write, so a
+# document that carries removals (namespaces its readers lose) would land with none.
+_NO_REMOVALS = "empty(reach_removed)"
 _LEFT_BEHIND = (
     # Content
     ("conversations", "loom.conversations", turn_liveness.stamp_sql()),
@@ -696,6 +741,11 @@ _LEFT_BEHIND = (
     # A model gave them, so nothing rebuilds them; those of live values.
     ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
     ("documents_of_end_users", "loom.documents FINAL", "superseded_at IS NULL AND user_id != '-'"),
+    (
+        "documents_with_removals",
+        "loom.documents FINAL",
+        f"superseded_at IS NULL AND user_id = '-' AND NOT ({_RESYNCED}) AND NOT {_NO_REMOVALS}",
+    ),
     (
         "documents_of_sources",
         "loom.documents FINAL",
@@ -878,7 +928,7 @@ async def _export(
         _write(w, "grants", grants)
         writers = await _identity_sections(w, ch, orgs, selected, content)
         counts: Counts = {}
-        users, actors = await _memories(w, ch, content, counts)
+        users, actors, with_items = await _memories(w, ch, content, counts)
         await _documents(w, ch, content, counts)
         await _deletion_refusals(w, ch, content)
         # No grant of a subject the source revoked lands, and an account it revoked lands with
@@ -886,6 +936,10 @@ async def _export(
         keys = _revocation_keys(rows, grants, users, actors | writers)
         _write(w, "revoked", await revocations(ch, keys))
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
+        if with_items:
+            left["rows"] = sorted(
+                [*left["rows"], *with_items], key=lambda r: (r["kind"], r["org"], r["namespace"])
+            )
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds.
         await refuse_new_erasures(ch, orgs, erasures)

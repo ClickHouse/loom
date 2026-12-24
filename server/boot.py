@@ -1566,8 +1566,9 @@ async def start_token_state() -> list[asyncio.Task[None]]:
     from server.auth import keyring, namespace_labels, revocation
     from server.core import grant_cache, pg, pg_listen
     from server.core.ch import query_tag
+    from server.memory.app import run_reads
 
-    namespace_labels.install()
+    namespace_labels.install(bot_of=run_reads.bot_family)
     with query_tag("revocation.refresh"):
         await revocation.load_at_boot()
     with query_tag("auth.keyring_refresh"):

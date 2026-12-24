@@ -25,7 +25,7 @@ from server.auth.authz import Role, grant_role
 from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.core import claim_conditions
 from server.core.listed_names import quoted_name
-from server.core.principals import BLANK_SUBJECT, subject_refusal
+from server.core.principals import BLANK_SUBJECT, CREDENTIAL_KINDS, subject_refusal
 from server.settings import EndUserIssuer, settings
 
 if TYPE_CHECKING:
@@ -267,6 +267,10 @@ class AuthorizationClaims:
     # `aud_principal` claim: the audience every content read of the token is answered for
     # (server/auth/reach.py), as a request names it; '' for a token bound to none.
     aud_principal: str = ""
+    # `ck` claim: the kind of credential the token is (`principals.CREDENTIAL_KINDS`), which
+    # decides the label rules its writes follow; '' for a token minted without one, whose
+    # kind is inferred from its other claims (server/memory/domain/labels.py).
+    credential_kind: str = ""
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
     # `exp` as unix seconds; None for a token without one.
@@ -410,6 +414,7 @@ def mint_token(
     act: str | None = None,
     delegation_id: str | None = None,
     aud_principal: str = "",
+    credential_kind: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -440,6 +445,8 @@ def mint_token(
     token reads as the person for, as RFC 8693's `act` object, and the consent it reads
     under (`consent.exchange`). `aud_principal`: the audience every content read of the
     token is answered for (`reach.parse_audience`), written only when set.
+    `credential_kind`: the kind of credential the token is (`principals.CREDENTIAL_KINDS`),
+    the `ck` claim, written only when set.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -447,6 +454,8 @@ def mint_token(
     if ns_roles is not None and not ns_roles:
         # A map is the token's per-namespace authority; a flat token carries none.
         raise ValueError("ns_roles must hold at least one entry; pass None for a flat token")
+    if credential_kind and credential_kind not in CREDENTIAL_KINDS:
+        raise ValueError(f"not a credential kind: {credential_kind!r}")
     now = int(time.time()) if issued_at is None else issued_at
     payload: dict[str, Any] = {
         "sub": subject,
@@ -493,16 +502,18 @@ def mint_token(
     ):
         if _bool_claim({name: value}, name):
             payload[name] = True
-    if saves_to:
-        payload["saves_to"] = saves_to
     if bot_flags:
         payload["bot_flags"] = dict(bot_flags)
     if act:
         payload["act"] = {"sub": act}
-    if delegation_id:
-        payload["delegation_id"] = delegation_id
-    if aud_principal:
-        payload["aud_principal"] = aud_principal
+    for name, text in (
+        ("saves_to", saves_to),
+        ("delegation_id", delegation_id),
+        ("aud_principal", aud_principal),
+        ("ck", credential_kind),
+    ):
+        if text:
+            payload[name] = text
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -644,6 +655,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         act=act,
         delegation_id=delegation_id,
         aud_principal=aud_principal,
+        credential_kind=_credential_kind_claim(decoded),
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -1122,6 +1134,13 @@ def _optional_str_claim(decoded: dict[str, Any], claim: str) -> str:
     if not isinstance(value, str):
         raise TokenError(f"claim {claim!r} must be a string")  # 0 / false read as unset
     return value
+
+
+def _credential_kind_claim(decoded: dict[str, Any]) -> str:
+    """The kind of credential the token names; '' for none and for a kind this build does
+    not know, whose writes then follow the kind inferred from the token's other claims."""
+    value = decoded.get("ck")
+    return value if isinstance(value, str) and value in CREDENTIAL_KINDS else ""
 
 
 def _aud_principal_claim(decoded: dict[str, Any]) -> str:

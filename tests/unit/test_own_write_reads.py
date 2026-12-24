@@ -47,15 +47,14 @@ def test_an_outer_scope_survives() -> None:
 class _RecCH:
     """Records, per statement, whether it ran inside a sequential scope."""
 
-    def __init__(self, one: Any = None, rows: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.seen: list[bool] = []
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
-        self._one = one
         self._rows = rows or []
 
     async def query_one(self, sql: str, params: Any = None) -> Any:
         self.seen.append(sequential_reads_active())
-        return self._one
+        return None
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         self.seen.append(sequential_reads_active())
@@ -89,16 +88,17 @@ def test_working_memory_head_and_render_read_consistently(monkeypatch: pytest.Mo
     import server.memory.app.working_memory as wm
 
     head = {
+        "namespace": "n",
         "block_key": "b",
         "content": "first",
         "char_limit": 4096,
         "version": 1,
         "updated_at": None,
     }
-    ch = _RecCH(one=head, rows=[head])
+    ch = _RecCH(rows=[head])
     monkeypatch.setattr(wm, "get_client", lambda: ch)
 
-    asyncio.run(wm._top_row(_wm_input()))
+    asyncio.run(wm._block_rows(_wm_input()))
     asyncio.run(wm.handle_working_memory_render(_wm_input()))
     assert ch.seen == [True, True]
 
@@ -111,6 +111,7 @@ def test_append_builds_its_write_from_the_consistent_head(monkeypatch: pytest.Mo
     from server.memory.api.models_working_memory import WorkingMemoryAppendInput
 
     head = {
+        "namespace": "n",
         "block_key": "b",
         "content": "first",
         "char_limit": 4096,
@@ -119,9 +120,9 @@ def test_append_builds_its_write_from_the_consistent_head(monkeypatch: pytest.Mo
     }
 
     class _Lagging(_RecCH):
-        async def query_one(self, sql: str, params: Any = None) -> Any:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             self.seen.append(sequential_reads_active())
-            return head if sequential_reads_active() else None  # a lagging replica
+            return [head] if sequential_reads_active() else []  # a lagging replica
 
     ch = _Lagging()
     monkeypatch.setattr(wm, "get_client", lambda: ch)

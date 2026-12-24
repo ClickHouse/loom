@@ -29,7 +29,7 @@ import pytest
 
 from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
-from server.core.errors import LoomServerError, OverloadedError
+from server.core.errors import LoomServerError, ModelCallRefused, OverloadedError
 from server.core.hashing import sha256_document_text
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -71,7 +71,8 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
 from server.memory.domain import trust
-from server.observability import ledger
+from server.memory.domain.labels import LabelSet
+from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -93,6 +94,8 @@ DIGEST = "ab" * 32
 START = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 BOUND = 600
 INTERVAL = 900
+# The op of an upload, whose stored copy leaves one audit row.
+PUT = "knowledge.source.worker.put"
 
 
 class _World:
@@ -1829,6 +1832,15 @@ class _Library:
     async def get_many(self, org: str, namespace: str, uris: list[str], **_: Any) -> list[Any]:
         return [documents_repo._hydrate(self.docs[uri]) for uri in uris if uri in self.docs]
 
+    async def label_columns_of_heads(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            uri: {**self.docs[uri], "namespace": namespace}
+            for uri in uris
+            if uri in self.docs and self.docs[uri].get("superseded_at") is None
+        }
+
     async def insert_one(self, row: Any, **_: Any) -> None:
         self.writes += 1
         self.docs[row["source_uri"]] = dict(row)
@@ -1943,6 +1955,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
         setattr(world, name, getattr(fake, name))
     monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
+    monkeypatch.setattr(documents_repo, "label_columns_of_heads", fake.label_columns_of_heads)
     monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
     monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)
@@ -2596,7 +2609,9 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         HOME,
     )
     assert entry.assigned and entry.queued_at
-    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    ((event, subject),) = [
+        (row["event_type"], row["subject"]) for row in library.audits if row["event_type"] != PUT
+    ]
     hashes = subject.pop("address_sha256s")
     assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
@@ -2872,7 +2887,7 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
-    (audited,) = [row["subject"] for row in library.audits]
+    (audited,) = [row["subject"] for row in library.audits if row["event_type"] != PUT]
     assert audited.pop("pass_id").startswith("p_")
     assert audited == {
         "source_id": src.source_id,
@@ -3514,3 +3529,121 @@ def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
     UNKNOWN_ARGUMENT, instead of naming the field in `ignored_args`."""
     before = sorted(set(KnowledgeSourceWorkerCommitInput.model_fields) - {"qualification"})
     assert arg_check.closest_field("qualification", before) is None
+
+
+def test_a_derived_sources_upload_declares_what_it_came_from(
+    world: _World, library: _Library
+) -> None:
+    """Fails when an upload of a source whose options say `derived` is stored without
+    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, or when
+    its audit row names the copy's address."""
+    src = world.assign()
+    assert src.worker_history is not None
+    options = json.dumps({"derived": True})
+    world.write(
+        dataclasses.replace(
+            src, worker_history=dataclasses.replace(src.worker_history, options_json=options)
+        )
+    )
+    claim = _claim().claim
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    assert refused.value.status_code == 422
+    assert refused.value.to_detail()["reason"] == "derivation_required"
+    assert refused.value.to_detail()["cause"] == "derived_source"
+    assert library.copies(src.source_id) == []
+    assert _put(claim, _upload("page-1", labels=[])).status == "stored"
+    (uri,) = library.copies(src.source_id)
+    # The declaration is audited, the copy named by its address's hash alone.
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
+    assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)
+
+
+def test_an_undeclared_upload_is_stored_under_the_implicit_declaration_and_audited(
+    world: _World, library: _Library
+) -> None:
+    """Fails when an upload that declares nothing, from a worker no run of which recorded
+    a read, is refused, labelled, or stored without the audit row of its implicit
+    declaration."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload("page-1")).status == "stored"
+    (uri,) = library.copies(src.source_id)
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    assert (event, subject["declaration"], subject["label_checked"]) == (PUT, "implicit", True)
+    assert subject["address_sha256"] == address_sha256(uri)
+
+
+def test_a_copy_whose_label_names_a_namespace_is_refused(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload whose label names a namespace is stored: a copy is listed,
+    counted and retired in its home alone, so one in the derived shadow would outlive
+    its document's removal upstream."""
+    src = world.assign()
+    claim = _claim().claim
+
+    async def read_r1(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return LabelSet(("r1#0",), (), "bot", "service_account")
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", read_r1)
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["cause"], detail["limit"]) == (
+        422,
+        "label_too_wide",
+        "source_copy",
+        0,
+    )
+    assert detail["namespaces"] == ["r1"]
+    assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def test_an_upload_that_stores_nothing_reads_no_label(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload answered `unchanged` computes a label: it would read the run
+    records, refuse the upload when they cannot be read, and count a declaration with no
+    copy stored and no audit row."""
+    world.assign()
+    claim = _claim().claim
+    labelled: list[Any] = []
+    label_for_write = turns.write_labels.label_for_write
+
+    async def counted(ctx: Any, declared: Any, **options: Any) -> LabelSet:
+        labelled.append(declared)
+        return await label_for_write(ctx, declared, **options)
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", counted)
+    assert _put(claim).status == "stored" and _put(claim).status == "unchanged"
+    assert len(labelled) == 1
+    assert [row["event_type"] for row in library.audits] == [PUT]
+
+
+def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload's implicit declaration is counted before its copy is written:
+    one the embedding call's refusal answers `over_budget` would count a declaration with
+    no copy stored and no audit row."""
+    world.assign()
+    claim = _claim().claim
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: counted.append((op, declaration)),
+    )
+    upsert = kh.handle_knowledge_upsert
+
+    async def over_budget(*_: Any, **__: Any) -> Any:
+        raise ModelCallRefused("over its budget")
+
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", over_budget)
+    assert _put(claim).status == "over_budget"
+    assert counted == [] and library.audits == []
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
+    assert _put(claim).status == "stored"
+    assert counted == [(PUT, "implicit")]

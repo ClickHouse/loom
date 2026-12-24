@@ -221,6 +221,7 @@ CACHE_NAMES = frozenset(
         "memory.keyed_update_fleet",
         "memory.label_removals_written",
         "memory.label_sets_written",
+        "memory.label_upkeep_resting",
         "memory.list_counts",
         "memory.namespace_calibrations",
         "memory.namespace_health",

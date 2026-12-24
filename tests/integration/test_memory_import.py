@@ -27,6 +27,8 @@ from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("mimport")
 AGENT = "importer"
+# A bot's entry declares where it came from: these items come from outside Loom.
+EXTERNAL: dict[str, Any] = {"labels": []}
 
 
 def _key(text: str) -> str:
@@ -42,7 +44,7 @@ def _outcomes(out: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _entries(*texts: str) -> dict[str, Any]:
-    return {"entries": [{"value": t} for t in texts]}
+    return {"entries": [{"value": t, **EXTERNAL} for t in texts]}
 
 
 @pytest.mark.asyncio
@@ -56,11 +58,12 @@ async def test_each_item_is_written_under_its_text_key_as_imported(
         "entries": [
             {
                 "value": dog,
+                **EXTERNAL,
                 "tags": ["pets"],
                 "valid_at": "2021-03-04T05:06:07Z",
                 "source_trace": "n/7",
             },
-            {"value": deploys},
+            {"value": deploys, **EXTERNAL},
         ]
     }
     ns = _ns()
@@ -150,7 +153,7 @@ async def test_a_rerun_naming_another_sensitivity_keeps_the_stored_level(
     from loom import Agent
 
     text = "The team offsite is in Lisbon."
-    item = {"value": text, "sensitivity": "low"}
+    item = {"value": text, "sensitivity": "low", **EXTERNAL}
     async with Agent(org=ORG, namespace=_ns(), agent=AGENT, base_url=control_plane_url) as a:
         await a.client.memory.import_({"entries": [item]})
         same = await a.client.memory.import_({"entries": [item]})
@@ -178,7 +181,7 @@ async def test_a_dry_run_writes_nothing(control_plane_url: str, ch_client) -> No
 
     ns = _ns()
     value = "The staging cluster runs in us-east-2."
-    body = {"entries": [{"value": value, "category": "infra"}], "dry_run": True}
+    body = {"entries": [{"value": value, "category": "infra", **EXTERNAL}], "dry_run": True}
     async with Agent(org=ORG, namespace=ns, agent=AGENT, base_url=control_plane_url) as a:
         await a.call("namespace.register_category", name="infra", description="Hosts.")
         out = await a.client.memory.import_(body)
@@ -264,7 +267,12 @@ async def test_a_registered_category_is_linked_and_an_unregistered_one_noted(
 
     ns = _ns()
     dog, cat = "Dog is Biscuit.", "Cat is Miso."
-    body = {"entries": [{"value": dog, "category": "pets"}, {"value": cat, "category": "unknown"}]}
+    body = {
+        "entries": [
+            {"value": dog, "category": "pets", **EXTERNAL},
+            {"value": cat, "category": "unknown", **EXTERNAL},
+        ]
+    }
     async with Agent(org=ORG, namespace=ns, agent=AGENT, base_url=control_plane_url) as a:
         await a.call("namespace.register_category", name="pets", description="Animals at home.")
         out = await a.client.memory.import_(body)
@@ -287,7 +295,7 @@ async def test_a_rerun_leaves_a_rescinded_category_link_rescinded(
     from loom import Agent
 
     ns = _ns()
-    body = {"entries": [{"value": "Dog is Biscuit.", "category": "pets"}]}
+    body = {"entries": [{"value": "Dog is Biscuit.", "category": "pets", **EXTERNAL}]}
     async with Agent(org=ORG, namespace=ns, agent=AGENT, base_url=control_plane_url) as a:
         await a.call("namespace.register_category", name="pets", description="Animals at home.")
         await a.client.memory.import_(body)
@@ -324,7 +332,7 @@ async def test_a_token_bounded_to_one_user_links_no_category(
         "namespace": ns,
         "agent": AGENT,
         "user_id": "u1",
-        "entries": [{"value": "Dog is Biscuit.", "category": "pets"}],
+        "entries": [{"value": "Dog is Biscuit.", "category": "pets", **EXTERNAL}],
     }
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
         r = await c.post(
@@ -352,7 +360,9 @@ async def test_the_audit_trail_holds_keys_and_hashes_never_the_text(
     secret = f"the vault phrase is {uuid.uuid4().hex}"
     async with Agent(org=ORG, namespace=ns, agent=AGENT, base_url=control_plane_url) as a:
         await a.call("namespace.register_category", name="secrets", description="Private notes.")
-        out = await a.client.memory.import_({"entries": [{"value": secret, "category": "secrets"}]})
+        out = await a.client.memory.import_(
+            {"entries": [{"value": secret, "category": "secrets", **EXTERNAL}]}
+        )
     assert out["totals"]["written"] == 1, out
     rows = ch_client.query(
         "SELECT event_type, subject FROM loom.audit_log "

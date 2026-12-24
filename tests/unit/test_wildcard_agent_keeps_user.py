@@ -503,7 +503,14 @@ async def test_a_no_user_delete_in_no_session_hints_the_user_in_any_session(
         strong.append(kw.get("strong", False))
         return await read(identity, memory_key, **kw)
 
+    pair = memory_repo.live_heads_of_key
+
+    async def _pair(identity: Identity, memory_key: str, **kw: Any) -> list[MemoryRow]:
+        strong.append(kw.get("strong", False))
+        return await pair(identity, memory_key, **kw)
+
     monkeypatch.setattr(memory_repo, "get_by_key", _read)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _pair)
     out = await handlers.handle_memory_delete(
         MemoryDeleteInput(org="o", namespace="A", agent="*", session_id=session_id, memory_key="k")
     )

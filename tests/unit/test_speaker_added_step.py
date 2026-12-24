@@ -106,9 +106,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def memory_versions_by_keys(org: str, keys: Sequence[Any], **kw: Any) -> Any:
         return {k: [derived_rows.MemoryVersion(MEMORY, 1, "v", False, False)] for k in keys}
 
-    async def tombstone(org: str, key: Any, *, trace: str) -> bool:
+    async def tombstone(org: str, key: Any, *, at: int | None, trace: str) -> int | None:
         writes.append(f"{unrecorded([MEMORY])}tombstone:{key[4]}")
-        return True
+        return 2
 
     async def redact(org: str, versions: Any, **kw: Any) -> int:
         writes.append(f"{unrecorded([MEMORY])}redact:{len(versions)}")
@@ -127,7 +127,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(document_state, "head_facts", head_facts)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
-    monkeypatch.setattr(docs, "erase_derived", eraser("erase"))
+    monkeypatch.setattr(docs, "erase_whole", eraser("erase"))
     monkeypatch.setattr(docs, "version_heads", version_heads)
     monkeypatch.setattr(docs, "purge_older_versions", purge_older_versions)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
@@ -293,19 +293,19 @@ async def test_a_resume_keeps_each_recorded_outcome_and_finishes_its_writes(
     """A purge left incomplete fails the step after its records; on the retry the erased
     documents have no head, and keep the outcome, doc id and source recorded for them."""
     writes: list[str] = world.writes  # type: ignore[attr-defined]
-    finish = docs.erase_derived
+    finish = docs.erase_whole
 
     async def unfinished(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
         return PurgeResult(done=[], left=list(uris), statements=1)
 
-    monkeypatch.setattr(docs, "erase_derived", unfinished)
+    monkeypatch.setattr(docs, "erase_whole", unfinished)
     run = _run()
     with pytest.raises(speaker_saga.SpeakerPurgeIncomplete):
         await speaker_added.step(run)
     first = _values(world)
     assert first[SYNCED]["outcome"] == "erased" and first[SYNCED]["source"] == "drive"
     world.gone = {SYNCED, UPLOAD}  # type: ignore[attr-defined]
-    monkeypatch.setattr(docs, "erase_derived", finish)
+    monkeypatch.setattr(docs, "erase_whole", finish)
     await speaker_added.step(run)
     again = _values(world)
     assert again[SYNCED] == first[SYNCED] and again[UPLOAD] == first[UPLOAD]
@@ -395,8 +395,8 @@ async def test_a_memory_is_tombstoned_from_its_authority_whatever_clickhouse_hol
 async def test_a_memory_with_no_live_head_and_nothing_to_redact_is_already_removed(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def gone(org: str, key: Any, *, trace: str) -> bool:
-        return False
+    async def gone(org: str, key: Any, *, at: int | None, trace: str) -> int | None:
+        return None
 
     async def redacted(org: str, keys: Sequence[Any], **kw: Any) -> Any:
         return {k: [derived_rows.MemoryVersion(MEMORY, 1, "", True, True)] for k in keys}
@@ -454,8 +454,8 @@ async def test_the_census_counts_what_each_outcome_left(
 async def test_the_census_reads_a_memory_found_already_removed(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def gone(org: str, key: Any, *, trace: str) -> bool:
-        return False
+    async def gone(org: str, key: Any, *, at: int | None, trace: str) -> int | None:
+        return None
 
     async def nothing(org: str, keys: Sequence[Any], **kw: Any) -> Any:
         return {}

@@ -1,10 +1,10 @@
 """The fields a labelled write takes and answers (docs/architecture/labels.md).
 
-A write that stores content (`memory.set`, `knowledge.upsert`) may say what it came from
-beyond what its run recorded: a run it derives from (`derived_from_run`) and the namespaces
-of content its run did not record (`labels`, `[]` for content from outside Loom). The
-answer says whether the server computed the write's label (`label_checked`) and the
-namespaces it names (`input_namespaces`).
+A write that stores content (`memory.set`, `knowledge.upsert`, the working-memory writes)
+may say what it came from beyond what its run recorded: a run it derives from
+(`derived_from_run`) and the namespaces of content its run did not record (`labels`, `[]`
+for content from outside Loom). The answer says whether the server computed the write's
+label (`label_checked`) and the namespaces it names (`input_namespaces`).
 """
 
 from __future__ import annotations
@@ -29,6 +29,20 @@ DerivedRef = Annotated[
     str,
     StringConstraints(
         min_length=10, max_length=1024, pattern=r"^(memory|knowledge):[^/\s]{1,128}/\S.*$"
+    ),
+]
+# The items a write cites as what its content came from: each one the writer reads joins
+# the label. One definition for every op and entry that takes `derived_from`.
+DerivedFrom = Annotated[
+    list[DerivedRef] | None,
+    Field(
+        max_length=DERIVED_FROM_REFS_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Items this write was derived from, as memory:<namespace>/<key> or "
+            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. "
+            "Default none."
+        ),
     ),
 ]
 

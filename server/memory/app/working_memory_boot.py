@@ -1,8 +1,9 @@
 """The one-time step `heads_copied:working_memory` of the first boot under the Postgres
 authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`): it copies the live blocks of
 ClickHouse's loom.working_memory into Postgres (`server/memory/store/pg_working_memory.py`),
-each with its version, and keeps the ClickHouse rows. Why it keeps them and which erasures'
-blocks it leaves out: docs/architecture/storage-layout.md, "How a table moves".
+each with its version and label columns, and keeps the ClickHouse rows. Why it keeps them
+and which erasures' blocks it leaves out: docs/architecture/storage-layout.md, "How a table
+moves". A block stored in a namespace's derived shadow is left out with the namespace's.
 
 A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
 Postgres cannot store is left out, since no request under the Postgres authority can
@@ -14,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import boot_copies, mode_steps, pg
+from server.core import boot_copies, mode_steps, naming, pg
 from server.erasure.domain.scopes import Unfinished
 from server.memory.api.models_working_memory import DEFAULT_CHAR_LIMIT, MAX_CHAR_LIMIT
 from server.memory.store import pg_working_memory
@@ -35,6 +36,15 @@ def _copied(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _erased(unfinished: Unfinished, row: dict[str, Any]) -> bool:
+    """Whether an unfinished erasure reaches the block: a shadow's block is in the scope of
+    its namespace's erasure, which deletes the shadow's rows too."""
+    org, namespace, user_id = row["org"], row["namespace"], row["user_id"]
+    return unfinished.covers(org, namespace, user_id) or unfinished.covers(
+        org, naming.target_of(namespace), user_id
+    )
+
+
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     """The step, refused while the erasure ledger holds a namespace list it cannot read or a
     scope type it does not know: left out, that org's blocks would be hidden for good. The
@@ -52,7 +62,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             partition=("org", "namespace"),
             live="tombstoned_at IS NULL",
         )
-        kept = [r for r in rows if not unfinished.covers(r["org"], r["namespace"], r["user_id"])]
+        kept = [r for r in rows if not _erased(unfinished, r)]
         storable = [r for r in kept if not pg_working_memory.unstorable_key(r, r["block_key"])]
         if len(storable) < len(kept):
             log.warning(

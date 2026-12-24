@@ -22,6 +22,17 @@ _LABEL_FIELDS: dict[str, str] = {
     "labels": "label_checked",
 }
 
+# The same, for a write that cites no item (`derived_from`).
+_RUN_LABEL_FIELDS: dict[str, str] = {
+    name: proof for name, proof in _LABEL_FIELDS.items() if name != "derived_from"
+}
+
+# The fields each entry of a bulk write declares its derivation with: a server that labels
+# each entry answers `labels_applied`, on a dry run too, whichever of them an entry sent.
+_ENTRY_LABEL_FIELDS: dict[str, str] = {
+    f"entries[].{name}": "labels_applied" for name in _LABEL_FIELDS
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document; it names the fields in `ignored_args`.
@@ -44,10 +55,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind names the attribution opt-out lists and `dry_run` in
     # `ignored_args` and writes the call's other settings. `ignored_args` alone tells: a
     # current server answers no `attribution_preview` for empty lists, which change nothing.
+    # The label settings likewise: a current server answers no `label_settings` for a
+    # change back to the defaults.
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "dry_run": "",
+        "label_person_writes": "",
+        "working_for": "",
     },
     # A server a release behind answers the ledger sums without the measures, and names
     # `measures` in `ignored_args`.
@@ -65,23 +83,34 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # directions, trimmed per parent, with no chains, and names `closure` in
     # `ignored_args`.
     "facts.traverse": {"closure": ""},
+    # A server a release behind refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and revokes
+    # nothing. Only a server without that guard would revoke the grant; its answer then
+    # carries no `dry_run`, which the SDKs report as not applied.
+    "grants.revoke": {"dry_run": "dry_run"},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
+    # A server that stores `label_person_writes` echoes it; one a release behind names the
+    # other label settings in `ignored_args`.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
+        "working_for": "",
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
@@ -134,8 +163,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
-    # `replaces_linked`. `change_note`, `decisions` and `expected_draft_sha256` change no
-    # answer field of every answer: `ignored_args` alone tells.
+    # `replaces_linked`, one that labels each entry `labels_applied` (an entry's
+    # `derived_from` is read by a release behind as well, as a link alone).
+    # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
+    # every answer: `ignored_args` alone tells.
     "knowledge.add": {
         "change_note": "",
         "decisions": "",
@@ -146,7 +177,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
         "entries[].expected_revision": "outcomes",
+        "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
     },
     "knowledge.delete": {"expected_revision": "outcome"},
@@ -265,6 +299,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # unlabelled. memory.pin takes memory.set's fields.
     "memory.pin": _LABEL_FIELDS,
     "memory.set": _LABEL_FIELDS,
+    # A release behind drops the entries' label fields without naming them, stores the
+    # entries unlabelled and answers no `labels_applied`.
+    "memory.bulk_set": _ENTRY_LABEL_FIELDS,
+    "memory.import": _ENTRY_LABEL_FIELDS,
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -311,4 +349,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
+    # A server that labels working-memory blocks answers `label_checked`; one a release
+    # behind names these fields in `ignored_args` and stores the block unlabelled.
+    "working_memory.append": _RUN_LABEL_FIELDS,
+    "working_memory.replace": _RUN_LABEL_FIELDS,
+    "working_memory.set": _RUN_LABEL_FIELDS,
 }

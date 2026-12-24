@@ -1267,8 +1267,10 @@ answers, per namespace:
   quoting them, and how many mentions by other speakers there are;
 - the documents, memories and shadow rows built from the listed items (their recorded
   `derived_from` link or edge) that quote the person's words from those items, or only
-  name them, each with its basis and path, 500 of each kind listed and the rest counted;
-  those in namespaces the caller does not administer are counted only;
+  name them, each with its basis and path, 500 of each kind listed. Those the erasure
+  reaches that are past the list, in namespaces the caller does not administer or
+  behind a label the caller cannot read are counted in `derived_more`, and those outside
+  its reach in `derived_outside_scope`;
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere
   ([rows found by the identifier search](#rows-found-by-the-identifier-search)).
@@ -1326,14 +1328,15 @@ them (`Meeting · <start> UTC`; Slack keeps its channel names), every older vers
 those documents, deleted ones for good (they can no longer be restored), and the
 decisions that quote them. It also erases, with every version, the documents, memories
 and shadow rows built from the person's items whose current text quotes the person's
-words from those items, and removes from the ones it keeps the earlier versions that
-quote them; `include_naming_decisions` extends both to the rows that only name the
-person. A derived row is judged against the person's words in the items it records as
-its sources only, so a row built from other items, or from an item the request leaves
-out, is kept. It keeps the person's turns out of every later sync, upload,
-turn backfill and move into those namespaces. It does not remove the memories,
-documents or agent conversations the person wrote: a user erasure does. Mentions of the
-person by other speakers stay.
+words from those items, or, for one its writer deleted, any version it still stores, and
+removes from the ones it keeps the earlier versions that quote them;
+`include_naming_decisions` extends both to the rows that only name the person. A
+derived row is judged against the person's words in the items it records as its
+sources only, so a row built from other items, or from an item the request leaves out,
+is kept, and a row written again after its judgement is judged again on its new text.
+It keeps the person's turns out of every later sync, upload, turn backfill and move into
+those namespaces. It does not remove the memories, documents or agent conversations the
+person wrote: a user erasure does. Mentions of the person by other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the
@@ -1347,18 +1350,20 @@ the saga reads every list a page at a time. A person's words that changed in a s
 document or an added row since the preview, or a preview Loom no longer confirms (more
 than 89 days old, or taken by an earlier release), answer `PRECONDITION_FAILED`
 `preview_stale`: preview again. A request with no `preview_id`, built by a dashboard tab
-loaded before an upgrade or an earlier CLI or SDK, answers `preview_stale` too: reload
-the dashboard, or upgrade the CLI or SDK, then preview again. A `preview_turns` key is
-ignored and named in `ignored_args`. The request answers `in_progress`; follow it with
-`erasure.status`, which counts the documents rewritten, turns removed, titles rewritten
-and kept, decisions deleted, documents found after the preview, name-only documents not
-erased and deleted documents purged, and the derived rows erased and scrubbed by kind
-(`derived_erased`, `derived_scrubbed`) and those left outside its reach
-(`derived_outside_scope`). A held derived document is erased at its hold's release and
-counted then, in namespaces you administer, where `held_derived` lists those still
-waiting. Every preview and receipt carries `derived_line` and every receipt
-`held_sentence`, the same words for every person ([derived
-rows](../../architecture/speaker-erasure.md#derived-rows)).
+loaded before an upgrade or an earlier CLI or SDK, answers `preview_stale` too: reload the
+dashboard, or upgrade the CLI or SDK, then preview again. A `preview_turns` key is ignored
+and named in `ignored_args`. The request answers `in_progress`; follow it with `erasure.status`, which
+counts the documents rewritten, turns removed, titles rewritten and kept, decisions
+deleted, documents found after the preview, name-only documents not erased and deleted
+documents purged, and, once the erasure has judged its derived rows, those erased and
+scrubbed by kind (`derived_erased`, `derived_scrubbed`) and those left outside its reach
+(`derived_outside_scope`); `erasure.list` answers the same three counts. A held derived
+document is erased at its hold's release and counted then, in namespaces you
+administer, where `held_derived` lists those still waiting; one its writer revised
+during the hold loses only the revisions up to the one judged, and is not counted.
+Every preview carries `derived_line`, and so does every receipt with the derived counts,
+with `held_sentence`: the same words for every person
+([derived rows](../../architecture/speaker-erasure.md#derived-rows)).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them; `waiting_on_holds` counts its turns. Decisions

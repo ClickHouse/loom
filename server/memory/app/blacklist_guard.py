@@ -38,7 +38,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal
+from server.core import governance_journal, naming
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, sequential_reads, shared_context
 from server.core.datetimes import naive_utc_now_seconds
@@ -764,10 +764,12 @@ async def enforce_on_insert(
     value: str,
     policy: Mapping[tuple[str, str], int] | None = None,
 ) -> None:
-    """Raise 422 BLACKLISTED if `value` matches any applicable pattern. `policy`: the
-    policy generations the write captured before this check (the Postgres authority):
-    a cache that does not cover them is read again first."""
-    hit = await find_match(org=org, namespace=namespace, value=value, policy=policy)
+    """Raise 422 BLACKLISTED if `value` matches any applicable pattern. A write into a
+    derived shadow meets its target's patterns. `policy`: the policy generations the write
+    captured before this check (the Postgres authority): a cache that does not cover them
+    is read again first."""
+    target = naming.target_of(namespace)
+    hit = await find_match(org=org, namespace=target, value=value, policy=policy)
     if hit is None:
         return
     await note_hit(hit.pattern_id)

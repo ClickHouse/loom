@@ -1,4 +1,5 @@
-"""Which functions of the server read a labelled table, and which take the read's namespace
+"""Which functions of the server read a labelled table (a head, a dependent, a labelled
+history, or a derived table that carries removals), and which take the read's namespace
 condition from `label_scope`.
 
 A function reads a table when one of its strings names it after `FROM` or `JOIN`, directly
@@ -27,6 +28,7 @@ TABLES = frozenset(
     for t in label_scope.LABELLED_TABLES
     | label_scope.DEPENDENT_TABLES
     | set(label_scope.LABELLED_HISTORY)
+    | label_scope.CARRYING_DERIVED
 )
 _FROM = re.compile(r"\b(?:FROM|JOIN)\s+loom\.(\w+)\b", re.IGNORECASE)
 _FROM_NAME = re.compile(r"\b(?:FROM|JOIN)\s+\{(\w+)\}", re.IGNORECASE)

@@ -491,6 +491,7 @@ async def _create_token(
             scoped=not everything,
             ttl_seconds=ttl_seconds,
             is_service_account=True,
+            credential_kind="personal_agent" if personal else "service_account",
         )
         # Read before anything is saved, so a refusal or a failed read strands no token.
         delegated = await saves_to_target(

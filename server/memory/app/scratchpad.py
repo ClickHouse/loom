@@ -21,14 +21,19 @@ Inert by construction when no block exists for the scope: indexed point
 reads on the `working_memory` primary key, no LLM call. Under the Postgres
 authority the same reads go to Postgres's `loom.working_memory`, through its
 run and session indexes.
+
+A block has one head across its namespace and the namespace's derived shadow:
+each read keeps the newest row of a block the request's label scope admits, and
+notes each block it serves for the run's record (`note_served`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -83,21 +88,43 @@ def render(blocks: list[dict[str, Any]], *, max_chars: int) -> ScratchpadBlocks:
     )
 
 
+def note_served(rows: Iterable[Mapping[str, Any]]) -> None:
+    """Note each served block with its label columns for the run's record
+    (`request_work.note_served_row`): a block from the derived shadow adds its label set,
+    and every block the removals it carries."""
+    for row in rows:
+        request_work.note_served_row(
+            str(row["namespace"]),
+            label_set_id=int(row.get("label_set_id") or 0),
+            reach_removed=row.get("reach_removed") or (),
+        )
+
+
 async def _select(
     ch: Any, org: str, namespace: str, where: str, params: dict[str, Any], limit: int
 ) -> list[dict[str, Any]]:
     """The namespace's live blocks matching `where`, newest first, inside the request's
-    read scope, those its label scope admits (after FINAL, so a block's newest version
-    decides)."""
+    read scope: per block the newest row its label scope admits under either name (after
+    FINAL, so each name's newest version decides; a live row before a tombstone of the
+    same version), dropped when that is a tombstone."""
     params = {**params, "org": org, "lim": int(limit)}
     names = await label_scope.where(params, org=org, targets=[namespace])
-    where = f"org = {{org:String}} AND {names} AND tombstoned_at IS NULL AND {where}"
+    where = f"org = {{org:String}} AND {names} AND {where}"
     where += scope_and(request_scope(), params)
+    block = "agent, user_id, session_id, run_id, block_key"
     rows = await ch.query_all(
         f"""
-        SELECT block_key, content, version, updated_at
-        FROM loom.working_memory FINAL
-        WHERE {where}
+        SELECT block_key, content, version, updated_at, namespace, label_set_id,
+               reach_removed
+        FROM (
+            SELECT {block}, content, version, updated_at, tombstoned_at, namespace,
+                   label_set_id, reach_removed
+            FROM loom.working_memory FINAL
+            WHERE {where}
+            ORDER BY {block}, version DESC, isNull(tombstoned_at) DESC
+            LIMIT 1 BY {block}
+        )
+        WHERE tombstoned_at IS NULL
         ORDER BY updated_at DESC, block_key
         LIMIT {{lim:UInt32}}
         """,
@@ -109,12 +136,16 @@ async def _select(
 async def run_rows(
     ch: Any, org: str, namespace: str, run_id: str, *, limit: int
 ) -> list[dict[str, Any]]:
-    """The run's blocks. The run id is unique to one execution: it IS the scope."""
+    """The run's blocks, each noted for the run's record. The run id is unique to one
+    execution: it IS the scope."""
     if pg.enabled():
-        return await pg_working_memory.run_blocks(
+        rows = await pg_working_memory.run_blocks(
             org, namespace, run_id, scope=request_scope(), limit=limit
         )
-    return await _select(ch, org, namespace, "run_id = {run:String}", {"run": run_id}, limit)
+    else:
+        rows = await _select(ch, org, namespace, "run_id = {run:String}", {"run": run_id}, limit)
+    note_served(rows)
+    return rows
 
 
 async def _session_rows(
@@ -128,9 +159,9 @@ async def _session_rows(
     limit: int,
 ) -> list[dict[str, Any]]:
     """The session axis's blocks written without a run, on the identity axes the
-    caller named."""
+    caller named, each noted for the run's record."""
     if pg.enabled():
-        return await pg_working_memory.session_blocks(
+        rows = await pg_working_memory.session_blocks(
             org,
             namespace,
             session_id,
@@ -139,6 +170,8 @@ async def _session_rows(
             scope=request_scope(),
             limit=limit,
         )
+        note_served(rows)
+        return rows
     clauses = ["session_id = {sid:String}", "run_id = {norun:String}"]
     params: dict[str, Any] = {"sid": session_id, "norun": SENTINEL}
     if agent:
@@ -147,7 +180,9 @@ async def _session_rows(
     if user_id:
         clauses.append("user_id = {uid:String}")
         params["uid"] = user_id
-    return await _select(ch, org, namespace, " AND ".join(clauses), params, limit)
+    rows = await _select(ch, org, namespace, " AND ".join(clauses), params, limit)
+    note_served(rows)
+    return rows
 
 
 async def load(

@@ -1795,6 +1795,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:identity_duplicates"
     );
     assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.bulk_set:labels_applied"
+    );
+    assert_eq!(
         encoded["stage_ms"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.bulk_set:stage_ms"
@@ -1886,6 +1891,11 @@ fn memory_append_batch() {
         encoded["identity_duplicates"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.append_batch:identity_duplicates"
+    );
+    assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.append_batch:labels_applied"
     );
     assert_eq!(
         encoded["stage_ms"],
@@ -4147,6 +4157,11 @@ fn memory_import() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.import:dry_run"
     );
+    assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.import:labels_applied"
+    );
 }
 #[test]
 fn memory_link() {
@@ -5656,6 +5671,11 @@ fn knowledge_bulk_add() {
         encoded["replaces_linked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.bulk_add:replaces_linked"
+    );
+    assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.bulk_add:labels_applied"
     );
 }
 #[test]
@@ -11352,6 +11372,21 @@ fn namespace_register() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:attribution_preview"
     );
+    assert_eq!(
+        encoded["label_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:label_preview"
+    );
+    assert_eq!(
+        encoded["label_settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:label_settings"
+    );
+    assert_eq!(
+        encoded["label_person_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:label_person_writes"
+    );
 }
 #[test]
 fn namespace_list() {
@@ -11633,6 +11668,11 @@ fn namespace_get() {
         encoded["attribution_opt_out"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:attribution_opt_out"
+    );
+    assert_eq!(
+        encoded["label_settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:label_settings"
     );
     assert_eq!(
         encoded["created_at"],
@@ -12684,6 +12724,21 @@ fn grants_revoke() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "grants.revoke:revoked_at"
     );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.revoke:dry_run"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.revoke:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.revoke:withheld_truncated"
+    );
 }
 #[test]
 fn grants_approve() {
@@ -12891,6 +12946,16 @@ fn collection_settings_set() {
         encoded["attribution_preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:attribution_preview"
+    );
+    assert_eq!(
+        encoded["label_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_preview"
+    );
+    assert_eq!(
+        encoded["label_settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_settings"
     );
 }
 #[test]
@@ -14052,6 +14117,21 @@ fn working_memory_set() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.set:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "working_memory.set:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "working_memory.set:input_namespaces"
+    );
+    assert_eq!(
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "working_memory.set:fill_ratio"
@@ -14068,6 +14148,21 @@ fn working_memory_append() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.append:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "working_memory.append:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "working_memory.append:input_namespaces"
+    );
     assert_eq!(
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
@@ -14088,6 +14183,21 @@ fn working_memory_replace() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.replace:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "working_memory.replace:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "working_memory.replace:input_namespaces"
+    );
     assert_eq!(
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),

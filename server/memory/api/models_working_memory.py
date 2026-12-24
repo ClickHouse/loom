@@ -10,13 +10,14 @@ from pydantic import BaseModel, Field
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
+from server.memory.api.models_labels import LabelFields, LabelReply
 from server.operations.reply_shape import ReplyChars
 
 DEFAULT_CHAR_LIMIT = 4096
 MAX_CHAR_LIMIT = 16384
 
 
-class WorkingMemorySetInput(_Identity):
+class WorkingMemorySetInput(_Identity, LabelFields):
     """Overwrite one working-memory block."""
 
     # The block to write, within the caller's (agent, user, session, run) scope.
@@ -27,7 +28,7 @@ class WorkingMemorySetInput(_Identity):
     char_limit: int = Field(default=DEFAULT_CHAR_LIMIT, ge=1, le=MAX_CHAR_LIMIT)
 
 
-class WorkingMemoryAppendInput(_Identity):
+class WorkingMemoryAppendInput(_Identity, LabelFields):
     """Append text to a working-memory block, creating it when missing."""
 
     # The block to append to; a missing block is created with the default size cap.
@@ -38,7 +39,7 @@ class WorkingMemoryAppendInput(_Identity):
     separator: str = "\n"
 
 
-class WorkingMemoryReplaceInput(_Identity):
+class WorkingMemoryReplaceInput(_Identity, LabelFields):
     # The block to edit; a missing block is a 404.
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
     # Text to find; every occurrence is replaced, and absent text is a 422.
@@ -94,7 +95,7 @@ class WorkingMemoryGetOutput(AudienceEcho):
     fill_ratio: float = 0.0
 
 
-class WorkingMemoryMutationOutput(BaseModel):
+class WorkingMemoryMutationOutput(LabelReply):
     # The block that was written.
     block_key: str
     # Version of the row this write created (a nanosecond timestamp).

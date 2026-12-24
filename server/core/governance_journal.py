@@ -512,8 +512,10 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        # A whole purge also takes the decision proposals that quote the document.
-        _DOCUMENT_PURGE | {"loom.decision_proposals"},
+        # A whole purge also takes the decision proposals that quote the document and the
+        # per-item labels' references to it.
+        _DOCUMENT_PURGE
+        | {"loom.decision_proposals", "loom.label_item_sets", "pg:loom.label_item_sets"},
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),

@@ -1,6 +1,8 @@
 """`loom.document_facets`: an item's typed field values, one row per (item, field, value),
 keyed for filters and counts; `loom.document_facet_items` holds the same rows keyed by
 item, written by its materialized view only (docs/architecture/links.md#tables-and-keys).
+A facet row copies its item head's label set and removals, so a facet count read through
+`label_scope.where` leaves out the items a reader may not read.
 """
 
 from __future__ import annotations
@@ -30,4 +32,6 @@ COLUMNS: Final = (
     "actor",
     "source_class",
     "version",
+    "label_set_id",
+    "reach_removed",
 )

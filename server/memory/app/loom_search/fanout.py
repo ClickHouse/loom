@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
@@ -39,6 +39,7 @@ from server.core.read_envelope import (
     LegCoverage,
     LegState,
     NextCall,
+    WithheldReason,
     audience_marked,
     coverage_add_leg,
     coverage_notes,
@@ -960,7 +961,13 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]
-        return payload, _coverage(results.values(), payload, held, cut=reach.audience_cut())
+        return payload, _coverage(
+            results.values(),
+            payload,
+            held,
+            cut=reach.audience_cut(),
+            withheld=reach.withheld_counts(),
+        )
 
 
 # Each dumped memory row and its search model, by the row's id. Holding the row keeps its
@@ -1032,6 +1039,7 @@ def _coverage(
     held: dict[str, dict[str, int]],
     *,
     cut: bool = False,
+    withheld: Mapping[WithheldReason, int] | None = None,
 ) -> Coverage:
     """One leg per section result, in order, as its section set it: a served leg with the
     hits its section serves and what its literal passes did for the first of them
@@ -1039,8 +1047,11 @@ def _coverage(
     section and reason), which count as trims of the answer. Every section's coverage
     notes join the block in the same order. `cut`: the request's audience cut a namespace
     some section would have read, so every leg searched whole reads partly searched for
-    the audience (`audience_marked`), once every section finished."""
+    the audience (`audience_marked`), once every section finished. `withheld`: what the
+    request withheld beyond its sections (`reach.withheld_counts`)."""
     cov = Coverage(complete=True, summary="")
+    for reason, n in (withheld or {}).items():
+        coverage_withhold(cov, reason, n)
     for result in results:
         leg = result.leg
         if leg.state in SERVED_STATES:
@@ -1052,8 +1063,8 @@ def _coverage(
         coverage_add_leg(cov, audience_marked(leg, cut))
         for extra in result.legs:
             coverage_add_leg(cov, audience_marked(extra, cut))
-        for withheld, n in result.withheld.items():
-            coverage_withhold(cov, withheld, n)
+        for reason, n in result.withheld.items():
+            coverage_withhold(cov, reason, n)
         for trimmed, n in result.trimmed.items():
             coverage_trim(cov, trimmed, n)
         cov.sources.extend(result.sources)

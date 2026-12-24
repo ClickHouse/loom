@@ -8290,7 +8290,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "dry_run": "",
+        "label_person_writes": "",
+        "working_for": "",
     },
     "conflicts.allowlist_list": {"audience": "audience"},
     "conflicts.list": {"audience": "audience"},
@@ -8321,6 +8326,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "facts.path": {"audience": "audience"},
     "facts.related": {"audience": "audience"},
     "facts.traverse": {"closure": "", "audience": "audience"},
+    "grants.revoke": {"dry_run": "dry_run"},
     "hypothesis.record": {"audience": "audience"},
     "inbox.list": {"audience": "audience"},
     "inbox.register": {"audience": "audience"},
@@ -8337,7 +8343,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
         "entries[].expected_revision": "outcomes",
+        "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
         "audience": "audience",
     },
@@ -8507,7 +8516,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.backlinks": {"audience": "audience"},
     "memory.brief": {"audience": "audience"},
     "memory.bulk_get": {"audience": "audience"},
-    "memory.bulk_set": {"audience": "audience"},
+    "memory.bulk_set": {
+        "entries[].derived_from": "labels_applied",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
+        "entries[].labels": "labels_applied",
+        "audience": "audience",
+    },
     "memory.chain": {"audience": "audience"},
     "memory.consolidate": {"audience": "audience"},
     "memory.definitions.disputes": {"audience": "audience"},
@@ -8521,6 +8536,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.get_by_id": {"audience": "audience"},
     "memory.health": {"audience": "audience"},
     "memory.history": {"audience": "audience"},
+    "memory.import": {
+        "entries[].derived_from": "labels_applied",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
+        "entries[].labels": "labels_applied",
+    },
     "memory.import_curated": {"audience": "audience"},
     "memory.inspect": {"audience": "audience"},
     "memory.instructions_plan": {"audience": "audience"},
@@ -8582,13 +8603,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
+        "working_for": "",
     },
     "namespace.register_ontology": {
         "code_refs": "",
@@ -8698,8 +8724,23 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "tracker.release": {"audience": "audience"},
     "tracker.similar": {"audience": "audience"},
     "tracker.test_signal": {"audience": "audience"},
+    "working_memory.append": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
     "working_memory.get": {"audience": "audience"},
     "working_memory.render": {"audience": "audience"},
+    "working_memory.replace": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
+    "working_memory.set": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
 }
 
 
@@ -13793,6 +13834,7 @@ class CollectionEntry(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -13800,6 +13842,17 @@ class OptOutEntryOut(TypedDict, total=False):
 
     hint: Required[str]
     added_at: Required[str]  # date-time as ISO-8601 text
+
+
+class LabelSettingsOut(TypedDict, total=False):
+    "The namespace's label settings, as the caller may read them."
+
+    default_label: NotRequired[list[str]]
+    default_label_hidden: NotRequired[int]
+    working_for: NotRequired[list[str]]
+    declassify_role: NotRequired[str]
+    label_person_writes: NotRequired[bool]
+    declassify_review: NotRequired[bool]
 
 
 class CollectionMoveInput(TypedDict, total=False):
@@ -13836,6 +13889,11 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -13850,6 +13908,11 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -13859,6 +13922,8 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class AttributionPreview(TypedDict, total=False):
@@ -13869,6 +13934,19 @@ class AttributionPreview(TypedDict, total=False):
     mirrored: NotRequired[bool]
     added: NotRequired[int]
     removed: NotRequired[int]
+    preview_sha256: NotRequired[str]
+
+
+class LabelPreview(TypedDict, total=False):
+    "What a change of the default label or of the bots it works for does to who reads."
+
+    grant_holders: Required[int]
+    persons_losing: Required[int]
+    groups_losing: Required[int]
+    rows_withheld: NotRequired[int]
+    admins_losing: NotRequired[list[str]]
+    admins_losing_total: NotRequired[int]
+    caller_keeps: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 
@@ -16920,6 +16998,9 @@ class ErasureListRow(TypedDict, total=False):
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
+    derived_erased: NotRequired[Optional[dict[str, int]]]
+    derived_scrubbed: NotRequired[Optional[dict[str, int]]]
+    derived_outside_scope: NotRequired[Optional[int]]
 
 
 class WaitingOnHold(TypedDict, total=False):
@@ -18046,17 +18127,28 @@ class GrantsRevokeInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeOutput(TypedDict, total=False):
     revoked: Required[bool]
     revoked_at: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    withheld: NotRequired[list["WithheldTarget"]]
+    withheld_truncated: NotRequired[bool]
+
+
+class WithheldTarget(TypedDict, total=False):
+    namespace: Required[str]
+    rows: Required[int]
+    counted: NotRequired[bool]
 
 
 class GrantsShareAgentInput(TypedDict, total=False):
@@ -18882,6 +18974,9 @@ class KnowledgeBulkAddInput(TypedDict, total=False):
 
 
 class KnowledgeBulkEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     content: Required[str]
     source_uri: Required[str]
     title: NotRequired[str]
@@ -18932,6 +19027,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     outcomes: NotRequired[Optional[list["KnowledgeBulkEntryOutcome"]]]
     sources_linked: NotRequired[Optional[int]]
     replaces_linked: NotRequired[Optional[int]]
+    labels_applied: NotRequired[Optional[int]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -18957,6 +19053,9 @@ class DocumentChecksHeld(TypedDict, total=False):
 
 
 class KnowledgeBulkEntryOutcome(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     source_uri: Required[str]
     outcome: Required[Literal["published", "unchanged", "conflict", "refused", "draft"]]
     revision: Required[int]
@@ -18978,6 +19077,7 @@ class KnowledgeEntryRefusal(TypedDict, total=False):
     reason: NotRequired[str]
     refused_action: NotRequired[str]
     declared: NotRequired[str]
+    message: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -24537,6 +24637,8 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
     access: NotRequired[Optional["AccessListIn"]]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_run: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24561,6 +24663,8 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
     access: NotRequired[Optional["AccessListIn"]]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_run: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -26557,10 +26661,14 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     unchecked: NotRequired[int]
     retyped: NotRequired[list[str]]
     identity_duplicates: NotRequired[dict[str, str]]
+    labels_applied: NotRequired[int]
     stage_ms: NotRequired[dict[str, float]]
 
 
 class BulkSetResult(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     memory_key: Required[str]
     version: Required[int]
     memory_id: NotRequired[str]
@@ -27557,6 +27665,9 @@ class MemoryBulkSetInput(TypedDict, total=False):
 
 
 class BulkSetEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
@@ -27581,6 +27692,7 @@ class BulkSetEntry(TypedDict, total=False):
     evidence: NotRequired[str]
     grounding: NotRequired[str]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
+    derived_from: NotRequired[Optional[list[str]]]
 
 
 class MemoryBulkSetBody(TypedDict, total=False):
@@ -29456,12 +29568,16 @@ class MemoryImportInput(TypedDict, total=False):
 
 
 class MemoryImportEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     value: Required[str]
     tags: NotRequired[list[str]]
     valid_at: NotRequired[Optional[str]]
     source_trace: NotRequired[str]
     category: NotRequired[str]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
+    derived_from: NotRequired[Optional[list[str]]]
 
 
 class MemoryImportBody(TypedDict, total=False):
@@ -29481,6 +29597,7 @@ class MemoryImportOutput(TypedDict, total=False):
     totals: Required["MemoryImportTotals"]
     results: Required[list["MemoryImportResult"]]
     dry_run: NotRequired[bool]
+    labels_applied: NotRequired[int]
 
 
 class MemoryImportTotals(TypedDict, total=False):
@@ -29491,6 +29608,9 @@ class MemoryImportTotals(TypedDict, total=False):
 
 
 class MemoryImportResult(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     index: Required[int]
     key: Required[str]
     outcome: Required[Literal["written", "held", "skipped", "refused"]]
@@ -29518,10 +29638,19 @@ class MemoryImportResult(TypedDict, total=False):
             "duplicate",
             "conflicted",
             "refines",
+            "derivation_required",
+            "derivation_unknown",
+            "derived_from_mirror",
+            "label_too_wide",
+            "label_shadow",
+            "declares_derivation_required",
+            "person_entry_user",
+            "write_refused",
         ]
     ]
     held_by: NotRequired[str]
     content_sha256: NotRequired[str]
+    message: NotRequired[str]
     note: NotRequired[
         Literal[
             "",
@@ -31157,6 +31286,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
 
 
 class RecordFieldInput(TypedDict, total=False):
@@ -31178,6 +31308,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
 
 
 class MemoryRecordWriteOutput(TypedDict, total=False):
@@ -33413,6 +33544,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 
@@ -33925,6 +34057,11 @@ class NamespaceRegisterInput(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -34018,6 +34155,11 @@ class NamespaceRegisterBody(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -34029,6 +34171,9 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     review_policy: NotRequired[str]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterCategoryInput(TypedDict, total=False):
@@ -34216,6 +34361,8 @@ class SnapshotMemoryRow(TypedDict, total=False):
     expire_reason: NotRequired[str]
     files: NotRequired[list[str]]
     concepts: NotRequired[list[str]]
+    input_namespaces: NotRequired[list[str]]
+    reach_removed: NotRequired[list[str]]
 
 
 class SnapshotTypeRow(TypedDict, total=False):
@@ -40588,6 +40735,9 @@ class WebhookRemoveOutput(TypedDict, total=False):
 class WorkingMemoryAppendInput(TypedDict, total=False):
     "Append text to a working-memory block, creating it when missing."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -40602,6 +40752,9 @@ class WorkingMemoryAppendInput(TypedDict, total=False):
 class WorkingMemoryAppendBody(TypedDict, total=False):
     "Append text to a working-memory block, creating it when missing."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -40614,6 +40767,9 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
 
 
 class WorkingMemoryMutationOutput(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     block_key: Required[str]
     version: Required[int]
     char_limit: Required[int]
@@ -40726,6 +40882,9 @@ class WorkingMemoryBlock(TypedDict, total=False):
 
 
 class WorkingMemoryReplaceInput(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -40738,6 +40897,9 @@ class WorkingMemoryReplaceInput(TypedDict, total=False):
 
 
 class WorkingMemoryReplaceBody(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -40752,6 +40914,9 @@ class WorkingMemoryReplaceBody(TypedDict, total=False):
 class WorkingMemorySetInput(TypedDict, total=False):
     "Overwrite one working-memory block."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -40766,6 +40931,9 @@ class WorkingMemorySetInput(TypedDict, total=False):
 class WorkingMemorySetBody(TypedDict, total=False):
     "Overwrite one working-memory block."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]

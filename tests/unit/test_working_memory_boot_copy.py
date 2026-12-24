@@ -87,9 +87,28 @@ def test_the_step_walks_the_live_blocks_and_keeps_each_version(
     assert key == pg_working_memory.KEY and "tombstoned_at" not in columns
     assert call["live"] == "tombstoned_at IS NULL"
     assert call["partition"] == ("org", "namespace")
-    assert [(r[6], r[-1]) for r in inserted] == [("notes", 7), ("b", 9)]
+    assert [(r[6], r[11]) for r in inserted] == [("notes", 7), ("b", 9)]
     created = inserted[0][9]
     assert created.tzinfo is not None and created.replace(tzinfo=None) == AT
+
+
+def test_a_labelled_block_is_copied_with_its_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copy drops a block's label: a Postgres read would then serve the
+    shadow's block to no one, or a removal entry would stop applying."""
+    label = {
+        "input_namespaces": ["finance#2"],
+        "label_set_id": 2**63 + 5,
+        "reach_removed": ["hr#1:declassified"],
+        "derived_from_run": "run-1",
+    }
+    inserted, calls = _page(monkeypatch, [_block(namespace="n~derived", **label)], [])
+    assert set(pg_working_memory.LABEL_COLUMNS) <= set(calls[0]["args"][3])
+    ((*_, inputs, set_id, removed, run),) = inserted
+    assert (json.loads(inputs), json.loads(removed)) == (["finance#2"], ["hr#1:declassified"])
+    assert run == "run-1"
+    assert set_id == 2**63 + 5 - 2**64  # stored signed, read back unsigned
 
 
 def test_an_unfinished_user_or_namespace_erasure_leaves_its_blocks_out(
@@ -111,6 +130,7 @@ def test_an_unfinished_user_or_namespace_erasure_leaves_its_blocks_out(
         _block(block_key="kept"),
         _block(block_key="user", user_id="erased"),
         _block(block_key="namespace", namespace="gone"),
+        _block(block_key="shadow", namespace="gone~derived"),
         _block(block_key="meeting", namespace="meet"),
         _block(block_key="other org", org="p", user_id="erased"),
     ]
@@ -189,7 +209,7 @@ def test_a_session_or_speaker_scope_the_ledger_cannot_read_stops_nothing(
 
 def test_a_block_at_version_0_is_copied_at_1(monkeypatch: pytest.MonkeyPatch) -> None:
     inserted, _ = _page(monkeypatch, [_block(version=0)], [])
-    assert [r[-1] for r in inserted] == [1]
+    assert [r[11] for r in inserted] == [1]
 
 
 def test_the_step_keeps_the_clickhouse_rows() -> None:

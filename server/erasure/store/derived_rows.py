@@ -13,18 +13,19 @@ step finds and purges them through their own lineage. Reads only.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
 from server.core.ch import sequential_reads
+from server.core.ch_params import chunks, chunks_multi, pair_widths
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.document_links import target_key
 from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 
-FOUND_MAX: Final = 5_000  # not a setting: derived rows one read of a page's items finds
-VERSIONS_MAX: Final = 1_000  # not a setting: versions of one derived row judged
+FOUND_PAGE: Final = 5_000  # not a setting: edges one read answers, paged until the last
+VERSIONS_PAGE: Final = 1_000  # not a setting: versions of one derived row one read answers
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,10 +59,11 @@ class MemoryHead:
     memory_key: str
     memory_id: str
     version: int
-    value: str
+    value: str  # as stored: the JSON `memory.set` wrote
     label_set_id: int
     gone: bool  # a tombstone or a redacted head: nothing left to judge in its text
-    sensitivity: str = ""
+    tombstoned: bool = False  # deleted: what an erased row's head must be
+    sensitivity: str = ""  # its label: a `high` one's text is never listed
 
     @property
     def key(self) -> MemoryKey:
@@ -70,11 +72,9 @@ class MemoryHead:
 
 @dataclass(frozen=True, slots=True)
 class Version:
-    """One stored version of a derived row below its head: a document's revision with its
-    title and text, or a memory's (memory_id, version) with its value."""
+    """One stored revision of a derived document below a bound, with its title and text."""
 
     revision: int
-    memory_id: str
     texts: tuple[str, ...]
 
 
@@ -95,34 +95,70 @@ def parse_key(text: str) -> tuple[str, tuple[str, ...]]:
     return str(parts[0]), tuple(str(p) for p in parts[1:])
 
 
+# In the sort key's order, a page at a time from `after`.
 _DOCUMENTS_FROM = """
     SELECT target_namespace, target_key, namespace, source_uri
     FROM loom.document_link_targets FINAL
     WHERE org = {org:String} AND kind = 'derived_from' AND tombstoned_at IS NULL
       AND (target_namespace, target_key) IN {keys:Array(Tuple(String, UInt64))}
+      AND (target_namespace, target_key, namespace, source_uri)
+          > {after:Tuple(String, UInt64, String, String)}
+    ORDER BY target_namespace, target_key, namespace, source_uri
     LIMIT {lim:UInt32}
 """
+
+
+async def _paged(
+    ch: _CHClient,
+    sql: str,
+    params: dict[str, Any],
+    key: str,
+    after: tuple[Any, ...],
+    last: Any,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Every row of a keyset read, `params[key]` bound a slice at a time and each slice
+    read `limit` rows a page from `after`, the next page from `last(row)` of the page's
+    last row: no row is left past a cap."""
+    out: list[dict[str, Any]] = []
+    for part in chunks(params[key]):
+        at = after
+        while True:
+            rows = await ch.query_all(sql, params | {key: part, "after": at, "lim": limit})
+            out += rows
+            if len(rows) < limit:
+                break
+            at = last(rows[-1])
+    return out
 
 
 async def documents_from(
     org: str,
     items: Sequence[tuple[str, str]],
     *,
-    limit: int = FOUND_MAX,
+    limit: int = FOUND_PAGE,
     ch: _CHClient | None = None,
 ) -> list[DocumentLink]:
-    """The live `derived_from` edges naming one of `items` ((namespace, address) of the
-    person's items), at most `limit` per slice of them: each document built from an item,
-    in any namespace of the org. An edge whose key matches no item (a collision) names
+    """Every live `derived_from` edge naming one of `items` ((namespace, address) of the
+    person's items), read `limit` a page: each document built from an item, in any
+    namespace of the org. An edge whose key matches no item (a collision) names
     nothing."""
     keyed = {(ns, target_key(org, ns, uri)): (ns, uri) for ns, uri in items}
     if not keyed:
         return []
-    rows = await query_all_sliced(
+    rows = await _paged(
         ch or _default_client(),
         _DOCUMENTS_FROM,
-        {"org": org, "keys": sorted(keyed), "lim": limit},
+        {"org": org, "keys": sorted(keyed)},
         "keys",
+        ("", 0, "", ""),
+        lambda r: (
+            str(r["target_namespace"]),
+            int(r["target_key"]),
+            str(r["namespace"]),
+            str(r["source_uri"]),
+        ),
+        limit,
     )
     out: list[DocumentLink] = []
     for r in rows:
@@ -132,29 +168,35 @@ async def documents_from(
     return sorted(set(out), key=lambda d: (d.namespace, d.source_uri, d.item_uri))
 
 
-# `to_key` has a bloom index; a run reflection's edge is not a derivation of the row.
+# `to_key` has a bloom index; a run reflection's edge is not a derivation of the row. In
+# the sort key's order, a page at a time from `after`.
 _MEMORY_EDGES = """
     SELECT DISTINCT namespace, from_key, to_key
     FROM loom.operator_edges FINAL
     WHERE org = {org:String} AND relation = 'derived_from' AND tombstoned_at IS NULL
       AND to_key IN {uris:Array(String)}
       AND from_key != concat('reflection:', run_id)
+      AND (namespace, from_key, to_key) > {after:Tuple(String, String, String)}
+    ORDER BY namespace, from_key, to_key
     LIMIT {lim:UInt32}
 """
 
 
 async def memory_edges(
-    org: str, uris: Sequence[str], *, limit: int = FOUND_MAX, ch: _CHClient | None = None
+    org: str, uris: Sequence[str], *, limit: int = FOUND_PAGE, ch: _CHClient | None = None
 ) -> list[MemoryEdge]:
-    """The live `derived_from` edges into one of `uris` (the person's item addresses),
-    from a memory key of any namespace of the org, at most `limit` per slice of them."""
+    """Every live `derived_from` edge into one of `uris` (the person's item addresses),
+    from a memory key of any namespace of the org, read `limit` a page."""
     if not uris:
         return []
-    rows = await query_all_sliced(
+    rows = await _paged(
         ch or _default_client(),
         _MEMORY_EDGES,
-        {"org": org, "uris": sorted(set(uris)), "lim": limit},
+        {"org": org, "uris": sorted(set(uris))},
         "uris",
+        ("", "", ""),
+        lambda r: (str(r["namespace"]), str(r["from_key"]), str(r["to_key"])),
+        limit,
     )
     return sorted(
         {MemoryEdge(str(r["namespace"]), str(r["from_key"]), str(r["to_key"])) for r in rows},
@@ -168,6 +210,7 @@ _MEMORY_HEADS = """
            argMax(value, version) AS value, argMax(label_set_id, version) AS label_set_id,
            argMax(tombstoned_at IS NOT NULL OR status = 'tombstoned'
                   OR redacted_at IS NOT NULL, version) AS gone,
+           argMax(tombstoned_at IS NOT NULL OR status = 'tombstoned', version) AS tombstoned,
            argMax(sensitivity, version) AS sensitivity
     FROM loom.memory
     WHERE org = {org:String} AND (namespace, memory_key) IN {pairs:Array(Tuple(String, String))}
@@ -217,10 +260,12 @@ def _head(r: Mapping[str, Any]) -> MemoryHead:
         value=str(r["value"] or ""),
         label_set_id=int(r["label_set_id"] or 0),
         gone=bool(r["gone"]),
+        tombstoned=bool(r["tombstoned"]),
         sensitivity=str(r["sensitivity"] or ""),
     )
 
 
+# A page in (version, memory_id) order from `after`.
 _MEMORY_VERSIONS = """
     SELECT memory_id, version, value, redacted, tombstoned FROM (
         SELECT toString(memory_id) AS memory_id, version, value,
@@ -233,7 +278,8 @@ _MEMORY_VERSIONS = """
                tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
         FROM loom.memory WHERE {at}
     )
-    ORDER BY version, redacted DESC
+    WHERE (version, memory_id) > {{after:Tuple(UInt64, String)}}
+    ORDER BY version, memory_id, redacted DESC
     LIMIT 1 BY memory_id, version
     LIMIT {{lim:UInt32}}
 """
@@ -241,55 +287,106 @@ _AT_KEY = (
     "org = {org:String} AND namespace = {ns:String} AND agent = {a:String}"
     " AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String}"
 )
+_AT_KEYS = (
+    "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key)"
+    " IN {keys:Array(Tuple(String, String, String, String, String))}"
+)
 
 
 @dataclass(frozen=True, slots=True)
 class MemoryVersion:
     memory_id: str
     version: int
-    value: str
+    value: str  # as stored: the JSON `memory.set` wrote
     redacted: bool
     tombstoned: bool
 
 
-async def memory_versions(
-    org: str, key: MemoryKey, *, limit: int = VERSIONS_MAX, ch: _CHClient | None = None
-) -> list[MemoryVersion]:
-    """Every stored version of the memory at `key`, oldest first, a redacted one as
-    redacted: what an erasure scrubs or redacts. Read with sequential consistency."""
+def _key_params(org: str, key: MemoryKey) -> dict[str, Any]:
     ns, agent, user_id, session_id, memory_key = key
+    return {"org": org, "ns": ns, "a": agent, "u": user_id, "s": session_id, "k": memory_key}
+
+
+def _version(r: Mapping[str, Any]) -> MemoryVersion:
+    return MemoryVersion(
+        memory_id=str(r["memory_id"]),
+        version=int(r["version"]),
+        value=str(r["value"] or ""),
+        redacted=bool(r["redacted"]),
+        tombstoned=bool(r["tombstoned"]),
+    )
+
+
+async def _versions_page(
+    client: _CHClient, org: str, key: MemoryKey, after: tuple[int, str], limit: int
+) -> list[MemoryVersion]:
     with sequential_reads():
-        rows = await (ch or _default_client()).query_all(
+        rows = await client.query_all(
             _MEMORY_VERSIONS.format(at=_AT_KEY),
-            {
-                "org": org,
-                "ns": ns,
-                "a": agent,
-                "u": user_id,
-                "s": session_id,
-                "k": memory_key,
-                "lim": limit,
-            },
+            _key_params(org, key) | {"after": after, "lim": limit},
         )
-    return [
-        MemoryVersion(
-            memory_id=str(r["memory_id"]),
-            version=int(r["version"]),
-            value=str(r["value"] or ""),
-            redacted=bool(r["redacted"]),
-            tombstoned=bool(r["tombstoned"]),
-        )
-        for r in rows
-    ]
+    return [_version(r) for r in rows]
 
 
-# The same read for many keys at once: each key's versions (VERSIONS_MAX at most),
-# oldest first, a version held redacted by any copy as redacted.
+async def memory_versions(
+    org: str,
+    key: MemoryKey,
+    *,
+    limit: int = VERSIONS_PAGE,
+    ch: _CHClient | None = None,
+) -> AsyncIterator[list[MemoryVersion]]:
+    """Every stored version of the memory at `key`, oldest first, `limit` a page, a
+    redacted one as redacted: what an erasure redacts. Read with sequential
+    consistency."""
+    client = ch or _default_client()
+    after: tuple[int, str] = (0, "")
+    while True:
+        page = await _versions_page(client, org, key, after, limit)
+        if page:
+            yield page
+        if len(page) < limit:
+            return
+        after = (page[-1].version, page[-1].memory_id)
+
+
+async def version_above(
+    org: str, key: MemoryKey, version: int, *, ch: _CHClient | None = None
+) -> MemoryVersion | None:
+    """The oldest stored version of the memory at `key` above `version`, or None: what
+    superseded a judged head. Read with sequential consistency."""
+    # A memory_id is never empty, so every version above `version` sorts past this.
+    page = await _versions_page(ch or _default_client(), org, key, (version + 1, ""), 1)
+    return page[0] if page else None
+
+
+# The unredacted versions of the memories `{at}` names, by key and then oldest first, a
+# page at a time from `after`.
+_STORED_VERSIONS = """
+    SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version,
+           any(value) AS value, false AS redacted, max(tombstoned) AS tombstoned
+    FROM (
+        SELECT namespace, agent, user_id, session_id, memory_key,
+               toString(memory_id) AS memory_id, version, value, redacted_at,
+               tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+        FROM loom.memory_versions WHERE {at}
+        UNION ALL
+        SELECT namespace, agent, user_id, session_id, memory_key,
+               toString(memory_id) AS memory_id, version, value, redacted_at,
+               tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+        FROM loom.memory WHERE {at}
+    )
+    WHERE (namespace, agent, user_id, session_id, memory_key, version, memory_id)
+          > {{after:Tuple(String, String, String, String, String, UInt64, String)}}
+    GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id, version
+    HAVING max(redacted_at IS NOT NULL) = 0
+    ORDER BY namespace, agent, user_id, session_id, memory_key, version, memory_id
+    LIMIT {{lim:UInt32}}
+"""
+
+
+# Each key's versions (VERSIONS_PAGE at most), oldest first, for many keys at once, a
+# version held redacted by any copy as redacted.
 _KEY_COLUMNS = "namespace, agent, user_id, session_id, memory_key"
-_AT_KEYS = (
-    "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key)"
-    " IN {keys:Array(Tuple(String, String, String, String, String))}"
-)
 _MEMORY_VERSIONS_BY_KEYS = """
     SELECT * FROM (
         SELECT @KEYS, memory_id, version, value, redacted, tombstoned FROM (
@@ -315,11 +412,11 @@ async def memory_versions_by_keys(
     org: str,
     keys: Sequence[MemoryKey],
     *,
-    limit: int = VERSIONS_MAX,
+    limit: int = VERSIONS_PAGE,
     ch: _CHClient | None = None,
 ) -> dict[MemoryKey, list[MemoryVersion]]:
-    """`memory_versions` of each of `keys`, read together: key -> its versions, oldest
-    first; a key with none is absent."""
+    """The versions of each of `keys`, read together: key -> its versions, oldest first;
+    a key with none is absent."""
     if not keys:
         return {}
     params = {"org": org, "keys": sorted(set(keys)), "lim": limit}
@@ -342,96 +439,197 @@ async def memory_versions_by_keys(
     return out
 
 
-_DOCUMENT_REVISIONS = """
-    SELECT revision, argMax(title, version) AS title, argMax(content, version) AS content
+async def stored_versions(
+    org: str,
+    keys: set[MemoryKey],
+    *,
+    limit: int = VERSIONS_PAGE,
+    ch: _CHClient | None = None,
+) -> AsyncIterator[list[tuple[MemoryKey, MemoryVersion]]]:
+    """The unredacted versions of the memories at `keys`, by key and then oldest first,
+    `limit` a page, one statement a page for as many keys as a parameter carries: what a
+    row its writer deleted, or a kept row's earlier versions, is judged by. A key the
+    caller drops from `keys` between pages is read no further. Read with sequential
+    consistency."""
+    client = ch or _default_client()
+    for part in chunks(sorted(keys)):
+        after: tuple[Any, ...] = ("", "", "", "", "", 0, "")
+        while wanted := [k for k in part if k in keys]:
+            with sequential_reads():
+                rows = await client.query_all(
+                    _STORED_VERSIONS.format(at=_AT_KEYS),
+                    {"org": org, "keys": wanted, "after": after, "lim": limit},
+                )
+            page = [
+                (
+                    (
+                        str(r["namespace"]),
+                        str(r["agent"]),
+                        str(r["user_id"]),
+                        str(r["session_id"]),
+                        str(r["memory_key"]),
+                    ),
+                    _version(r),
+                )
+                for r in rows
+            ]
+            if page:
+                yield page
+            if len(page) < limit:
+                break
+            last_key, last = page[-1]
+            after = (*last_key, last.version, last.memory_id)
+
+
+# Each named document's revisions below its bound, by address and then oldest first, a
+# page at a time from `after`.
+_REVISIONS_BELOW = """
+    SELECT source_uri, revision, argMax(title, version) AS title,
+           argMax(content, version) AS content
     FROM loom.documents
-    WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}
-      AND revision < {head:UInt64}
-    GROUP BY revision ORDER BY revision LIMIT {lim:UInt32}
+    WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}
+      AND revision < transform(source_uri, {uris:Array(String)}, {below:Array(UInt64)},
+                               toUInt64(0))
+      AND (source_uri, revision) > {after:Tuple(String, UInt64)}
+    GROUP BY source_uri, revision ORDER BY source_uri, revision LIMIT {lim:UInt32}
 """
 
 
-async def document_revisions(
+async def revisions_below(
     org: str,
     namespace: str,
-    source_uri: str,
-    head_revision: int,
+    below: dict[str, int],
     *,
-    limit: int = VERSIONS_MAX,
+    limit: int = VERSIONS_PAGE,
     ch: _CHClient | None = None,
-) -> list[Version]:
-    """Each stored revision of the document below `head_revision`, oldest first, with
-    its title and text: what a kept derived document's scrub judges. Every version read
+) -> AsyncIterator[list[tuple[str, Version]]]:
+    """Each stored revision of the documents of `below` (address -> the revision it is
+    read below), by address and then oldest first, `limit` a page, one statement a page
+    for as many addresses as a parameter carries, with its title and text: what a
+    derived document its writer deleted, or a kept one's scrub, is judged by. An address
+    the caller drops from `below` between pages is read no further. Every version read
     (no FINAL), with sequential consistency."""
-    with sequential_reads():
-        rows = await (ch or _default_client()).query_all(
-            _DOCUMENT_REVISIONS,
-            {
-                "org": org,
-                "ns": namespace,
-                "uri": source_uri,
-                "head": int(head_revision),
-                "lim": limit,
-            },
-        )
-    return [
-        Version(
-            revision=int(r["revision"]),
-            memory_id="",
-            texts=(str(r["title"] or ""), str(r["content"] or "")),
-        )
-        for r in rows
-    ]
+    client = ch or _default_client()
+    for part in chunks_multi(sorted(below.items()), widths=pair_widths):
+        after: tuple[str, int] = ("", 0)
+        while wanted := [u for u, _b in part if u in below]:
+            with sequential_reads():
+                rows = await client.query_all(
+                    _REVISIONS_BELOW,
+                    {
+                        "org": org,
+                        "ns": namespace,
+                        "uris": wanted,
+                        "below": [int(below[u]) for u in wanted],
+                        "after": after,
+                        "lim": limit,
+                    },
+                )
+            page = [
+                (
+                    str(r["source_uri"]),
+                    Version(int(r["revision"]), (str(r["title"] or ""), str(r["content"] or ""))),
+                )
+                for r in rows
+            ]
+            if page:
+                yield page
+            if len(page) < limit:
+                break
+            after = (page[-1][0], page[-1][1].revision)
 
 
-_MEMORY_LEFT = """
+# The versions of the memories `{at}` names that still hold their text unredacted.
+_TEXT_LEFT = """
     SELECT count() AS n FROM (
         SELECT memory_id, version FROM (
             SELECT memory_id, version, redacted_at, value FROM loom.memory_versions WHERE {at}
             UNION ALL
             SELECT memory_id, version, redacted_at, value FROM loom.memory WHERE {at}
         )
-        WHERE true{only}
         GROUP BY memory_id, version
         HAVING max(redacted_at IS NULL AND value != '') = 1
     )
 """
-
-
-async def memory_left(
-    org: str,
-    key: MemoryKey,
-    versions: Sequence[tuple[str, int]] | None = None,
-    *,
-    ch: _CHClient | None = None,
-) -> int:
-    """How many versions of the memory at `key` still hold their text unredacted: every
-    one (an erased row), or only `versions` ((memory_id, version) a scrub named). Read
-    with sequential consistency."""
-    ns, agent, user_id, session_id, memory_key = key
-    only = ""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": ns,
-        "a": agent,
-        "u": user_id,
-        "s": session_id,
-        "k": memory_key,
-    }
-    if versions is not None:
-        if not versions:
-            return 0
-        only = " AND (toString(memory_id), version) IN {vs:Array(Tuple(String, UInt64))}"
-        params["vs"] = sorted({(m, int(v)) for m, v in versions})
-    with sequential_reads():
-        row = await (ch or _default_client()).query_one(
-            _MEMORY_LEFT.format(at=_AT_KEY, only=only), params
+_AT_VERSIONS = (
+    "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key,"
+    " toString(memory_id), version)"
+    " IN {keys:Array(Tuple(String, String, String, String, String, String, UInt64))}"
+)
+# Of each key `{at}` names, bound to the version that ended its judged head (`ends`, in
+# the order of `keys`): its versions at or below that version still holding their text,
+# and one more while the version there is no tombstone.
+_ERASED_LEFT = """
+    SELECT sum(texts) + countIf(NOT ended) AS n FROM (
+        SELECT countIf(text AND version <= bound) AS texts,
+               maxIf(tomb, version = bound) AS ended
+        FROM (
+            SELECT namespace, agent, user_id, session_id, memory_key, version,
+                   max(redacted_at IS NULL AND value != '') AS text,
+                   max(tombstoned) AS tomb,
+                   arrayElement({{ends:Array(UInt64)}}, indexOf(
+                       {{keys:Array(Tuple(String, String, String, String, String))}},
+                       (namespace, agent, user_id, session_id, memory_key))) AS bound
+            FROM (
+                SELECT namespace, agent, user_id, session_id, memory_key, memory_id,
+                       version, redacted_at, value,
+                       tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+                FROM loom.memory_versions WHERE {at}
+                UNION ALL
+                SELECT namespace, agent, user_id, session_id, memory_key, memory_id,
+                       version, redacted_at, value,
+                       tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+                FROM loom.memory WHERE {at}
+            )
+            GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id, version
         )
-    return int((row or {}).get("n") or 0)
+        GROUP BY namespace, agent, user_id, session_id, memory_key
+    )
+"""
 
 
-# `memory_left` for many keys at once, with whether each key's newest version is still no
-# tombstone: the census of the memories an erasure erased, one statement for every key.
+async def erased_left(
+    org: str, ends: Sequence[tuple[MemoryKey, int]], *, ch: _CHClient | None = None
+) -> int:
+    """What the erase of each key of `ends` left, each with the version that ended its
+    judged head: its versions at or below that one still holding their text, and the
+    key itself while that version is no tombstone. A version above it is a later write,
+    which the erase never judged. One statement for as many keys as a parameter carries;
+    read with sequential consistency."""
+    client = ch or _default_client()
+    total = 0
+    for part in chunks_multi(sorted(set(ends)), widths=pair_widths):
+        with sequential_reads():
+            rows = await client.query_all(
+                _ERASED_LEFT.format(at=_AT_KEYS),
+                {"org": org, "keys": [k for k, _e in part], "ends": [int(e) for _k, e in part]},
+            )
+        total += sum(int(r.get("n") or 0) for r in rows)
+    return total
+
+
+async def versions_left(
+    org: str, versions: Sequence[tuple[MemoryKey, str, int]], *, ch: _CHClient | None = None
+) -> int:
+    """How many of `versions` ((key, memory_id, version) a scrub named) still hold their
+    text unredacted: one statement for as many as a parameter carries. Read with
+    sequential consistency."""
+    rows = sorted({(*k, m, int(v)) for k, m, v in versions})
+    if not rows:
+        return 0
+    with sequential_reads():
+        found = await query_all_sliced(
+            ch or _default_client(),
+            _TEXT_LEFT.format(at=_AT_VERSIONS),
+            {"org": org, "keys": rows},
+            "keys",
+        )
+    return sum(int(r.get("n") or 0) for r in found)
+
+
+# Each key's versions still holding their text unredacted, with whether its newest version
+# is still no tombstone: the census of the memories an erasure erased, one statement for
+# every key.
 _MEMORY_LEFT_BY_KEYS = """
     SELECT @KEYS, countIf(held) AS n, NOT argMax(tombstoned, version) AS live FROM (
         SELECT @KEYS, memory_id, version,
@@ -484,8 +682,8 @@ async def memory_left_by_keys(
 
 
 __all__ = [
-    "FOUND_MAX",
-    "VERSIONS_MAX",
+    "FOUND_PAGE",
+    "VERSIONS_PAGE",
     "DocumentLink",
     "MemoryEdge",
     "MemoryHead",
@@ -493,15 +691,18 @@ __all__ = [
     "MemoryVersion",
     "Version",
     "document_key",
-    "document_revisions",
     "documents_from",
+    "erased_left",
     "memory_edges",
     "memory_heads",
     "memory_heads_at",
     "memory_key_text",
-    "memory_left",
     "memory_left_by_keys",
     "memory_versions",
     "memory_versions_by_keys",
     "parse_key",
+    "revisions_below",
+    "stored_versions",
+    "version_above",
+    "versions_left",
 ]

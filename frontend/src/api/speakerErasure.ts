@@ -267,11 +267,13 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
-  /** Derived rows that quote or name the person, in namespaces the caller administers; at
-   *  most 500 of each kind, the rest counted in `derived_more`. */
+  /** Derived rows that quote or name the person, within the erasure's reach and where the
+   *  caller may read them; at most 500 of each kind, each listed once across the blocks. */
   derived_rows?: SpeakerDerivedRow[];
+  /** Derived rows within the erasure's reach that are not listed: past the 500 of their
+   *  kind, or where the caller may not read them. */
   derived_more?: number;
-  /** Derived rows that quote or name the person where the caller may not list them. */
+  /** Derived rows that quote or name the person outside the erasure's reach. */
   derived_outside_scope?: number;
 }
 
@@ -508,16 +510,20 @@ export function speakerScopeNamespaces(scopeValue: string): string[] {
   }
 }
 
-/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions". */
+/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions", with
+ *  ", 3 derived records" after them when it erased any. */
 export function speakerCountsText(r: {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
 }): string {
+  const derived = Object.values(r.derived_erased ?? {}).reduce((sum, n) => sum + n, 0);
   return [
     count(r.documents_rewritten ?? 0, "document", "documents"),
     count(r.turns_removed ?? 0, "turn", "turns"),
     count(r.decisions_purged ?? 0, "decision", "decisions"),
+    ...(derived > 0 ? [count(derived, "derived record", "derived records")] : []),
   ].join(", ");
 }
 

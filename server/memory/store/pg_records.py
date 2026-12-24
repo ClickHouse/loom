@@ -772,6 +772,37 @@ async def head(
     return None if row is None else _times(row)
 
 
+async def heads_of_key(
+    org: str,
+    namespaces: Sequence[str],
+    schema_name: str,
+    memory_key: str,
+    *,
+    writer: tuple[str, str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """The key's newest head under each of `namespaces` (a target and its derived shadow),
+    only `writer`'s when it is given: its namespace, record id, memory id, JSON, write time
+    and version. A Postgres head holds no label column, so a shadow head reads as one no
+    label set admits."""
+    names = [n for n in namespaces if _storable(org, n, schema_name, memory_key, *(writer or ()))]
+    if not names:
+        return []
+    mine = _OF_WRITER if writer is not None else ""
+    rows = await pg.fetch(
+        "SELECT DISTINCT ON (namespace) namespace, record_id::text AS rid, memory_id::text AS mid,"
+        " record_json, created_at, version FROM loom.records"
+        " WHERE org = $1 AND namespace = ANY($2::text[]) AND schema_name = $3"
+        f" AND memory_key = $4{mine}"
+        " ORDER BY namespace, version DESC",
+        org,
+        names,
+        schema_name,
+        memory_key,
+        *(writer or ()),
+    )
+    return [_times(r) for r in rows]
+
+
 async def writer_records(
     org: str, namespace: str, schema_name: str, writers: Sequence[tuple[str, str, str, str]]
 ) -> list[dict[str, Any]]:
@@ -863,7 +894,7 @@ async def heads_by_ids(
         return [], {}
     rows = await pg.fetch(
         "SELECT record_id::text AS rid, memory_key, memory_id::text AS mid, record_json, "
-        "valid_at, valid_to, updated_at FROM loom.records "
+        "valid_at, valid_to, updated_at, version::text AS version FROM loom.records "
         "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
         "ORDER BY updated_at DESC",
         org,

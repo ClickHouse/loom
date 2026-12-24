@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 from server.identity.api.models import NamespaceGetOutput, NamespaceRegisterInput
 from server.identity.api.models_collections import CollectionSettingsSetInput, _CollectionEntry
+from server.identity.api.models_labels import LABEL_FIELDS
 from server.knowledge.domain.attribution_optout import MAX_CHANGES
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 
@@ -36,6 +37,7 @@ SHARED_FIELDS: dict[str, str] = {
     "archived_down_rank_factor": "archived_down_rank_factor",
     "attribution_opt_out_add": "attribution_opt_out",
     "attribution_opt_out_remove": "attribution_opt_out",
+    **{f: f"label_settings.{f}" for f in LABEL_FIELDS},
 }
 # On both inputs, with no read-back: how the call itself runs.
 REQUEST_OPTIONS = frozenset({"dry_run", "preview_sha256"})
@@ -100,7 +102,10 @@ COLLECTION_FIELDS = CollectionSettingsSetInput.model_fields
 
 def _row(field: str) -> str:
     """The dashboard row a field is set by: the opt-out list's two changes share the row
-    named for the list they read back as."""
+    named for the list they read back as, and the label settings one row, the panel
+    they read back as."""
+    if field in LABEL_FIELDS:
+        return "label_settings"
     return SHARED_FIELDS[field] if field.startswith("attribution_opt_out_") else field
 
 

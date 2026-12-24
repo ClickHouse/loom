@@ -3,6 +3,11 @@
 Working memory is a small agent-editable scratchpad loaded into context,
 not a retrieval corpus. It is scoped to (org, namespace, agent, user_id,
 session_id) and kept in its own table so it cannot pollute memory.search.
+
+A block written from restricted reads carries the label a memory write would
+(`labels.label_for_write`) and is stored in its namespace's derived shadow. A
+block has one head across the two names: the newest row the request's label
+scope admits (docs/architecture/labels.md, "Working memory").
 """
 
 from __future__ import annotations
@@ -10,16 +15,21 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from datetime import datetime
 from html import escape
-from typing import Any
+from typing import Any, Final
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, label_scope, lease_writes, pg
+from server.core import governance_journal, label_scope, lease_writes, naming, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
+from server.core.set_ids import set_id
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_working_memory import (
@@ -36,12 +46,19 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
+from server.memory.app import labels
 from server.memory.app.provenance import writer_actor
-from server.memory.app.scratchpad import run_rows
+from server.memory.app.scratchpad import note_served, run_rows
+from server.memory.domain import labels as label_rules
+from server.memory.domain.labels import LabelSet, Pair
 from server.memory.store import pg_working_memory
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.settings import settings
+
+WORKING_MEMORY_SET: Final = "working_memory.set"
+WORKING_MEMORY_APPEND: Final = "working_memory.append"
+WORKING_MEMORY_REPLACE: Final = "working_memory.replace"
 
 log = logging.getLogger(__name__)
 
@@ -68,11 +85,6 @@ def fill_ratio(value_length: int, char_limit: int) -> float:
     return round(value_length / char_limit, 3)
 
 
-def _scope_where(alias: str = "") -> str:
-    p = f"{alias}." if alias else ""
-    return _identity_where(f"{p}namespace = {{ns:String}}", alias)
-
-
 def _identity_where(names: str, alias: str = "") -> str:
     """The block identity's predicates, `names` the namespace's."""
     p = f"{alias}." if alias else ""
@@ -81,11 +93,6 @@ def _identity_where(names: str, alias: str = "") -> str:
         f"AND {p}agent = {{agent:String}} AND {p}user_id = {{uid:String}} "
         f"AND {p}session_id = {{sid:String}} AND {p}run_id = {{run:String}}"
     )
-
-
-def _params(input: Any) -> dict[str, Any]:
-    """`_scope_where`'s values."""
-    return {**_identity_params(input), "ns": input.namespace}
 
 
 def _identity_params(input: Any) -> dict[str, Any]:
@@ -117,48 +124,66 @@ def _in_read_scope(input: Any) -> bool:
     return row_in_read_scope(scope, input.user_id, input.session_id)
 
 
-async def _top_row(input: Any) -> dict[str, Any] | None:
-    """The block's newest row, a tombstone included: a write stamps its version above
-    it, so a tombstone from a writer whose clock runs ahead cannot hide the write. The
-    read sees the caller's own last write. Under the Postgres authority, the block's row,
-    which no tombstone replaces, or None for one the request's label scope leaves out."""
+async def _block_rows(input: Any) -> list[dict[str, Any]]:
+    """The block's newest row under its namespace and under the namespace's derived
+    shadow, a tombstone included: a write stamps its version above each, so a tombstone
+    from a writer whose clock runs ahead cannot hide the write. The read sees the caller's
+    own last write. Under the Postgres authority, the block's rows, which no tombstone
+    replaces (`pg_working_memory.heads`)."""
     if pg.enabled():
-        return await pg_working_memory.get(_row_identity(input), input.block_key)
+        return await pg_working_memory.heads(_row_identity(input), input.block_key)
     with own_write_reads():
-        return await get_client().query_one(
+        return await get_client().query_all(
             f"""
-            SELECT block_key, content, char_limit, version, created_at, updated_at,
-                   tombstoned_at, input_namespaces, label_set_id, reach_removed,
-                   derived_from_run
+            SELECT namespace, block_key, content, char_limit, version, created_at,
+                   updated_at, tombstoned_at, input_namespaces, label_set_id,
+                   reach_removed, derived_from_run
             FROM loom.working_memory FINAL
-            WHERE {_scope_where()}
+            WHERE {_identity_where("namespace IN {names:Array(String)}")}
               AND block_key = {{key:String}}
-            LIMIT 1
+            LIMIT 2
             """,
-            params={**_params(input), "key": input.block_key},
+            params={
+                **_identity_params(input),
+                "names": [input.namespace, naming.shadow_of(input.namespace)],
+                "key": input.block_key,
+            },
         )
+
+
+async def _scope(input: Any) -> LabelScope:
+    """The request's label scope of the block's namespace: loaded before a write's lease or
+    transaction, so neither waits on it."""
+    return await label_scope.scope(input.org, [input.namespace])
+
+
+def _tombstoned(row: dict[str, Any]) -> bool:
+    return row.get("tombstoned_at") is not None
+
+
+def _pair(rows: Sequence[dict[str, Any]], scope: LabelScope) -> Pair[dict[str, Any]]:
+    """The block's rows split by `scope` (`labels.pair_of`): the served one is the newest
+    row it admits, a live row before a tombstone of the same version (`max` keeps the
+    first), as a write stamps the row it stores and the tombstone of the other name's."""
+    return label_rules.pair_of(sorted(rows, key=_tombstoned), scope)
 
 
 def _live(top: dict[str, Any] | None) -> dict[str, Any] | None:
     """The block's live head: its top row unless that is a tombstone."""
-    return top if top is not None and top.get("tombstoned_at") is None else None
+    return top if top is not None and not _tombstoned(top) else None
 
 
 async def handle_working_memory_get(
     input: WorkingMemoryGetInput,
 ) -> WorkingMemoryGetOutput:
+    """The block's served head; a block whose every row the request's label scope leaves
+    out reads as missing."""
     if not _in_read_scope(input):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
-    row = _live(await _top_row(input))
-    # A block the request's label scope leaves out reads as missing. The ClickHouse read
-    # is the writes' and reads every row, so the check is made here; the Postgres read
-    # (`pg_working_memory.get`) has made it and returns no label column.
-    if row is not None and not pg.enabled():
-        label = await label_scope.scope(input.org, [input.namespace])
-        if not label_scope.admits({**row, "namespace": input.namespace}, label):
-            row = None
+    row = _live(_pair(await _block_rows(input), await _scope(input)).served)
     if row is None:
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
+    note_served([row])
     content = str(row.get("content") or "")
     char_limit = int(row.get("char_limit") or DEFAULT_CHAR_LIMIT)
     return WorkingMemoryGetOutput(
@@ -181,8 +206,9 @@ def _admission_wait_s() -> float:
 
 
 def _lease_name(input: Any) -> str:
-    """The block's lease. The name holds a digest, so no org or user reaches Keeper or
-    the logs, and a stripe that is always 0, so `lease_writes.fence_id` can name it."""
+    """The block's lease, one for both its names. The name holds a digest, so no org or
+    user reaches Keeper or the logs, and a stripe that is always 0, so
+    `lease_writes.fence_id` can name it."""
     key = [
         input.org,
         input.namespace,
@@ -197,87 +223,242 @@ def _lease_name(input: Any) -> str:
 
 
 class _NoBlock(Exception):
-    """Raised by `delete`'s change when the block has no live head."""
+    """Raised by a delete when the block has no live row under either name."""
 
+
+# A write's change: the new content and char_limit from the served head (None for a
+# missing or deleted block), raising to write nothing.
+_Change = Callable[[dict[str, Any] | None], tuple[str, int]]
 
 # The answer to a write whose send or commit may have landed.
 _MAY_HAVE_LANDED = "the working-memory write may have landed; read the block before resending"
 
 
+def _stored_label(
+    head: dict[str, Any] | None, label: LabelSet | None, *, keeps_text: bool
+) -> LabelSet | None:
+    """The label a write over the served `head` stores: `label` alone for a write that
+    replaces the text (`set`); for one that keeps it (`append`, `replace`), and for a write
+    the server makes (no `label`), the head's label added (`labels.stored_label`), so the
+    block reaches no reader its earlier text did not."""
+    if label is not None and not keeps_text:
+        return label
+    return label_rules.stored_label(label_rules.row_label(head or {}), label)
+
+
+def _unstored(
+    stored: LabelSet | None, label: LabelSet | None, head: dict[str, Any] | None
+) -> LabelSet | None:
+    """`stored` when the label state may lack its set, else None: a set that is neither
+    the write's own label's, which `labels.record_write` stored before the write, nor the
+    served head's, stored with the head. Only a union of the two is."""
+    if stored is None or not stored.entries:
+        return None
+    known = {set_id(label_rules.row_label(head or {})[0])}
+    if label is not None:
+        known.add(label.label_set_id)
+    return None if stored.label_set_id in known else stored
+
+
+def _version_over(rows: Sequence[dict[str, Any]]) -> int:
+    """A new row's version: above every row of the block under both names."""
+    return version_over(max(int(r["version"]) for r in rows)) if rows else next_version()
+
+
+def _new_row(
+    input: Any,
+    pair: Pair[dict[str, Any]],
+    change: _Change,
+    label: LabelSet | None,
+    *,
+    keeps_text: bool,
+    now: datetime | None,
+) -> tuple[dict[str, Any], LabelSet | None]:
+    """The block's next row over the served head of `pair` and the label it stores, under
+    the name that label selects (`labels.store_namespace`). `now` is the write's time, None
+    where the store stamps it."""
+    head = _live(pair.served)
+    content, char_limit = change(head)
+    stored = _stored_label(head, label, keeps_text=keeps_text)
+    row = {
+        **_row_identity(input),
+        "namespace": labels.store_namespace(input.namespace, stored) if stored else input.namespace,
+        "block_key": input.block_key,
+        "content": content,
+        "char_limit": char_limit,
+        # The block keeps the time it was first written.
+        "created_at": (head or {}).get("created_at") or now,
+        "updated_at": now,
+        "tombstoned_at": None,
+        "version": _version_over(pair.live),
+        **(labels.label_columns(stored) if stored else label_scope.head_defaults()),
+    }
+    return row, stored
+
+
+def _tombstone(input: Any, row: dict[str, Any], version: int, now: datetime) -> dict[str, Any]:
+    """`row` retired at `version`, under its own name with its label columns."""
+    return {
+        **_row_identity(input),
+        **row,
+        "updated_at": now,
+        "tombstoned_at": now,
+        "version": version,
+    }
+
+
 async def _write_block(
-    input: Any, change: pg_working_memory.Change, *, tombstone: bool = False
-) -> dict[str, Any]:
-    """Write one version row of the block from its live head, with the block's lease held
-    from the read to the end of the insert, so concurrent writes to one block each build
-    on the last. Returns the row written.
+    input: Any,
+    change: _Change,
+    label: LabelSet | None,
+    *,
+    keeps_text: bool,
+) -> tuple[dict[str, Any], LabelSet | None]:
+    """Write the block's next row over its served head, with the block's lease held from
+    the read to the end of the insert, so concurrent writes to one block each build on the
+    last; a live row under the other name is tombstoned at the same version in the same
+    insert, so the block keeps one head. Returns the row written and the label it carries
+    (`_stored_label`), whose set is stored first when it is new.
 
     A write whose send may have landed answers 503 with `outcome_unknown` and leaves the
     lease to expire, so nothing reads the block before that send has landed or stopped.
     Every earlier refusal wrote nothing. Under the Postgres authority, `_write_pg`."""
     if pg.enabled():
-        return await _write_pg(input, change, delete=tombstone)
+        return await _write_pg(input, change, label, keeps_text=keeps_text)
+    scope = await _scope(input)
+    async with _block_lease(input) as uncertain:
+        pair = _pair(await _block_rows(input), scope)
+        now = _now()
+        row, stored = _new_row(input, pair, change, label, keeps_text=keeps_text, now=now)
+        if unstored := _unstored(stored, label, pair.served):
+            await labels.record_write(
+                input.org, input.namespace, unstored, actor=writer_actor() or ""
+            )
+        retired = [
+            _tombstone(input, r, row["version"], now)
+            for r in pair.others(row)
+            if not _tombstoned(r)
+        ]
+        await _insert(uncertain, [row, *retired])
+        return row, stored
+
+
+async def _delete_block(input: Any) -> bool:
+    """Tombstone the block's live rows under both names, each at one version above them
+    all, with the lease held as a write holds it; whether a head was served to the caller.
+    A hidden row is removed too: the writer of the namespace asked for the block gone.
+    Raises `_NoBlock`, writing nothing, when no row is live. Under the Postgres authority,
+    the rows are deleted in one transaction."""
+    if pg.enabled():
+        return await _delete_pg(input)
+    scope = await _scope(input)
+    async with _block_lease(input) as uncertain:
+        rows = await _block_rows(input)
+        live = [r for r in rows if not _tombstoned(r)]
+        if not live:
+            raise _NoBlock
+        version, now = _version_over(rows), _now()
+        await _insert(uncertain, [_tombstone(input, r, version, now) for r in live])
+        return _live(_pair(rows, scope).served) is not None
+
+
+@asynccontextmanager
+async def _block_lease(input: Any) -> AsyncIterator[Callable[[bool], None]]:
+    """The block's lease, held over a ClickHouse write; yields the lease's `uncertain`. A
+    lease refused before the read is retryable, append included."""
     try:
         async with lease_writes.fenced_many(
             [_lease_name(input)], ch=_lease_client(get_client()), wait_s=_admission_wait_s()
         ) as uncertain:
-            top = await _top_row(input)
-            head = _live(top)
-            content, char_limit = change(head)
-            now = _now()
-            row = {
-                **_row_identity(input),
-                "block_key": input.block_key,
-                "content": content,
-                "char_limit": char_limit,
-                # The block keeps the time it was first written.
-                "created_at": (head or {}).get("created_at") or now,
-                "updated_at": now,
-                "tombstoned_at": now if tombstone else None,
-                "version": version_over(int(top["version"])) if top else next_version(),
-                # The label of the head it rewrites; a new block's is the default.
-                **label_scope.carried(head or {}),
-            }
-            uncertain(True)
-            try:
-                # Committed, not batched: the table is partitioned by (org, namespace), so
-                # a shared flush still makes a part per namespace, and a flush that spans
-                # more than 100 namespaces fails for every insert in it.
-                await get_client().insert("loom.working_memory", [row])
-            except Exception as e:  # any failure after the send may have landed
-                raise BackendUnavailableError(
-                    _MAY_HAVE_LANDED, operation="working_memory", outcome_unknown=True
-                ) from e
-            uncertain(False)
-            return row
+            yield uncertain
     except lease_writes.FenceUnavailableError as e:
-        # Refused before the read: the same call can be sent again, append included.
         e.extra["retryable"] = True
         raise
 
 
-async def _write_pg(
-    input: Any, change: pg_working_memory.Change, *, delete: bool
-) -> dict[str, Any]:
-    """The write under the Postgres authority: one transaction that locks the block's row
-    from the read to the commit, with no lease and no ClickHouse statement
-    (`pg_working_memory.write`). A failure before the commit wrote nothing, so the same
-    call can be sent again; a commit whose answer was lost answers 503 `outcome_unknown`,
-    as the ClickHouse write does, and the block can be read at once."""
+async def _insert(uncertain: Callable[[bool], None], rows: list[dict[str, Any]]) -> None:
+    """Insert a write's rows, the lease uncertain from the send to its answer."""
+    uncertain(True)
+    try:
+        # Committed, not batched: the table is partitioned by (org, namespace), so a
+        # shared flush still makes a part per namespace, and a flush that spans more than
+        # 100 namespaces fails for every insert in it. One write spans two at most.
+        await get_client().insert("loom.working_memory", rows)
+    except Exception as e:  # any failure after the send may have landed
+        raise BackendUnavailableError(
+            _MAY_HAVE_LANDED, operation="working_memory", outcome_unknown=True
+        ) from e
+    uncertain(False)
+
+
+def _identity_storable(input: Any) -> dict[str, Any]:
+    """The block's identity for a Postgres write, refused 422 when Postgres cannot hold
+    its key."""
     identity = _row_identity(input)
     if pg_working_memory.unstorable_key(identity, input.block_key):
         raise ValidationError(
             "the block's key holds a NUL character or a lone surrogate, or is longer than "
             "Postgres can index"
         )
+    return identity
+
+
+async def _write_pg(
+    input: Any,
+    change: _Change,
+    label: LabelSet | None,
+    *,
+    keeps_text: bool,
+) -> tuple[dict[str, Any], LabelSet | None]:
+    """The write under the Postgres authority: one transaction that locks the block's row
+    from the read to the commit, stores the next row under the name its label selects and
+    deletes the block's row under the other, with no lease and no ClickHouse statement
+    (`pg_working_memory.write`). A label set the label state may lack commits with the
+    row. A failure before the commit wrote nothing, so the same call can be sent again; a
+    commit whose answer was lost answers 503 `outcome_unknown`, as the ClickHouse write
+    does, and the block can be read at once."""
+    identity = _identity_storable(input)
+    scope = await _scope(input)
+
+    def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided:
+        pair = _pair(rows, scope)
+        row, stored = _new_row(input, pair, change, label, keeps_text=keeps_text, now=None)
+        unstored = _unstored(stored, label, pair.served)
+        out = (row, stored, unstored)
+        return pg_working_memory.Decided(row, out, new_set=unstored is not None)
+
+    row, stored, unstored = await _pg_write(identity, input, decide)
+    if unstored is not None:
+        labels.set_stored(input.org, input.namespace, unstored)
+    return row, stored
+
+
+async def _delete_pg(input: Any) -> bool:
+    identity = _identity_storable(input)
+    scope = await _scope(input)
+
+    def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided:
+        if not rows:
+            raise _NoBlock
+        return pg_working_memory.Decided(None, _pair(rows, scope).served is not None)
+
+    return bool(await _pg_write(identity, input, decide))
+
+
+async def _pg_write(identity: dict[str, Any], input: Any, decide: pg_working_memory.Decide) -> Any:
     try:
-        return await pg_working_memory.write(identity, input.block_key, change, delete=delete)
+        return await pg_working_memory.write(
+            identity, input.block_key, decide, actor=writer_actor() or ""
+        )
     except pg.PostgresUnavailableError as e:
         if pg.may_have_committed(e):
             raise pg.PostgresUnavailableError(_MAY_HAVE_LANDED, outcome_unknown=True) from e
         raise
 
 
-def _mutation_output(row: dict[str, Any]) -> WorkingMemoryMutationOutput:
+def _mutation_output(row: dict[str, Any], label: LabelSet | None) -> WorkingMemoryMutationOutput:
+    """The answer to a write: the block as written, and the label it stores when the write
+    computed one (`labels.reply_fields`)."""
     content, char_limit = row["content"], row["char_limit"]
     return WorkingMemoryMutationOutput(
         block_key=row["block_key"],
@@ -285,6 +466,7 @@ def _mutation_output(row: dict[str, Any]) -> WorkingMemoryMutationOutput:
         char_limit=char_limit,
         value_length=len(content),
         fill_ratio=fill_ratio(len(content), char_limit),
+        **(labels.reply_fields(label) if label is not None else {}),
     )
 
 
@@ -292,21 +474,63 @@ def _char_limit(head: dict[str, Any]) -> int:
     return int(head.get("char_limit") or DEFAULT_CHAR_LIMIT)
 
 
-async def handle_working_memory_set(
+async def _label(input: Any, op: str) -> LabelSet:
+    """The label of a working-memory write (`labels.label_for_write`), computed once before
+    the block's lease, with its label set and removal entries stored first
+    (`labels.record_write`). A label that holds a person's entry makes the block that
+    person's (`user_id`)."""
+    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
+    if person := await labels.person_user(input.org, label, input.user_id):
+        input.user_id = person
+    await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
+    return label
+
+
+def _set_limit(input: WorkingMemorySetInput) -> int:
+    """The block's char_limit after a set. The size does not depend on the head, so it is
+    checked before the label and the lease."""
+    char_limit = int(input.char_limit or DEFAULT_CHAR_LIMIT)
+    _trim_to_limit(input.content, char_limit)
+    return char_limit
+
+
+async def handle_working_memory_set_op(
     input: WorkingMemorySetInput,
 ) -> WorkingMemoryMutationOutput:
-    """Write the block's content as given."""
-    char_limit = int(input.char_limit or DEFAULT_CHAR_LIMIT)
-    # The size does not depend on the head, so it is checked before the lease.
-    _trim_to_limit(input.content, char_limit)
-    row = await _write_block(input, lambda head: (input.content, char_limit))
-    return _mutation_output(row)
+    """working_memory.set over the wire: the block's label is computed once, before its
+    lease, and stored with it."""
+    _set_limit(input)
+    label = await _label(input, WORKING_MEMORY_SET)
+    return await handle_working_memory_set(input, label=label)
+
+
+async def handle_working_memory_set(
+    input: WorkingMemorySetInput, *, label: LabelSet | None = None
+) -> WorkingMemoryMutationOutput:
+    """Write the block's content as given, under `label` alone (None: a write the server
+    makes, which keeps the served head's label)."""
+    char_limit = _set_limit(input)
+    row, stored = await _write_block(
+        input, lambda head: (input.content, char_limit), label, keeps_text=False
+    )
+    return _mutation_output(row, stored if label is not None else None)
+
+
+async def handle_working_memory_append_op(
+    input: WorkingMemoryAppendInput,
+) -> WorkingMemoryMutationOutput:
+    """working_memory.append over the wire: the evidence part of the label is computed once,
+    before the lease; the served head's label joins it under the lease."""
+    label = await _label(input, WORKING_MEMORY_APPEND)
+    return await handle_working_memory_append(input, label=label)
 
 
 async def handle_working_memory_append(
-    input: WorkingMemoryAppendInput,
+    input: WorkingMemoryAppendInput, *, label: LabelSet | None = None
 ) -> WorkingMemoryMutationOutput:
-    """Write head + separator + addition, or the addition alone to a missing block."""
+    """Write head + separator + addition, or the addition alone to a missing block, under
+    `label` with the head's label added."""
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
@@ -317,14 +541,22 @@ async def handle_working_memory_append(
         _trim_to_limit(content, char_limit)
         return content, char_limit
 
-    row = await _write_block(input, change)
-    return _mutation_output(row)
+    row, stored = await _write_block(input, change, label, keeps_text=True)
+    return _mutation_output(row, stored if label is not None else None)
+
+
+async def handle_working_memory_replace_op(
+    input: WorkingMemoryReplaceInput,
+) -> WorkingMemoryMutationOutput:
+    """working_memory.replace over the wire, labelled as `append` is."""
+    label = await _label(input, WORKING_MEMORY_REPLACE)
+    return await handle_working_memory_replace(input, label=label)
 
 
 async def handle_working_memory_replace(
-    input: WorkingMemoryReplaceInput,
+    input: WorkingMemoryReplaceInput, *, label: LabelSet | None = None
 ) -> WorkingMemoryMutationOutput:
-    """Replace `old` with `new` in the head."""
+    """Replace `old` with `new` in the head, under `label` with the head's label added."""
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
@@ -349,20 +581,15 @@ async def handle_working_memory_replace(
         _trim_to_limit(content, char_limit)
         return content, char_limit
 
-    row = await _write_block(input, change)
-    return _mutation_output(row)
+    row, stored = await _write_block(input, change, label, keeps_text=True)
+    return _mutation_output(row, stored if label is not None else None)
 
 
 async def handle_working_memory_delete(
     input: WorkingMemoryDeleteInput,
 ) -> WorkingMemoryDeleteOutput:
-    """Write a tombstone over the live head; a missing block is not deleted."""
-
-    def change(head: dict[str, Any] | None) -> tuple[str, int]:
-        if head is None:
-            raise _NoBlock
-        return str(head.get("content") or ""), _char_limit(head)
-
+    """Remove the block under both names. `deleted` is false when no head was served to
+    the caller, the answer for a missing block, a hidden head removed or not."""
     try:
         async with governance_journal.removal(
             "working_memory.delete",
@@ -374,36 +601,50 @@ async def handle_working_memory_delete(
             user_id=input.user_id,
             session_id=input.session_id,
         ):
-            await _write_block(input, change, tombstone=True)
+            deleted = await _delete_block(input)
     except _NoBlock:
-        return WorkingMemoryDeleteOutput(deleted=False, block_key=input.block_key)
-    return WorkingMemoryDeleteOutput(deleted=True, block_key=input.block_key)
+        deleted = False
+    return WorkingMemoryDeleteOutput(deleted=deleted, block_key=input.block_key)
 
 
 async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
-    """The identity's live blocks in `block_key` order, only `block_keys` when given, those
-    the request's label scope admits (after FINAL, so a block's newest version decides)."""
+    """The identity's live blocks in `block_key` order, only `block_keys` when given: per
+    key the newest row the request's label scope admits (after FINAL, so each name's
+    newest version decides; a live row before a tombstone of the same version), dropped
+    when that is a tombstone. Each served block is noted for the run's record."""
     if pg.enabled():
-        return await pg_working_memory.blocks(
+        rows = await pg_working_memory.blocks(
             _row_identity(input), input.block_keys, int(input.limit)
         )
+        note_served(rows)
+        return rows
     params = _identity_params(input)
     names = await label_scope.where(params, org=input.org, targets=[input.namespace])
-    where = [_identity_where(names), "tombstoned_at IS NULL"]
+    where = [_identity_where(names)]
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")
         params["keys"] = list(input.block_keys)
     with own_write_reads():  # must see the note written a call ago
-        return await get_client().query_all(
+        rows = await get_client().query_all(
             f"""
-            SELECT block_key, content, char_limit, version, updated_at
-            FROM loom.working_memory FINAL
-            WHERE {" AND ".join(where)}
+            SELECT block_key, content, char_limit, version, updated_at, namespace,
+                   label_set_id, reach_removed
+            FROM (
+                SELECT block_key, content, char_limit, version, updated_at, tombstoned_at,
+                       namespace, label_set_id, reach_removed
+                FROM loom.working_memory FINAL
+                WHERE {" AND ".join(where)}
+                ORDER BY block_key, version DESC, isNull(tombstoned_at) DESC
+                LIMIT 1 BY block_key
+            )
+            WHERE tombstoned_at IS NULL
             ORDER BY block_key
             LIMIT {{lim:UInt32}}
             """,
             params={**params, "lim": int(input.limit)},
         )
+    note_served(rows)
+    return rows
 
 
 async def handle_working_memory_render(

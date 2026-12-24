@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -16,7 +17,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
+from server.core import governance_journal, label_scope, naming, pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -103,6 +104,9 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 MEMORY_PIN = "memory.pin"
+# The source_trace of the tombstone memory.delete leaves on a version of the key the
+# caller is not served, or under the other name than the one it deleted.
+DELETED_LABEL_TRACE = "deleted:label"
 
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
@@ -926,7 +930,7 @@ async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
     (`write.handle_memory_set_op`)."""
     input._label = await write_label(input, MEMORY_PIN)
     out = await handle_memory_pin(input)
-    return out.model_copy(update=labels.reply_fields(input._label))
+    return out.model_copy(update=labels.reply_fields(out._label or input._label))
 
 
 async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:
@@ -953,17 +957,21 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
     scope = user_scope(input.user_id)
     if scope is None:
         return MemoryUnpinOutput(unpinned=False, reason="not_found")
-    existing = await memory_repo.get_by_key(
-        identity, input.memory_key, fresh=True, strong=True, scope=scope
-    )
+    # The version the caller is served under the target or its derived shadow, its own
+    # writes included; a version it is not served answers as a missing key.
+    own = writer_actor() or ""
+    existing = (
+        await labels.key_pair(identity, input.memory_key, scope=scope, own_actor=own)
+    ).served
     if existing is None and identity.agent != "*":
-        existing = await memory_repo.get_by_key(
-            identity.model_copy(update={"agent": "*", "session_id": "*"}),
-            input.memory_key,
-            fresh=True,
-            strong=True,
-            scope=scope,
-        )
+        existing = (
+            await labels.key_pair(
+                identity.model_copy(update={"agent": "*", "session_id": "*"}),
+                input.memory_key,
+                scope=scope,
+                own_actor=own,
+            )
+        ).served
         if existing is not None and not same_user(existing, identity):
             existing = None
     if existing is None:
@@ -986,10 +994,11 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
         head = await memory_repo.get_by_id(
             str(existing.memory_id),
             org=input.org,
-            namespace=existing.namespace,
+            namespace=naming.target_of(existing.namespace),
             scope=WHOLE_NAMESPACE,
             fresh=True,
             strong=True,
+            own_actor=own,
         )
         if head is None:
             return MemoryUnpinOutput(unpinned=False, reason="not_found")
@@ -1056,15 +1065,17 @@ async def handle_memory_delete(
     delete_scope = user_scope(input.user_id)
     if delete_scope is None:
         return _nothing_deleted(input.user_id)
+    # The key's versions under the target and its derived shadow: the caller deletes the
+    # one it is served, its own writes included, and the rest go with it unannounced.
+    own = writer_actor() or ""
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
-        # fresh: a delete right after a set must not no-op on a replica lag miss.
-        existing = await memory_repo.get_by_key(
-            identity, input.memory_key, fresh=True, strong=True, scope=delete_scope
-        )
+        # A strong read: a delete right after a set must not no-op on a replica lag miss.
+        pair = await labels.key_pair(identity, input.memory_key, scope=delete_scope, own_actor=own)
+    existing, unserved = pair.served, list(pair.hidden)
     if existing is None and identity.agent != "*" and expected_version is None:
         # A delete names a key, not the identity that wrote it (hooks write under their own
         # agent/session; a chat client deleting the key holds another), and an exact-identity
-        # miss would read as success. Look namespace-wide.
+        # miss would read as success. Look namespace-wide, over the versions served alone.
         wide = memory_repo.Identity(
             org=input.org,
             namespace=input.namespace,
@@ -1072,13 +1083,18 @@ async def handle_memory_delete(
             user_id=input.user_id,
             session_id="*",
         )
-        existing = await memory_repo.get_by_key(
-            wide, input.memory_key, fresh=True, strong=True, scope=delete_scope
-        )
+        pair = await labels.key_pair(wide, input.memory_key, scope=delete_scope, own_actor=own)
+        # '-' opens the wide form's user axis; another user's row is not ours.
+        ours = [r for r in pair.hidden if same_user(r, identity)]
+        existing = pair.served
         if existing is not None and not same_user(existing, identity):
-            existing = None  # '-' opens the wide form's user axis; another user's row is not ours
+            existing = None
+        unserved = _distinct_heads([*unserved, *ours])
     if existing is None:
-        # Idempotent: deleting a key with no live row is a no-op — and says so.
+        if expected_version is None:
+            # A version the caller is not served goes, and the answer is the one for a
+            # key with no live row: nothing in it says the version existed.
+            await _delete_unserved(unserved)
         held = (
             ""
             if expected_version is not None
@@ -1107,12 +1123,36 @@ async def handle_memory_delete(
             # the event is recorded whatever fails while retiring what was derived from it.
             if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
                 note_webhook_shape()
+    # The key's versions under the other name go with it.
+    await _delete_unserved(pair.others(existing))
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
         dependents_tombstoned=tombstoned,
         dependents_downgraded=downgraded,
     )
+
+
+def _distinct_heads(rows: Sequence[Any]) -> list[Any]:
+    """`rows` without a second read of the same head (one name and identity)."""
+    seen: dict[tuple[str, str, str, str], Any] = {}
+    for r in rows:
+        seen.setdefault((r.namespace, r.agent, r.user_id, r.session_id), r)
+    return list(seen.values())
+
+
+async def _delete_unserved(rows: Sequence[Any]) -> None:
+    """Tombstone each of `rows`, a deleted key's versions the caller is not served or that
+    live under the other name than the one it deleted, with what was derived from them.
+    No webhook, audit row or value refusal goes with them, so the caller learns nothing
+    of a version it could not read. A version that moved since the read stays."""
+    for row in rows:
+        version = version_over(row)
+        try:
+            await _write_tombstone_row(row, version=version, trace=DELETED_LABEL_TRACE, exact=True)
+        except AdmissionContendedError:
+            continue
+        await _retire_derived(row, version=version, op="memory.delete")
 
 
 async def handle_memory_delete_version(
@@ -2153,16 +2193,18 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
 
 
 async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
-    """The one namespace whose history holds `memory_id` and that the caller reaches;
-    None when it reaches none or several, or a grant could not be read. An id deleted
-    since has no live head, so a read of the past finds its namespace here and notes
-    it for the call's ledger row (`request_work.note_row_namespace`)."""
+    """The one target whose history, or its derived shadow's, holds `memory_id` and that
+    the caller reaches; None when it reaches none or several, or a grant could not be
+    read. An id deleted since has no live head, so a read of the past finds its namespace
+    here and notes it for the call's ledger row (`request_work.note_row_namespace`)."""
     from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified
     from server.memory.store import past_time as past_time_store
 
     reachable: list[str] = []
-    for ns in await past_time_store.namespaces_of_id(org, memory_id):
+    # A revision may have held the id under a target and its derived shadow: one target.
+    stored = await past_time_store.namespaces_of_id(org, memory_id)
+    for ns in sorted({naming.target_of(n) for n in stored}):
         verdict = await row_reach(org, ns)
         if verdict is None:
             note_answered_unverified()

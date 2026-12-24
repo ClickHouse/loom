@@ -180,6 +180,8 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "ttl_seconds": settings.assistant_answer_ttl_s,
         "is_service_account": False,
         "ends_with_session": True,
+        # The answer's writes follow its asker's label rules.
+        "credential_kind": "person",
         "minted": ("alice", "loom-assistant"),
         "answer_mirrors": False,
         "traffic_class": None,

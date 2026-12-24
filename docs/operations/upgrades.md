@@ -699,6 +699,39 @@ holds its writes until it reads `enforced`
 below migration 332 once a labelled row is stored: a build before it reads a shadow as an
 ordinary namespace.
 
+## Removals that lapse on a grant to the public
+
+A release decides whether a removal lapsed from the grants to the public too ([lapsed
+removals](../architecture/labels.md#lapsed-removals)): once the public reaches a target (a
+`public` grant on it, or on every namespace of a working namespace's default label), its
+rows' `everyone` and `org_readable` removals lapse, and a `public` removal holds while its
+namespace keeps the grant. A replica of the previous build reads no grant to the public:
+it serves those rows as before the grant, and hides every row that carries a `public`
+removal from a reader who cannot read the collection the removal names. During a rolling
+upgrade the two builds answer such a row differently until every replica runs the new one;
+the lapses both builds share (`everyone` revoked, a move, a narrowed default label, an
+erased namespace) apply on every replica. `grants.revoke` with `dry_run` is refused by a
+replica of the previous build, which names the field it does not know, so a dry run never
+revokes.
+
+The same facts change what a labelled write stores on the new build. A write that read a
+collection granted to the public stores a `public` removal of it in place of a label
+entry, and a write into a target the public reaches keeps a collection granted to everyone
+as a label entry in place of an `everyone` removal. Until every replica runs the new
+build, a replica of the previous one hides a row carrying such a `public` removal from
+every reader of the target who cannot read the collection the removal names.
+
+The new build labels every copy ([the copy's
+label](../architecture/copy-rules.md#the-copys-label)) and stores a copy whose label names
+a namespace in the destination's derived shadow. A copy rule's run on a replica of the
+previous build reads the destination under its own name only. It does not see a copy in
+the shadow, and proposes the same source a second time, in the destination itself and with
+the source's label columns as stored, which a reader of the destination need not hold.
+Like every copy a rule makes, that proposal is served to no reader until a review accepts
+it, and runs of the new build leave it as it is. A source a rule proposes twice during the
+upgrade has one proposal of each kind: accepting the one in the destination itself serves
+the source's content to every reader of the destination.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -2270,6 +2303,46 @@ bots' refresh grants keep: turn the setting on again once the newer build serves
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
+
+### Rolling back below the label releases
+
+Three releases are named by their migrations: the release that reads labels (migration
+332), the release that writes them (migration 358) and the release that checks a label's
+per-item entries (migration 377). A build below the writing release stores a bot's write
+without the label its reads call for; a build below the reading release serves labelled
+rows to every reader of the namespace; a build below the per-item release serves a row
+whose label carries items to every reader its other entries admit. Before any rollback, run
+the check on the build you roll back from, with the target build's schema version (its
+`loom doctor --json` prints `schema_version`):
+
+```bash
+loom doctor --rollback-to 340
+```
+
+Follow its lines:
+
+- `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
+  at least the longest write a bot runs). Stop the named bots' writing jobs, wait, and run
+  the check again. A copy rule's copy is labelled as a workload's write, so the line also
+  names whoever ran a copy rule: save its rules with `enabled: false` too.
+- `rollback_registered_writers` warns with every registered bot that can write and both
+  ways to stop it: stop the jobs that use it, which needs nothing undone, or `loom bot
+disable`, which revokes its tokens, so the bot is re-created after the roll-forward with
+  the command the line prints plus the trust flags `loom bot list` shows.
+- `rollback_recent_writers` warns with the bots that wrote within `--writers-window-s`
+  (default 86,400): keep them stopped until the rollback is done.
+- `rollback_label_state`, below the reading release, fails while a shadow row, a row with
+  removal entries or a namespace default label exists. Declassify or erase that state
+  first, or roll forward instead.
+- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
+  set carries per-item entries. Under the Postgres memory authority it fails while any
+  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
+  Postgres committed. Erase those rows first, or roll forward instead.
+
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
+`knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
+the registered-bot warning lists every bot that could still write. On a build at or above
+the reading release, labelled rows stay hidden from every read until the roll-forward.
 
 ### Downgrading an installer install
 

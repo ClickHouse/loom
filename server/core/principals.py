@@ -19,6 +19,12 @@ EVERYONE = "everyone"
 # assertion carries it as its subject, and no sign-up takes it as a login handle.
 PUBLIC = "public"
 SERVICE_ACCOUNT = "sa:"
+# The kinds of credential a Loom token names in its `ck` claim: what holds it, which decides
+# the label rules its writes follow (server/memory/domain/labels.py). A bot's credentials
+# follow the bot rules, a person's the person rules.
+BOT_CREDENTIALS = ("registered_bot", "agent", "service_account", "minted", "workload")
+PERSON_CREDENTIALS = ("person", "personal_agent", "public_client")
+CREDENTIAL_KINDS = frozenset((*BOT_CREDENTIALS, *PERSON_CREDENTIALS))
 # How a receipt or a ledger row names an upstream user a trusted caller reported as no Loom
 # user (`X-Loom-Unmapped-Person`): never a Loom user id, so no token subject spells it.
 UNMAPPED = "unmapped:"

@@ -77,6 +77,10 @@ _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
     "ClickHouse read of the same report takes the condition"
 )
+_PAIR = (
+    "pair read for supersession: a row outside the request's scope is never served, "
+    "compared or counted"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -137,7 +141,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.thread_turns:live_threads",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:copy_revisions_rows",
-            "server.memory.app.blacklist_sweep:sweep_pattern",
             "server.memory.app.bulk_set:_bulk_identity_dupes",
             "server.memory.app.edge_links:_restore_kept_links",
             "server.memory.app.edge_links:_rows_still_high",
@@ -159,7 +162,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.restore:_undelete_left_unmirrored",
             "server.memory.app.run_retention:load_run_rows",
             "server.memory.app.set_chunks:_key_chunks",
-            "server.memory.app.trajectory_notes:supersede_session_procedures",
             "server.memory.app.update:live_rows_for_key",
             "server.memory.store.conflicts:pair_still_held",
             "server.memory.store.copy_rules:candidates",
@@ -239,7 +241,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:_revision_rows",
             "server.knowledge.store.documents:live_versions",
             "server.knowledge.store.reports:latest",
-            "server.memory.app.working_memory:_top_row",
+            "server.memory.app.working_memory:_block_rows",
+            "server.memory.store.pg_working_memory:heads",
             "server.memory.store.reads:_clickhouse_heads_by_ids",
             "server.memory.store.reads:memory_rows_by_identity_keys",
         ),
@@ -371,6 +374,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.graph_relink:retired_page",
             "server.memory.store.graph_support:_backed_sql",
             "server.memory.store.instructions:_drop_refs_of_erased",
+            "server.memory.store.label_removals:count_carriers",
+            "server.memory.store.label_removals:distinct_carried",
             "server.memory.store.pg_publish:held_document_keys",
             "server.memory.store.records_copy:copy_fields_page",
             "server.memory.store.records_copy:copy_heads_page",
@@ -523,7 +528,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:titler_candidates",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
-            "server.memory.app.session_outcomes:distil_contrasts",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.entities:find_unentitied_keys",
             "server.memory.store.entities:read_unentitied_rows",
@@ -537,6 +541,38 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    # A thread's metadata row and head, which writes rewrite and the titler re-checks:
+    # every row is read, each write carries its title's removals, and the request path
+    # (`thread_heads`) applies `admits` to what it serves.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.conversations:fetch_thread",
+            "server.knowledge.store.pg_threads:fetch_head",
+        ),
+        _KEYED,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.conversations:thread_rows",
+            "server.knowledge.store.pg_threads:fetch_heads",
+            "server.knowledge.store.pg_threads:untitle",
+        ),
+        _WRITE,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.document_purge:_retracted_residue",
+            "server.knowledge.store.pg_threads:aged",
+            "server.knowledge.store.pg_threads:expire",
+            "server.knowledge.store.pg_threads:next_namespace",
+            "server.knowledge.store.pg_threads:projected_page",
+            "server.knowledge.store.thread_turns:copy_page",
+            "server.knowledge.store.thread_turns:thread_row_count",
+            "server.memory.app.entity_communities:has_pass",
+            "server.memory.app.entity_communities:retire_passes",
+        ),
+        _UPKEEP,
+    ),
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
     "server.memory.store.graph_support:support_sql": _GUARD,
     **dict.fromkeys(
@@ -570,6 +606,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.pg_reports:reporters",
         ),
         _PG_REPORT,
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.reads:label_heads_by_identity_keys",
+            "server.memory.store.reads:live_heads_of_key",
+            "server.memory.store.records:active_records_of_key",
+        ),
+        _PAIR,
     ),
 }
 

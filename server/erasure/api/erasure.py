@@ -411,14 +411,16 @@ class ErasureStatusOutput(BaseModel):
     found_after_preview: int | None = None
     name_only_not_erased: int | None = None
     deleted_documents_purged: int | None = None
-    # A `speaker` erasure's derived rows (None for other scopes): the documents, memories
-    # and shadow rows built from the person's items that it erased with every version, by
-    # kind (`document`, `memory`, `shadow`); those it kept whose earlier versions it
-    # scrubbed of the person's words, by kind; and those that quote or name the person
-    # outside its reach, left in place. A held document is counted erased only once its
-    # hold is released, and only in a namespace you administer.
+    # A `speaker` erasure's documents, memories and shadow rows built from the person's
+    # items that it erased with every version, by kind; a held document counts once its
+    # hold is released, in a namespace you administer. None for other scopes, and until
+    # the erasure has judged its derived rows (these six fields alike).
     derived_erased: dict[str, int] | None = None
+    # A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the
+    # person's words, by kind. None for other scopes.
     derived_scrubbed: dict[str, int] | None = None
+    # A `speaker` erasure's derived rows that quote or name the person outside its reach,
+    # left in place. None for other scopes.
     derived_outside_scope: int | None = None
     # The derived documents a legal hold keeps from this erasure, in namespaces you
     # administer, until the hold is released.
@@ -433,9 +435,11 @@ class ErasureStatusOutput(BaseModel):
     added_erased: dict[str, int] | None = None
     added_namespaces: list[str] | None = None
     added_namespaces_label: str | None = None
-    # How held derived documents are erased and what the census covers of them, and how
-    # derived rows are judged: the same words on every person receipt.
+    # What a legal hold keeps of the derived documents and when the census covers them:
+    # the same words on every person receipt.
     held_sentence: str | None = None
+    # How the erasure judges derived rows: the same words on every person preview and
+    # receipt.
     derived_line: str | None = None
     # A `speaker` erasure's namespaces reached (None for other scopes): those its scope
     # names, and each other one in your view where it erased or scrubbed a decision or
@@ -663,6 +667,15 @@ class ErasureListRow(BaseModel):
     documents_rewritten: int | None = None
     turns_removed: int | None = None
     decisions_purged: int | None = None
+    # Its documents, memories and shadow rows built from the person's items erased with
+    # every version, by kind; a held document counts once its hold is released, in a
+    # namespace you administer.
+    derived_erased: dict[str, int] | None = None
+    # Its derived rows kept whose earlier versions it scrubbed of the person's words, by
+    # kind.
+    derived_scrubbed: dict[str, int] | None = None
+    # Its derived rows that quote or name the person outside its reach, left in place.
+    derived_outside_scope: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

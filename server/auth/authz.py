@@ -557,7 +557,7 @@ async def _check_authorized_claims(
 ) -> None:
     """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
     caller's own (`_check_caller`), then the request's audience (`_audience_step`), then
-    the namespace's label settings (`namespace_labels.filter_reach`), always last. Every
+    the namespace's default label (`namespace_labels.filter_reach`), always last. Every
     request form reaches it, auth off too; an authority Loom keeps (`claims_reach`) takes
     the caller's alone."""
     await _check_caller(auth, required_role, org, namespace, **kw)
@@ -572,15 +572,22 @@ async def _audience_step(
     does not read, and a personal collection, in the words of a namespace the caller
     cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
     check, so what it withholds is always something the caller reads."""
-    bound = reach.current()
-    if bound is None or not bound.narrowed or not org or not namespace:
+    if not org or not namespace or not await audience_withholds(org, namespace):
         return
-    if (
+    reach.note_withheld(namespace, reach.AudienceWithheld.reason)
+    raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+async def audience_withholds(org: str, namespace: str) -> bool:
+    """Whether the request's narrowed audience (`reach`) does not read `namespace`, or it
+    is a personal collection, which no narrowed audience reads; False under no audience."""
+    bound = reach.current()
+    if bound is None or not bound.narrowed:
+        return False
+    return (
         sharing.is_personal(namespace)
         or await reach.audience_role(org, namespace, bound.audience) is None
-    ):
-        reach.note_withheld(namespace)
-        raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+    )
 
 
 def _missing_words(
@@ -2093,6 +2100,7 @@ __all__ = [
     "GRANT_ROLES",
     "CachedGate",
     "Role",
+    "audience_withholds",
     "check_authorized",
     "claim_cap",
     "claims_reach",

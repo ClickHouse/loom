@@ -1405,18 +1405,16 @@ async def _own_row(
     nothing, and for a copy of an assigned source nobody verified within the bound,
     which is not read."""
     # served: hidden_text.served
-    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.app import source_claims
 
     if await copy_freshness.hidden(org, namespace, source_uri):
         return None
-    # A get right after an add must see it. The keyed read is the one writes share, so
-    # the label condition is applied to the row it returns.
-    row = await documents_repo.get_one(
-        org, namespace, source_uri, include_superseded=include_superseded, own_write=True
+    # A get right after an add must see it. The keyed reads are the ones writes share, so
+    # the label condition is applied to the rows they return: the newest the request
+    # admits, under the namespace or its derived shadow.
+    return await source_claims.served_document(
+        org, namespace, source_uri, include_superseded=include_superseded
     )
-    if row is None or not label_scope.admits(row, await label_scope.scope(org, [namespace])):
-        return None
-    return row
 
 
 async def readable_head(org: str, namespace: str, source_uri: str) -> DocumentRow | None:

@@ -1047,7 +1047,7 @@ async def step(run: saga.SpeakerRun) -> int:
             if memories:
                 await _memories(run, ns, memories, recorded)
                 touched.add(ns)
-    await saga._drop_answer_caches(run.org, touched)
+    await saga.drop_answer_caches(run.org, touched)
     counts = await _counts(run)
     if not run.replay:
         run.counts.update(counts)
@@ -1180,9 +1180,7 @@ async def _erase(org: str, ns: str, uris: Sequence[str], erasure_id: str, held: 
     """Every version and copy of each document of `uris`, each removal naming the source
     its head names, so later syncs are judged by the entry."""
     for i in range(0, len(uris), PAGE):
-        res = await docs.erase_derived(
-            org, ns, uris[i : i + PAGE], erasure_id=erasure_id, held=held
-        )
+        res = await docs.erase_whole(org, ns, uris[i : i + PAGE], erasure_id=erasure_id, held=held)
         if res.left:
             raise saga.SpeakerPurgeIncomplete(
                 f"{len(res.left)} added documents wait for a purge to finish"
@@ -1263,7 +1261,7 @@ async def _memories(
     new = sorted(key for key in keys if key not in recorded)
     await run.record([(ITEM, ns, key, dumps({**values[key], "outcome": "erased"})) for key in new])
     live = {
-        key: await derived_erasure.tombstone(run.org, mkey, trace=reason)
+        key: await derived_erasure.tombstone(run.org, mkey, at=None, trace=reason)
         for key, mkey in keys.items()
     }
     with ch.decision_reads():

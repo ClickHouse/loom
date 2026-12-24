@@ -4,6 +4,8 @@ MCP answer names only the fields MCP lists, and each label field is proven appli
 
 from __future__ import annotations
 
+from typing import get_args
+
 import pytest
 
 from server.core.errors import (
@@ -92,7 +94,17 @@ def test_the_mcp_refusal_names_only_the_fields_mcp_lists() -> None:
     assert unknown is not None and unknown["message"] == "why"
 
 
-@pytest.mark.parametrize("op", ["memory.set", "memory.pin", "knowledge.upsert"])
+@pytest.mark.parametrize(
+    "op",
+    [
+        "memory.set",
+        "memory.pin",
+        "knowledge.upsert",
+        "working_memory.set",
+        "working_memory.append",
+        "working_memory.replace",
+    ],
+)
 def test_the_label_fields_are_proven_by_label_checked(op: str) -> None:
     row = APPLIED_FIELDS[op]
     for name in ("derived_from_complete", "derived_from_run", "labels"):
@@ -102,12 +114,22 @@ def test_the_label_fields_are_proven_by_label_checked(op: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("toolset", "listed"), [("core", True), ("atomic", True), ("coding", False)]
+    ("toolset", "tool_name", "listed"),
+    [
+        ("core", "loom_memory_set", True),
+        ("atomic", "loom_memory_set", True),
+        ("coding", "loom_memory_set", False),
+        ("atomic", "loom_working_memory_set", True),
+        ("atomic", "loom_working_memory_append", True),
+        ("coding", "loom_working_memory_set", False),
+    ],
 )
-def test_mcp_lists_labels_alone_except_on_the_coding_tier(toolset: str, listed: bool) -> None:
+def test_mcp_lists_labels_alone_except_on_the_coding_tier(
+    toolset: str, tool_name: str, listed: bool
+) -> None:
     from tests.unit.test_mcp_listing_budget import _listing
 
-    tool = next(t for t in _listing(toolset, False) if t["name"] == "loom_memory_set")
+    tool = next(t for t in _listing(toolset, False) if t["name"] == tool_name)
     props = tool["inputSchema"]["properties"]
     assert ("labels" in props) is listed
     assert not {"derived_from", "derived_from_run", "derived_from_complete"} & set(props)
@@ -120,5 +142,47 @@ def test_the_ops_that_take_label_fields_store_content() -> None:
         if "labels" in op.input_model.model_fields
         and "label_checked" in op.output_model.model_fields
     }
-    assert labelled == {"memory.set", "memory.pin", "knowledge.upsert"}
-    assert labelled == {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content}
+    assert labelled == {
+        "memory.set",
+        "memory.pin",
+        "knowledge.upsert",
+        "working_memory.set",
+        "working_memory.append",
+        "working_memory.replace",
+    }
+    per_entry = {
+        op.name
+        for op in OPERATIONS_BY_NAME.values()
+        if (entries := op.input_model.model_fields.get("entries")) is not None
+        and any(
+            "labels" in getattr(item, "model_fields", {}) for item in get_args(entries.annotation)
+        )
+    }
+    assert per_entry == {"memory.bulk_set", "memory.import", "knowledge.bulk_add"}
+    stores = {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content}
+    assert labelled | per_entry == stores
+
+
+_ENTRY_LABELS = ("derived_from", "derived_from_complete", "derived_from_run", "labels")
+
+
+@pytest.mark.parametrize(
+    ("op", "fields"),
+    [
+        ("memory.bulk_set", _ENTRY_LABELS),
+        ("memory.import", _ENTRY_LABELS),
+        # An entry's `derived_from` is a link a release behind applies too (`sources_linked`).
+        ("knowledge.bulk_add", _ENTRY_LABELS[1:]),
+    ],
+)
+def test_each_entrys_label_fields_are_proven_by_labels_applied(
+    op: str, fields: tuple[str, ...]
+) -> None:
+    """Fails when a bulk entry's label field names another proof, or none: a server a
+    release behind drops it unnamed and stores the entry unlabelled, so an entry that cites
+    only a run, or only declares itself complete, would raise nothing."""
+    row = APPLIED_FIELDS[op]
+    assert {name: row[f"entries[].{name}"] for name in fields} == dict.fromkeys(
+        fields, "labels_applied"
+    )
+    assert "labels_applied" in OPERATIONS_BY_NAME[op].output_model.model_fields

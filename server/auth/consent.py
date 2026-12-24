@@ -812,6 +812,8 @@ async def _issue(m: machines.Machine, consent: Consent, since: int) -> dict[str,
         act=bot,
         delegation_id=consent.consent_id,
         bot_flags=bot_flags.to_claim(flags),
+        # A public client acts for the person it signed in; any other bot reads as them.
+        credential_kind="public_client" if flags.public_client else "registered_bot",
     )
     await audit.emit(
         "auth.delegation_token",

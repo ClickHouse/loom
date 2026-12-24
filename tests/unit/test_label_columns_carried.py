@@ -71,11 +71,12 @@ def test_a_postgres_head_keeps_the_label_and_a_row_without_one_reads_the_default
     assert _labels(pg_memory.decode_row(encoded)) == label_scope.head_defaults()
 
 
-def test_the_label_is_outside_the_snapshot_and_the_head_state() -> None:
+def test_the_label_is_outside_the_head_state_and_travels_in_a_snapshot_as_its_entries() -> None:
     labelled = memory_head(org="o", namespace="n", memory_key="k", value="v", **LABEL)
     plain = labelled.model_copy(update=label_scope.head_defaults())
     assert memory_head_state(labelled) == memory_head_state(plain)
-    assert not set(label_scope.HEAD_COLUMNS) & set(snapshot_rows.SNAPSHOT_COLUMNS)
+    carried = set(label_scope.HEAD_COLUMNS) & set(snapshot_rows.SNAPSHOT_COLUMNS)
+    assert carried == {"input_namespaces", "reach_removed"}
 
 
 # --- documents and chunks ------------------------------------------------------------
@@ -165,3 +166,63 @@ def test_a_report_version_carries_the_label_in_clickhouse() -> None:
     assert _labels(blank) == label_scope.head_defaults()
     assert set(label_scope.HEAD_COLUMNS) <= set(report_rules.COLUMNS)
     assert not set(label_scope.HEAD_COLUMNS) & set(report_rules.PG_COLUMNS)
+
+
+# --- rows derived from an item ---------------------------------------------------------
+
+
+def test_a_link_and_a_derivation_record_copy_their_owner_heads_label() -> None:
+    from server.knowledge.domain.item_links import (
+        Authority,
+        Basis,
+        DerivationCounts,
+        ItemRef,
+        LinkAssertion,
+        Writer,
+    )
+    from server.knowledge.store import item_links
+
+    removed = tuple(DEPENDENT["reach_removed"])
+    owner = ItemRef(
+        "o", "n", "kb://docs/a.md", 3, label_set_id=DEPENDENT["label_set_id"], reach_removed=removed
+    )
+    writer = Writer(actor="process:sync", source_class="derived")
+    link = LinkAssertion(
+        relation="cites",
+        from_address="kb://docs/a.md",
+        to_address="kb://docs/b.md",
+        basis=Basis.DECLARED,
+        authority=Authority.STRONG,
+        asserter="field:owner",
+    )
+    record = item_links.derivation_row(
+        owner,
+        writer,
+        content_sha256="0" * 64,
+        profile_version=1,
+        profile_digest="",
+        state="current",
+        counts=DerivationCounts(),
+        version=1,
+    )
+    for row in (item_links.link_row(owner, link, writer, asserted_at=NOW, version=1), record):
+        assert {c: row[c] for c in DEPENDENT} == DEPENDENT
+    plain = item_links.link_row(
+        ItemRef("o", "n", "kb://docs/a.md", 3), link, writer, asserted_at=NOW, version=1
+    )
+    assert {c: plain[c] for c in DEPENDENT} == label_scope.dependent_defaults()
+
+
+def test_the_link_ends_view_carries_the_label_columns_to_each_end() -> None:
+    from tests.unit.schema_ddl import ddl
+
+    view = ddl("item_link_ends_mv")
+    select = view.split("AS SELECT", 1)[1]
+    for column in label_scope.DEPENDENT_COLUMNS:
+        assert f"    {column}" in select, column
+
+
+def test_the_facet_row_holds_the_label_columns() -> None:
+    from server.knowledge.store import document_facets
+
+    assert set(label_scope.DEPENDENT_COLUMNS) <= set(document_facets.COLUMNS)

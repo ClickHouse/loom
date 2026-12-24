@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import to_naive_utc
-from server.core.naming import named
+from server.core.naming import named, shadow_of, target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -202,6 +202,20 @@ class MemoryStore:
         if not rows:
             return None
         return self._hydrate(max(rows, key=_wildcard_order))
+
+    async def live_heads_of_key(
+        self, identity: mr.Identity, memory_key: str, *, scope: ReadFilters, **_: Any
+    ) -> list[mr.MemoryRow]:
+        """The key's live head under its target and under the target's derived shadow."""
+        target = target_of(identity.namespace)
+        heads = []
+        for name in (target, shadow_of(target)):
+            head = await self.get_by_key(
+                identity.model_copy(update={"namespace": name}), memory_key, scope=scope
+            )
+            if head is not None:
+                heads.append(head)
+        return heads
 
     async def get_many_by_keys(
         self,
@@ -388,6 +402,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     ):
         monkeypatch.setattr(target, lambda: FixedEmbedder(), raising=False)
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
+    monkeypatch.setattr(mr, "live_heads_of_key", store.live_heads_of_key)
     monkeypatch.setattr(mr, "get_many_by_keys", store.get_many_by_keys)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)

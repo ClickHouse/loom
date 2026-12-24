@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, jobs, leases, pg
+from server.core import governance_journal, jobs, leases, naming, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -42,6 +42,7 @@ from server.memory.app import shared_publish
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.sensitivity_level import decoded_text, detect_level
+from server.memory.domain import labels
 from server.memory.domain.definition_check import liveness_lapse, sensitivity_lapse
 from server.memory.domain.definitions import (
     DEFINITION_KEY_PREFIX,
@@ -341,10 +342,21 @@ async def _approved_definition_names(
     return names
 
 
+# A labelled row is refused before the shared layer is read or anything is embedded.
+LABELLED_ROW_TEXT = (
+    "memory.promote refuses a labelled row: the shared layer carries no label, so the copy "
+    "would reach readers the label excludes. Write a fresh unlabelled value instead."
+)
+
+
 def _refuse_unshareable(src: MemoryRow) -> None:
-    """Refuse a row the shared layer cannot carry: a block row or a 'high' one."""
+    """Refuse a row the shared layer cannot carry: a labelled row (stored in a derived
+    shadow, or carrying a label or a removal), a block row or a 'high' one. The source was
+    read under the caller's label scope, so the refusal names nothing it cannot read."""
     from server.memory.domain.proposal_review import pending_review
 
+    if naming.is_shadow(src.namespace) or labels.labelled(labels.row_label(src)):
+        raise ValidationError(LABELLED_ROW_TEXT, reason="labelled_row")
     if pending_review(src):
         raise AuthInsufficientError("An unreviewed proposal cannot be promoted")
     # Block rows are per-agent working memory; loom.shared has no char_limit,

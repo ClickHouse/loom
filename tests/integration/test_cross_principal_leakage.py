@@ -15773,3 +15773,51 @@ async def test_an_account_that_comes_to_hold_a_verified_alias_reads_nothing_of_t
     zed = person("zed", [own_ns, old_ns], ["viewer"])
     assert _reads_copy(control_plane_url, zed, org, mine, nonce) is False
     assert _reads_copy(control_plane_url, xan, org, mine, nonce) is True
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", ["revoke", "detach", "narrowed_label"])
+def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, change: str
+) -> None:
+    """A bot's row in `t` written from `n` carries a removal of `n`, and each change here
+    lapses it: a revoke of `everyone` on `n`, a detach of `n` from the parent granted to
+    everyone, a cleared default label on `t`. Fails when a reader of `t` who cannot read
+    `n` then finds the row by key, by id, by search or in the list's count, or its text in
+    any reply; when a reader who holds `n` loses it; or, for the revoke, when its dry run
+    names `t` to an admin of `n` who does not read `t`, or leaves it out for one who does
+    (tests/integration/test_label_lapse.py)."""
+    from tests.integration import test_label_lapse as lapse
+
+    w = lapse.lapsed_world(change, control_plane_url, mint_test_token, ch_client)
+    wait_until(lambda: w.searched(w.holding), max_wait=60.0, description="searchable")
+    if change == "revoke":
+        body = {"org": w.org, "namespace": w.n, "subject": "everyone", "dry_run": True}
+        for namespaces, named in (([w.n], []), ([w.n, w.t], [w.t])):
+            admin = mint_test_token(
+                org=w.org, namespaces=namespaces, roles=["admin"], subject=w.owner_subject
+            )
+            r = _post(control_plane_url, admin, "grants.revoke", body)
+            assert r.status_code == 200, r.text[:300]
+            assert [p["namespace"] for p in r.json()["withheld"]] == named, r.text[:300]
+            assert (w.t in r.text) is bool(named), r.text[:300]
+
+    within = lapse.lapse(change, w, ch_client)
+    wait_until(lambda: not w.listed(w.lacking), max_wait=within, description="the row withheld")
+    at = {"org": w.org, "namespace": w.t, "agent": "bot"}
+    bodies = {
+        "memory.get": {**at, "memory_key": lapse._KEY},
+        "memory.search": {**at, "query": "quarterly plan goals"},
+        "memory.list": at,
+    }
+    replies = {op: _post(control_plane_url, w.lacking, op, b) for op, b in bodies.items()}
+    for op, r in replies.items():
+        assert r.status_code == 200, (op, r.text[:300])
+        assert lapse._TEXT not in r.text and w.memory_id not in r.text, (op, r.text[:300])
+    assert replies["memory.list"].json()["total"] == 0, replies["memory.list"].text[:300]
+    assert not w.found(w.lacking) and not w.searched(w.lacking)
+    assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
+
+    held = _post(control_plane_url, w.holding, "memory.list", at)
+    assert held.status_code == 200 and held.json()["total"] == 1, held.text[:300]
+    assert w.found(w.holding) and w.searched(w.holding)

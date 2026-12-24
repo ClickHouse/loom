@@ -119,7 +119,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
         # asks for none.
         return None if not kw.get("include_expired", True) and past_expiry(row) else row
 
-    async def _holders(org: str, memory_id: str, *, strong: bool) -> list[str]:
+    async def _holders(org: str, memory_id: str, *, strong: bool, **_: Any) -> list[str]:
         assert strong  # an attestation acts on the holder it finds
         return [row.namespace] if row is not None and memory_id == row.memory_id else []
 

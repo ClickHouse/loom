@@ -273,6 +273,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "collection.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "collection.delete": (
@@ -538,6 +539,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.list_invites": (
@@ -550,6 +552,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.revoke": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.share_agent": ("sdk_method",),

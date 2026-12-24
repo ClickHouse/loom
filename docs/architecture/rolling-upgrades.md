@@ -12981,26 +12981,37 @@ in ClickHouse as before.
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
 
-595. **A person erasure erases the derived rows its preview lists once every process runs
-     the step that does** (`363_person_erasure_derived_gate.sql`, no statement;
+595. **A person erasure erases the derived rows its preview records once every process
+     runs the step that does** (`363_person_erasure_derived_gate.sql`, no statement;
      `scopes.PERSON_DERIVED_MIGRATION`). N's `erasure.speaker_preview` lists the
      documents, memories and shadow rows built from the person's items and writes them to
      the preview record (`preview_derived`, kind `document`, `memory` or `shadow`), and its
      saga runs `speaker.derived` after `speaker.decisions`. N-1's saga has no such step:
      a run on N-1 of a saga N started would skip it, and its census, which knows no
      `derived:` key, would pass with the rows left. So N answers a confirmation whose
-     preview lists a derived row other than a decision with 503 `OVERLOADED`, reason
+     preview record holds a derived row other than a decision, in any state (the step
+     scrubs a kept row's earlier versions too), with 503 `OVERLOADED`, reason
      `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
-     migration 363; the preview is served meanwhile, and a preview that lists none is
+     migration 363; the preview is served meanwhile, and a preview that holds none is
      confirmed at once. N-1 reads the new record rows as no decision of its own, and a
-     preview N-1 took lists none, so its erasure on N erases none. The new answer and
-     status fields are additions an N-1 client ignores. After a rollback, N-1 resumes such
-     a saga without the step, as it resumes any saga, and the derived rows the step had
-     not yet erased stay: a new erasure of the person on N erases them. N-1's release leg
-     has no runner for the held derived documents' wait rows (scope types
-     `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting.
-     `tests/unit/test_speaker_derived_step.py` checks the gate.
+     preview N-1 took holds none, so its erasure on N erases none. N-1 has no gate: a
+     confirmation of an N preview sent to an N-1 replica during the rollout is accepted,
+     and its saga runs without the step, so its receipt answers no derived field on
+     either build (N answers them only for a saga whose `steps_completed` holds
+     `speaker.derived`) and its census passes with the derived rows left. An N replica
+     that resumes such a saga before it ends runs the step from the record
+     `speaker.suppress` copied; else a new erasure of the person on N erases them. The
+     new answer and status fields are additions an N-1 client ignores. After a rollback,
+     N-1 resumes such a saga without the step, as it resumes any saga, and the derived
+     rows the step had not yet erased stay: a new erasure of the person on N erases them.
+     N-1's release leg has no runner for the held derived documents' wait rows (scope
+     types `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting, and
+     N-1's `erasure.status` and `erasure.list` count them in the erasure's
+     `held_skipped` and `waiting_on_holds` until N serves the read: N leaves them out of
+     both (`hold_waits.DERIVED_SCOPES`). `tests/unit/test_speaker_derived_step.py` checks
+     the gate.
+
 596. **A person erasure records the copies it leaves outside its reach, with no gate**
      (`364_speaker_outside_rows.sql`). N's `speaker.decisions` and `speaker.derived`
      record each decision and derived row they leave outside the erasure's reach in
@@ -13013,6 +13024,7 @@ in ClickHouse as before.
      and a later preview on N lists them again; one N-1 started records none, as before.
      The new answer and status fields are additions an N-1 client ignores. A rollback
      leaves the table in place for N to read again.
+
 597. **A person erasure erases the rows its requester adds from the identifier search
      once every process runs the step that does** (`365_person_added_rows_gate.sql`, no
      statement; `scopes.PERSON_ADDED_MIGRATION`). N's `erasure.speaker_preview` takes
@@ -13042,6 +13054,7 @@ in ClickHouse as before.
      of its own. After a rollback, N-1's release leg has no runner for the held added
      documents' wait rows (scope types `speaker_added` and `speaker_added_below`) and
      leaves them waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.
+
 598. **`erasure.export` pages every section, exports a person and holds the read
      receipts** (no migration, no stored form; wire change): N answers `as_of`,
      `read_receipts` and each section's `next`, reads `cursor` as the position a section's
@@ -13072,6 +13085,47 @@ in ClickHouse as before.
      `frontend/src/lib/pagedDownload.test.ts` check N's clients against N-1's answers,
      `tests/unit/test_person_export.py` checks N's audit rule, and the mixed-version gate
      does not check this rule.
+
+599. **A derived row carries its sources' removals, and a snapshot, a restore and a
+     transfer keep a row's label** (`376_derived_label_columns.sql`,
+     `157_thread_label_columns.sql`; `label_scope.DERIVED_LABEL_MIGRATION`). The
+     migrations add `label_set_id` and `reach_removed` to `entity_summaries`,
+     `entity_communities`, `conversation_threads` (both stores), `item_links`,
+     `item_link_ends` (and its view), `document_facets` and `item_derivations`, each with
+     the default N-1 reads as an unlabelled row. N-1 rewrites such a row without them, so
+     until `machines.fleet_at` says every live process runs migration 376, N's
+     derivations leave out every source row that carries removals
+     (`labels.derive_from`), and N writes no derived row that needs them; a thread title
+     N-1 writes over N's carries none, as before. N's reads of the seven tables take the
+     label condition, which an unlabelled row passes. N's `namespace.snapshot` payload
+     adds `input_namespaces` and `reach_removed` to each memory, and the rows of the
+     derived shadow the caller reads: N-1 ignores both fields and, as before, restores
+     every row into the target unlabelled. N restores a payload N-1 wrote as plain rows,
+     and answers a restore of a labelled row 503 `OVERLOADED`, reason
+     `rollout_incomplete`, until every live process stores labelled rows. The instance
+     bundle moves to version 4: N-1 refuses N's bundles, and N refuses N-1's, so no build
+     lands a labelled row without its label; export with the target's build. A rollback
+     keeps the columns, which N-1 ignores, and the rows N stored in a shadow, which N-1
+     serves only to readers of their label.
+     `tests/unit/test_derived_tables.py`, `tests/unit/test_label_derivation.py`,
+     `tests/unit/test_snapshot_labels.py` and `tests/unit/test_instance_label_map.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+600. **A row whose label carries per-item entries is served only once every live build
+     checks each item** (`377_label_item_sets.sql`, `158_label_item_sets.sql`;
+     `label_scope.PER_ITEM_LABEL_MIGRATION`). The migrations add `label_item_sets` and
+     `label_sets.item_set_id` and `item_count`, whose default 0 is a set that carries no
+     items, so N-1 reads every set it wrote as before. N-1 reads a label set by its
+     entries alone and would serve a row whose label carries items to every reader those
+     entries admit, so N writes no such row: only a later build that waits for every
+     live process to run this migration does. N's reads check each item of a set they
+     load, and refuse a set whose items load short or that a whole purge retired. A
+     rollback below the migration is refused by `loom doctor --rollback-to` while a shadow
+     row's label set carries items, and under the Postgres memory authority while any
+     label set carries items.
+     `tests/unit/test_label_scope_per_item.py`, `tests/unit/test_namespace_labels_items.py`
+     and `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

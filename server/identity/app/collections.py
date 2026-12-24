@@ -7,11 +7,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change, collections_change
-from server.core import governance_journal, grant_cache, pg
+from server.core import collection_tree, governance_journal, grant_cache, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
@@ -31,7 +31,13 @@ from server.identity.api.models_collections import (
     CollectionMoveOutput,
     _CollectionEntry,
 )
-from server.identity.app import attribution_settings, namespace_lifecycle, registration
+from server.identity.api.models_labels import LabelSettingsOut
+from server.identity.app import (
+    attribution_settings,
+    label_settings,
+    namespace_lifecycle,
+    registration,
+)
 from server.identity.app.namespace import (
     delete_namespace,
     insert_admin_grant,
@@ -70,8 +76,8 @@ def check_placement(tree: sharing.Tree, child: str, parent: str) -> None:
     lineage = tree.lineage(parent)
     if child in lineage:
         raise ValidationError(f"{parent!r} is inside {child!r}; a collection cannot hold itself")
-    if len(lineage) + tree.height(child) > sharing.MAX_DEPTH:
-        raise ValidationError(f"collections nest at most {sharing.MAX_DEPTH} deep")
+    if len(lineage) + tree.height(child) > collection_tree.MAX_DEPTH:
+        raise ValidationError(f"collections nest at most {collection_tree.MAX_DEPTH} deep")
 
 
 def _check_name(namespace: str) -> None:
@@ -417,7 +423,12 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     """The collections the caller can read, by name, one page at a time."""
     auth = current_auth()
     tree = await sharing.tree(input.org)
-    names = await sharing.readable(auth, input.org) if auth is not None else sorted(tree.parent)
+    if auth is None:
+        names = sorted(tree.parent)
+    else:
+        # A collection whose default label the request does not hold reads as missing.
+        hidden = set(await namespace_labels.hidden_names(input.org))
+        names = [ns for ns in await sharing.readable(auth, input.org) if ns not in hidden]
     names = [ns for ns in names if ns > (input.cursor or "")]
     page = names[: input.limit]
     if auth is None:
@@ -426,26 +437,31 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    labels, counts, in_sessions, rules, lifecycles, opt_outs = await asyncio.gather(
-        _labels(input.org, authorized),
+    titles, counts, in_sessions, rules, lifecycles, opt_outs = await asyncio.gather(
+        _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
         _page_lifecycles(input.org, authorized),
         _page_opt_outs(input.org, administered),
     )
+    # Read after the gather: `asyncio.gather` types the results of six awaitables at most,
+    # and this read takes the org's one cached label state, so running it apart adds
+    # little wait.
+    label_rules = await _page_label_settings(input.org, authorized)
     entries = [
         _CollectionEntry(
             namespace=ns,
             parent=tree.parent.get(ns, ""),
             personal=sharing.is_personal(ns),
             role=role.name.lower(),
-            description=labels.get(ns, {}).get("description", ""),
-            title=labels.get(ns, {}).get("title", ""),
+            description=titles.get(ns, {}).get("description", ""),
+            title=titles.get(ns, {}).get("title", ""),
             document_count=counts.get(ns),
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
             attribution_opt_out=opt_outs.get(ns),
+            label_settings=label_rules.get(ns),
             **lifecycles.get(ns, {}),
         )
         for ns in page
@@ -455,7 +471,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     return CollectionListOutput(collections=entries, next_cursor=page[-1] if more else None)
 
 
-async def _labels(org: str, names: list[str]) -> dict[str, dict[str, str]]:
+async def _titles(org: str, names: list[str]) -> dict[str, dict[str, str]]:
     with own_write_reads():  # a collection created on another replica a moment ago
         return await namespaces_repo.labels(org, names)
 
@@ -521,6 +537,21 @@ async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptO
     for ns, raw in stored.items():
         if (entries := attribution_settings.read_back({"attribution_opt_out": raw})) is not None:
             out[ns] = entries
+    return out
+
+
+async def _page_label_settings(org: str, namespaces: list[str]) -> dict[str, LabelSettingsOut]:
+    """The label settings of each of the page's collections that sets one; none when they
+    cannot be read, noted: a list answers without them."""
+    out: dict[str, LabelSettingsOut] = {}
+    try:
+        facts = await namespace_labels.facts(org, namespaces)
+        for ns in namespaces:
+            if (found := await label_settings.settings_out(org, ns, facts[ns])) is not None:
+                out[ns] = found
+    except Exception as e:  # noqa: BLE001 — the list answers without the label settings
+        degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
     return out
 
 

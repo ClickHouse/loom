@@ -73,6 +73,7 @@ _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _links_refused: Any = None
+_label_summary_repaired: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -123,6 +124,11 @@ _run_reads_recorded: Any = None
 _run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
+_labels_derivation_skipped: Any = None
+_labels_per_item_checks: Any = None
+_labels_per_item_check_capped: Any = None
+_write_token_run_excluded: Any = None
+_write_derivation_declared_complete: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -376,7 +382,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events, _links_refused
+    global _suggestion_events, _links_refused, _label_summary_repaired
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -423,6 +429,14 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
+        unit="1",
+    )
+
+    # Label removal entries a verifying count found rows for after the summary had
+    # cleared or missed them: the summary's estimate was wrong, never the read predicate.
+    _label_summary_repaired = meter.create_counter(
+        name="loom.labels.summary_repaired",
+        description="Label removal entries a recount re-opened or added to the summary",
         unit="1",
     )
 
@@ -759,6 +773,8 @@ def _init_run_instruments(meter: Any) -> None:
     global _code_why_verdicts, _question_events
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
+    global _write_token_run_excluded, _write_derivation_declared_complete
+    global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -843,10 +859,47 @@ def _init_run_instruments(meter: Any) -> None:
         unit="1",
     )
     # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
-    # no namespace to a run that read nothing), by op and declaration.
+    # no namespace to a run that read nothing), by op and declaration: `external`, or
+    # `implicit` for an ingest write whose runs recorded no read.
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes declared as content from outside Loom, by op and declaration",
+        unit="1",
+    )
+    # Rows a background derivation left out of what it read (`labels.derivable`): shadow
+    # rows always, and before every build carries a derived row's removals, rows that carry
+    # removals. By worker.
+    _labels_derivation_skipped = meter.create_counter(
+        name="loom.labels.derivation_skipped",
+        description="Rows a derivation left out as labelled or carrying removals, by worker",
+        unit="1",
+    )
+    # Items whose access list a read checked for a label set that carries them, by result:
+    # `admitted`, `refused`, or `unverified` when the check could not run or verify.
+    _labels_per_item_checks = meter.create_counter(
+        name="loom.labels.per_item_checks",
+        description="Items of per-item label sets checked against their lists, by result",
+        unit="1",
+    )
+    # Per-item label sets a read refused unchecked: their items no longer fit the item rows
+    # one request loads, or the shadow already lets in as many such sets as its read binds.
+    # Counted per build of a read condition, so a set refused in two builds counts twice.
+    _labels_per_item_check_capped = meter.create_counter(
+        name="loom.labels.per_item_check_capped",
+        description="Per-item label sets a read condition refused past its item or set bound",
+        unit="1",
+    )
+    # Bot writes whose token run read namespaces the label leaves out because the write's
+    # run recorded reads (audited as `token_run_excluded`), by op.
+    _write_token_run_excluded = meter.create_counter(
+        name="loom.write.token_run_excluded",
+        description="Bot writes whose token run read namespaces the label leaves out, by op",
+        unit="1",
+    )
+    # Writes labelled from their declarations alone (`derived_from_complete`), by op.
+    _write_derivation_declared_complete = meter.create_counter(
+        name="loom.write.derivation_declared_complete",
+        description="Writes labelled from their declarations alone, by op",
         unit="1",
     )
 
@@ -2151,6 +2204,17 @@ def record_links_refused(refused: Mapping[str, int]) -> None:
 
 
 @public_only
+def record_label_summary_repaired(n: int) -> None:
+    """Count `n` label removal entries a recount re-opened or added. Never raises."""
+    if _label_summary_repaired is None or n <= 0:
+        return
+    try:
+        _label_summary_repaired.add(int(n))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_instruction_plan(*, outcome: str) -> None:
     """Count one memory.instructions_plan answer: "added" (a rule added), "changed" (lines
     only rewritten, removed or marked), "counted" (count_only), or the reason nothing was
@@ -2639,6 +2703,61 @@ def count_write_label_declared_empty(op: str, declaration: str) -> None:
         return
     try:
         _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_per_item_checks(result: str, n: int) -> None:
+    """Count `n` items checked for a per-item label set, by result."""
+    if _labels_per_item_checks is None or n <= 0:
+        return
+    try:
+        _labels_per_item_checks.add(n, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_per_item_check_capped(n: int) -> None:
+    """Count `n` per-item label sets a read condition refused past its item or set bound."""
+    if _labels_per_item_check_capped is None or n <= 0:
+        return
+    try:
+        _labels_per_item_check_capped.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_labels_derivation_skipped(worker: str, n: int) -> None:
+    """Count `n` rows a derivation left out as labelled or carrying removals."""
+    if _labels_derivation_skipped is None or n <= 0:
+        return
+    try:
+        _labels_derivation_skipped.add(n, attributes={"worker": worker})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_token_run_excluded(op: str) -> None:
+    """Count one bot write whose token run read namespaces its label leaves out."""
+    if _write_token_run_excluded is None:
+        return
+    try:
+        _write_token_run_excluded.add(1, attributes={"op": op})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_derivation_declared_complete(op: str) -> None:
+    """Count one write labelled from its declarations alone."""
+    if _write_derivation_declared_complete is None:
+        return
+    try:
+        _write_derivation_declared_complete.add(1, attributes={"op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

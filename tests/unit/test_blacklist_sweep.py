@@ -13,13 +13,10 @@ from server.memory.app import blacklist_sweep as bs
 
 
 def test_sweep_where_mirrors_the_in_process_matcher() -> None:
-    where, params = bs.sweep_where("substring", "namespace", "personal")
+    where = bs.sweep_where("substring")
     assert "positionCaseInsensitiveUTF8(value, {pat:String}) > 0" in where
-    assert params == {"ns": "personal"}
-    assert "namespace = {ns:String}" in where and "tombstoned_at IS NULL" in where
-    where_re, params_re = bs.sweep_where("regex", "org", "personal")
-    assert "match(value, {pat:String})" in where_re and "namespace" not in where_re
-    assert params_re == {}
+    assert "tombstoned_at IS NULL" in where and "namespace" not in where
+    assert "match(value, {pat:String})" in bs.sweep_where("regex")
 
 
 class _CH:

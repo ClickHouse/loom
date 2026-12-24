@@ -233,9 +233,13 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     from server.operations.base import Role
 
     ch = get_client()
-    # A write by org-wide id: WRITER on the row's namespace, which the transport had no
-    # namespace to bind; a namespace the caller cannot write reads as not found.
-    namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
+    # A write by org-wide id: WRITER on the row's namespace (a derived shadow's target),
+    # which the transport had no namespace to bind; a namespace the caller cannot write
+    # reads as not found. The writer of a row its label hides from it may still revise it.
+    own = app_provenance.writer_actor() or ""
+    namespace = await namespace_for_id(
+        input.org, input.memory_id, Role.WRITER, strong=True, own_actor=own
+    )
     if namespace is None:
         return MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)
@@ -247,6 +251,7 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         # With a hash precondition the read must be of the latest version.
         strong=True,  # always — the head feeds a write
         scope=WHOLE_NAMESPACE,
+        own_actor=own,
     )
     if existing is None:
         return _no_live_row()

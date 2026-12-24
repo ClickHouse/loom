@@ -2071,8 +2071,9 @@ async def _audit_bulk_write(
     operation: str = "memory.bulk_set",
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes
-    (never text — set_from_messages carries raw conversation), the writer and
-    the verdict counts. Best-effort; never fails the write."""
+    (never text — set_from_messages carries raw conversation), the writer, the
+    verdict counts and the label fields of the stored entries a labelled write
+    computed a label for (`_entry_labels`). Best-effort; never fails the write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2096,7 +2097,29 @@ async def _audit_bulk_write(
                 "duplicates": len(plan.duplicates),
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
+                **_entry_labels(input, memory_rows[:200]),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged
         log.warning("bulk_set: audit emit failed (non-fatal): %s", e)
+
+
+def _entry_labels(input: Any, memory_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The label fields of the entries of `memory_rows` whose label a labelled bulk write
+    computed (`labels.bulk_audit_fields`), the last entry of a key sent twice standing
+    for its key; none for a write that computed no label."""
+    from server.memory.app import labels
+
+    labelled = {
+        e.memory_key: e
+        for e in getattr(input, "entries", ())
+        if getattr(e, "_label", None) is not None
+    }
+    stored = [
+        labelled[k]
+        for k in dict.fromkeys(str(r["memory_key"]) for r in memory_rows)
+        if k in labelled
+    ]
+    return labels.bulk_audit_fields(
+        [(e.memory_key, e._label, e.derived_from or ()) for e in stored]
+    )

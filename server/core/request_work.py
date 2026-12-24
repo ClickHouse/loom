@@ -139,6 +139,11 @@ class RequestWork:
     # stored answer), `committed` (rebuilt from what an earlier send committed) or
     # `refused` (the store did not answer); "" for none.
     idempotent_replay: str = ""
+    # The writer rule (`bot` or `person`) and kind of the write's computed label
+    # (`note_writer`); "" for a call that computed none. A rollback check reads who
+    # wrote under the bot rule from the ledger.
+    writer_rule: str = ""
+    writer_kind: str = ""
     # The reply budget the call ran under, in characters, None for none; and its cut as
     # `<reason>:<dropped>:<clipped>`, "" when the reply was not cut (`note_reply`).
     reply_chars: int | None = None
@@ -565,6 +570,14 @@ def mark_replayed() -> None:
 def replayed() -> bool:
     bag = _current.get()
     return bag is not None and bag.replayed
+
+
+def note_writer(rule: str, kind: str) -> None:
+    """Note the writer rule and kind of a label the call computed for its write, which
+    its ledger row carries; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.writer_rule, bag.writer_kind = rule, kind
 
 
 def note_idempotent_replay(outcome: str) -> None:

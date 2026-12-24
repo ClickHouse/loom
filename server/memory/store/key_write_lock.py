@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from server.core import leases, pg
+from server.core import leases, naming, pg
 from server.core.errors import PreconditionFailedError
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.repo_base import _CHClient
@@ -27,7 +27,10 @@ from server.observability import degradations, provider_health
 def lock_name(
     org: str, namespace: str, agent: str, user_id: str, session_id: str, memory_key: str
 ) -> str:
-    ident = "\x1f".join((org, namespace, agent, user_id, session_id, memory_key))
+    """The lock of a key, one for its target and the target's derived shadow: a key has
+    one current version across both names, so their writers serialize on one name."""
+    target = naming.target_of(namespace)
+    ident = "\x1f".join((org, target, agent, user_id, session_id, memory_key))
     return "memory_key/" + hashlib.sha256(ident.encode()).hexdigest()[:40]
 
 

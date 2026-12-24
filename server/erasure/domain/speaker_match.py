@@ -566,22 +566,6 @@ DERIVED_COUNT_KEYS: tuple[str, ...] = (
 Basis = Literal["quotes", "names"]
 
 
-@dataclass(frozen=True, slots=True)
-class DerivedRow:
-    """A derived row as the preview records it: `key` its address (a document's) or its
-    memory key's identity as JSON; `namespace` the namespace it is served from (a shadow
-    row's target, never the shadow); `path` how it links to the person's items (the
-    relation and the item addresses); `source_keys` the item addresses it records as its
-    sources."""
-
-    kind: DerivedKind
-    namespace: str
-    key: str
-    basis: Basis
-    path: str
-    source_keys: tuple[str, ...]
-
-
 def text_run_hashes(org: str, texts: Sequence[str]) -> frozenset[str]:
     """`quote_run_hashes` of every run of QUOTE_RUN words of `texts`: what a derived
     row's text is matched against a preview record's keyed runs with."""
@@ -832,7 +816,6 @@ __all__ = [
     "ClearPerson",
     "DocMatch",
     "DerivedKind",
-    "DerivedRow",
     "DocRole",
     "GoneDoc",
     "HashedPerson",

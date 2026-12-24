@@ -171,6 +171,10 @@ class ItemRef:
     source_name: str = ""
     # the namespace whose registry and profile govern the item; '' = `namespace`
     registry_namespace: str = ""
+    # the item head's label set and removals, which every row derived from it copies
+    # (docs/architecture/labels.md, "Derived rows")
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

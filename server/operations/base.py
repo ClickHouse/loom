@@ -113,9 +113,12 @@ class Operation:
         audit: if true, success writes one row to audit_log.
         session_content: a hook or client sends session text or derived figures
             without an agent choosing the content, including dual-use operations.
-        stores_content: the op's wire handler computes the label of the content it
+        stores_content: the op's wire handler computes the label of each entry it
             stores from the caller's reads and declarations
             (`server.memory.app.labels`), and refuses a write whose label it cannot.
+        ingest: the op stores content an upstream carries in (a source's documents):
+            the same label, with an implicit `labels: []` when the request's run and its
+            token's run recorded no read. An op sets at most one of the two.
         maturity: ``stable`` | ``experimental`` (MATURITIES).
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no
@@ -170,6 +173,7 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     stores_content: bool = False
+    ingest: bool = False
     maturity: Maturity = "stable"
     # The op reference and `loom call <op> --help` print it beside the maturity.
     contract: int = 0

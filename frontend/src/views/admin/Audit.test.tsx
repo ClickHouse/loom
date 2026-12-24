@@ -97,6 +97,17 @@ describe("Audit rows", () => {
     expect(screen.getByText("webhook.rotate")).toBeTruthy();
   });
 
+  it("tells a revoke's dry run from the revoke", () => {
+    const grant = { subject: "everyone", namespace: "col-handbook" };
+    expect(summarize("grants.revoke", { ...grant, dry_run: true })).toBe(
+      "Previewed revoking access for everyone on col-handbook",
+    );
+    expect(summarize("grants.revoke", { ...grant, dry_run: false })).toBe(
+      "Revoked access for everyone on col-handbook",
+    );
+    expect(summarize("grants.revoke", grant)).toBe("Revoked access for everyone on col-handbook");
+  });
+
   it("builds a plain label from the type, with the group's dashboard name", () => {
     expect(eventLabel("memory.restore")).toBe("Memory restore");
     expect(eventLabel("grants.revoke")).toBe("Access revoke");

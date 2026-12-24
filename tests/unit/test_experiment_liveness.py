@@ -491,7 +491,8 @@ def test_a_copy_is_heard_as_a_new_row(
         return by_id.get(memory_id)
 
     async def get_by_key(identity: Any, key: str, **_k: Any) -> Any:
-        return sources.get(key)
+        # The sources are read by their keys; the destination holds no version of them.
+        return sources.get(key) if identity.namespace == "A" else None
 
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
@@ -645,8 +646,10 @@ def test_memory_set_hears_its_row_once_it_landed(
     async def resolve(inp: Any) -> tuple[Any, str, str]:
         return inp, "experiment", ""
 
-    async def fetch(inp: Any) -> tuple[None, Any]:
-        return None, planned
+    async def fetch(inp: Any) -> tuple[None, Any, Any, Any]:
+        from server.memory.domain.labels import Pair
+
+        return None, planned, Pair(served=planned, hidden=(), live=(planned,)), inp
 
     async def expiry(*_a: Any, **_k: Any) -> None:
         return None
