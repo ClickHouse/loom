@@ -42,9 +42,8 @@ function runHook(event, payload, { tmp, url, args = [], env = {} }) {
   });
 }
 
-// A fake server: run.begin calls `onBegin` when it arrives, waits for the
-// promise that may return and answers `beginRunId` after `delayMs`; every
-// request is recorded.
+// A fake server: run.begin calls `onBegin` when it arrives, awaits what it
+// returns, and answers `beginRunId` after `delayMs`; every request is recorded.
 async function withServer(
   { beginRunId, delayMs = 0, beginStatus = 200, firstBeginDelayMs = 0, completeDelayMs = 0, onBegin },
   fn,

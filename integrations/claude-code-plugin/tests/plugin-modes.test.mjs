@@ -29,8 +29,8 @@ const hookScripts = fs
   .filter((f) => /^loom-[a-z-]+\.mjs$/.test(f))
   .map((f) => f.replace(/\.mjs$/, ""));
 
-// The stub answers every request, so on a slow machine too no bound decides what a session
-// sends: after a start whose pack was given up on, the prompt asks `namespace.try_ontology`.
+// At the default 3 s a slow machine's start gives up on its pack, and the prompt then asks
+// `namespace.try_ontology`. The stub answers every request, so these requests get a minute.
 const BOUNDS = {
   LOOM_HOOK_TIMEOUT_MS: "60000",
   LOOM_PROMPT_PACK_TIMEOUT_MS: "60000",
