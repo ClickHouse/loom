@@ -156,11 +156,11 @@ export function Browse() {
   const [sqlAccessNs, setSqlAccessNs] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   // Names of kind code (listed and the caller's own): any one shows the Repositories hint, and a
-  // typed one is pointed there. They are not counted: the Repositories page lists repository
-  // entries, and a namespace of kind code may have none.
+  // typed one is pointed there. Not counted: a repository has one per indexed branch, and one may
+  // have no repository entry.
   const [browseRepos, setBrowseRepos] = useState<string[]>([]);
   const repoNames = useMemo(
-    () => [...new Set([...browseRepos, ...(mineRows ?? []).filter((r) => isCodeKind(r.kind)).map((r) => r.namespace)])],
+    () => [...browseRepos, ...(mineRows ?? []).filter((r) => isCodeKind(r.kind)).map((r) => r.namespace)],
     [browseRepos, mineRows],
   );
   const setView = useStore((s) => s.setView);

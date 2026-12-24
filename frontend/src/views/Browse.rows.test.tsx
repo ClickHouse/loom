@@ -659,10 +659,16 @@ describe("Namespaces in your org: requesting a private namespace by name", () =>
 
 describe("Namespaces in your org: the Repositories hint", () => {
   it("shows only when a namespace of kind code is known, and states no number of repositories", async () => {
-    const first = render(<Browse />);
-    await screen.findByText("Support team runbooks");
-    expect(screen.queryByRole("button", { name: "Repositories page" })).toBeNull();
-    first.unmount();
+    // A tracker record is listed beside the memory namespaces: no kind but code shows the hint.
+    browse.push({ ...browse[1], namespace: "issues", kind: "tracker", guide_summary: "" });
+    try {
+      const first = render(<Browse />);
+      await screen.findByText("Support team runbooks");
+      expect(screen.queryByRole("button", { name: "Repositories page" })).toBeNull();
+      first.unmount();
+    } finally {
+      browse.splice(-1);
+    }
     browse.push(
       { ...browse[1], namespace: "code-loom", kind: "code", guide_summary: "" },
       { ...browse[1], namespace: "code-docs", kind: "code", guide_summary: "" },
@@ -670,7 +676,8 @@ describe("Namespaces in your org: the Repositories hint", () => {
     try {
       render(<Browse />);
       await screen.findByText("Support team runbooks");
-      // A namespace of kind code is not a repository entry: only the Repositories page lists those.
+      // Two namespaces of kind code may be one repository or none: only the Repositories page lists
+      // repositories.
       expect(repositoriesHint()).toHaveTextContent(REPOSITORIES_HINT);
     } finally {
       browse.splice(-2);
