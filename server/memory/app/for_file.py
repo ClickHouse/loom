@@ -1726,12 +1726,11 @@ def _noted(row: dict[str, Any]) -> names_replaced.Noted:
 
 
 async def _set_procedure_fields(org: str, rows: list[dict[str, Any]]) -> None:
-    """Set `procedure_fields`, which `procedure_status_for_row` reads, on each procedural
-    row, from the row's own version: a row whose head moved on since its read gets empty
-    fields (''), so its status is `unknown`, as is every row's when the read fails. The
-    rows' own reads leave the expression out (`memory_reads.procedure_fields`), so rows that
-    hold no procedure read no `value_json`. Under Postgres the merged head already carries
-    them (`current_file_rows`)."""
+    """Set on each procedural row the `procedure_fields` that `procedure_status_for_row`
+    reads, read apart (`memory_reads.procedure_fields`) at the row's own version, so rows
+    that hold no procedure read no `value_json`. A row whose head moved on since its read,
+    and every procedural row when the read fails, gets '' and the status `unknown`. Under
+    Postgres the merged head already carries them (`current_file_rows`)."""
     if pg.enabled():
         return
     wanted = [
