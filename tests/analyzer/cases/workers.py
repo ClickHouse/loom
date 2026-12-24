@@ -624,6 +624,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = held_params(ORG, [NS], owners={})
     await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
+    await R.purged_at([("o", "n", "a" * 64)], ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
         removal_id="r1",

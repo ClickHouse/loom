@@ -223,21 +223,21 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `.claude/skills/loom-debug`                                       | 2              | 0             | 0      | 0          |
 | `.claude/skills/loom-file-issue`                                  | 4              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-code`                | 33             | 0             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-memory`              | 54             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-code`                | 34             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-memory`              | 58             | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-mentor`              | 85             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-runs`                | 4              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-setup`               | 2              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-source-spec`         | 2              | 2             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-status`              | 1              | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-code`                        | 34             | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-memory`                      | 54             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-status`              | 2              | 0             | 0      | 0          |
+| `server/transport/served_skills/loom-code`                        | 35             | 0             | 0      | 0          |
+| `server/transport/served_skills/loom-memory`                      | 58             | 1             | 0      | 0          |
 | `skills/loom`                                                     | 134            | 0             | 0      | 0          |
-| `skills/loom-code`                                                | 35             | 0             | 0      | 0          |
-| `skills/loom-memory`                                              | 55             | 1             | 0      | 0          |
+| `skills/loom-code`                                                | 36             | 0             | 0      | 0          |
+| `skills/loom-memory`                                              | 59             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 523            | 6             | 0      | 0          |
+| Total                                                             | 539            | 6             | 0      | 0          |
 
 31 skill texts are measured; 13 of them name no operation and have no row. 12 more folders are copies that answer the same names as a text above and are counted once.
 

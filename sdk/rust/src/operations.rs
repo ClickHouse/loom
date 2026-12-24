@@ -2891,6 +2891,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceHeldOutput>, crate::CallFailure> {
         self.call("knowledge.source.held", &request, options).await
     }
+    /// Call `knowledge.links.confirm`.
+    pub async fn knowledge_links_confirm(
+        &self,
+        request: crate::KnowledgeLinksConfirmInput,
+    ) -> Result<crate::KnowledgeLinksConfirmOutput, crate::Error> {
+        self.knowledge_links_confirm_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.links.confirm` with per-request options and metadata.
+    pub async fn knowledge_links_confirm_with_options(
+        &self,
+        request: crate::KnowledgeLinksConfirmInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLinksConfirmOutput>, crate::CallFailure> {
+        self.call("knowledge.links.confirm", &request, options)
+            .await
+    }
     /// Call `knowledge.source.live`.
     pub async fn knowledge_source_live(
         &self,

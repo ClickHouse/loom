@@ -26,7 +26,7 @@ interface Side {
   version: string;
   /** The version read by `memory.get` with `version`, under that read's guards. */
   read: MemoryDetail;
-  /** The version's history row: who wrote it, its source and the period it stood for. */
+  /** The version's history row: the writer it stores, its source and the period it stood for. */
   row: MemoryHistoryEntry | null;
 }
 
@@ -50,15 +50,15 @@ function heldFor(row: MemoryHistoryEntry | null, at: TimeWords): string {
   return `held ${at(start)} to ${end ? at(end) : "now"}`;
 }
 
-/** Who wrote a version, when, from what source and how long it stood. A label that is the
- *  written time already says when. */
+/** The writer a version stores, when the version was recorded, from what source and how long
+ *  it stood. A label that is the written time already says when. A delete stores the writer
+ *  of the version it removed, not who deleted it, so its header names no one. */
 function header(side: Side, label: string, at: TimeWords): string {
   const { read, row } = side;
   const source = [row?.source_class, row?.source_trace].filter(Boolean).join(" ");
   const written = at(row?.written_at ?? read.recorded_at ?? null);
-  return [label, row?.actor || read.actor || "", written === label ? "" : written, source, heldFor(row, at)]
-    .filter(Boolean)
-    .join(" · ");
+  const writer = row?.tombstoned_at ? "" : row?.actor || read.actor || "";
+  return [label, writer, written === label ? "" : written, source, heldFor(row, at)].filter(Boolean).join(" · ");
 }
 
 /** A side's label: the list's own for a version it holds, else the recorded time of the
@@ -68,11 +68,11 @@ function sideLabel(side: Side, listed: string | null, fallback: string): string 
 }
 
 /**
- * Two versions of one memory side by side: for each, who wrote it, when, its source and the
- * period it stood for, then the difference of the two texts. Each text is read by its
- * version with `memory.get`, so a redacted, deleted or withheld version shows why it has
- * no text. A version the loaded history does not hold is read with a history period that
- * ends at it.
+ * Two versions of one memory side by side: for each, the writer it stores, when it was
+ * recorded, its source and the period it stood for, then the difference of the two texts.
+ * Each text is read by its version with `memory.get`, so a redacted, deleted or withheld
+ * version shows why it has no text. A version the loaded history does not hold is read
+ * with a history period that ends at it.
  */
 export function RevisionCompare({
   identity,

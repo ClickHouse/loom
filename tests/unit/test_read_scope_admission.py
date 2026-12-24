@@ -807,17 +807,18 @@ def _peer(mid: str, uid: str, *, pinned: bool = False) -> Any:
 
 def _set_write(**body: Any) -> Any:
     from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.set_commit import _SetWrite
 
     inp = MemorySetInput(org="o", namespace="n", agent="a", user_id="u1", value="v", **body)
     # a first write of the key: no live row (`existing`) to revise
-    return SimpleNamespace(
+    return _SetWrite(
         input=inp,
-        existing=None,
-        retyped_from="",
         version=1,
+        retyped_from="",
+        existing=None,
+        expires_at=None,
         new_sha="new",
         memory_id="mine",
-        memory_row={},
     )
 
 

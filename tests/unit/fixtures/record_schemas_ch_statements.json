@@ -2,7 +2,7 @@
  "schema_by_name": [
   [
    "query_one",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
    "",
    {
     "name": "ticket",
@@ -34,6 +34,7 @@
      "created_at": "2026-01-02T03:04:05",
      "created_by": "ana",
      "description": "a ticket",
+     "link_json": "",
      "name": "ticket",
      "namespace": "team",
      "org": "acme",
@@ -104,7 +105,7 @@
  "propose_free": [
   [
    "query_one",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
    "",
    {
     "name": "ticket",
@@ -122,6 +123,7 @@
      "created_at": "2026-01-02T03:04:05",
      "created_by": "ana",
      "description": "a ticket",
+     "link_json": "",
      "name": "ticket",
      "namespace": "team",
      "org": "acme",
@@ -192,7 +194,7 @@
  "propose_over_active": [
   [
    "query_one",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
    "",
    {
     "name": "ticket",
@@ -204,7 +206,7 @@
  "approve": [
   [
    "query_one",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
    "",
    {
     "name": "ticket",
@@ -222,6 +224,7 @@
      "created_at": "2026-01-02T03:04:05",
      "created_by": "bo",
      "description": "a ticket",
+     "link_json": "",
      "name": "ticket",
      "namespace": "team",
      "org": "acme",
@@ -236,7 +239,7 @@
  "approve_missing": [
   [
    "query_one",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
    "",
    {
     "name": "ticket",
@@ -273,7 +276,7 @@
  "list_active": [
   [
    "query_all",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND tombstoned_at IS NULL\n          AND status = 'active'\n        ORDER BY name\n        LIMIT {lim:UInt32}\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND tombstoned_at IS NULL\n          AND status = 'active'\n        ORDER BY name\n        LIMIT {lim:UInt32}\n        ",
    "",
    {
     "lim": 100,
@@ -305,7 +308,7 @@
  "list_with_proposed": [
   [
    "query_all",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND tombstoned_at IS NULL\n          \n        ORDER BY name\n        LIMIT {lim:UInt32}\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND tombstoned_at IS NULL\n          \n        ORDER BY name\n        LIMIT {lim:UInt32}\n        ",
    "",
    {
     "lim": 5,
@@ -327,7 +330,7 @@
  "kind_first_use": [
   [
    "query_one",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
    "",
    {
     "name": "decision",
@@ -345,6 +348,7 @@
      "created_at": "2026-01-02T03:04:05",
      "created_by": "loom:decision",
      "description": "Built-in: a decision as a first-class record.",
+     "link_json": "",
      "name": "decision",
      "namespace": "team",
      "org": "acme-first",
@@ -788,7 +792,7 @@
  "kind_missing_fields": [
   [
    "query_one",
-   "\n        SELECT toString(schema_id) AS schema_id, name, description, status\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
+   "\n        SELECT toString(schema_id) AS schema_id, name, description, status, link_json\n        FROM loom.memory_schemas FINAL\n        WHERE org = {org:String}\n          AND namespace = {ns:String}\n          AND name = {name:String}\n          AND tombstoned_at IS NULL\n        LIMIT 1\n        ",
    "",
    {
     "name": "decision",

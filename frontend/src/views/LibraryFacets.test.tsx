@@ -4,28 +4,38 @@
  * the counted fields within the server's limit, a filter control by declared type for a
  * field not counted, the facet picks in the address, each state the counts can be in, the
  * toggles reached by Tab and flipped by Space, a pick no control shows listed to remove,
- * and a later page that keeps the first page's counts.
+ * a field masked for the reader counted as text and never filtered by, a later page that
+ * keeps the first page's counts, and a person field that is not counted where a namespace
+ * denies person grouping, a masked one too, with a refusal announced in its place.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
+  getNamespace: vi.fn(),
   searchKnowledge: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   listKnowledgeSources: vi.fn(),
 }));
-import { type KnowledgeHit, type KnowledgeSearchResult, passageFilterFields, searchKnowledge } from "../api";
+import {
+  getNamespace,
+  type KnowledgeHit,
+  type KnowledgeSearchResult,
+  type NamespaceInfo,
+  passageFilterFields,
+  searchKnowledge,
+} from "../api";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import { dayBound } from "../components/DateRange";
 import { ApiError } from "../lib/errors";
 import { facetFilters, readFacetPicks, setPick, togglePick, writeFacetPicks } from "../lib/facetAddress";
 import type { KnowledgeSourceList } from "../lib/knowledgeSources";
 import { axeViolations } from "../test/axe";
-import { defaultCounted } from "./LibraryFacets";
+import { defaultCounted, type FacetFieldsRead, uncountable, useCountedFields } from "./LibraryFacets";
 import { LibraryPassages } from "./LibraryPassages";
 
 const identity = { org: "o", namespace: "docs" };
@@ -160,15 +170,55 @@ describe("facet address", () => {
     expect(passageFilterFields({ facets: {}, facetCounts: [] })).toEqual({});
   });
 
-  // Fails when a field whose values are about one per item is counted at first.
+  // Fails when a field whose values are about one per item, or a person field, is counted
+  // at first.
   it("counts at first the fields whose values repeat, in field order", () => {
     expect(defaultCounted(DECLARED, 8)).toEqual(["component", "severity", "release"]);
     expect(defaultCounted(DECLARED, 1)).toEqual(["component"]);
+    const people = [
+      { field: "assignee", types: ["person"] },
+      { field: "owner", types: ["keyword", "person"] },
+    ];
+    expect(defaultCounted([...people, ...DECLARED], 8)).toEqual(["component", "severity", "release"]);
+  });
+
+  // Fails when a masked person field is counted where person grouping is off, or cannot be
+  // turned on where it is allowed: the denial applies before masking, which counts the
+  // field as the one value `masked` only where the namespace lets it be grouped.
+  it("counts a masked person field only where person grouping is on", () => {
+    const masked = { field: "assignee", types: ["person"], masked: true };
+    const off = { deniedIn: ["docs"], fields: [] };
+    expect([uncountable(masked, off), uncountable(masked, null)]).toEqual([true, false]);
+    const denied: FacetFieldsRead = { status: "ready", fields: [masked], max: 2, personOff: off };
+    const allowed: FacetFieldsRead = { status: "ready", fields: [masked], max: 2 };
+    const { result, rerender } = renderHook(({ read }) => useCountedFields(read, "a"), {
+      initialProps: { read: denied },
+    });
+    act(() => result.current.toggle("assignee"));
+    expect(result.current.counted).toEqual([]);
+    rerender({ read: allowed });
+    expect(result.current.counted).toEqual(["assignee"]);
+  });
+
+  // Fails when the note of a refused person count is still said in another place.
+  it("says a refused person count only in its place", () => {
+    const read: FacetFieldsRead = { status: "ready", fields: [{ field: "assignee", types: ["person"] }], max: 2 };
+    const { result, rerender } = renderHook(({ place }) => useCountedFields(read, place), {
+      initialProps: { place: "a" },
+    });
+    act(() => result.current.toggle("assignee"));
+    act(() => void result.current.personRefused({ deniedIn: ["ns2"], fields: ["assignee"] }));
+    expect(result.current.note).toBe("Person grouping is off in ns2; stopped counting assignee");
+    rerender({ place: "b" });
+    expect(result.current.note).toBe("");
   });
 });
 
 describe("LibraryFacets", () => {
-  beforeEach(() => declares());
+  beforeEach(() => {
+    declares();
+    vi.mocked(getNamespace).mockResolvedValue(null);
+  });
   afterEach(() => {
     cleanup();
     vi.resetAllMocks();
@@ -413,6 +463,37 @@ describe("LibraryFacets", () => {
     expect(screen.getByRole("list", { name: "Filters not applied here" })).toHaveTextContent("ticket: T-1");
   });
 
+  // Fails when a masked field's count is a filter, which the server refuses, a filter on
+  // it that the address carries is sent or cannot be taken out, the field takes a filter
+  // control, or it takes a place among the fields counted at first.
+  it("shows a masked field's counts as text and sends no filter on it", async () => {
+    history.replaceState(null, "", "/?passage_facets=customer:masked,component:part-3");
+    declares({ facet_fields: [{ field: "customer", types: ["keyword"], masked: true }, ...DECLARED] });
+    const customer = { values: [{ value: "masked", count: 4 }], other_count: 0, distinct_values: 1, missing: 1 };
+    answers({ facet_counts: { ...COUNTS, customer } });
+    const user = await find();
+    await waitFor(() => expect(sent().facet_counts).toEqual(["component", "severity"]));
+    expect(sent().facets).toEqual({ component: "part-3" });
+    expect(facets()).toHaveTextContent("Not applied: your access here does not include these fields' class.");
+    const masked = screen.getByRole("list", { name: "Filters on masked fields" });
+    expect(within(masked).getByText("customer: masked")).toBeInTheDocument();
+
+    await user.click(within(facets()).getByText("More fields"));
+    expect(screen.queryByLabelText("Filter by customer")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Count customer" }));
+    await waitFor(() => expect(sent().facet_counts).toEqual(["severity", "customer"]));
+    const values = await screen.findByRole("list", { name: "Values of customer" });
+    expect(within(values).queryByRole("button")).toBeNull();
+    expect(within(values).getByText("masked, 4")).toBeInTheDocument();
+    expect(facets()).toHaveTextContent("values masked: your access does not include this field's class");
+    expect(sent().facets).toEqual({ component: "part-3" });
+
+    await user.click(within(masked).getByRole("button", { name: "Remove customer masked" }));
+    expect(new URLSearchParams(window.location.search).get("passage_facets")).toBe("component:part-3");
+    expect(screen.queryByRole("list", { name: "Filters on masked fields" })).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   // Fails when a pick of an uncounted field that its control does not show (a value of a
   // number field, a bound of a text one, a second value) is sent unseen.
   it("lists an uncounted field's picks that its control does not show, each removable", async () => {
@@ -461,6 +542,62 @@ describe("LibraryFacets", () => {
     await waitFor(() => expect(passages()).toHaveLength(20));
     const values = screen.getByRole("list", { name: "Values of component" });
     expect(within(values).getByRole("button", { name: "part-0, 20" })).toBeInTheDocument();
+  });
+
+  // Fails when a person field is counted before it is turned on, a refused person grouping
+  // is not searched again without the person field, the place where grouping is off and the
+  // count it stopped are not announced, the field stays countable, or a second refusal
+  // searches again instead of showing the error.
+  it("counts no person field once a namespace refuses person grouping", async () => {
+    declares({ facet_fields: [{ field: "assignee", types: ["person"] }, ...DECLARED] });
+    const refusal = new ApiError({
+      status: 422,
+      code: "VALIDATION_FAILED",
+      message: "grouping by the person facet 'assignee' is denied in 'ns2'",
+      detail: { reason: "person_grouping_denied", fields: ["assignee"], denied_in: ["ns2"] },
+    });
+    answers();
+    const user = await find();
+    await screen.findByRole("list", { name: "Values of component" });
+    expect(sent(0).facet_counts).toEqual(["component", "severity"]);
+    vi.mocked(searchKnowledge).mockRejectedValueOnce(refusal);
+    const asked = vi.mocked(searchKnowledge).mock.calls.length;
+    await user.click(within(facets()).getByText("More fields"));
+    await user.click(screen.getByRole("button", { name: "Count assignee" }));
+    await waitFor(() => expect(facets()).toHaveTextContent("Person grouping is off in ns2"));
+    const said = within(facets()).getByText("Person grouping is off in ns2; stopped counting assignee");
+    expect(said).toHaveAttribute("role", "status");
+    expect(sent(asked).facet_counts).toEqual(["severity", "assignee"]);
+    await waitFor(() => expect(sent().facet_counts).toEqual(["severity"]));
+    expect(screen.getByLabelText("Filter by assignee")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Count assignee" })).toBeNull();
+
+    // A refusal that changes nothing counted is the error it is.
+    const calls = vi.mocked(searchKnowledge).mock.calls.length;
+    vi.mocked(searchKnowledge).mockRejectedValueOnce(refusal);
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await screen.findByText(/denied in 'ns2'/);
+    expect(vi.mocked(searchKnowledge).mock.calls.length).toBe(calls + 1);
+  });
+
+  // Fails when the place's setting is read where no field holds people, or a place that
+  // denies person grouping itself offers a person count, sends one or does not say so.
+  it("offers no person count where the place denies person grouping", async () => {
+    answers();
+    await find();
+    await waitFor(() => expect(vi.mocked(searchKnowledge)).toHaveBeenCalled());
+    expect(getNamespace).not.toHaveBeenCalled();
+
+    cleanup();
+    declares({ facet_fields: [{ field: "assignee", types: ["person"] }, ...DECLARED] });
+    vi.mocked(getNamespace).mockResolvedValue({ namespace: "docs", facet_person_grouping: "deny" } as NamespaceInfo);
+    const user = await find();
+    expect(getNamespace).toHaveBeenCalledWith(identity, expect.anything());
+    await waitFor(() => expect(sent().facet_counts).toEqual(["component", "severity"]));
+    expect(facets()).toHaveTextContent("Person grouping is off in docs");
+    await user.click(within(facets()).getByText("More fields"));
+    expect(screen.getByLabelText("Filter by assignee")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Count assignee" })).toBeNull();
   });
 
   // Fails when a server that counts nothing is asked for counts.

@@ -6,7 +6,8 @@ line a member), or where the analyst user may not read one, as a parameter the
 statement's `WITH` unrolls (`param_cte`). Both forms give the same six columns. The
 statement the answer reports, and digests, is the caller's SQL headed by one comment
 line per set that says what the set selects (`statement_of`), so a digest names the sets
-as well as the SQL.
+as well as the SQL. A statement that may read the `documents` table, whose titles and
+tags a set's members hold too, is told apart by `may_read_documents`.
 
 Pure: no I/O.
 """
@@ -77,6 +78,16 @@ def referenced_sets(sql: str) -> frozenset[str]:
     table. A comma join (`FROM t, docs_a`) is not read as one."""
     code = _SKIPPED.sub(lambda m: " " if m.group("skip") else m.group(0), sql)
     return frozenset(m.group("name") for m in _REFERENCE.finditer(code))
+
+
+def may_read_documents(sql: str) -> bool:
+    """Whether `sql` may read the `documents` table: its whole text, literals and comments
+    included, holds `documents` in any case, or a backslash. The analyst user holds no
+    grant that reads a table by a computed name (a table function or a dictionary), so a
+    statement reads the table only by spelling its name, which only an escape in a quoted
+    identifier spells without those letters. Nothing is lexed, so no quote or comment form
+    that ClickHouse reads otherwise than a scan would can hide the name."""
+    return "\\" in sql or "documents" in sql.lower()
 
 
 def _json_value(value: Any) -> Any:
@@ -172,6 +183,7 @@ __all__ = [
     "DocSetForm",
     "canonical_line",
     "external_line",
+    "may_read_documents",
     "param_cte",
     "param_value",
     "probe_statement",

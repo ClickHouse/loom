@@ -108,7 +108,7 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-code": Text(
         operation=_names(
             "code.callers code.catch_up code.diagram code.draft_doc code.enclosing code.grep",
-            "code.history",
+            "code.edit_context code.history",
             "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
             "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
             "code.why question.ask run.intent",
@@ -130,6 +130,7 @@ LABELS: dict[str, Text] = {
             "memory_schema.register",
             "namespace.audit namespace.browse namespace.guide_get namespace.guide_set",
             "namespace.validate policy.check requirement.record run.complete search.query",
+            "memory.amend memory.changes namespace.history_coverage run.reliance",
             "working_memory.set",
             "loom_decision_record loom_memory_delete loom_memory_get",
             "loom_memory_set loom_memory_update loom_op loom_search",
@@ -180,7 +181,7 @@ LABELS: dict[str, Text] = {
         not_an_operation=_names("profile.json loom_source_worker"),
     ),
     "integrations/claude-code-plugin/skills/loom-status": Text(
-        operation=_names("memory.get"),
+        operation=_names("memory.get loom_memory_get"),
     ),
     # The listing names the calls it never makes, each in a code span.
     "integrations/claude-code-plugin/skills/loom-runs": Text(
@@ -191,7 +192,7 @@ LABELS: dict[str, Text] = {
     "server/transport/served_skills/loom-code": Text(
         operation=_names(
             "code.callers code.catch_up code.diagram code.draft_doc code.enclosing code.grep",
-            "code.history",
+            "code.edit_context code.history",
             "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
             "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
             "code.why question.ask run.begin",
@@ -215,6 +216,7 @@ LABELS: dict[str, Text] = {
             "memory_schema.register namespace.audit namespace.browse namespace.guide_get",
             "namespace.guide_set namespace.validate policy.check requirement.record run.begin",
             "run.complete search.query",
+            "memory.amend memory.changes namespace.history_coverage run.reliance",
             "working_memory.set loom_memory_delete loom_memory_get loom_memory_set",
             "loom_memory_update loom_op loom_search",
         ),
@@ -262,7 +264,7 @@ LABELS: dict[str, Text] = {
     "skills/loom-code": Text(
         operation=_names(
             "code.callers code.catch_up code.diagram code.draft_doc code.enclosing code.grep",
-            "code.history",
+            "code.edit_context code.history",
             "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
             "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
             "code.why mentor.guide question.ask",
@@ -286,6 +288,7 @@ LABELS: dict[str, Text] = {
             "namespace.audit namespace.browse namespace.guide_get namespace.guide_set",
             "namespace.validate policy.check requirement.record run.begin run.complete",
             "search.query",
+            "memory.amend memory.changes namespace.history_coverage run.reliance",
             "working_memory.set",
             "loom_memory_delete loom_memory_get loom_memory_set loom_memory_update loom_op",
             "loom_search",

@@ -65,7 +65,7 @@ from server.knowledge.api.models_links import (
     NodeCut,
     NodeState,
 )
-from server.knowledge.app import link_targets, source_access, source_publication
+from server.knowledge.app import findings, link_targets, source_access, source_publication
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import Proofs
 from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
@@ -73,6 +73,7 @@ from server.knowledge.domain.document_access import source_id
 from server.knowledge.domain.item_links import (
     CHECKS,
     CURSOR_CHARS_MAX,
+    LINEAGE_ASSERTER,
     LINK_STORE_MIGRATION,
     SEED_ORDER_MAX,
     WALK_START,
@@ -230,12 +231,25 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
 _EXTRACTOR: Final = "startsWith(asserter, 'extractor:')"
 
 
+# A row under a decision relation's name or inverse is served only as decision lineage
+# asserted it, and lineage stores the names alone: a row another writer stored under one,
+# such as an older replica's or a namespace relation's that an earlier build registered
+# under one, never is.
+_RESERVED: Final = (
+    "(relation NOT IN {reserved_relations:Array(String)} OR asserter = {lineage_asserter:String})"
+)
+
+
 def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> AuthorityTerms:
     """The one authority rule of every link read: with `strong` only rows stored strong
     and not downgraded, with `all` every row, a downgraded one served as a lead. A row is
     downgraded when its asserter is an extractor version the scope does not let serve
-    strong links. One of two fixed texts, every value bound."""
-    params: dict[str, Any] = {}
+    strong links. Under both, a row under a decision relation's name or inverse is kept
+    only when decision lineage asserted it. One of two fixed texts, every value bound."""
+    params: dict[str, Any] = {
+        "reserved_relations": sorted(relations.reserved_spellings()),
+        "lineage_asserter": LINEAGE_ASSERTER,
+    }
     if isinstance(scope.downgraded, StrongOnly):
         down = (
             f"({_EXTRACTOR} AND NOT ((namespace, asserter) IN "
@@ -245,7 +259,9 @@ def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> Au
     else:
         down = _EXTRACTOR
     served = f"if({down}, 'lead', toString(authority))"
-    where = "" if authority == "all" else f"authority = 'strong' AND NOT ({down})"
+    where = _RESERVED
+    if authority == "strong":
+        where += f" AND authority = 'strong' AND NOT ({down})"
     return AuthorityTerms(where, served, params)
 
 
@@ -641,13 +657,30 @@ async def resolve[K: Hashable](
     org = scope.org
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
+    owners = set(owners)
+    # A record's own label columns are not read: a namespace whose rows the reader's label
+    # scope may leave out shows none of its records.
+    record_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
+    records = await findings.resolve_records(
+        org, record_namespaces, [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
+        elif end.address in records:
+            if (node := records[end.address]) is not None:
+                out[k] = _finding_end(end.address, node)
         else:
             items[k] = end
+    # A finding's links are owned by its record: readable where the record is.
+    record_owners: dict[Address, Admitted | None] = {
+        (ns, uri): None
+        for ns, uri in owners
+        if uri in records and (node := records[uri]) is not None and node.namespace == ns
+    }
+    owners = {(ns, uri) for ns, uri in owners if uri not in records}
     if not items and not owners:
-        return out, {}
+        return out, record_owners
     aliases: dict[int, list[Mapping[str, Any]]] = {}
     keys = sorted({end.key for end in items.values()})
     for r in await store.alias_rows(org, keys, scope.owner_namespaces()):
@@ -664,7 +697,7 @@ async def resolve[K: Hashable](
     heads = await head_rows(org, wanted)
     seen = await visible(org, scope, (), heads.values())
     live = {a for a in seen if _live(heads[a])}
-    asserting = {*readable, *(a for a in owners if a in live)}
+    asserting = {*readable, *record_owners, *(a for a in owners if a in live)}
     # Each key's alias: its first by rank whose asserter the reader may read.
     alias_of = {
         k: min(counted, key=_alias_rank)
@@ -674,7 +707,14 @@ async def resolve[K: Hashable](
     for k, end in items.items():
         if (hit := _found(scope, end, alias_of.get(end.key), heads, seen, asserting)) is not None:
             out[k] = hit
-    return out, {a: seen[a] for a in owners if a in live}
+    return out, record_owners | {a: seen[a] for a in owners if a in live}
+
+
+def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
+    """A finding's record as a link end: live, titled with its own text."""
+    return Resolved(
+        address, node.namespace, node.namespace, address, "live", node.title, kind="record"
+    )
 
 
 def _found(
@@ -1326,7 +1366,7 @@ def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
 def _seed_node(seed: SeedRef) -> GraphNode:
     """An item read, at hop 0, by the address and namespace it was read by; its kind is
     read with the answer's (`with_kinds`)."""
-    return GraphNode(
+    node = GraphNode(
         address=seed.address,
         title=seed.title,
         kind="",
@@ -1335,13 +1375,15 @@ def _seed_node(seed: SeedRef) -> GraphNode:
         state="live",
         hop=0,
     )
+    node._stored_at = (seed.namespace, seed.source_uri)
+    return node
 
 
 def _node(end: Resolved, found: Iterable[LogicalLink], hop: int) -> GraphNode:
     """The node of a link's other end, first reached at `hop`; `found` are the links that
     found its item, not one they stand in for. An item's kind is read with the answer's
     (`with_kinds`)."""
-    return GraphNode(
+    node = GraphNode(
         address=end.address,
         title=end.title,
         kind=end.kind,
@@ -1351,6 +1393,9 @@ def _node(end: Resolved, found: Iterable[LogicalLink], hop: int) -> GraphNode:
         hop=hop,
         moved_from=end.moved_from,
     )
+    if end.namespace:
+        node._stored_at = (end.namespace, end.source_uri)
+    return node
 
 
 async def with_kinds(org: str, nodes: Iterable[tuple[GraphNode, Address, Sequence[str]]]) -> None:

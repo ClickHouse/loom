@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple, ge
 
 from pydantic import Field, model_validator
 
+from server.core.field_classes import CLASS_PATTERN
 from server.core.hashing import canonical_json, sha256_text
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.addresses import (
@@ -54,6 +55,8 @@ FacetType = Literal[
 ]
 # The value types, in the order of the stored Enum8.
 VALUE_TYPES: Final[tuple[str, ...]] = get_args(FacetType)
+# A person's address: a namespace may deny counting and grouping by a field of this type.
+PERSON_TYPE: Final[FacetType] = "person"
 FIELD_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
 RULE_ID_PATTERN: Final = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 # A block or strip rule's id, at most 58 characters so a trust entry's `rule` names a
@@ -336,6 +339,10 @@ class FacetRule(ClosedModel):
     # False: the first value only; the rest are dropped (`multi`).
     multi: bool = True
     rule: Rule
+    # The field class whose values read `masked` to a reader of the source's namespace
+    # whose access does not include it (docs/architecture/sharing.md, Field classes).
+    # Left out of the rule's JSON when unset, so a rule without one digests as before.
+    field_class: str | None = Field(None, pattern=CLASS_PATTERN, exclude_if=lambda v: v is None)
 
 
 def parse_rule(value: Mapping[str, Any]) -> FacetRule | None:

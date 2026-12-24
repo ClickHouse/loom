@@ -540,6 +540,25 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Field classes
+
+Migration 393 adds the field classes a grant lists, and Postgres migration 160 adds them
+to the Postgres grants ([field classes](../architecture/sharing.md#field-classes)). A
+build without them serves a classed value in clear and drops the classes of a grant it
+writes, so a `grants.create` that lists `field_classes`, and a source profile whose facet
+rule gains a `field_class`, answer 503 `rollout_incomplete` with `retry_after_s: 30`
+until every live replica runs migration 393. Finish the rollout, then declare classes.
+
+Before a rollback below migration 393, remove `field_class` from every source profile's
+facet rules (`knowledge.source.update`): the older build refuses a profile whose stored
+rule names one, so it derives nothing for that source. The older build also masks
+nothing, so first restrict each namespace whose readers must not see the values. The
+grant column stays, and the older build ignores it. Under the Postgres authority, also
+clear each grant's classes (`grants.create` with `field_classes: []`; `grants.list`
+names them): the older build's write of a grant keeps the classes stored on it, so a
+grant it revokes and writes again would list them once this build serves again. Grant
+the classes again after the upgrade.
+
 ## Access lists on a worker's uploads
 
 Migration 306 marks the first release that stores the access list a source worker sends
@@ -1533,7 +1552,10 @@ Upgrading to the first release after 1.4 does not roll: it is
     text stays in `loom.knowledge_heads` until the erasure runs again, and a delivery it
     left is published again by the delivery worker
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). Do it before
-    retrying a parked delivery.
+    retrying a parked delivery or running
+    `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
+    head ClickHouse holds no row of except that of a document whose privacy removal is
+    purged.
 12. A deployment of the Postgres authority that moves to a build keeping knowledge
     ingestion jobs (`005_knowledge_jobs.sql`) or the dataset catalog
     (`007_knowledge_datasets.sql`) in Postgres, a roll forward after a rollback

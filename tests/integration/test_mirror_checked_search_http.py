@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from dataclasses import replace
@@ -33,7 +32,7 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
     from server.embedding import get_embedder
     from server.knowledge.domain.access_list import AccessList, to_json
     from server.knowledge.domain.sources import KnowledgeSource
-    from server.knowledge.store import blobs, mirrors, pg_documents, sources
+    from server.knowledge.store import blobs, documents, mirrors, pg_documents, sources
     from server.llm.client import get_llm_client_for_model
     from server.settings import settings
 
@@ -73,22 +72,21 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
     now = datetime.now(UTC).replace(microsecond=0)
 
     async def write_document(ns, address, content, access="", tags=()):
-        row = {
-            "org": org,
-            "namespace": ns,
-            "source_uri": address,
-            "doc_id": str(uuid4()),
-            "content": content,
-            "title": "Checked search",
-            "metadata": "{}",
-            "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
-            "tags": list(tags),
-            "version": 10,
-            "revision": 0,
-            "superseded_at": None,
-            "ingested_at": now,
-            "access_json": access,
-        }
+        # Every column a writer stores: under Postgres the head holds only what the row
+        # names, and the reads take their fields from it.
+        row = documents.build_document_row(
+            prior=None,
+            org=org,
+            namespace=ns,
+            source_uri=address,
+            content=content,
+            title="Checked search",
+            tags=list(tags),
+            version=10,
+            revision=0,
+            ingested_at=now,
+            access_json=access,
+        )
         await ch.insert("loom.documents", [row])
         await ch.insert(
             "loom.chunks",

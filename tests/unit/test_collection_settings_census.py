@@ -36,6 +36,7 @@ SHARED_FIELDS: dict[str, str] = {
     "archived_down_rank_factor": "archived_down_rank_factor",
     "attribution_opt_out_add": "attribution_opt_out",
     "attribution_opt_out_remove": "attribution_opt_out",
+    "facet_person_grouping": "facet_person_grouping",
 }
 # On both inputs, with no read-back: how the call itself runs.
 REQUEST_OPTIONS = frozenset({"dry_run", "preview_sha256"})

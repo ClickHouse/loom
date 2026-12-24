@@ -312,12 +312,45 @@ def _refusal(p: SourceProfile) -> ValidationError:
             "profile.links[0].template",
         ),
         ({"links": [{**FIXED_BY, "id": "text"}]}, "rule_id_reserved", "profile.links[0].id"),
+        (
+            {"links": [{**FIXED_BY, "relation": "supersedes"}]},
+            "relation_reserved",
+            "profile.links[0].relation",
+        ),
     ],
 )
 def test_each_validate_reason(keys: dict[str, Any], reason: str, field: str) -> None:
     e = _refusal(_profile(**keys))
     assert (e.code, e.extra["reason"], e.extra["field"]) == ("VALIDATION_FAILED", reason, field)
     assert e.message.startswith(field + ": ")
+
+
+def test_a_rule_naming_a_decision_relation_says_who_writes_it() -> None:
+    e = _refusal(_profile(links=[{**FIXED_BY, "relation": "Restated by"}]))
+    assert (e.extra["reason"], e.extra["field"]) == (
+        "relation_reserved",
+        "profile.links[0].relation",
+    )
+    assert e.message == (
+        "profile.links[0].relation: relation restates is written only by Loom, from decision "
+        "lineage; use another relation, registered under a name of your own"
+    )
+
+
+def test_a_rule_under_a_spelling_of_a_relation_named_as_a_decision_inverse_is_refused() -> None:
+    """Fails when a namespace relation an earlier build stored under a decision relation's
+    inverse still resolves its inverse or aliases: a rule would store links under the
+    decision relation's spelling."""
+    ix = relations.index(
+        [relations.RelationDef("revised_by", inverse="amended_by", aliases=("amends",))]
+    )
+    for spelling in ("amends", "amended_by"):
+        with pytest.raises(ValidationError) as e:
+            source_profile.validate(_profile(links=[{**FIXED_BY, "relation": spelling}]), ix)
+        assert (e.value.extra["reason"], e.value.extra["field"]) == (
+            "relation_unknown",
+            "profile.links[0].relation",
+        )
 
 
 def test_a_valid_profile_passes() -> None:
@@ -349,7 +382,9 @@ def test_a_valid_profile_passes() -> None:
 def test_unknown_relation_text_is_the_helpers() -> None:
     index = relation_world(retired=("blocks",))
     e = _refusal(_profile(links=[{**FIXED_BY, "relation": "fixxes"}]))
-    assert e.message == "profile.links[0].relation: " + relations.unknown_text("fixxes", index)
+    assert e.message == "profile.links[0].relation: " + relations.unknown_text(
+        "fixxes", index, writable=True
+    )
 
 
 def _update(**fields: Any) -> KnowledgeSourceUpdateInput:
@@ -718,6 +753,24 @@ async def test_preview_writes_nothing_and_hides_unreadable_items(
     assert got.rules["links"].added == ["parent"]
     assert links.calls == [] and profile_world.rows == [] and profile_world.audits == []
     assert hidden not in got.model_dump_json()
+
+
+async def test_a_previewed_item_names_the_class_its_stored_row_holds(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each item a preview lists names the class of its stored row, so the MCP fence wraps
+    what the preview quotes of a copied item; a row of no copied class names its own."""
+    copied, written = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [
+        _ticket(copied, "see fix", parent="40").model_copy(update={"source_class": "imported"}),
+        _ticket(written, "see fix", parent="40").model_copy(update={"source_class": "asserted"}),
+    ]
+    _sampling(monkeypatch, rows)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert [(i.source_uri, i.source_class) for i in got.items] == [
+        (copied, "imported"),
+        (written, "asserted"),
+    ]
 
 
 async def test_preview_leaves_out_an_item_deleted_since_the_sample(
@@ -1146,7 +1199,7 @@ async def test_the_listing_shows_a_lap_and_its_counts_only_where_counts_are_show
         "phase": "backfill",
         "profile_version": 2,
         "target_digest": profiles.digest_text(
-            profiles.class_digests(SourceProfile(), item_links_write.applied_classes())
+            item_links_write.applied_digests(SourceProfile(), SourceProfile())
         ),
         "done": 1_200,
         "total": 5_000,
@@ -1204,7 +1257,7 @@ def test_a_profile_without_schemes_keeps_the_digest_and_row_it_had() -> None:
     list leaves both as they were, so no stored profile reads as changed."""
     p = _profile(links=[FIXED_BY])
     before = p.model_dump(mode="json")
-    del before["unresolvable_schemes"]
+    del before["unresolvable_schemes"], before["backports"]  # neither digested while empty
     assert profiles.digest(p) == hashing.sha256_value(before)
     [(_, _, row)] = [e for e in profiles.encode(p, 1, extra={}) if e[0] == "profile"]
     assert "unresolvable_schemes" not in row

@@ -1490,25 +1490,40 @@ same second as either counts as one the resting memory saw.
 | `valid_to`        | world  | When the fact stopped being true. A read drops a row past its `valid_to`.               |
 | `temporal_anchor` | world  | The date the fact is about (an event date), set by extraction.                          |
 | `created_at`      | record | When Loom wrote the row.                                                                |
+| `version`         | record | The stamp of the write, in nanoseconds, which a read at a record time compares.         |
 | `invalid_at`      | record | When Loom retired the row (supersession).                                               |
 | `tombstoned_at`   | record | When the writer deleted it.                                                             |
 | `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
 
-A read or a search with a time field answers from the version history. `as_of` asks
-what held at T in the world: the versions whose content applied then, by `valid_at`,
-else the event date the row carries, else its first write, each of those two only when
-it is before the row's `valid_to`. With neither, the row held from an unknown time until
-that end, and reads as one stated to hold from the earliest time. `known_as_of` asks
-what Loom had recorded by T: each key's newest version at T
-([past-time reads](../features/memory/past-time-reads.md)).
+A read with no time field returns the current state. A read with a time field answers
+from the version history, about one clock or both:
+
+| Request carries | Question                                                                |
+| --------------- | ----------------------------------------------------------------------- |
+| `known_as_of`   | What would a read with no time field have returned at that record time? |
+| `as_of`         | What does Loom hold now about that world time?                          |
+| both            | What did Loom hold at that record time about that world time?           |
+
+`as_of_basis="knowledge_time"` on `memory.search` and `memory.ask` makes `as_of` a
+record time, the same as `known_as_of`. The world time of a version is its `valid_at`,
+else its `temporal_anchor`, else the key's first write, each of those two only when it
+is before the version's `valid_to`; with neither, the version held from an unknown time
+until that end. Each item says which it rests on (`valid_basis`: `stated`, `anchor` or
+`first_write`), and `stated_dates_only` leaves out the two stand-ins. Every past-time
+answer carries a coverage statement that says what could be reconstructed. Content
+removed on request or by a retention window is not returned, and access is checked as
+of now ([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
 `valid_at` is not later than the new row's (a new row with a `valid_to` and no start is
 dated a second before it), so a backfill of old facts does not retire current ones.
-This is valid time plus a retirement stamp, not a bi-temporal model: supersession, not
-exclusion by date, decides which of two rows is current. A full
-interval model would need every writer to state when each fact ended, which agents
-rarely know.
+Supersession decides which of two rows is current; the dates decide which row answers
+for a past world time. An earlier revision answers for a date before a later revision's
+start. A revision with the same start replaces the earlier one for every date. A
+revision that ended never lets an older one resume after it: a date past its end
+answers `ended`. Loom keeps one stated start and at most one end for a memory, not a
+history of intervals, because writers rarely know when a fact ended. A correction of a
+bounded past span is the explicit `memory.amend`.
 
 ## Versions and history
 
@@ -1521,6 +1536,12 @@ view on every insert. `memory.history` reads every version of a key;
 `namespace.rollback` returns every head in a namespace to its version at a point in time;
 `memory.redact` scrubs a historical value and keeps its audit entry. `content_sha256` on
 each version is what `if_match_sha256` compares and what an attestation binds to.
+
+A past-time read takes its content from this mirror, never from the current table:
+`memory.get` with `known_as_of` or an exact `version`, `memory.list`, `memory.search`
+and `memory.ask` at an instant, and `memory.changes` for what was added, revised,
+retired, deleted or restored between two record times. `memory.history` takes a period
+(`since`, `until`).
 
 ## Provenance
 
@@ -1590,7 +1611,8 @@ when a provider's terms remove the decision's source
 ([terms causes](../architecture/decision-lineage.md#terms-causes)).
 `memory.restore` reverses an automatic tombstone, or the tombstone of a version withdrawn
 by `memory.delete_version` with `withdraw_version`, within 14 days when no permanent
-refusal exists.
+refusal exists. A retention window covers a key's version history with the key, and a
+past-time read returns nothing that was removed on request or by a window.
 [Retention and erasure](../features/memory/retention-and-erasure.md) covers the settings
 and the erasure saga.
 
@@ -1605,8 +1627,12 @@ In March a user says "I live in Delhi"; in June, "I moved to Berlin."
   Delhi row close but different and marks both `conflicted`, linked by `conflict_with`.
   The namespace policy decides what follows (see
   [how a write is judged](#how-a-write-is-judged)).
-- **"Where did they live in April?"** An `as_of` read answers it, by when the fact was
-  true or by what Loom knew at that date ([time](#time)).
+- **"Where did they live in April?"** `memory.get` with `as_of` set to an April date
+  answers by when the fact was true, with `known_as_of` by what Loom had recorded then,
+  and with both by what Loom then held about April ([time](#time)).
+- **"We had the dates wrong."** `memory.amend` corrects what the memory says about a
+  bounded past span. The current value's text stays, and its stated start moves to the
+  span's end when the span overlaps it.
 - **"Who said so?"** `actor` and `source_class` record the writer and how the fact
   arrived; `memory.evidence` returns the turns an extracted fact came from.
 - **A bad import.** `namespace.rollback` returns every head in the namespace to its

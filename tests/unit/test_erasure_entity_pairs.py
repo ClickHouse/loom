@@ -1,7 +1,8 @@
 """The erasure of entity pair rows: a namespace erasure deletes the namespace's rows; a
 user erasure writes each row the user wrote or revoked once more without them, its flags
 worked out in the inner query, fails when it wrote other than it read, then deletes the
-older versions; and the census counts the rows by the decision principal predicate."""
+older versions; and the census counts the rows by the decision principal predicate and the
+user's person keys."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from server.erasure.app import saga_steps
 from server.erasure.store import census, steps_ledgers
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_memory as memory_steps
-from server.erasure.store.predicates import DECISION_PERSON, label_actors
+from server.erasure.store.predicates import DECISION_PERSON, ENTITY_PAIR_PERSON, label_actors
 from server.memory.domain.entity_suggest import PairEvidence
 from server.memory.store import entity_pairs
 from tests.unit.ch_fake import RecordingCH
@@ -76,7 +77,7 @@ async def test_the_namespace_step_deletes_by_namespace(monkeypatch: pytest.Monke
 
 def test_the_census_and_both_sagas_name_the_table() -> None:
     [row] = [s for s in census._CENSUS if s.table == "loom.entity_pairs"]
-    assert row.user_pred == DECISION_PERSON and row.sequential
+    assert row.user_pred == ENTITY_PAIR_PERSON and row.sequential
     assert (row.ns_step, row.user_step) == ("entity_pairs.delete", "entity.erase_person")
     user = [name for name, _ in saga_steps.USER_STEPS]
     assert user.index("entity.erase_person") == user.index("entity_decisions.scrub") + 1

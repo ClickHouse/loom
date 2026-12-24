@@ -1,7 +1,8 @@
 """Every setting the dashboard's General and Governance tabs write, on the real schema: set
 and cleared on a namespace through `namespace.register` and on a collection through
 `collection.settings_set`, and read back where the settings dialogs read it, `namespace.get`
-for both and the collection's `collection.list` item too. The attribution opt-out goes
+for both and the collection's `collection.list` item too. Person grouping starts at
+`allow`, is set to `deny` and then to `allow` again. The attribution opt-out goes
 through its dry run, which writes nothing, and its confirm, which files one audit row of
 counts; the counts name only the people the list gains or loses, so removing someone not
 on the list counts no one.
@@ -154,6 +155,21 @@ def test_each_archive_setting_is_set_and_cleared_on_a_namespace_and_a_collection
         assert r.status_code == 200, f"{subject.op}: {r.status_code} {r.text[:500]}"
         for read in subject.reads():
             assert {k: read[k] for k in cleared} == cleared, (subject.op, read)
+
+
+def test_person_grouping_is_denied_and_allowed_again_on_a_namespace_and_a_collection(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _admin, _replacement, subjects = _subjects(
+        control_plane_url, mint_test_token, "settings-grouping"
+    )
+    for subject in subjects:
+        assert all(read["facet_person_grouping"] == "allow" for read in subject.reads())
+        for policy in ("deny", "allow"):
+            r = subject.set({"facet_person_grouping": policy})
+            assert r.status_code == 200, f"{subject.op}: {r.status_code} {r.text[:500]}"
+            for read in subject.reads():
+                assert read["facet_person_grouping"] == policy, (subject.op, read)
 
 
 def test_an_opt_out_is_dry_run_confirmed_and_read_back_on_a_namespace_and_a_collection(

@@ -377,8 +377,10 @@ operation.
   allows them and the namespace is restricted, or with
   `loom knowledge source add --private-channels members|namespace [--audience-attested]`
   ([private channels](../guides/slack-channels.md#private-channels)). A tracker source's
-  private teams are chosen with the `private_teams` kind option, and the attestation
-  that namespace access needs with `loom knowledge source add --private-teams-attested`
+  private teams are chosen in the dashboard's **Private teams** choice, whose members
+  option is shown where the deployment offers it, or with the `private_teams` kind
+  option. The attestation that namespace access needs is the statement ticked under that
+  choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
@@ -477,7 +479,16 @@ operation.
   the items or the installation, and a pull request once an ignore list leaves it out,
   its item no longer sets `pulls` or its repository leaves; an issue or pull request a
   failing or rate-limited read left out stays
-  ([a GitHub source](../architecture/document-sources.md#a-github-source)).
+  ([a GitHub source](../architecture/document-sources.md#a-github-source)). Its items
+  link without a profile: a pull request, open or merged, to the issues it closes and
+  an issue to those pull requests, under one strong `fixes` link, an issue closed as a
+  duplicate to the item kept (`duplicate_of`), and an item to each commit it names by
+  its full hash, which reaches the pull request holding that commit, since each pull
+  request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
+  of it. Backport rules in its profile link a pull request to the original it carries
+  (`backport_of`): Library → Sources → the source's details → **Content** → **Link
+  profile** → **Backport rules**. An issue's links follow its facts at its next change
+  ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
   with `--credential-file <file>`, or `--item workspace` for every team the key sees;
@@ -766,7 +777,10 @@ pick's own grants were read whole and none names the person as writer or admin, 
 Account field says that a connected account needs a grant in their own name. Link
 parsing, Check and Add go to the pick. A passed check shows the destination with who can
 see it, the account and what was found, then the server's rule under "Of the people who
-can see" the destination. Changing the pick asks for a new check. Add reads who can see
+can see" the destination. Changing the pick asks for a new check and clears each
+statement given for the earlier pick, which the person gives again for the new one: a
+tracker's for every reader of the namespace, a github source's for its private
+repositories, and a slack source's that the members were told. Add reads who can see
 the pick once more: with the same people the source is added there; with other people,
 or when that read fails or is refused, nothing is added and the dialog says which. A
 source added to another place than the one in view is reported with the place's title
@@ -997,7 +1011,8 @@ rows. An `add` that probed while the repository was being removed answers
 it.
 
 A source ends with its namespace: `namespace.delete`, `collection.delete` and a
-namespace erasure (`knowledge_sources.retire`, its first step) retire its sources the
+namespace erasure (`knowledge_sources.retire`, before any step that deletes a document;
+[step order](../architecture/storage-authority.md#erasure)) retire its sources the
 same way, under the same lease, so no source keeps a credential for a namespace that is
 gone. A deleted namespace's source documents stay, as a `remove` without
 `delete_documents` leaves them; `knowledge.source.remove` with `delete_documents=true`
@@ -1156,7 +1171,7 @@ creates a new connection
 | `SOURCE_DELETE_PENDING`  | `add` names a removed source whose documents are still waiting to be removed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `SOURCE_DOCUMENTS_KEPT`  | `add` names a removed source whose kept documents are still live; remove them for good first with `knowledge.source.remove` and `delete_documents=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `SOURCE_REPLACED`        | `update`, `rotate`, `sync_now` or `push_confirm`'s source was removed and added again during the call (409); act on the current source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `SOURCE_WORKER_OWNED`    | `check`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `update` names one with any change but `paused`, `update` with `paused` or `sync_now` names a worker row that is neither a source worker's registration nor assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `SOURCE_WORKER_OWNED`    | `check`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `update` names one with a change it does not take, where the field's own refusal does not answer first ([what `update` takes of a worker source](#what-update-changes-on-a-worker-source)), `update` with `paused` or `sync_now` names a worker row that is neither a source worker's registration nor assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `SOURCE_PAUSED`          | `sync_now` names a paused source (409); resume it with `update` (`paused: false`), then ask again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `SOURCE_RETIRING`        | `add` or `worker_assign` names a removed source assigned to a worker subject whose removal is not cleared yet (409); retry later, or use another name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49), or sends `kind_options` while a build that does not keep them may (rule 518, `reason: "rollout_incomplete"`); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -1578,7 +1593,10 @@ are deleted at the second; a source that holds no copy answers "Nothing is store
 this source." `--resume` answers "Stored copies are kept."; it needs the admin role on
 the namespace, as assigning the source does, where a pause needs writer. A paused source
 refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command that
-resumes it.
+resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
+`retry_after_s` 30) while a live server runs a build that does not store the
+assignment's worker subject, or no heartbeat has been read
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
 
 Only the subject that assigned a source changes its assignment, by sending all of it
 again from the API, the CLI or the dashboard. On the dashboard that subject, with the
@@ -1601,8 +1619,17 @@ were read and are not edited there. Where the dialog cannot read the whole assig
 it changes nothing and names `loom knowledge source assign`. On a server that knows no
 preview it says so, offers no save and changes nothing.
 
-The other source operations, and `update` with any other change, refuse the source with
-`SOURCE_WORKER_OWNED`. The design is in
+#### What update changes on a worker source
+
+Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
+[secret policy and allow patterns](#secret-screening), its
+[`rate_budget`](#a-sources-upstream-rate), its
+[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search) and, on a mirrored
+source, its `reads_as`. A source worker's own registration takes only `paused`, its card
+and its secret policy and allow patterns. Any other change is refused: with the field's
+own refusal where one answers first (`BAD_CONFIG` for `mine_decisions: true`, for
+example), and otherwise with `SOURCE_WORKER_OWNED`, as the other source operations
+refuse the source. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
 
 #### A service account's source in a shared namespace
@@ -2812,9 +2839,14 @@ itself, such as `consumer` and `traffic_class`: a part runs through no transport
 nothing would read them. When the keys cannot all be listed (an empty name, one that is not
 valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
 them. An error under a key inside a request field, such as an unknown key of `links`,
-follows the same rule: a key that cannot be listed ends the error's place at its parent,
-`request.links`, and the message says a key's name is not shown. From the command line,
-with the declaration in a file:
+judges that key alone: one that cannot be listed (an empty name, one that is not valid
+UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
+parent, `request.links`, and the message says a key's name is not shown. A sibling key
+that can be listed is still named, and each key that cannot gets an error of its own.
+The set's own 422 places its errors by the same rule, such as the error for a part's key
+other than `id`, `kind`, `request` and `bindings`
+([the error envelope](../reference/errors.md#the-error-envelope-over-http)). From the
+command line, with the declaration in a file:
 
 ```bash
 loom call knowledge.composite.set --data @composite.json dry_run=true
@@ -3008,9 +3040,10 @@ or entities (`links`, field rules), whether the absolute URLs in their prose are
 `references` links (`link_edges`, on by default), whether a field rule may name people
 (`person_edges`, off by default), which reference rules read each item's title and body
 for references and mentions (`extractors`, Loom's shipped rules by id or rules of your
-own, with `container` reading an item's own container from its address), and which
+own, with `container` reading an item's own container from its address), which
 origins make a link strong (`trust`; a field rule's link of a relation whose authority
-class is `strong` is strong too, and any other link is a lead). Each item's links are
+class is `strong` is strong too, and any other link is a lead), and, for a `github`
+source, which pull requests carry another to an older line (`backports`). Each item's links are
 derived from its stored copy, and `knowledge.get` and a search's `expand.links` read
 them. An extractor's `key` output writes no link: the sync's write of an item gives the
 chunks that hold each match the exact key `<kind>:<value>`
@@ -3054,10 +3087,11 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. Over MCP a copied document's facet
-values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
-answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
-pass ([facets](../guides/source-profiles.md#facets)).
+served text for a value read from the revision served, and the block and its author for
+a value read from a machine block. Over MCP a copied document's facet values, excerpts and
+block authors are fenced as its text is. A dry run lists each sampled item's facet changes
+and drops; `knowledge.source.list` answers each source's `facets_written`, `facets_dropped`
+and per-rule counts of its last pass ([facets](../guides/source-profiles.md#facets)).
 
 A profile's `blocks` read machine blocks, such as a bot's verdict in a fenced block or
 an HTML comment, as typed keys: the last valid block by an author the rule lists sets
@@ -3332,7 +3366,10 @@ namespace administrator", a crawl source changes only for an admin who also hold
 source assigned to a worker changes only for the subject that assigned it
 (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration answers
 `SOURCE_WORKER_OWNED`. Turning it on answers 503 `OVERLOADED`
-(`rollout_incomplete`) until every live server reads it; turning it off does not wait.
+(`rollout_incomplete`) until every live server reads it; turning it off does not wait,
+though on a source assigned to a worker either answers the same 503 while a live server
+runs a build that does not store the assignment's worker subject, or no heartbeat has
+been read ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
 `knowledge.source.list` and `knowledge.source.inspect` answer each source's
 `discover_org_wide`. The dashboard has no control for it yet.
 
@@ -3751,7 +3788,9 @@ is `other_document`, whose hits name no speaker. The map keys each block's creat
 their page store user id (`uid:notion:<id>`), and every later write of the page leaves
 out the blocks of a person a keep-out entry on that key names, keeping everyone else's
 whole. The [person erasure](../architecture/speaker-erasure.md)'s preview and erasure take
-no page store id yet, so a `notion` source answers `no_author_ids`. A page's windows are
+that id as an upstream id, `notion:<user id>`, and find the person's blocks by it; a
+`notion` source answers `no_author_ids` while the request gives none, since no email
+finds them and no name does either: a block's turn names no speaker. A page's windows are
 cut at its turns' edges, as a meeting's are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the
@@ -4260,7 +4299,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_retracted`                  | Links it tombstoned: no longer stated by their item, or their item was deleted or retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `links_invalid`                    | Links it did not store because an attribute, an address or the validity was not of its declared type, or their asserter was outside the writer's classes or of no known kind.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `links_capped`                     | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`, `derived_relation` (a [derived rule](#derived-links)'s name, under which no link is stored). `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`, `derived_relation` (a [derived rule](#derived-links)'s name, under which no link is stored), `relation_reserved` (a decision relation, which only decision lineage writes). `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `block_issues`                     | Machine blocks the last turn's derives ignored, the last 20: each item's `address`, the `block` rule and the `reason` (`block_malformed`, `block_missing_required`, `block_invalid_enum`, `block_untrusted`). See [machine blocks](../guides/source-profiles.md#machine-blocks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -5103,7 +5142,14 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   customer requests no public team of the source reaches. A team that drops out of what
   the key's account sees, and none of whose issues the key can open any more, is taken
   as private too: that is how a team made private to accounts the key's is not among
-  looks. To read private teams, choose at add who reads their issues:
+  looks. To read private teams, choose at add who reads their issues, in the dashboard or
+  with the CLI. Add a source's **Private teams** choice offers **Members of each private
+  team** where the source list of the namespace the source goes to offers it: where the
+  deployment runs sign-in and mirrored sources, to an admin of that namespace. That holds
+  on the Documents page, for the **Destination** picked, **My files** included, and in a
+  repository card's Sources. The choice is not offered until the list of the place picked
+  has answered, nor when that read fails. **Every reader of the namespace** comes with the
+  attestation to tick, given again after another **Destination** is picked. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -5120,12 +5166,15 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   and a team with more members than `knowledge_source_acl_max_entries`, or whose members
   could not be read, admits nobody (`acl_state`). The choice is fixed: to withdraw an
   attestation or change who reads private teams, remove the source and add a new one.
-  The source's details list each team with its status: a private team in full to its
-  members and to a platform admin, by its name and state to a namespace admin.
+  Edit items shows the choice without a control to change it. The source's details list
+  each team with its status, a private team with a lock: in full, with how its members
+  were read, to its members and to a platform admin, by its name and state to a
+  namespace admin.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
-  removes archived issues too, and can be set on update:
+  removes archived issues too, and can be set on update: in the dashboard, the
+  **Archived issues** choice of Add a source and Edit items, or
   `loom knowledge source update --namespace eng --name tracker --kind-option archived=retire`.
 - **Deleted comments.** A deleted comment leaves its issue's copy at the next comment
   reconcile, every `knowledge_source_linear_comment_reconcile_days` (7) per team; a team
@@ -5740,7 +5789,8 @@ an alias of a document's address counts for the document, and one at the address
 read. `linked_to` keeps live documents, each as the copy its link resolves to; an entity
 end, a deleted item and an address that names no stored document keep nothing.
 
-Each filter reads within bounds and refuses rather than filter part of what it names:
+Each filter reads within bounds and, past a bound, refuses rather than filter part of
+what it names:
 
 - **Links of the item.** `linked_to` reads at most `knowledge_links_traverse_max_nodes`
   (2,500) links of its item; an item with more answers 422 `VALIDATION_FAILED`,
@@ -5755,6 +5805,10 @@ Each filter reads within bounds and refuses rather than filter part of what it n
 - **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
   answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
   read.
+
+When the finding records cannot be read, a link with a finding at an end or owned by one
+counts for neither filter, and the answer's `degraded` names
+`knowledge: finding_records_unread`.
 
 A relation the addressed namespace does not register answers 422 `relation_unknown`
 with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
@@ -6821,14 +6875,17 @@ or `lead` for records it ties between), `outcome` (`exact`, `verified`, `tied`,
 `suggested` or `unresolved`) and the `rule` that picked one record when one did
 ([entity suggestions](entity-graph.md#entity-suggestions)). Each node names its
 `address` (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind
-of source that wrote it, `document`, or an entity's kind), `namespace`, `source_class`
-(where its text came from, as a document read names it; left out for an entity) and
-`state`: `live`; `revised` when a link that found it names an older revision of it;
-`gone` when it is deleted; or `unresolved` for an entity that resolves to no record, or
-only to leads. A node whose item moved names the address the link holds in
-`moved_from`. An address is one node: when the links to one address find items in
-different namespaces, all of them name the first live item a link finds in key order
-(below), else the first deleted one.
+of source that wrote it, `document`, an entity's kind, or `record` for an agent's finding,
+read with `memory.record.query`: [findings as links](memory/writing.md#findings-as-links)),
+`namespace`, `source_class` (where its text came from, as a document read names it; left
+out for an entity) and `state`: `live`; `revised` when a link that found it names an
+older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
+resolves to no record, or only to leads. A node whose item moved names the address the
+link holds in `moved_from`. An address is one node: when the links to one address find
+items in different namespaces, all of them name the first live item a link finds in key
+order (below), else the first deleted one. When the finding records cannot be read, the
+answer leaves out every link that has a finding at an end or is owned by one, and
+`degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -6944,7 +7001,9 @@ read, so a derived link never names or goes through one you cannot. `links.relat
 names the rules to walk; unset walks the first 16 by name. A paged read carries the
 derived links on its first page, whole: a graph the reply budget cuts leaves out stored
 links instead. With `as_of`, the rules walk the links as they stood then, and a
-projected facet's values are the item's now. Nothing is stored: each read computes the
+projected facet's values are the item's now. Over MCP the projected values are fenced
+as data whatever the item's class, as an edge's attributes are, since the edge keeps no
+class of the item that holds them. Nothing is stored: each read computes the
 links again, so a changed or deleted link or item changes the next answer. A search's
 [link filters](#link-filters) read stored links alone, so one that names a rule matches
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
@@ -7884,7 +7943,9 @@ passages pass, and a mirrored item once, however many places hold its copy. The 
 `coverage.facet_counts_scope` is `filters` when it holds counts. The counts include the
 archived items `lifecycle: "exclude_archived"` leaves out of the hits, since archiving
 is judged as the hits are served. An item not yet embedded under the deployment's
-embedding model is not counted, as a search does not find it.
+embedding model is not counted, as a search does not find it. A field whose
+[class](../architecture/sharing.md#field-classes) your access does not include, in the
+namespace that stores an item, counts that item's values under the one value `masked`.
 
 A mirrored copy is counted only for a reader whose access plan admits its access list,
 as a search admits its passages. A count checks at most
@@ -7905,17 +7966,21 @@ each access list against its committed head, so a copy deleted or given another 
 its head can count until the change reaches ClickHouse; it is always a copy in a
 namespace the reader may search.
 
-**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the search
-runs: `unknown_facet` for a field no active source in scope declares, with `declared`
-(at most 50 names) and `declared_more`; `facet_value_invalid` for a value no declared
-type parses or an enum value no source in scope lists; `facet_range_type` for a range
-over a field of another type; `facet_type_conflict` for a range over a field the sources
-declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
+**Refusals.** Each is refused before the search runs. A 422 `VALIDATION_FAILED` carries
+its `reason`: `unknown_facet` for a field no active source in scope declares, with
+`declared` (at most 50 names) and `declared_more`; `facet_value_invalid` for a value no
+declared type parses or an enum value no source in scope lists; `facet_range_type` for a
+range over a field of another type; `facet_type_conflict` for a range over a field the
+sources declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
 declare it with one type clears it); `limit_exceeded` for more counted fields than the
 setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
-`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply. A
-search whose `sources` or `kinds` select no source reads no declared field, so it refuses
-none of the first four and counts each asked field empty.
+`as_of`. A condition on a field whose [class](../architecture/sharing.md#field-classes)
+your access does not include, in a namespace whose items the search keeps (with `sources`
+or `kinds`, one a selected source is registered in), is a 403 `AUTH_INSUFFICIENT` with
+reason `field_class_not_granted` and `field`, as the items it keeps would confirm a value;
+counting the field is served. A `live_sources` search refuses `facets`, which a live
+source cannot apply. A search whose `sources` or `kinds` select no source reads no
+declared field, so it refuses none of the first four and counts each asked field empty.
 `search.query` refuses them as `knowledge.search` does, before any section runs.
 
 **On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
@@ -7931,12 +7996,23 @@ sources, or those the set's `sources` and `kinds` select, before any document is
 holds the items a search ordered by date with the same filters lists, the items the same
 filters count.
 
+**People.** A count over a field the sources declare as `person` is refused with
+`person_grouping_denied` where a namespace the search reads turned
+[person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
+`fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
+row, whether or not the field's class is hidden from you. A filter on one person still
+works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
+fields are counted.
+
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
-sources declare with its declared `types` (null when they could not be read), and
+sources declare with its declared `types` and `masked: true` when its class is one your
+access does not include (null when they could not be read), and
 `facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
 passage** panel lists them beside its filters: each counted field's values with their
 counts, a value that filters by itself, "Other" and "No value" counts, and a control by
-type for a field it does not count.
+type for a field it does not count. A `masked` field's counts are shown as text, with no
+filter control, and a filter on it that the address carries is left out of the search and
+listed to remove.
 
 ```bash
 loom call knowledge.search query="checkout outage" \
@@ -7967,6 +8043,10 @@ declare for it, by its column, its filters and its coverage alike.
 | `avg`, `min`, `max` | number, duration, datetime | the value, or null over no value                                                       |
 | `p50`, `p95`        | number, duration, datetime | the exact quantile, interpolated between the two nearest values, or null over no value |
 
+A field whose [class](../architecture/sharing.md#field-classes) your access does not
+include in the namespace is a hidden column: a group by it answers the one group
+`masked`, its `count` the items holding a value, and every other aggregate of it null.
+
 An aggregate reads every value of the items in its group, so an item with two values of
 a measured field adds both. A datetime aggregate answers a UTC instant, measured to the
 millisecond. `p50` and `p95` apply only to a facets dataset.
@@ -7978,8 +8058,9 @@ each, and an item with none under no group. A datetime field groups by its insta
 `where` keeps the items that match every condition: `eq` and `in` compare a value as
 [facet filters](#facets) do, `lt`, `le`, `gt` and `ge` read a number, duration, datetime
 or version as a range does, and `is_null` and `not_null` keep the items without or with a
-value of the field. `order_by` names a result column; rows that tie come back in group
-order. `limit` caps the rows, and `truncated` says more groups matched.
+value of the field, a hidden column's too. `order_by` names a result column; rows that
+tie come back in group order. `limit` caps the rows, and `truncated` says more groups
+matched.
 
 The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
 and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
@@ -7989,15 +8070,20 @@ source states that could not be read, or a call that came near its deadline befo
 access list was checked. A plan that needs more rows, time or memory than one request may
 use fails with `422`, never part of an aggregate.
 
-**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
-`facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
-`unknown_source`, with `index` and `nearest` as for a search's `sources`; `unknown_facet`
-for a field no selected source declares, with `declared` and `declared_more`;
-`facet_type_conflict` for a field the selected sources declare as two types, with `types`
-(`sources` names the ones that agree); `facet_filter_op` for a filter other than those
-above; `aggregate_type` for an aggregate over a field of a type it does not take, with
-`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
-filter.
+**Refusals.** Each is refused before the read. A 422 `VALIDATION_FAILED` carries its
+`reason`: `facet_dataset_alone` for a facets dataset beside another dataset, a join or
+`select`; `unknown_source`, with `index` and `nearest` as for a search's `sources`;
+`unknown_facet` for a field no selected source declares, with `declared` and
+`declared_more`; `facet_type_conflict` for a field the selected sources declare as two
+types, with `types` (`sources` names the ones that agree); `facet_filter_op` for a filter
+other than those above; `aggregate_type` for an aggregate over a field of a type it does
+not take, with `field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a
+search's facet filter; and `person_grouping_denied` for a `group_by` over a person field
+where the namespace turned [person grouping](namespaces-and-sharing.md#person-grouping)
+off, a hidden column too, while a `where` on one person and an aggregate over the field
+are served. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on a hidden column is a 403
+`AUTH_INSUFFICIENT` with reason `field_class_not_granted` and `field`, as for a search's
+facet filter.
 
 ```bash
 loom call knowledge.query \
@@ -8257,8 +8343,9 @@ identifier read and a text read, and four under the
 [Postgres authority](../architecture/storage-authority.md), where each read also reads
 the namespace's document heads. The text read is the one `knowledge.get` uses: under the
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
-confirms that with one more read and removes the head, as it does for every caller.
-Beyond that, a call leaves only its ledger row and the audit rows above. It leaves no
+confirms that with one more read and leaves the document out of its answer, as it does
+for every caller; it writes nothing to Postgres. A call leaves only its ledger row and
+the audit rows above. It leaves no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
 part of the document.
 

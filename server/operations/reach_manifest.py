@@ -612,6 +612,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.list_invites": (
@@ -625,6 +626,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "grants.resolve": ("sdk_method",),
     "grants.revoke": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.share_agent": ("sdk_method",),
@@ -842,6 +844,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.links.audit": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.links.confirm": (
         "sdk_method",
         "dashboard",
     ),
@@ -1422,7 +1428,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.record.write": ("sdk_method",),
+    "memory.record.write": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "memory.redact": (
         "sdk_method",
         "dashboard",
@@ -1544,6 +1553,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory_schema.propose": ("sdk_method",),
     "memory_schema.register": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "mentor.brief": (

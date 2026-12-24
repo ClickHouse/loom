@@ -1158,6 +1158,31 @@ async def test_decisions_quoting_and_naming_are_listed_apart(world: World) -> No
     assert [d.memory_id for d in block.decisions_naming] == ["m2"]
 
 
+async def test_a_copied_decision_names_its_class_so_its_outcome_is_fenced(world: World) -> None:
+    """A decision copied from outside Loom names its class on the preview, quoting or
+    naming the person, so the MCP fence wraps its outcome; any other decision names none."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    world.docs = [_ana()]
+    world.decisions = [
+        replace(_decision("m1", "eng", quoting=True), source_class="external"),
+        replace(_decision("m2", "eng", quoting=False), source_class="imported"),
+        _decision("m3", "eng", quoting=True),
+    ]
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.source_class) for d in block.decisions_quoting] == [
+        ("m1", "external"),
+        ("m3", ""),
+    ]
+    assert [(d.memory_id, d.source_class) for d in block.decisions_naming] == [("m2", "imported")]
+    answer = block.model_dump(mode="json")
+    fenced, count = fence_untrusted(answer, "0123abcd")
+    copied, written = fenced["decisions_quoting"]
+    assert copied["outcome"].startswith("<<data outcome 0123abcd>>")
+    assert fenced["decisions_naming"][0]["outcome"].startswith("<<data outcome 0123abcd>>")
+    assert written == answer["decisions_quoting"][1] and count == 2
+
+
 async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoting_only(
     world: World,
 ) -> None:
