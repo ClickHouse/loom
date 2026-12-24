@@ -48,8 +48,10 @@ def is_declarable(source_class: str) -> TypeGuard[DeclaredSourceClass]:
     return source_class in CALLER_DECLARABLE
 
 
-# What starts the `source_trace` of every row an OKF import writes (`loom import`):
-# `okf:<the concept's path in the bundle>`.
+# The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
+# the import writes (`okf:<the concept's path in the bundle>`), the `source_url` of
+# every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,
+# such as `okf:type:<type>` and `okf:verified_by:<actor>`.
 OKF_TRACE_PREFIX: Final = "okf:"
 
 # source_trace conventions already in the data → class.

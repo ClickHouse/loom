@@ -364,11 +364,11 @@ Loom Lite runs, neither command takes a token; on a server with sign-in,
 
 The import writes the other machine's new and changed rows, withdraws the copies of the
 rows that machine deleted, and writes nothing for a row that has not changed
-([what a run writes](#what-a-run-writes)). It sends one `memory.set` for each row it
-does not count as unchanged: on the first import of a folder that is every row it
-writes, and a concept merged into another key or refused by a previous deletion is sent
-again on every run. The export rewrites the files of the rows
-that changed on this machine and removes those of the rows that left it. A run with
+([what a run writes](#what-a-run-writes)). It sends one `memory.set` for each concept
+it writes: every one on the first import of a folder, later each new or changed one,
+and on every run each one merged into another key or refused by a previous deletion.
+The export rewrites the files of the rows that changed on this machine and removes
+those of the rows that left it. A run with
 nothing new on either machine changes no concept file. The root `index.md` and
 `log.md` carry the day of the export, so the first export of a day rewrites those two
 files and commits them.
@@ -376,8 +376,8 @@ files and commits them.
 The export reads every row of the namespace, the copies too, before it leaves them
 out, so it costs what an export of every row costs
 ([what a run costs](#what-a-run-costs)). The import sends every raw chunk and session
-digest of the folder on every run: the server embeds each of them again and writes the
-chunks again. `--no-evidence` on the import skips them.
+digest of the folder on every run: the server embeds each of them again, and writes the
+chunks and each digest it stores again. `--no-evidence` on the import skips them.
 
 The digest of a named session does not travel in this flow. An import stores a digest
 only where it finds the rows the digest repeats, under the import's agent in the
@@ -420,7 +420,9 @@ other machine. An edit made to a copy does not travel:
   machine's folder, which this machine does not export. The import exits 1 until the
   writer changes the fact again, which the import then writes over the rewritten row, or
   until the rewritten row is deleted: deleting that row lets the next import write the
-  other machine's text back as a copy.
+  other machine's text back as a copy. It ends too when the writer deletes the fact:
+  the file leaves the folder, the import has no concept to skip and exits 0, and the
+  rewritten row stays, because `--prune` withdraws only copies.
 
 To state something else about the same key, write a row under this machine's own agent:
 the machine then holds two rows, its own and the copy, and so does the other.

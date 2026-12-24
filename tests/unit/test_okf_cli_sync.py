@@ -25,6 +25,7 @@ from server.memory.app import pin_guard
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
+from server.memory.domain.delete_marks import set_aside_trace
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -2048,6 +2049,32 @@ def test_an_own_export_plans_only_the_rows_no_import_wrote(
     assert capsys.readouterr().out.splitlines()[0] == (
         f"wrote 5 concepts to {repo} (8 new files, 0 changed, 0 unchanged, 0 removed), "
         "3 rows left out as copies (--own)"
+    )
+
+
+def test_an_own_export_leaves_out_a_set_aside_copy_whose_trace_is_served_as_stored(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A server that serves a `source_trace` as it is stored sends a set-aside row's
+    behind memory.set_aside's prefix. Fails when an own export tells a copy by the start
+    of the trace, and so writes a set-aside copy, or leaves out a set-aside row no import
+    wrote."""
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    _stored(loom, "me", "stated")
+    _stored(loom, "me", "aside", set_aside_trace("conversation:thread-1"))
+    copy = set_aside_trace("okf:semantic/aside-copy.md")
+    _stored(loom, "okf-dev-b", "aside-copy", copy, source_class="imported")
+
+    repo = tmp_path / "own"
+    _export(repo, "--own")
+    assert _concept_keys(repo) == {"stated", "aside"}
+    # Two concept files, their type's index, the root index and the log.
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f"wrote 2 concepts to {repo} (5 new files, 0 changed, 0 unchanged, 0 removed), "
+        "1 rows left out as copies (--own)"
     )
 
 

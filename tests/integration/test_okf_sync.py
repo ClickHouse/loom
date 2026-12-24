@@ -1352,6 +1352,11 @@ class _Machine:
             for e in self.op("memory.list", **every)["entries"]
         }
 
+    def digests(self) -> list[tuple[str, str, str, list[str]]]:
+        """(agent, user, session, the keys it repeats) of each session digest stored here."""
+        page = self.op("memory.export_evidence", kind="digests")["digests"]
+        return sorted((d["agent"], d["user_id"], d["session_id"], d["derived_from"]) for d in page)
+
     def folder(self) -> Path:
         return self.repo / self.name / self.ns
 
@@ -1391,15 +1396,17 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
     """Two tenants stand for two machines, each with rows of its own, one of them under a
-    key both hold, and dev-a with a raw chunk and a session digest. Round 1: dev-a
-    exports; dev-b imports dev-a's folder and exports. Round 2: dev-a imports dev-b's
-    folder. Round 3: nothing changed. Fails when a machine does not end with its own rows
-    and one copy of each of the other's, when a copy or a copied chunk is in the folder
-    of the machine that holds it or comes back to the machine that wrote it, when dev-b
-    stores dev-a's digest or its import does not count it as skipped, when an export
-    does not count the copies it left out, or when the round with nothing changed adds a
-    version to a row or changes a file. Each import writes the folder's chunks again, as
-    any import does."""
+    key both hold, and dev-a with a raw chunk and two session digests, one of a named
+    session and one of the default session. Round 1: dev-a exports; dev-b imports dev-a's
+    folder and exports. Round 2: dev-a imports dev-b's folder. Round 3: nothing changed.
+    Fails when a machine does not end with its own rows and one copy of each of the
+    other's, when a copy, a copied chunk or the digest dev-b stored is in the folder of
+    the machine that holds it or comes back to the machine that wrote it, when dev-b
+    stores the digest of dev-a's named session or does not store that of the default
+    session under the import's agent, when its import does not count the two so, when an
+    export does not count the copies or name the evidence it left out, or when the round
+    with nothing changed adds a version to a row or changes a file. Each import sends
+    the folder's chunks and digests again, as any import does."""
     a, b = _two_machines(control_plane_url, mint_test_token, tmp_path, "own")
     texts = {
         (a, "a-fact"): "The deploy window for the billing service opens on Tuesday at nine.",
@@ -1409,32 +1416,42 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     }
     for (machine, key), text in texts.items():
         machine.state(key, text)
-    # A digest is stored beside the row of its session that it repeats, word for word.
+    # A digest is stored beside the rows it repeats, word for word: one of a named
+    # session, and one of the default session, whose row has no user.
     talk = "The retro for the ledger migration is held on the last Friday of the month."
     a.state("a-talk", talk, session_id="sess-a")
     chunk = {"session_id": "sess-a", "content": "The user said the window opens on Tuesday."}
     chunk |= {"source_url": "transcript:sess-a", "memory_keys": ["a-fact"]}
-    digest = {"session_id": "sess-a", "summary_text": talk}
-    digest |= {"key_facts": [talk], "derived_from": ["a-talk"]}
-    stored = a.op("memory.import_evidence", agent="ana", chunks=[chunk], digests=[digest])
-    assert (stored["chunks_written"], stored["digests_written"]) == (1, 1), stored
+    named = {"session_id": "sess-a", "summary_text": talk}
+    named |= {"key_facts": [talk], "derived_from": ["a-talk"]}
+    fact = texts[(a, "a-fact")]
+    plain = {"session_id": "-", "summary_text": fact}
+    plain |= {"key_facts": [fact], "derived_from": ["a-fact"]}
+    stored = a.op("memory.import_evidence", agent="ana", chunks=[chunk], digests=[named, plain])
+    assert (stored["chunks_written"], stored["digests_written"]) == (1, 2), stored
 
     # Round 1: dev-b has no folder yet, so dev-a's run is its export alone.
     skipped, exported = a.turn(b)
-    assert skipped == "" and "wrote 3 concepts, 1 raw chunks, 1 session digests, " in exported
+    assert skipped == "" and "wrote 3 concepts, 1 raw chunks, 2 session digests, " in exported
     assert "removed), 0 rows left out as copies (--own)" in exported
     imported, exported = b.turn(a)
     assert "3 written, 0 unchanged, 0 failed (" in imported
-    # dev-a's digest is sent and embedded, and not stored: its row is a copy in session
-    # `-` here, under the import's agent, and a digest needs the rows of its own session.
-    assert [line for line in imported.splitlines() if line.startswith("  evidence: ")] == [
+    # Both digests are sent and embedded. The import stores a digest where it finds the
+    # rows the digest repeats, under its agent in the digest's own session, and the copies
+    # are in session `-`: the default session's digest is stored, the named session's not.
+    evidence = (
         "  evidence: 1/1 raw chunks (1 links), "
-        "0/1 session digests re-embedded by the server, 1 skipped"
-    ]
-    assert b.op("memory.export_evidence", kind="digests")["digests"] == []
+        "1/2 session digests re-embedded by the server, 1 skipped"
+    )
+    assert [line for line in imported.splitlines() if line.startswith("  evidence: ")] == [evidence]
+    assert b.digests() == [("okf-dev-a", "-", "-", ["a-fact"])]
+    # The digest dev-b stored repeats a copy, so it stays out of dev-b's folder.
     assert "wrote 2 concepts, 0 raw chunks, 0 session digests, " in exported
     assert "removed), 3 rows left out as copies (--own)" in exported
-    left = "  --own left out 1 raw chunk(s) an import wrote or memory.set derived from a value"
+    left = (
+        "  --own left out 1 raw chunk(s) an import wrote or memory.set derived from a value, "
+        "1 session digest(s) not built from this Loom's own rows alone"
+    )
     assert left in exported.splitlines()
 
     # Round 2: dev-a takes dev-b's rows, and dev-b finds nothing new in dev-a's folder.
@@ -1472,14 +1489,15 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
         "dev-b": [("okf-dev-a", "okf:evidence/sess-a/00000.md")],
     }
     assert okf_ev.parse_files(okf_lint.read_bundle(b.folder())) == ([], [])
-    # dev-a's digest is in dev-a's folder and stored on dev-a alone.
+    # dev-a's two digests are in dev-a's folder and stored on dev-a. dev-b stores the
+    # default session's, once, under the import's agent.
     travelled = okf_ev.parse_files(okf_lint.read_bundle(a.folder()))[1]
-    assert [(d.session_id, d.derived_from) for d in travelled] == [("sess-a", ["a-talk"])]
-    held = {m.name: m.op("memory.export_evidence", kind="digests")["digests"] for m in (a, b)}
-    assert {name: [d["session_id"] for d in page] for name, page in held.items()} == {
-        "dev-a": ["sess-a"],
-        "dev-b": [],
-    }
+    assert sorted((d.session_id, d.derived_from) for d in travelled) == [
+        ("-", ["a-fact"]),
+        ("sess-a", ["a-talk"]),
+    ]
+    assert a.digests() == [("ana", "-", "-", ["a-fact"]), ("ana", "-", "sess-a", ["a-talk"])]
+    assert b.digests() == [("okf-dev-a", "-", "-", ["a-fact"])]
 
     # Round 3: nothing changed on either machine.
     def state() -> tuple[dict[str, str], list[dict[tuple[str, str], int]], list[Any]]:
@@ -1494,6 +1512,8 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
         assert ", 0 pruned" in imported
         assert "(0 new files, " in exported
         assert f", 0 removed), {copies} rows left out as copies (--own)" in exported
+    # The last import, dev-b's, sent dev-a's chunk and digests again.
+    assert evidence in imported.splitlines()
     after, versions_after, days_after = state()
     assert versions_after == versions
     # The root index and the log carry the day of the export: a run past midnight

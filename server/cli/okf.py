@@ -89,7 +89,7 @@ from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for
-from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace
+from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace, is_okf_trace
 from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
 from server.memory.domain.set_chunk_session import SESSION_PREFIX
@@ -743,21 +743,16 @@ def _write_bundle(
 
 
 def _import_wrote(row: dict[str, Any]) -> bool:
-    """Whether an import wrote the row, which makes it a copy: the `source_trace` a read
-    served for it starts with `OKF_TRACE_PREFIX`, which every import writes on a concept
-    row and, as its `source_url`, on a raw chunk. `--prune` withdraws no row without it,
-    `_home` tells a copy from a concept coming home by it, and `loom export --own`
-    leaves the same rows out. Neither the class nor the agent says it: a curated
-    document's row is `imported` too, a copy can declare `derived`, and an import
-    without `--agent` writes under each row's own agent.
-
-    The server asks `provenance.is_okf_trace` of a stored trace, which looks behind a
-    set-aside prefix and before a move marker. A read serves the trace without them
-    (`delete_marks.trace_body`), so here the prefix alone answers, and a copy that was
-    set aside or moved is still a copy. The two differ only on a trace served as it is
-    stored, with its set-aside prefix: that row is a copy to `is_okf_trace` and none to
-    this test."""
-    return str(row.get("source_trace") or "").startswith(OKF_TRACE_PREFIX)
+    """Whether an import wrote the row, which makes it a copy: its `source_trace` is an
+    import's by the server's own test (`provenance.is_okf_trace`), which reads the mark
+    behind a set-aside prefix and before a move marker, so a copy that was set aside or
+    moved is still a copy, whether the read served its trace with them or without.
+    `--prune` withdraws no row without it, `_home` tells a copy from a concept coming
+    home by it, and `loom export --own` leaves the same rows out. Neither the class nor
+    the agent says it: a curated document's row is `imported` too, a copy can declare
+    `derived`, and an import without `--agent` writes under each row's own agent."""
+    trace = row.get("source_trace")
+    return isinstance(trace, str) and is_okf_trace(trace)
 
 
 def _source_row(agent: Any, user_id: Any, session_id: Any, memory_key: str) -> Row:

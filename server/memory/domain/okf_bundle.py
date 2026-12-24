@@ -951,8 +951,8 @@ def plan_bundle(
     `entries` are the rows the export writes: those it read, less the `high`
     rows it holds home and, under `loom export --own`, the rows an import
     wrote. `edges` are the live `operator_edges` rows it read, less, under
-    `--own`, those an import wrote; one is written when both its keys are
-    among `entries`.
+    `--own`, those an import wrote; one is written only when both its keys
+    are among `entries`.
     The root `index.md` frontmatter carries the generation pointer:
     `corpus_digest`, `concepts`, `exported_at` (a date), when known the
     `build_commit` that rendered it, `complete: true` when the export read
