@@ -186,9 +186,9 @@ def table_rebuild_tool(compose: list[str]) -> None:
 
 
 def operator_tools(compose: list[str]) -> None:
-    """The vector codec rebuild and the partition materializer, which the vector table
-    refusal and the health checks name, start in the image: `--help` imports each tool and
-    the modules it reads."""
+    """The vector codec rebuild, which the migration runner's notes on plain vector tables
+    name, and the partition materializer, which the health checks name, start in the image:
+    `--help` imports each tool and the modules it reads."""
     for module in ("scripts.ops.vector_codec_rebuild", "scripts.ops.materialize_partitions"):
         tool = subprocess.run(
             [*compose, "exec", "-T", "loom", "python", "-P", "-m", module, "--help"],
@@ -197,7 +197,7 @@ def operator_tools(compose: list[str]) -> None:
             text=True,
         )
         assert tool.returncode == 0 and "usage:" in tool.stdout, tool.stdout + tool.stderr
-    print("PASS the image runs the operator tools the health checks name")
+    print("PASS the image runs the vector codec rebuild and the partition materializer")
 
 
 def latest_release() -> str:

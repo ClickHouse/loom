@@ -58,11 +58,12 @@ The journal, numbering, runner directives and the rules for writing a migration 
   stops the boot with the file named in the log. The next boot finds a mutation still
   running in `system.mutations` and waits on it instead of issuing its statement again
   ([migrations](../development/migrations.md)).
-- **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
-  itself and fails the boot on one with rows. Run
+- **Key changes.** A migration that changes a sort or partition key rebuilds an empty
+  table itself and fails the boot on one with rows. Run
   `python -P -m scripts.ops.table_rebuild --table <t>` for that table before the deploy
-  ([upgrade procedure](#upgrade-procedure), step 2); the strict dry run catches it. Loom Lite copies the rows at boot instead: the boot takes time in
-  proportion to the table and needs free disk about its size
+  ([upgrade procedure](#upgrade-procedure), step 2); the strict dry run catches it. Loom
+  Lite copies the rows at boot instead: the boot takes time in proportion to the table and
+  needs free disk about its size
   ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried

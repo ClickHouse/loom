@@ -10171,15 +10171,16 @@ in ClickHouse as before.
      exists, with the rows written since: those at or above the old table's newest
      `created_at`, then each edge the copy holds newer than the old table, as one that
      `memory.move` carried to a new key in between keeps its `created_at`
-     ([upgrades](../operations/upgrades.md#upgrade-procedure)); that key merges an edge's
-     rows into its newest, as N-1 reads it. The erasure step `curation.tombstone` deletes
-     by org and namespace and does not reach the rollback copy, which holds link
-     explanations and evidence: drop it with `--drop-pre-rebuild` once the result is
-     checked, before an erasure runs. `tests/unit/test_migrations_additive.py` checks the
-     target, `tests/unit/test_operator_edges_authors_sql.py` the step, a link and a
-     removal in one second and a removal written before the exchange included, and the
-     reads, `tests/unit/test_table_rebuild.py` and `tests/unit/test_table_rebuild_tool.py`
-     where the step runs, and `tests/unit/test_memory_link_self.py` and
+     ([upgrades](../operations/upgrades.md#after-a-table-rebuild-stops)); that key merges
+     an edge's rows into its newest, as N-1 reads it. The erasure step
+     `curation.tombstone` deletes by org and namespace and does not reach the rollback
+     copy, which holds link explanations and evidence: drop it with `--drop-pre-rebuild`
+     once the result is checked, before an erasure runs.
+     `tests/unit/test_migrations_additive.py` checks the target,
+     `tests/unit/test_operator_edges_authors_sql.py` the step, a link and a removal in one
+     second and a removal written before the exchange included, and the reads,
+     `tests/unit/test_table_rebuild.py` and `tests/unit/test_table_rebuild_tool.py` where
+     the step runs, and `tests/unit/test_memory_link_self.py` and
      `tests/integration/test_memory_link_authors.py` N's link; the mixed-version gate does
      not check this rule.
 

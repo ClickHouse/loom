@@ -2057,6 +2057,37 @@ def test_a_rollback_names_at_most_a_hundred_partitions_to_an_insert(capsys: Any)
     _assert_split(ch, reads=3)  # two floor passes and the key's copy
 
 
+def test_the_copies_back_decide_with_the_query_condition_cache_off(capsys: Any) -> None:
+    """The copy back's partition reads, its INSERTs and the reads of the keys the copy
+    holds newer decide which rows survive before a copy is dropped, so each is sent with
+    the query condition cache off (`server.core.ch.decision_settings`). Fails when
+    `CONSISTENT` leaves the cache on."""
+    sent: list[tuple[str, Any]] = []
+
+    class _Recording(_CH):
+        def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _Result:
+            sent.append((" ".join(sql.split()), settings))
+            return super().query(sql, parameters, settings)
+
+        def command(self, stmt: str, parameters: Any = None, settings: Any = None) -> None:
+            sent.append((" ".join(stmt.split()), settings))
+            super().command(stmt, parameters, settings)
+
+    old = tr.Layout(OLD.sorting_key, "(org, namespace)")
+    ch = _Recording(code_test_facets=_table(NEW, 5), code_test_facets_pre_rebuild=_table(old, 3))
+    ch.partitions, ch.newer = 150, [("o", "n", "k")]
+    assert _run(ch, "--rollback", "--yes") == tool.OK
+    assert "ROLLED BACK: loom" in capsys.readouterr().out
+    deciding = [
+        settings
+        for sql, settings in sent
+        if sql.startswith(("SELECT DISTINCT toString(", "INSERT INTO loom.code_test_facets "))
+        or "in_copy" in sql
+    ]
+    assert len(deciding) > 3
+    assert all((settings or {}).get("use_query_condition_cache") == 0 for settings in deciding)
+
+
 def _assert_split(ch: _CH, reads: int) -> None:
     """Each copy back read the partitions under the old layout's key, `(org, namespace)`,
     and bound 100, then 50, of the 150 to its INSERTs."""
@@ -3362,8 +3393,7 @@ def _in_image(path: PurePosixPath) -> list[PurePosixPath]:
 def test_the_image_ships_every_operator_tool_the_server_names() -> None:
     """Each `scripts/ops` tool the server's code names, in a message or a fix it reports, is
     in the image with the `scripts` modules it imports and their packages. Fails when a
-    message names a tool the image lacks, as the vector codec refusal and the health
-    checks' fixes did."""
+    message names a tool the image lacks."""
     named = {
         name
         for path in (REPO_ROOT / "server").rglob("*.py")
@@ -3378,9 +3408,8 @@ def test_the_image_ships_every_operator_tool_the_server_names() -> None:
             continue
         shipped.add(path)
         assert path in _in_image(path), path
-        imports = re.findall(
-            r"^from (scripts(?:\.\w+)+) import", (REPO_ROOT / path).read_text(), re.M
-        )
+        source = (REPO_ROOT / path).read_text()
+        imports = re.findall(r"^\s*(?:from|import) (scripts(?:\.\w+)+)", source, re.M)
         todo += [PurePosixPath(*module.split(".")).with_suffix(".py") for module in imports]
     for package in {parent / "__init__.py" for path in shipped for parent in path.parents[:-1]}:
         assert package in _in_image(package), package
