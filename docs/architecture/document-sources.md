@@ -629,8 +629,9 @@ the sealed registration's `worker_registration`
   lives in the namespace's mirror, read only by the readers its list admits while the
   list is younger than the source's `permission_lag_bound_s`
   ([access lists on worker uploads](access-lists.md)). `access_rule` answers
-  `source_permission_checked` with the limit `groups_not_expanded`, or `unavailable`
-  (`auth_off`) on a deployment without sign-in, where no reader can be told apart.
+  `source_permission_checked`, with the limit `groups_not_expanded` unless the source's
+  [identity stream](access-lists.md#identity-stream) is on, or `unavailable` (`auth_off`)
+  on a deployment without sign-in, where no reader can be told apart.
 
 A call that leaves `access` out assigns a new source as `namespace`, and keeps a held
 source's access and bound, so a pause or an item change never switches either. One that
@@ -748,7 +749,12 @@ The worker subject syncs its sources one turn at a time. `knowledge.source.worke
 ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document,
 `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source and
 `knowledge.source.worker.renew` (experimental) renews the turn's upstream share. Loom
-runs no reader and holds no credential: the worker lists and fetches.
+runs no reader and holds no credential: the worker lists and fetches. A source assigned
+with `identity_stream` also has identity turns, claimed before a due document turn by a
+claim that lists `identities` in `kinds` and paces its reads: the worker reads the
+source's users and groups and sends them with
+`knowledge.source.worker.put_identities` (experimental), and its last page ends the turn
+in place of a commit ([identity stream](access-lists.md#identity-stream)).
 
 **Who is answered.** A claim is answered by assignment, and across the org only where
 the caller's token holds the writer role on the source's namespace; a commit needs the
@@ -2185,10 +2191,14 @@ the redirect URI registered with the store is built from it, never from a reques
   [tracker authorization](https://linear.app/developers/oauth-2-0-authentication).
 
 - A connection belongs to the subject that made it, and only that subject's sources use
-  it. `connection.list` and `connection.disconnect` act on the caller's own; an erasure
-  of the person deletes its connections and retires their sources
-  ([erasure](#erasure-and-audit)). An org admin sees in admin Users which kinds each
-  person has connected, never a token or the store account's email.
+  it. Its live reads (a live search, a fresh read, a permission recheck) run for the
+  subject's own sign-in session and for a personal agent token the subject minted with
+  `live_accounts` ([whom a leg runs as](live-broker.md#whom-a-leg-runs-as)); connecting,
+  adding a source, changing its items, probing and retiring one take the session.
+  `connection.list` and `connection.disconnect` act on the caller's own; an erasure of the
+  person deletes its connections and retires their sources
+  ([erasure](#erasure-and-audit)). An org admin sees in admin Users which kinds each person
+  has connected, never a token or the store account's email.
 - Connecting again with another store account replaces the connection and stops the
   sources that used the old one, as a disconnect does: their items were chosen for the
   old account.
@@ -3130,7 +3140,13 @@ no Postgres migration), written by the turn of the source that owns the document
   turns tombstone the rest. Until a dropped group's tombstone lands, its row still admits
   its members. A connected or `shared` mirrored source reads no directory and expands no
   group, so a file shared with its readers only through a group shows only to the people
-  whose own account listed it.
+  whose own account listed it. A worker source's memberships come from its
+  [identity stream](access-lists.md#identity-stream), and a row admits its members while
+  the stream is on and the row is within the source's `permission_lag_bound_s`. Each
+  publication, and the last page of each identity turn, also writes the source's
+  over-cap row: a reader in more of the source's groups than
+  `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` is admitted there only by an entry that
+  names them, and a group is no fresher than that row.
 - `domains` and `anyone`: a domain or public permission the store marks discoverable. A
   link-only share (one the store marks not discoverable) is left out: it lets someone
   who holds the link open the file, not find it.
@@ -3269,8 +3285,10 @@ mirrored source shared by the namespace or assigned to a worker subject, to
 stored in the source's options). A copy of that source admits the bot when its list names
 a mapped email, or a mapped group whose members row of the source is current and not
 deleted, whoever its members are: the mapping says the bot reads as the group, and the
-row says the group still exists upstream. A source assigned to a worker subject reads no
-membership, so its mapped groups admit nobody. The bot is never admitted as a list's
+row says the group still exists upstream. A source assigned to a worker subject has its
+memberships read only while its identity stream is on, each row current within the
+source's own bound, so its mapped groups admit nobody while the stream is off. The bot
+is never admitted as a list's
 owner or through a domain; an `anyone` list admits it as it admits every reader. A
 delegation token of the bot, its agents' tokens and a bot acting for a person read no
 mapping and cost no row read. A token alone cannot tell a bot from another service

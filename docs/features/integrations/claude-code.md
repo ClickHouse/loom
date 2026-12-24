@@ -1552,8 +1552,11 @@ The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` a
   and read** under **Toolset** in the setup the new token shows, or run
   `loom token create --personal --toolset coding+context --namespace app --namespace app-notes`
   after `loom login`. It reads at most the namespaces it lists, and only those you still
-  hold. Its code reads follow the delegated rule: every repository the org may read,
-  every repository you joined, and a restricted repository only when the token names it.
+  hold; one that lists none, or lists `*`, reads and writes every namespace you hold
+  where you do, and administers nothing unless you are an org or platform admin; one
+  that lists namespaces without `*` administers those it names at admin. Its code reads
+  follow the delegated rule: every repository the org may read, every repository you
+  joined, and a restricted repository only when the token names it.
 - **A signed-up token is not you.** The token the first session signs up for
   (`LOOM_AUTO_SIGNUP`) is an agent identity of its own, so what it writes is the agent's.
 - **Ledger.** The session's requests name the listing in their ledger rows' `toolset`

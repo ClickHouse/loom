@@ -3141,7 +3141,7 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     legs = [
         audience_marked(
             _pack_leg(st, name),
-            st.tally.audience_uncounted if name == "knowledge" else cut,
+            coverage_tally.uncounted(st.tally) if name == "knowledge" else cut,
         )
         for name in _PACK_SECTIONS
         if _listed(st.wanted, st.input, name)

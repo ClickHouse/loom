@@ -439,8 +439,11 @@ async def _held_by_another_user(identity: Any, memory_key: str, *, strong: bool 
     named no user and holds no live row of the key; '' when it named one or no such row lies
     inside its read scope. The read keeps the request's scope and, under the `*` agent, the
     caller's session, so it names no row the caller could not read by naming that user.
+    The hint is read from the row, so the run's record takes the row's label columns as a
+    served row's (`request_work.note_served_row`).
     `strong`: read as the miss it explains did, so a replica's older version is not named."""
     import server.memory.store as memory_repo
+    from server.memory.app.read_receipts import row_label
     from server.observability.otel import traced
 
     if identity.user_id != SENTINEL:
@@ -458,7 +461,10 @@ async def _held_by_another_user(identity: Any, memory_key: str, *, strong: bool 
             scope=request_scope(),
         )
     held = str(getattr(row, "user_id", "") or "") if row is not None else ""
-    return held if held and held != identity.user_id else ""
+    if row is None or not held or held == identity.user_id:
+        return ""
+    request_work.note_served_row(str(row.namespace), **row_label(row))
+    return held
 
 
 def _held_elsewhere(user_id: str, session: str | None = None) -> str:
@@ -1179,6 +1185,10 @@ async def handle_memory_delete(
     call's exact identity, 409 when its live head is another version, and only the chunks of
     the removed value that no other served row of the key inside the request's read scope
     holds are retired, as memory.delete_version retires them.
+
+    Every refusal (a 4xx: the head at another version, a lock, a row that is not the
+    caller's, a memory only a person may delete) is raised before the tombstone is sent,
+    so a caller reads one as nothing removed (`pipeline._refused`).
     """
     import server.memory.store as memory_repo
     from server.observability.otel import traced

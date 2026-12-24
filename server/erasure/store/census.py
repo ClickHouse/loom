@@ -1777,6 +1777,11 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
+    "loom.memory_change_requests": (
+        "none: who asked for a change, a Loom principal and its session, run or request, "
+        "hashed; a user erasure deletes the requests the user made "
+        "(`change_requests.delete`), and a person erasure never names a Loom user"
+    ),
     "loom.memory_user_corrections": _PRINCIPALS,
     "loom.namespace_invites": _PRINCIPALS,
     "loom.namespaces": _PRINCIPALS,
@@ -2024,12 +2029,22 @@ _BESIDE_OTHER_ROWS = frozenset(
 )
 
 
+# Census tables a namespace lookup leaves out because no read serves their rows to an
+# owner of the name. A run's record of the namespaces it read is read back only by run
+# key (`run_reads.reads_of`); it holds names, no content, and is kept
+# `run_reads_retention_days`. A read of a name that holds nothing leaves one, so counting
+# it would take the name from the writer who searched it first.
+_NOT_INHERITED = frozenset({"loom.run_reads"})
+
+
 def namespace_tables() -> list[str]:
     """The census tables that hold a namespace's rows under its `namespace` column:
     the namespace scope's substrates less those with a predicate of their own (counted
-    org-wide, or by the namespace asked in and the memory namespace quoted) and those
-    whose rows sit beside rows of the others (`_BESIDE_OTHER_ROWS`)."""
-    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in _BESIDE_OTHER_ROWS]
+    org-wide, or by the namespace asked in and the memory namespace quoted), those
+    whose rows sit beside rows of the others (`_BESIDE_OTHER_ROWS`) and those no read
+    serves to an owner of the name (`_NOT_INHERITED`)."""
+    left_out = _BESIDE_OTHER_ROWS | _NOT_INHERITED
+    return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in left_out]
 
 
 def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:

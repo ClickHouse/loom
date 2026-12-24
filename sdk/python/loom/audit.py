@@ -1,13 +1,13 @@
 """Audit client. Surfaces tenant-scoped rows from loom.audit_log, and the read
 receipts of the namespaces the caller administers.
 
-page = await admin.audit.list(event_type="memory.deleted", limit=100)
+page = await admin.audit.list(event_type="memory.delete", limit=100)
 for row in page["rows"]:
     ...
 while page.get("next_cursor"):
     # the cursor carries only the position: pass the filters again
     page = await admin.audit.list(
-        event_type="memory.deleted", cursor=page["next_cursor"], limit=100
+        event_type="memory.delete", cursor=page["next_cursor"], limit=100
     )
 
 async for receipt in admin.audit.reads(bot="desk", since=week_ago):

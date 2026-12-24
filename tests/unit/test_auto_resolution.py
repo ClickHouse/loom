@@ -609,7 +609,7 @@ async def _restatement_reinforces(monkeypatch, state: Any, verdict: Any) -> list
     result = _BulkSetResult(memory_key="k", version=1, memory_id=row["memory_id"])
     entry = _BulkSetEntry(memory_key="k", value="v")
     _keep_row(state, row, entry, result, own_level="", base_tags=[])
-    assert _bulk_skip_gate(entry, "s2", state, {})
+    assert _bulk_skip_gate(entry, "s2", state, None)
     plan = await bulk_set._apply_verdicts(None, state, [], {0: verdict})
     await bulk_set._bulk_settle_verdicts(None, _Input(), state, plan)
     return reinforced
@@ -1154,6 +1154,29 @@ async def test_a_definition_is_never_owed_for_a_key_another_session_holds(monkey
         org="o",
         namespace="ns",
         memory_row={**_live("n1"), "memory_type": "definition"},
+        policy="auto_reinforce",
+    )
+    assert mark is None
+
+
+@pytest.mark.parametrize("review", [True, False])
+async def test_a_row_in_a_derived_shadow_is_never_owed(monkeypatch, review: bool) -> None:
+    # The resolver reads no shadow row: neither the check's ask nor a key another session
+    # holds marks one owed.
+    from server.memory.app import conflicts, key_supersession
+    from server.memory.domain.conflicts import ConflictResult
+    from server.settings import settings
+
+    async def keys_held_elsewhere(**kw: Any) -> set[str]:
+        raise AssertionError("a row in a shadow reads no other session's rows")
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    monkeypatch.setattr(key_supersession, "keys_held_elsewhere", keys_held_elsewhere)
+    mark = await conflicts.same_key_mark(
+        ConflictResult(verdict="conflict" if review else "clear", peers=[], review=review),
+        org="o",
+        namespace="ns~derived",
+        memory_row=_live("n1"),
         policy="auto_reinforce",
     )
     assert mark is None

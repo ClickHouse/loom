@@ -12,53 +12,131 @@ from tests.integration._resources import unique_org
 
 
 async def test_group_snapshot_readback_and_erasure_are_scoped() -> None:
+    """Fails when a membership row is read across an org, a mirror or a source, outlives
+    its namespace's erasure, shows its members, or does not say whether it names the
+    reader (comparing each member trimmed and lower-cased) and whether an over-cap row
+    names every reader."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.core.ch import get_client, set_query_tag
     from server.core.naming import new_mirror_name
     from server.erasure.store.steps_ledgers import delete_group_members_by_namespace
+    from server.knowledge.domain.group_cap import ALL_READERS, CAP_GROUP
     from server.knowledge.store import source_access as store
 
     ch = get_client()
     set_query_tag("test.source_access_group_store")
     org, other_org = unique_org("access-groups"), unique_org("other-access-groups")
-    mirror, other_mirror, sid = new_mirror_name(), new_mirror_name(), str(uuid4())
+    mirror, other_mirror = new_mirror_name(), new_mirror_name()
+    sid, everyone_sid = str(uuid4()), str(uuid4())
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    lee, kim = frozenset({"lee@example.com"}), frozenset({"kim@example.com"})
     row = {
         "org": org,
         "namespace": mirror,
         "source_id": sid,
         "group": "team@example.com",
         "name": "documents",
-        "members": ["lee@example.com"],
+        "members": [" Lee@Example.com"],
         "read_at": now,
         "deleted": False,
         "version": 1,
     }
+    cap = {**row, "group": CAP_GROUP, "members": ["lee@example.com"]}
+    every = {**cap, "source_id": everyone_sid, "members": [ALL_READERS]}
+
+    def flags(rows: list[dict]) -> list[tuple[bool, bool]]:
+        return [(bool(r["holds"]), bool(r["everyone"])) for r in rows]
+
     try:
         await ch.connect()
         await ch.insert(
             "loom.knowledge_group_members",
-            [row, {**row, "org": other_org}, {**row, "namespace": other_mirror}],
+            [row, {**row, "org": other_org}, {**row, "namespace": other_mirror}, cap, every],
         )
         saved = await ch.query_all(
-            "SELECT * FROM loom.knowledge_group_members FINAL WHERE org = {org:String} AND namespace = {ns:String}",
-            {"org": org, "ns": mirror},
+            "SELECT * FROM loom.knowledge_group_members FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND `group` != {cap:String}",
+            {"org": org, "ns": mirror, "cap": CAP_GROUP},
         )
         assert saved == [row]
-        selected = await store.group_members(org, [(mirror, sid, "team@example.com")])
-        assert selected == [
-            {
-                k: row[k]
-                for k in ("namespace", "source_id", "group", "members", "read_at", "deleted")
-            }
-        ]
-        assert await store.group_members(org, [(mirror, str(uuid4()), "team@example.com")]) == []
+        team = [(mirror, sid, "team@example.com")]
+        selected = await store.group_members(org, team, lee)
+        assert [
+            {k: r[k] for k in ("namespace", "source_id", "group", "read_at", "deleted")}
+            for r in selected
+        ] == [{k: row[k] for k in ("namespace", "source_id", "group", "read_at", "deleted")}]
+        assert "members" not in selected[0]
+        assert flags(selected) == [(True, False)]
+        assert flags(await store.group_members(org, team, kim)) == [(False, False)]
+        capped = [(mirror, sid, CAP_GROUP)]
+        assert flags(await store.group_members(org, capped, lee)) == [(True, False)]
+        assert flags(await store.group_members(org, capped, kim)) == [(False, False)]
+        everyone = [(mirror, everyone_sid, CAP_GROUP)]
+        assert flags(await store.group_members(org, everyone, kim)) == [(False, True)]
+        missing = (mirror, str(uuid4()), "team@example.com")
+        assert await store.group_members(org, [missing], lee) == []
         await delete_group_members_by_namespace(org, mirror)
-        assert await store.group_members(org, [(mirror, sid, "team@example.com")]) == []
-        assert await store.group_members(other_org, [(mirror, sid, "team@example.com")]) == selected
-        assert await store.group_members(org, [(other_mirror, sid, "team@example.com")]) == [
+        assert await store.group_members(org, team, lee) == []
+        assert await store.group_members(other_org, team, lee) == selected
+        assert await store.group_members(org, [(other_mirror, sid, "team@example.com")], lee) == [
             {**selected[0], "namespace": other_mirror}
         ]
+    finally:
+        await ch.disconnect()
+
+
+async def test_the_over_cap_count_names_the_members_of_more_live_groups_than_the_cap() -> None:
+    """Fails when the over-cap count names a member of no more of the source's live
+    groups than the cap, counts a deleted group, the over-cap row or another source's
+    groups, or passes its bound."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core.ch import get_client, set_query_tag
+    from server.core.naming import new_mirror_name
+    from server.erasure.store.steps_ledgers import delete_group_members_by_namespace
+    from server.knowledge.domain.group_cap import CAP_GROUP
+    from server.knowledge.store import group_members
+
+    ch = get_client()
+    set_query_tag("test.source_access_group_cap")
+    org, mirror, sid = unique_org("access-group-cap"), new_mirror_name(), str(uuid4())
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    lee, kim, ann = "lee@example.com", "kim@example.com", "ann@example.com"
+
+    def row(group: str, members: list[str], **changed: object) -> dict[str, object]:
+        return {
+            "org": org,
+            "namespace": mirror,
+            "source_id": sid,
+            "group": group,
+            "name": "documents",
+            "members": members,
+            "read_at": now,
+            "deleted": False,
+            "version": 1,
+            **changed,
+        }
+
+    other = str(uuid4())
+    try:
+        await ch.connect()
+        await ch.insert(
+            "loom.knowledge_group_members",
+            [
+                row("a@example.com", [lee, kim, ann]),
+                row("b@example.com", [lee, ann]),
+                row("c@example.com", [kim], deleted=True),
+                row(CAP_GROUP, [kim]),
+                row("a@example.com", [kim], source_id=other),
+                row("b@example.com", [kim], source_id=other),
+            ],
+        )
+
+        async def over(bound: int) -> list[str]:
+            return await group_members.over_cap_members(org, mirror, sid, cap=1, bound=bound)
+
+        assert await over(10) == [ann, lee]
+        assert await over(1) == [ann]
+        await delete_group_members_by_namespace(org, mirror)
     finally:
         await ch.disconnect()
 

@@ -105,6 +105,7 @@ memory_set = Operation(
     handler=records_write_check(handle_memory_set_op),
     idempotent=True,  # idempotent on (identity tuple, memory_key)
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
 )
 
@@ -116,6 +117,7 @@ memory_pin = Operation(
     handler=records_write_check(handle_memory_pin_op),
     idempotent=True,
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
 )
 

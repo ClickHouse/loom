@@ -1366,7 +1366,7 @@ def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
 def _seed_node(seed: SeedRef) -> GraphNode:
     """An item read, at hop 0, by the address and namespace it was read by; its kind is
     read with the answer's (`with_kinds`)."""
-    return GraphNode(
+    node = GraphNode(
         address=seed.address,
         title=seed.title,
         kind="",
@@ -1375,13 +1375,15 @@ def _seed_node(seed: SeedRef) -> GraphNode:
         state="live",
         hop=0,
     )
+    node._stored_at = (seed.namespace, seed.source_uri)
+    return node
 
 
 def _node(end: Resolved, found: Iterable[LogicalLink], hop: int) -> GraphNode:
     """The node of a link's other end, first reached at `hop`; `found` are the links that
     found its item, not one they stand in for. An item's kind is read with the answer's
     (`with_kinds`)."""
-    return GraphNode(
+    node = GraphNode(
         address=end.address,
         title=end.title,
         kind=end.kind,
@@ -1391,6 +1393,9 @@ def _node(end: Resolved, found: Iterable[LogicalLink], hop: int) -> GraphNode:
         hop=hop,
         moved_from=end.moved_from,
     )
+    if end.namespace:
+        node._stored_at = (end.namespace, end.source_uri)
+    return node
 
 
 async def with_kinds(org: str, nodes: Iterable[tuple[GraphNode, Address, Sequence[str]]]) -> None:

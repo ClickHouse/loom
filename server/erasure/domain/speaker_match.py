@@ -66,7 +66,8 @@ UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
 # selection keeps or leaves them as it does a name, so a listed document always has one.
 UNNAMED = "(unnamed)"
 # How one of the person's upstream ids was found: beside the person's email on a stored
-# item, by a chat workspace's member lookup of the email, or given in the request.
+# item or on a participant whose stored identity holds its person key (S10), by a chat
+# workspace's member lookup of the email, or given in the request.
 Step = Literal["email", "slack_id", "supplied"]
 # What the person is to a listed document: a speaker of a meeting or chat, the author of a
 # written item's body, a commenter on it, or a participant with no turn of their own.
@@ -121,7 +122,8 @@ def resolve(
     stored: Mapping[str, Collection[str]],
 ) -> dict[str, MatchedId]:
     """The person's chat member ids, keyed by id, each with the step that found it: every
-    id a chat map stores beside one of `emails` (`stored`, step `email`), every id a chat
+    id a chat map stores beside one of `emails` or holds on a participant whose stored
+    identity holds its person key (S10) (`stored`, step `email`), every id a chat
     workspace's lookup answered for one of them (`looked_up`, step `slack_id`), an id both
     found keeping `email`, then each id given (`supplied`), which keeps `supplied` even
     where an email also resolved it. An email's stored id never hides the lookup's others:

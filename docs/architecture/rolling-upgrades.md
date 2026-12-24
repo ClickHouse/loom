@@ -6630,23 +6630,22 @@ in ClickHouse as before.
      not check this rule.
 
 330. **A validation refusal's error list is bounded by N only** (no migration, no stored
-     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
-     of the MCP tool error of the same call in `structuredContent.errors` and of a
-     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
-     `ctx`, within the lengths of the
-     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
-     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
-     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
-     `msg` of the errors listed, which both builds serve, and reads an absent
-     `errors_more` as no error left out. The ledger row's and the code trace row's
-     error text are built from the list each build answers, so the same refused call
-     can read differently on the two builds; the code, the class and the
-     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
-     call sent only when the name can be listed; N-1 names it always. No fleet gate,
-     and a rollback leaves nothing behind.
+     form): N lists up to the first 20 errors of a 422 `VALIDATION_FAILED` in
+     `detail.errors`, of the MCP tool error of the same call in
+     `structuredContent.errors` and of a route's own 422 in `detail`. Each has `type`,
+     `loc`, `msg` and the scalar values of `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none has
+     `input`; `errors_more` counts the errors left out. N-1 lists every error, over HTTP
+     each with its `input`, and sends no count. A client reads `type`, `loc` and `msg`
+     of the errors listed, which both builds serve, and reads an absent `errors_more` as
+     no error left out. The ledger row's and the code trace row's error text are built
+     from the list each build answers, so the same refused call can read differently on
+     the two builds; the code, the class and the 200-character bound are the same. N's
+     MCP `ORG_MISMATCH` refusal names the org the call sent only when the name can be
+     listed; N-1 names it always. No fleet gate, and a rollback leaves nothing behind.
      `tests/unit/test_validation_refusal_bounds.py` and
-     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
-     gate does not check this rule.
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version gate
+     does not check this rule.
 
 331. **Clients read upstream change kinds they do not know** (no migration, no wire
      change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
@@ -6758,6 +6757,8 @@ in ClickHouse as before.
      `table_copied:audit_keys`, which copies every audit key into Postgres and deletes the
      copied rows from ClickHouse (rule 653), `heads_copied:working_memory`, which copies
      the live working-memory blocks and keeps the ClickHouse table (rule 410),
+     `heads_copied:label_sets` and `heads_copied:label_removals`, which copy the label
+     sets and removal entries labelled writes stored and keep the ClickHouse tables,
      `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
@@ -15324,15 +15325,25 @@ in ClickHouse as before.
      path holds one). N
      starts no job for a network remote `code.repo.add` does not take. Among them:
      `host:path` with no login, a `login@host:path` whose login holds a character
-     outside letters, digits, `_`, `.` and `-`, a scheme other than `https` and `ssh`
+     outside letters, digits, `_`, `.` and `-` or starts with `-`, or whose path
+     starts with `//`, a scheme other than `https` and `ssh`
      (`git+ssh://` and `ssh+git://` included), a user name under `https://`, a
      password under `https://` or `ssh://`, a query or a fragment, a
      URL with no repository path, a dot segment in the path, a port that is no
-     number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
-     but around the address in the host position, written or percent-encoded, an
-     SSH URL whose login holds a percent-encoded `/` or `:`, and a remote that
-     reads as `local/<10 hex>/<name>`, the name of an entry added by path
-     (rule 649). The token goes in
+     number, port 0, a host outside ASCII, `git@[address]:path`, a square bracket
+     anywhere but around the address in the host position, written or
+     percent-encoded, an SSH URL whose login holds a percent-encoded `/` or `:`, and
+     a remote that reads as `local/<10 hex>/<name>`, the name of an entry added by
+     path (rule 649). N's `code.repo.add` and `code.repo.remote_branches` refuse
+     port 0, such a login, such a path and a remote that holds a character that does
+     not print with `BAD_REPO`, N's `code.repo.add_branch` refuses an entry whose
+     remote is one of them with `REMOTE_REFUSED`, and N builds no URL of the
+     Forgejo API and no pull request or issue link of a Forgejo entry whose remote
+     the parser refuses for one of them; the parser, through which `code.repo.add`,
+     `code.repo.remote_branches` and those URLs read a remote, drops the white
+     space at its ends first; N-1 takes a URL sent with port 0, or with a tab
+     inside it, and stores it
+     without the port or the tab, a row both builds read alike. The token goes in
      `github_token`: an operator entry whose URL keeps a user name under `https://`,
      or a password, is not read (rule 731). For an entry added with
      `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
@@ -15341,8 +15352,11 @@ in ClickHouse as before.
      none, the operator lists the repository over a path on the server. No fleet
      gate. After a rollback N-1 starts the jobs again and clears the record at its
      next pass.
-     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
-     `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py`,
+     `tests/unit/test_code_git_proxy_wire.py`,
+     `tests/unit/test_code_repo_remote_branches.py`,
+     `tests/unit/test_code_repo_self_service.py` and
+     `tests/unit/test_code_remote_spec.py` check N's side; the mixed-version gate
      does not check this rule.
 
 668. **Org admins list their org's bots, cut to their view** (no migration; wire change):
@@ -18122,21 +18136,23 @@ in ClickHouse as before.
      rows do not hold, and `code.callers` and `code.callees` of its definitions can answer
      empty. N's name gate reads both scopes as a script definition's. N-1's reads N's as
      native: a script call in another file that N-1 derives while N's rows stand binds to
-     none of them, but a C++ or Rust call can bind one by its bare name, since the gate
-     keeps native definitions for a native caller, or find a name it bound alone ambiguous
-     and bind none. Either stays until a commit changes the calling file, as the runs below
-     do not read it. A call, base or Markdown reference in
-     another file names the id the name table held when its file was read, so once N
-     re-reads the top-level file, `code.callers` of the definition leaves out the files
-     read before. On N-1, a top-level file and the file of its name directly in `root/`
-     that hold one definition share its symbol row, since the key of `loom.code_symbols`
-     holds no path, and the row names the file indexed last. When N reads the top-level
-     file while the row names it, by a commit or the re-read, the file no longer holds the
-     key and N tombstones the row: the definition in `root/` then has no live symbol row
-     until its file is read again, and `loom code reconcile --heal` does not re-read that
-     file, whose chunks are current. A memory link keeps the name it was last read under.
-     N's local name of a top-level file's definition drops the top level's name before the
-     file's stem, `/` or `root` (`anchor.local_name`), so a link N-1 wrote as
+     none of them, and a call of these languages can bind the one other definition of its
+     name, since `_Rung.pick` then finds a single candidate; the second run below derives
+     every file of these languages again, so that edge does not outlast the runs. A C++ or
+     Rust call can bind one of N's rows by its bare name, since the gate keeps native
+     definitions for a native caller, or find a name it bound alone ambiguous and bind none.
+     Either stays until N derives that file's edges again, which the runs below do not do. A
+     call, base or Markdown reference in another file names the id the name table held when
+     its file was read, so once N re-reads the top-level file, `code.callers` of the
+     definition leaves out the files read before. On N-1, a top-level file and the file of
+     its name directly in `root/` that hold one definition share its symbol row, since the
+     key of `loom.code_symbols` holds no path, and the row names the file indexed last. When
+     N reads the top-level file while the row names it, by a commit or the re-read, the file
+     no longer holds the key and N tombstones the row: the definition in `root/` then has no
+     live symbol row until its file is read again, and `loom code reconcile --heal` does not
+     re-read that file, whose chunks are current. A memory link keeps the name it was last
+     read under. N's local name of a top-level file's definition drops the top level's name
+     before the file's stem, `/` or `root` (`anchor.local_name`), so a link N-1 wrote as
      `root.app::run` follows `/.app::run` at its file's next change and reads `moved`; N-1
      reads a link N wrote as `/.app::run` `missing` at its file's next change, until N
      serves and finds its name again. The JVM tier's converter of each build names a
@@ -18319,6 +18335,248 @@ in ClickHouse as before.
      `tests/unit/test_native_speaker_keys.py` and `tests/unit/test_speaker_saga_steps.py`
      the unnamed label, and `tests/unit/test_speaker_prepare_refusals.py` the gate; the
      mixed-version gate does not check this rule.
+
+774. **A top-level Go package is named after the top level `/`** (no migration; the Go lane
+     is outside the extractor stamp). N names the definitions of a Go package at the top of
+     a repository under the scope `/.<clause>` (`/.main::Run` of `package main` in
+     `main.go`), and N-1 under `root.<clause>`, the scope the package of a top-level `root/`
+     directory with that clause has on both builds, so each such definition has another
+     symbol id, and its chunks other ids, on each build. Neither build re-reads a file
+     because the other indexed it: a top-level file keeps the symbol and chunk rows of the
+     build that indexed it last, and its edges are those of the build that derived them
+     last, which a dependents pass does without indexing the file again. A file that imports
+     the top-level package reads it under the scope of the build that derives its edges
+     (`lang_go.go_dir_scope`), so while the two differ, its calls bind none of the package's
+     definitions through the import, the top-level file's own edges name ids its symbol rows
+     do not hold, and `code.callers` and `code.callees` of its definitions can answer empty.
+     The name gate of each build reads both scopes as a script definition's. N's language
+     gate reads `/.` as the top level, so a Go call keeps N's rows where a `.go` file sits
+     at the top, and N-1's rows of a top-level package only where `root/` holds one, as N-1
+     does. N-1's reads no directory at `/`: a Go call that N-1 derives while N's rows stand
+     binds none of them, at its import or at the repository-wide rung, and can bind the one
+     other definition of its name there, such as that of a `root/` package of the same
+     clause; the second run below derives every Go file again, so that edge does not outlast
+     the runs. A call, base or Markdown reference in another file names the id the name
+     table held when its file was read, so once N re-reads the top-level file,
+     `code.callers` of the definition leaves out the files read before. A call of another
+     language whose name table is gated by class alone, such as a C# call, can bind a Go
+     definition by its bare name; such an edge keeps the id it named until that file's edges
+     are derived again, which the runs below do not do, since such a call does not reach Go
+     code. On N-1, a top-level package and a `root/` package of one clause share the symbol
+     row of a definition both declare with one signature, since the key of
+     `loom.code_symbols` holds no path, and the row names the file indexed last. When N
+     reads the top-level file while the row names it, by a commit or the re-read, the file
+     no longer holds the key and N tombstones the row: the definition in `root/` then has no
+     live symbol row until its file is read again, and `loom code reconcile --heal` does not
+     re-read that file, whose chunks are current. A memory link keeps the name it was last
+     read under. N's local name of a top-level Go file's definition drops the package scope
+     under either name of the top level, `/` or `root` (`anchor.local_name`), so a link N-1
+     wrote as `root.main::Run` follows `/.main::Run` at its file's next change and reads
+     `moved`; N-1 reads a link N wrote as `/.main::Run` `missing` at its file's next change,
+     or `moved` where the file is named after its package clause (`main.go`), until N serves
+     and finds its name again. The Go compiler tier's converter of each build names a
+     top-level package as that build's lane does, and a module keeps the compiler rows of
+     the pass that converted it last, so the two tiers' rows of a top-level package's
+     definitions do not fold until a pass of N converts its module, which the Go tier does
+     when a commit changes a `.go`, `go.mod` or `go.sum` file of the module. As soon as N
+     serves alone, re-read the top-level `.go` files with `loom code backfill --paths-file`
+     and `--embed`, then, once that run has finished, every Go and Markdown file the same
+     way with `--edges-second-pass`
+     ([after upgrading](../features/code-index/overview.md#language-support)). The second
+     run reads its files in list order, and until it reads a `root/` file whose row the
+     first run tombstoned, a caller of that `root/` package finds none of its definitions
+     and can bind the top-level one by its bare name. Its edge pass then derives the edges
+     of every listed file again against the finished name table: it parses each file a
+     second time and writes only the edges and declined sites that change. Rollback: the
+     same two runs on N-1 restore its names. `tests/unit/test_code_go_top_level.py` checks
+     N's names and ids, the importer edges, the language gate, that the `root/` re-read
+     restores the row a top-level read tombstones and that a call bound before it binds the
+     `root/` definition once derived again, `tests/unit/test_code_anchor.py` the link that
+     follows a definition across the two names, `tests/unit/test_code_link_deps.py` the code
+     a link's definition calls, and `tests/unit/test_scip_go_names.py` the compiler tier's
+     names; the mixed-version gate does not check this rule.
+
+775. **A validation refusal names a caller's key whole or not at all on N only** (no
+     migration, no statement; the text of `error` in the `args` map of a refused call's
+     row of `loom.agent_events` and of `error_text` in `loom.code_search_trace` changes
+     form): N lists each key of an error's `loc` whole, in the `detail.errors` of a 422
+     `VALIDATION_FAILED`, the `structuredContent.errors` of the MCP tool error of the
+     same call and the `detail` of a route's own 422. A key that cannot be listed (an
+     empty key, or one past 2,046 bytes as an answer lists it) ends `loc` at its parent,
+     and `msg` then ends with ` (at a key whose name is not shown)`. N-1 cuts a key past
+     64 characters to its first 63 and `…`, and lists an empty key as `""`. N lists the
+     errors after the first only while the `loc`s listed take at most 16,384 bytes
+     together as JSON with ASCII escapes, so it can list fewer than 20 errors and count
+     the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
+     of segments and `errors_more` as the count left out on both builds, and a client
+     that compares a `loc` with the keys it sent finds a long key whole on N and cut on
+     N-1. N's rows write `<field>: <message>`: a key or name segment that would take the
+     field past 100 characters, or that the 200-character bound would change, ends the
+     field at its parent with ` (at a name that is not shown)`; an index never ends it,
+     so the indexes after its last name can take it past 100; a note that ends a listed
+     `msg` moves to after the field; and the later errors follow in order while each
+     fits whole. N-1's rows join every error and cut the text at 200 characters, which
+     can cut a key or drop the message. The code, the class and the
+     200-character bound are the same on both builds. Each build writes the rows of the
+     calls it serves and no build rewrites one, so the rows of a rollout hold both forms
+     for one refusal. No server, dashboard, CLI or SDK reader parses the text; a history
+     rule whose leaf names `error` in `args_equal` compares the text of the build that
+     wrote the row. The server package's client line reads the answer of either build.
+     No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py`,
+     `tests/unit/test_code_trace_decidable.py` and
+     `tests/unit/test_cli_client_resolution.py` check N's answers, rows and line. The
+     mixed-version gate does not check this rule.
+
+776. **The audit row of a key a request to forget removed** (no migration, no stored
+     form, no statement): on N a request to forget that `memory.set_from_messages` lands
+     writes one `memory.delete` audit row for each key it removed, naming who asked, the
+     key and `via`, with `queued` for a window replayed from the queue and an
+     `unconfirmed` outcome for a key whose delete failed or was cancelled. A delete the
+     server refused wrote no tombstone and leaves no row. N-1 writes none: under the
+     ClickHouse authority a key it removes this way has no audit row. A window is
+     extracted by the build of the replica that takes it, so a removal has its row only
+     where a replica on N extracted the window, which is every window once every replica
+     runs N. The insert fails open, as an op's audit row does: a row whose insert failed
+     is counted (`audit_writes_dropped`), and a process that stops before the insert
+     writes none. The audit rows are ordinary ones: a rollback needs no step. The
+     dashboard of N-1 knows no `outcome` and words an `unconfirmed` row as a memory that
+     was deleted, until the browser loads N's bundle.
+     `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
+     does not check this rule.
+
+777. **Field classes are written once every replica masks them**
+     (`393_grant_field_classes.sql` and `pg_migrations/160_grant_field_classes.sql`;
+     `field_classes.FIELD_CLASSES_MIGRATION`). N masks the values of a facet field a
+     source profile declares with a class, and reads the classes a grant lists from the
+     grant's `field_classes` column, which N-1 neither writes nor reads. N-1 would serve
+     a classed value in clear, store a facet rule's `field_class` it then refuses to
+     read, and write a grant row without the column, which a ClickHouse insert fills
+     with `[]`. So N refuses a `grants.create` that lists `field_classes`, and a profile
+     apply or source add whose facet rule gains a class, 503 `OVERLOADED`
+     `rollout_incomplete` with a 30-second retry until `machines.fleet_at` says every
+     live process runs migration 393: no class exists while N-1 serves, so N masks
+     nothing N-1 serves. On ClickHouse, a grant N-1 writes once classes exist lists
+     none, which masks more and never less; N's next write of the grant without the
+     field keeps the classes of its live row. Under the Postgres authority, N-1's upsert
+     sets only the columns it knows, so a grant it writes keeps the classes stored on
+     the row, through a role change and through a revocation and a new grant. A
+     rollback leaves the column and the rules: the earlier build reads a grant row
+     without its classes and serves every value in clear, and refuses a profile whose
+     stored facet rule names a class, as for any rule it cannot read, so it derives
+     nothing for that source. Before a rollback, an admin removes `field_class` from
+     every profile's facet rules, restricts the namespaces whose readers must not see
+     the values, and under the Postgres authority clears every grant's classes
+     (`field_classes: []`), so a grant revoked during the rollback lists none once N
+     serves again ([upgrades](../operations/upgrades.md#field-classes)).
+     `tests/unit/test_field_classes.py`, `tests/unit/test_grant_cache_classes.py` and
+     `tests/unit/test_field_masking.py` check N's side; the mixed-version gate checks that
+     a grant each build writes reads on the other, N's refusal while N-1 serves, N's
+     write of `[]`, N-1's `ignored_args`, N's write of a class once N-1 stops and its
+     role change that keeps it, and that a grant N-1 revokes and writes again lists no
+     class.
+778. **Writes are labelled once every replica stores labelled rows**
+     (`394_write_labels_gate.sql`, no statement; `label_scope.WRITE_LABELS_MIGRATION`): N
+     stores a `memory.set`, `memory.pin` or `knowledge.upsert` whose label names a
+     namespace in the target's derived shadow once every live process runs
+     `373_run_reads.sql` (`label_scope.LABEL_MIGRATION`), which N-1 runs too. N-1 serves no
+     shadow row, so a row N stored labelled stays hidden from it, but it computes no label:
+     it stores the same write unlabelled in the target and names the label fields in
+     `ignored_args`. N-1's conflict resolver skips no shadow, so N flags no shadow row
+     `conflicted` and leaves none owed a judgement: N-1 finds none to judge against another
+     label set's rows. So `ops.capabilities` and `/v1/whoami` answer `write_labels: pending`
+     until `machines.fleet_at` says every live process runs the gate migration, and a
+     client built with `require_write_labels` holds those writes until then
+     ([labels](labels.md#rolling-upgrades)). The mixed-version gate checks that N reports
+     `pending` beside an N-1 without the gate migration (`labelled_rows_across`).
+
+779. **Turn-map participants can hold person keys** (`395_person_identities.sql`: the
+     column `person_keys` of `loom.discussion_turns`, default `[]`, and its index
+     `idx_person_keys`; `person_identity.PERSON_IDENTITY_MIGRATION`): N's speaker preview
+     reads the upstream ids of the participants whose stored person identity holds the
+     person's keys (S10: a Slack map's member ids and the code-host, tracker and wiki user
+     ids) and records each as a `preview_identified` row of its record, and N's
+     confirmation adds the recorded ids to the stored scope's member ids and upstream ids;
+     N-1 does neither. So a writer of a participant's keys waits until `machines.fleet_at`
+     says every live replica runs migration 395, and N itself writes none: while N-1
+     serves, S10 finds nothing, no row is recorded, and a confirmation N-1 answers for a
+     preview N took loses no id. N-1 inserts the column's default, ignores a participant's
+     `person_keys` key and reads a scope N stored, whose added ids are hashes as the
+     request's are. The index is metadata N-1 never reads, and no row holds a key before
+     the gate opens, so no older part needs it materialized. Once the gate opens, a writer
+     stamps keys linked through an upstream id only on a participant S10 reads by that id,
+     and another participant's keys only from its own email, which it also stores and an
+     erasure by that email matches: a participant holding keys and no id or email an
+     erasure path finds would outlive the person's erasure.
+     `tests/unit/test_schema_baseline.py` ties the mark to the file; the mixed-version gate
+     does not check this rule.
+
+780. **Identity turns and the per-reader group cap** (no migration; `kinds` on
+     `knowledge.source.worker.claim` and `turn_kind` in its answer; the op
+     `knowledge.source.worker.put_identities`; `identity_stream` and `identity_kind` on
+     `knowledge.source.worker_assign` and its preview, and in the answer of
+     `knowledge.source.inspect`; `identities` in an assigned source's sync answer; the
+     explanation codes `group_cap_exceeded` and `group_cap_unknown`; the stored option
+     keys of the same names, the sync state key `identities` and a source's over-cap row,
+     the group `''` of `loom.knowledge_group_members`). A dashboard of N-1 shows a code
+     it has no words for as such. N-1 names `kinds` in `ignored_args` and offers
+     document turns only, and its claim answer carries no `turn_kind`, which N's worker
+     reads as a document turn. A worker of N-1 sends no `kinds`, so N offers it document
+     turns only and the source's groups, which no identity turn wrote, admit nobody. N-1
+     names `identity_stream` and `identity_kind` in `ignored_args` and stores neither,
+     and each assignment, pause or resume of an assigned source it writes stores the
+     options without them, which ends the source's identity turns, and its groups admit
+     nobody, until the stream is assigned again; its update of the source's
+     `discover_org_wide` or `reads_as` keeps every other stored option. No new field is a
+     close match of a field N-1 declares on the op that takes it, so none is refused as
+     a misspelling. While both builds serve, an N-1 replica refuses an identity turn's
+     `renew` as `CLAIM_LOST`, since it does not parse the claim, and answers its
+     `put_identities` 404, after which the worker stops the turn without its last put;
+     the source's turn lease then runs out within
+     `knowledge_source_sync_max_pass_seconds`, as after a document turn an N-1 answer
+     stopped, the identity turn then waits as a failed one (its claim recorded that
+     wait), and the memberships keep the `read_at` of the last whole turn.
+     N-1 copies the sync state's other keys when it writes one, so it keeps
+     `identities`. N-1 reads no membership of an assigned source, so a group entry of
+     one admits nobody on an N-1 replica, and it never reads the over-cap row: it
+     applies no per-reader cap, and its crawl publication tombstones a crawl source's
+     over-cap row, which leaves that source uncapped until N's next publication. N-1
+     journals that tombstone by a group row's rules, as a restriction, although it lifts
+     the cap, so no widening record is written for a restore to make again. A
+     rollback leaves the option keys, which N-1 ignores, the memberships, which it reads
+     for no assigned source, and the entity records of origin `stream:<source name>`.
+     `tests/unit/test_source_worker_identities.py` and
+     `tests/unit/test_crawl_group_membership.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+781. **A personal agent token reads its creator's connected accounts live** (no
+     migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
+     signs the optional Boolean `live_accounts` claim into a personal agent token unless
+     the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
+     and permission rechecks of the creator's connected sources for a token that carries
+     the claim beside `reads_as_creator`. N-1 does not read the claim, so it runs none of
+     them for that token and answers it as before (`owner` or `identity` skips,
+     `not_permitted`, and a live search whose live section fails as unavailable, where N
+     searches it): a mixed fleet fails closed. N answers a live search from a token that
+     names no person (a Standard token, or a personal token without the claim)
+     `not_served`, which unified search skips as `not_permitted` while it keeps its
+     service legs; N-1 fails that live section as unavailable. A token N-1 mints carries
+     no claim, and N reads a missing claim as false, so it keeps what it had until the
+     person mints another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
+     when it was on, the SDKs raise `NotAppliedError` with the minted token, the CLI
+     prints the token and says so, and the dashboard notes that such a token does not
+     search connected accounts live. N also counts a delegated token's flat `admin` in
+     the closed rows of `namespace.browse` and `code.repos` only where its creator holds
+     an admin grant in the org, and caps a delegated token's memory search `top_k` at its
+     creator's grant, where N-1 goes by the token's own role: each replica answers by its
+     own rule, and neither stores anything. The principal digest
+     (`context.principal_of`) counts the claim on N alone, so a page parked for such a
+     token on one build is not served to it by the other, which answers the page as
+     expired. Nothing is stored, so a rollback needs no step: a token keeps the claim and
+     N-1 ignores it. The mixed-version gate does not check it;
+     `tests/unit/test_live_leg_identity.py`,
+     `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
+     check N's side.
 
 ## What checks them
 
@@ -18532,6 +18790,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 683; skipped where the
   base build has the column or serves no delegation, and the refusal where it reads no
   audience);
+- a grant a base build without the grant column writes lists no field class on this
+  build, the base build lists this build's grants, and while it serves this build
+  refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, writes one that lists `[]`, and the base
+  build names `field_classes` in `ignored_args`; once the base build stops, this build
+  writes a class and a role change it writes keeps it, and once the base build serves
+  again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
+  rule 777; skipped where the base build has the column);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

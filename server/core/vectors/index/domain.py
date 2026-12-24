@@ -48,6 +48,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
+from server.core import naming
+
 
 @dataclass(frozen=True)
 class IndexSpec:
@@ -291,14 +293,16 @@ SKIP_REASONS: Final = (
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 
 # The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
-# each with its rows: every namespace holding live chunk rows of the model bound as
-# `{model:String}` that carry a vector. The copy back-fill walks these namespaces, and
-# a check of the upgrade lists the same ones, so the statement is one constant. It reads
-# narrow columns only: no vector.
+# each with its rows: every namespace but a derived shadow (which the copy never holds,
+# `vector_copy.holds`) holding live chunk rows of the model bound as `{model:String}`
+# that carry a vector. The copy back-fill walks these namespaces, and a check of the
+# upgrade lists the same ones, so the statement is one constant. It reads narrow columns
+# only: no vector.
 COPY_NAMESPACES: Final = (
     "SELECT org, namespace, count() AS n FROM loom.chunks "
     "WHERE embedding_model = {model:String} AND embedding_dim > 0 "
-    "AND doc_superseded_at IS NULL GROUP BY org, namespace"
+    f"AND doc_superseded_at IS NULL AND NOT {naming.shadow_name_sql()} "
+    "GROUP BY org, namespace"
 )
 
 # A pending window that closes this little after a request's `due_by` counts as no

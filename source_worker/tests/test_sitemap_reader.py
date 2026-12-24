@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ import httpx
 import pytest
 from loom_source_worker import service_backend, sync_main
 from loom_source_worker.budget import observation
+from loom_source_worker.loom_client import DOCUMENT_TURNS
 from loom_source_worker.readers import sitemap
 from loom_source_worker.readers.sitemap import AGENT, SitemapSite, robots_allows, robots_rules
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
@@ -86,8 +87,10 @@ class _Held(Loom):
         self.checkpoint = ""
         self.retired: list[str] = []
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        answer = await super().claim(readers, digests)
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
         answer["source"]["checkpoint"] = self.checkpoint
         return answer
 

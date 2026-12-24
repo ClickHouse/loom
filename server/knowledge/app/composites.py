@@ -30,7 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.listed_names import names_fit, quoted_name, shown_name
+from server.core.listed_names import KEY_NOT_SHOWN, names_fit, quoted_name, shown_loc
 from server.core.read_envelope import Applied
 from server.knowledge.api.models_catalog import CatalogCard, CompositeCardView
 from server.knowledge.api.models_composite import (
@@ -55,7 +55,7 @@ from server.knowledge.app.catalog import IndexLine
 from server.knowledge.domain import catalog_card, mark_notes
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
-from server.operations.arguments import unread_keys
+from server.operations.arguments import unread_paths
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -73,8 +73,6 @@ CARD_TYPE: Final = "composite"
 # The reason `applied` gives a caller other than a namespace admin who asked for pending
 # versions.
 ADMIN_ONLY: Final = "namespace_admin_only"
-# What a part's error adds when its place stops at a key no answer can repeat.
-_KEY_NOT_SHOWN: Final = " (at a key whose name is not shown)"
 
 
 def call_op(namespace: str, name: str) -> str:
@@ -88,40 +86,41 @@ def example(decl: dom.Declaration, namespace: str) -> dict[str, Any]:
 
 def _request_error(kind: dom.PartKind, err: ErrorDetails) -> FieldError:
     """The op input's error as a part's, at its place in the part's request:
-    `request.top_k`. A key segment an answer cannot repeat (`shown_name`), such as a
-    caller's key under a closed model, ends the place at its parent, as such a top-level
-    key ends it at `request` (`_unread`), and the message says a name is not shown. A field
-    name always shows, so only a key the caller chose stops it."""
-    at = dom.request_loc(kind, err["loc"])
-    shown: list[str | int] = []
-    for segment in at:
-        if isinstance(segment, str) and shown_name(segment) is None:
-            break
-        shown.append(segment)
-    msg = str(err["msg"])[:200] + (_KEY_NOT_SHOWN if len(shown) < len(at) else "")
-    return FieldError(loc=".".join(["request", *map(str, shown)]), msg=msg)
+    `request.top_k`. A key an answer cannot repeat, such as a caller's key under a closed
+    model, ends the place at its parent (`shown_loc`), as such a top-level key ends it at
+    `request` (`_unread`), and the message says a key's name is not shown."""
+    at, hidden = shown_loc(dom.request_loc(kind, err["loc"]))
+    msg = str(err["msg"])[:200] + (KEY_NOT_SHOWN if hidden else "")
+    return FieldError(loc=".".join(["request", *map(str, at)]), msg=msg)
 
 
-def _unread(op_name: str, model: type[pydantic.BaseModel], payload: Any) -> list[FieldError]:
-    """An error for each top-level key of a part's op input (`dom.op_payload`) that the
-    op's input model has no field for (`unread_keys`): the op would drop it, so a stored
-    request holds none. A key a transport reads off a call (`TRANSPORT_KEYS`) is one too
-    unless the op has a field for it: a part runs through no transport, so nothing would
-    read it. The keys are named together or, when they cannot all be listed (`names_fit`),
-    not at all, in one error at `request`."""
-    unread = list(unread_keys(model, payload, skip=frozenset()))
-    if not names_fit(unread):
+def _unread(
+    op_name: str, kind: dom.PartKind, model: type[pydantic.BaseModel], payload: Any
+) -> list[FieldError]:
+    """An error for each key of a part's op input (`dom.op_payload`), at the top level or
+    inside an object a field of the input reads, that the model there has no field for
+    (`unread_paths`): the op would drop it, so a stored request holds none. A key a
+    transport reads off a call (`TRANSPORT_KEYS`) is one too unless the op has a field for
+    it: a part runs through no transport, so nothing would read it. Each error is at the
+    key's place in the part's request, `request.where.0.opp`. The keys are named together
+    or, when they cannot all be listed (`names_fit`), not at all, in one error at
+    `request`."""
+    unread = [dom.request_loc(kind, at) for at in unread_paths(model, payload)]
+    if not names_fit(str(at[-1]) for at in unread):
         told = f"The request holds keys {op_name} has no field for; their names are not shown"
         return [FieldError(loc="request", msg=told)]
-    return [FieldError(loc=f"request.{k}", msg=f"{op_name} has no such field") for k in unread]
+    return [
+        FieldError(loc=".".join(["request", *map(str, at)]), msg=f"{op_name} has no such field")
+        for at in unread
+    ]
 
 
 def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Part) -> PartCheck:
     """The part's request, its bindings filled with placeholders, checked against its op's
-    own input model, a key it has no field for refused; an error under a path a column
-    fills is left to the run, where the value exists. The op's handler limits apply at
-    run, and the part's namespace is not checked for reach: a part may read a namespace
-    only some callers read."""
+    own input model, a key it has no field for refused at any depth; an error under a path
+    a column fills is left to the run, where the value exists. The op's handler limits
+    apply at run, and the part's namespace is not checked for reach: a part may read a
+    namespace only some callers read."""
     from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this module
 
     op_name = dom.PART_OPS[part.kind]
@@ -144,7 +143,7 @@ def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Par
     except LoomServerError as e:  # an input model's own refusal, such as a field pair
         where = str(e.extra.get("field") or "")
         errors = [FieldError(loc=f"request.{where}" if where else "request", msg=e.message[:200])]
-    errors += _unread(op_name, op.input_model, payload)
+    errors += _unread(op_name, part.kind, op.input_model, payload)
     return PartCheck(id=part.id, kind=part.kind, op=op_name, valid=not errors, errors=errors)
 
 

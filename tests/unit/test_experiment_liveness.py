@@ -647,8 +647,8 @@ def test_memory_set_hears_its_row_once_it_landed(
     async def resolve(inp: Any) -> tuple[Any, str, str]:
         return inp, "experiment", ""
 
-    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None]:
-        return None, planned, None
+    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None, None]:
+        return None, planned, None, None
 
     async def unguarded(*_a: Any) -> tuple[bool, None]:
         return False, None

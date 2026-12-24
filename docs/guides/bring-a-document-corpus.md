@@ -229,9 +229,10 @@ a source assigned with `--access mirrored`, each put also carries `access`: the
 ```
 
 The copy is then read only by the readers its list admits, while `checked_at` is within
-the source's `permission_lag_bound_s`. A group admits nobody: a source synced by worker
-turns reads no group's members (`groups_not_expanded`), so name each reader by email or
-domain. A put without `access` on a mirrored source answers `access_missing` and stores
+the source's `permission_lag_bound_s`. A group admits nobody (`groups_not_expanded`)
+unless the source is assigned with `identity_stream` and its worker reads users and
+groups ([identity stream](../architecture/access-lists.md#identity-stream)), so
+otherwise name each reader by email or domain. A put without `access` on a mirrored source answers `access_missing` and stores
 nothing, and a put with it on any other source is refused with 422
 ([access lists on worker uploads](../architecture/access-lists.md)).
 
