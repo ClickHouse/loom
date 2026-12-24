@@ -99,6 +99,7 @@ from server.memory.domain.worklist import (
     Kind,
     run_numbers,
 )
+from server.memory.store import change_requests as change_requests_store
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
 from server.memory.store import lifecycle, receipt_reads
@@ -212,6 +213,7 @@ FIXED_ORDER = [
     "discussion_decision",
     "proposal",
     "link_suggestion",
+    "change_request",
     "duplicate",
     "learning",
     "curator_draft",
@@ -482,6 +484,16 @@ def no_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(suggestions_store, "pending_count", count)
     monkeypatch.setattr(suggestions_store, "pending_page", page)
+
+
+@pytest.fixture(autouse=True)
+def no_change_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace's open change requests, as their store pages them: none."""
+
+    async def page(org: str, namespace: str, **_: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(change_requests_store, "open_page", page)
 
 
 @pytest.fixture(autouse=True)
@@ -1104,6 +1116,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "discussion_decision",
         "proposal",
         "link_suggestion",
+        "change_request",
         "duplicate",
         "learning",
         "curator_draft",
@@ -1210,6 +1223,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("discussion_decision", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
+        ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -1389,6 +1403,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("discussion_decision", 0),
         ("proposal", 0),
         ("link_suggestion", 0),
+        ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -1972,9 +1987,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # the stored count of its kind is shown to an admin alone. The upstream kind reads its
     # caller for an entry's count of other writers' rows alone: its total is the
     # namespace's whoever reads. The suggestion kind reads its caller for the held rows it
-    # sees, as the proposals do, whatever its role, and the kind of the replaced decisions
-    # for its label scope.
-    by_reach = {"upstream_changed", LINK_SUGGESTION, "names_replaced"}
+    # sees, as the proposals do, whatever its role, and the kinds of the change requests and
+    # of the replaced decisions for its label scope.
+    by_reach = {"upstream_changed", LINK_SUGGESTION, "change_request", "names_replaced"}
     assert by_reach.isdisjoint(worklist_app.ANY_CALLER)
     assert worklist_app.LISTERS[LINK_SUGGESTION] is link_suggestions.waiting_for_worklist
     assert worklist_rules.NARROWED_BELOW_ADMIN == (
@@ -2721,6 +2736,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("discussion_decision", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
+        ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -2882,6 +2898,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "discussion_decision",
         "proposal",
         "link_suggestion",
+        "change_request",
         "duplicate",
         "learning",
         "curator_draft",

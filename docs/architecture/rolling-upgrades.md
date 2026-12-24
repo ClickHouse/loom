@@ -17326,12 +17326,12 @@ in ClickHouse as before.
      read from the versions both builds write, so a correction or a `memory.verify` through
      N-1 clears it on N at the next read. N-1's answers carry neither field and its printed
      lines no such words, and a client reads an absent field as not served. N-1 names the
-     kind in `unknown_kinds` and answers no total for it: `loom worklist --kind
-     names_replaced` exits 1 on that answer, and the dashboard's list says that it becomes
-     available when every server runs the release, beside the changed upstreams, which N-1
-     serves. A coding-agent plugin older than the one that reads these words as Loom's own
-     prints a marked memory once more when its file is read. A rollback leaves nothing
-     behind. `tests/unit/test_names_replaced_lines.py` and
+     kind in `unknown_kinds` and answers no total for it, so
+     `loom worklist --kind names_replaced` exits 1 on that answer, and the dashboard's list
+     says that it becomes available when every server runs the release, beside the changed
+     upstreams, which N-1 serves. A coding-agent plugin older than the one that reads these
+     words as Loom's own prints a marked memory once more when its file is read. A rollback
+     leaves nothing behind. `tests/unit/test_names_replaced_lines.py` and
      `tests/integration/test_names_replaced_reads.py` check N's side; the mixed-version gate
      does not check this rule.
 

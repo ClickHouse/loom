@@ -755,8 +755,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Fourteen kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 14
+    # Fifteen kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 15
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
