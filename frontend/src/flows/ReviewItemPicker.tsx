@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
@@ -6,12 +6,17 @@ import type { Identity } from "../api";
 import { listKnowledge, searchKnowledge } from "../api/knowledge";
 import { listMemories } from "../api/memory";
 import type { ItemTarget } from "../api/stewardship";
+import { toastError } from "../components/Toast";
 import { Alert, Chip, Loading } from "../components/ui";
+import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { errorLine } from "../lib/errorWords";
 import { previewValue } from "../lib/format";
 import { useMounted } from "../lib/hooks";
 import { targetName } from "../lib/stewardship";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
+import { drawnRows } from "../lib/useShowMore";
+import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { StewardshipDialog } from "./StewardshipDialog";
 
 type Kind = ItemTarget["kind"];
@@ -21,6 +26,15 @@ type Page = { matches: Match[]; next?: Position; hint?: string };
 type Result = Page | { error: string };
 
 const LIMIT = 12;
+
+const keyOf = (item: ItemTarget) => (item.kind === "document" ? item.uri : JSON.stringify([item.agent, item.key]));
+
+// A path page can repeat a text match. A new memory can shift a page boundary.
+function appendPage(before: Page | null, page: Page): Page {
+  const byTarget = new Map<string, Match>();
+  for (const row of [...(before?.matches ?? []), ...page.matches]) byTarget.set(keyOf(row.target), row);
+  return { ...page, matches: [...byTarget.values()], hint: page.hint ?? before?.hint };
+}
 
 async function memories(id: Identity, query: string, signal: AbortSignal, { offset = 0 }: Position): Promise<Page> {
   const page = await listMemories({ ...id, user_id: "-", session_id: "-" }, LIMIT, {
@@ -65,19 +79,19 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
     }),
     query && !cursor ? searchKnowledge(id, query, LIMIT, { filters: { words: true }, signal }) : null,
   ]);
-  const found = new Map<string, Match>();
+  const matches: Match[] = [];
   for (const row of [...page.rows, ...(hits?.results ?? [])]) {
-    if ("text_owner" in row && row.text_owner?.kind === "source") continue;
-    if ("synced_from" in row && row.synced_from && row.synced_from.kind !== "repo_file") continue;
-    if (!row.source_uri || (row.namespace && row.namespace !== id.namespace) || found.has(row.source_uri)) continue;
-    found.set(row.source_uri, {
+    // Both a shared copy and a mirror can name a source. Only the server can tell
+    // whether this namespace holds the document when an admin assigns it.
+    if (!row.source_uri || (row.namespace && row.namespace !== id.namespace)) continue;
+    matches.push({
       target: { kind: "document", uri: row.source_uri },
       preview: row.title || "",
     });
   }
   const next = page.next_cursor;
   return {
-    matches: [...found.values()],
+    matches,
     next: next && next !== cursor ? { cursor: next } : undefined,
     hint:
       hits && hits.results.length >= LIMIT
@@ -100,10 +114,19 @@ export function ReviewItemPicker({
   const [kind, setKind] = useState<Kind>("memory");
   const mounted = useMounted();
   const [text, setText] = useState("");
-  const [pages, setPages] = useState<Position[]>([]);
-  const position = pages.at(-1);
+  const [before, setBefore] = useState<Page | null>(null);
   const [target, setTarget] = useState<ItemTarget | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
+  const [answer, setAnswer] = useState<Result | null>(null);
+  const result = answer ?? before;
+  const next = result && "matches" in result ? result.next : undefined;
+  const list = useRef<HTMLUListElement>(null);
+  const empty = useRef<HTMLParagraphElement>(null);
+  const markShown = useLastPageFocus({
+    loading: !answer,
+    more: !!next,
+    rows: () => drawnRows(list.current, "data-target"),
+    fallback: () => empty.current,
+  });
   const [retry, setRetry] = useState(0);
   const query = text.trim();
   const isMemory = kind === "memory";
@@ -112,23 +135,32 @@ export function ReviewItemPicker({
     if (tooLong) return;
     const controller = new AbortController();
     const { signal } = controller;
-    setResult(null);
+    setAnswer(null);
     const timer = window.setTimeout(
       async () => {
         try {
-          const page = await (isMemory ? memories : documents)(identity, query, signal, position ?? {});
-          if (!signal.aborted) setResult(page);
+          const page = await (isMemory ? memories : documents)(
+            identity,
+            query,
+            queueReadSignal(signal),
+            before?.next ?? {},
+          );
+          if (!signal.aborted) setAnswer(appendPage(before, page));
         } catch (e) {
-          if (!signal.aborted) setResult({ error: errorLine(e, { read: true }) });
+          if (signal.aborted) return;
+          if (before) {
+            toastError("Load more failed", e, { read: true });
+            setAnswer(before);
+          } else setAnswer({ error: errorLine(e, { read: true }) });
         }
       },
-      query && !position ? 250 : 0,
+      query && !before ? 250 : 0,
     );
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [identity, isMemory, query, position, retry, tooLong]);
+  }, [identity, isMemory, query, before, retry, tooLong]);
 
   if (target)
     return (
@@ -142,9 +174,8 @@ export function ReviewItemPicker({
       />
     );
   const label = isMemory ? "Search shared memories by key or text" : "Search documents by path or text";
-  const next = result && "matches" in result ? result.next : undefined;
   const switchKind = (value: Kind) => {
-    setPages([]);
+    setBefore(null);
     setKind(value);
   };
   return (
@@ -165,14 +196,14 @@ export function ReviewItemPicker({
           placeholder={label}
           value={text}
           onChange={(value) => {
-            setPages([]);
+            setBefore(null);
             setText(value);
           }}
         />
         <p className="m-0 text-sm text-text-muted">
           {isMemory
             ? "Only shared memories qualify. Check the writing agent when keys repeat."
-            : "Choose a document this namespace owns. Personal documents and copies from connected sources don’t qualify."}
+            : "Choose a shared document stored here. Synced copies qualify if this namespace stores them. Personal documents and copies stored only in a source mirror don’t."}
         </p>
         {tooLong ? (
           <Alert state="danger" role="alert" text="Use up to 200 characters to search for a memory." />
@@ -186,21 +217,18 @@ export function ReviewItemPicker({
             </Button>
           </div>
         ) : !result.matches.length ? (
-          <p className="m-0 text-sm" role="status">
-            {next || position || result.hint
-              ? "No eligible items on this page."
+          <p className="m-0 text-sm" role="status" ref={empty} tabIndex={-1}>
+            {next || result.hint
+              ? "No eligible items in these results."
               : isMemory
                 ? "No shared memories found."
                 : "No documents found."}
             {query && !next && " Try a different search."}
           </p>
         ) : (
-          <ul className="m-0 flex list-none flex-col gap-3 p-0">
+          <ul ref={list} className="m-0 flex list-none flex-col gap-3 p-0">
             {result.matches.map(({ target: item, preview }) => (
-              <li
-                key={item.kind === "document" ? item.uri : JSON.stringify([item.agent, item.key])}
-                className="min-w-0"
-              >
+              <li key={keyOf(item)} data-target={keyOf(item)} className="min-w-0">
                 <Link
                   component="button"
                   type="button"
@@ -223,27 +251,25 @@ export function ReviewItemPicker({
             {result.hint}
           </p>
         )}
-        {!tooLong && (position || next) && (
+        {!tooLong && result && "matches" in result && (next || before) && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="secondary"
-              htmlType="button"
-              disabled={!position}
-              onClick={() => setPages(pages.slice(0, -1))}
-            >
-              Previous page
-            </Button>
+            {next && (
+              <BusyButton
+                type="secondary"
+                htmlType="button"
+                busy={!answer}
+                onClick={() => {
+                  markShown(result.matches.map(({ target }) => keyOf(target)));
+                  setAnswer(null);
+                  setBefore({ ...result });
+                }}
+              >
+                Load more
+              </BusyButton>
+            )}
             <span role="status" className="text-sm">
-              Page {pages.length + 1}
+              {result.matches.length} shown
             </span>
-            <Button
-              type="secondary"
-              htmlType="button"
-              disabled={!next}
-              onClick={() => next && setPages([...pages, next])}
-            >
-              Next page
-            </Button>
           </div>
         )}
       </div>

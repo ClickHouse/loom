@@ -25,6 +25,7 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent, isOpAbsentNotMissing } from "../lib/opAbsent";
 import { ABSENT, coverageLine, DOCUMENT_REVIEW_COVERS, resultLabel, stewardName, targetName } from "../lib/stewardship";
 import { versionTime } from "../lib/versionTime";
+import { queueReadSignal } from "../views/admin/queueReadSignal";
 
 const CHOICES: readonly ChoiceOption<ReviewResult>[] = [
   {
@@ -173,7 +174,8 @@ export function StewardshipReviewDialog({
   const name = targetName(target);
 
   useAbortableEffect(
-    (signal, live) => {
+    (cancel, live) => {
+      const signal = queueReadSignal(cancel);
       const read =
         target.kind === "document"
           ? getKnowledge(scope, target.uri, { signal }).then(shownDocument)
@@ -391,7 +393,7 @@ export function ReviewHistory({
   useAbortableEffect(
     async (signal, live) => {
       try {
-        const answer = await getStewardship({ org, namespace }, target, { signal });
+        const answer = await getStewardship({ org, namespace }, target, { signal: queueReadSignal(signal) });
         if (live()) setReviews(answer.reviews ?? []);
       } catch (e) {
         if (live()) setError(errorLine(e, { read: true }));

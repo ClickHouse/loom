@@ -12,6 +12,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { toast } from "../components/Toast";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
+import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
   ABSENT,
@@ -73,7 +74,7 @@ export function StewardshipDialog({
 
   useAbortableEffect(
     (signal, live) => {
-      getStewardship({ org, namespace }, target, { signal })
+      getStewardship({ org, namespace }, target, { signal: queueReadSignal(signal) })
         .then((r) => {
           if (!live()) return;
           setRead(r);
@@ -238,7 +239,11 @@ export function StewardshipDialog({
                       <p id="steward-days-hint" className="mt-1.5 text-xs text-text-muted">
                         From {MIN_DAYS} to {MAX_DAYS} days.{" "}
                         {!assigned &&
+                          !item?.last_review &&
                           "The first review is due immediately. Confirming the content starts the interval."}
+                        {!assigned &&
+                          item?.last_review &&
+                          "Review history stays with this item. A confirmation of the current content still counts."}
                         {!steward.trim() &&
                           " Without an owner, the backup covers this item. With no backup, it stays unassigned."}
                       </p>

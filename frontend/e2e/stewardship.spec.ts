@@ -329,7 +329,7 @@ for (const [kind, width] of [
             row,
             { source_uri: "repo-doc:policy:returns.md", title: "Support policy", synced_from: { kind: "repo_file" } },
             { ...row, source_uri: "other.md", namespace: "elsewhere" },
-            { ...row, source_uri: "copy.md", synced_from: { source: "remote" } },
+            { ...row, source_uri: "copy.md", synced_from: { kind: "gdrive", name: "Support" } },
           ],
         },
       });
@@ -353,7 +353,8 @@ for (const [kind, width] of [
       .fill("refund");
     const match = choose.getByRole("button", { name: doc ? key : /policy\/refund-window.*support/ });
     await expect(match).toBeVisible();
-    await expect(choose.getByRole("listitem")).toHaveCount(2);
+    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 3 : 2);
+    if (doc) await expect(choose.getByRole("button", { name: "copy.md" })).toBeVisible();
     if (doc) await expect(choose.getByRole("button", { name: "repo-doc:policy:returns.md" })).toBeVisible();
     if (!doc) await expect(choose.getByText("The second policy")).toBeVisible();
     expect(await sideways(page)).toBeLessThanOrEqual(0);
@@ -411,28 +412,25 @@ test("a page without eligible items still leads to the next shared item", async 
   await page.goto("/admin/review_queue?tab=stewardship");
   await page.getByRole("button", { name: "Add for review" }).click();
   const picker = page.getByRole("dialog", { name: "Add for review" });
-  const next = picker.getByRole("button", { name: "Next page" });
-  const previous = picker.getByRole("button", { name: "Previous page" });
-  const empty = picker.getByText("No eligible items on this page.");
+  const next = picker.getByRole("button", { name: "Load more" });
+  const empty = picker.getByText("No eligible items in these results.");
   await expect(empty).toBeVisible();
   await expect(picker.getByRole("listitem")).toHaveCount(0);
-  await next.click();
-  await expect(picker.getByRole("button", { name: /refunds.*support/ })).toBeVisible();
-  await expect(next).toBeDisabled();
-  await previous.click();
-  await expect(empty).toBeVisible();
-  await next.click();
+  await next.press("Enter");
+  await expect(picker.getByRole("button", { name: /refunds.*support/ })).toBeFocused();
+  await expect(next).toHaveCount(0);
   await picker.getByPlaceholder("Search shared memories by key or text").fill("narrowed");
   await expect(picker.getByRole("button", { name: /narrowed/ })).toBeVisible();
   await expect(next).toHaveCount(0);
   await picker.getByPlaceholder("Search shared memories by key or text").clear();
   await next.click();
   await picker.getByText("Documents", { exact: true }).click();
-  await expect(empty).toBeVisible();
-  await expect(previous).toBeDisabled();
-  await next.click();
-  await expect(picker.getByRole("button", { name: "support.md" })).toBeVisible();
-  await expect(next).toBeDisabled();
+  const synced = picker.getByRole("button", { name: "source.md" });
+  await expect(synced).toBeVisible();
+  await next.press("Enter");
+  await expect(picker.getByRole("button", { name: "support.md" })).toBeFocused();
+  await expect(synced).toBeVisible();
+  await expect(next).toHaveCount(0);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
   expect(await violations(page)).toEqual([]);
 });

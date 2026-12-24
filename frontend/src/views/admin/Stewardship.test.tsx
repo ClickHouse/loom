@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMemory, listGrants, isSingleUser, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import * as memory from "../../api/memory";
 import {
   assignStewardship,
   getStewardship,
@@ -149,6 +150,34 @@ const drawn = (table: HTMLElement) =>
     .map((row) => row.querySelector("[data-row-open]")?.textContent);
 
 describe("the Stewardship tab", () => {
+  it("offers a retry when the picker reaches its read deadline", async () => {
+    seed("admin");
+    const list = vi
+      .spyOn(memory, "listMemories")
+      .mockImplementationOnce(
+        (_id, _limit, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+          }),
+      )
+      .mockResolvedValue({ entries: [], total: 0, today: 0, truncated: false });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      render(<StewardshipPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Add for review" }));
+      await waitFor(() => expect(list).toHaveBeenCalled());
+      act(() => deadline.abort());
+      timeout.mockRestore();
+      const picker = await screen.findByRole("dialog", { name: "Add for review" });
+      await userEvent.click(await within(picker).findByRole("button", { name: "Retry" }));
+      expect(await within(picker).findByText("No shared memories found.")).toBeVisible();
+    } finally {
+      list.mockRestore();
+      timeout.mockRestore();
+    }
+  });
+
   it("lets a viewer check who reviewed the item without opening a write form", async () => {
     seed("viewer");
     vi.mocked(getStewardship).mockResolvedValue({
@@ -632,6 +661,22 @@ describe("the stewardship item dialog", () => {
     return entry();
   };
 
+  it("keeps the last confirmation when an admin starts tracking an item again", async () => {
+    seed("admin");
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item("refund-window", {
+        steward: "",
+        review_every_days: 0,
+        last_review: { reviewed_by: "human:ana@example.com", reviewed_at: "2026-09-18T09:00:00Z", result: "confirmed" },
+      }),
+    });
+    await userEvent.click(await drawer(SHARED, vi.fn()));
+    const box = await screen.findByRole("dialog", { name: "Owner & review date · refund-window" });
+    expect(await within(box).findByText(/Review history stays with this item/)).toBeVisible();
+    expect(within(box).queryByText(/first review is due/)).toBeNull();
+  });
+
   // Fails when the drawer's entry addresses another row than the one on screen, sends a
   // field the admin did not set, or saves without telling the page under the drawer.
   it("an admin assigns from the drawer", async () => {
@@ -645,6 +690,7 @@ describe("the stewardship item dialog", () => {
     ).toBeVisible();
     const target = { kind: "memory", key: "refund-window", agent: "support" };
     expect(vi.mocked(getStewardship).mock.calls[0].slice(0, 2)).toEqual([SCOPE, target]);
+    expect(within(box).getByText(/The first review is due immediately/)).toBeVisible();
     const steward = within(box).getByRole("combobox", { name: "Review owner" });
     expect(steward).toHaveAccessibleDescription(/People with a writer or admin grant on this namespace/);
     await userEvent.type(steward, "ana@example.com");
