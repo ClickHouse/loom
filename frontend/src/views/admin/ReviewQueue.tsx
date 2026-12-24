@@ -19,8 +19,6 @@ import {
   listAutoResolved,
   listUnsuperseded,
   auditInstant,
-  restoreMemory,
-  clearMemoryExpiry,
   CLEAN_UP_REASONS,
   isSingleUser,
   openConflicts,
@@ -79,6 +77,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { bringBack } from "../../lib/bringBack";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
@@ -241,6 +240,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
 /** The worklist kinds with no tab of their own, which the Other tab lists. */
 export const OTHER_KINDS = [
   "user_contradicted",
+  "misleading_memory",
   "evidence_changed",
   "stale_section",
   "stale_term",
@@ -2385,15 +2385,12 @@ function AutoResolvedPanel() {
     if (busy.has(k)) return;
     setBusyFor(k, true);
     try {
-      const writer = { org: identity.org, namespace: identity.namespace, agent: r.agent };
-      const session = { user_id: r.user_id, session_id: r.session_id };
-      // An expired memory is live until the expiry sweep deletes it: clearing its expiry
-      // brings it back, and touches nothing once it is deleted.
-      const kept = r.current?.expired && (await clearMemoryExpiry(writer, r.memory_key, session)).touched;
-      const restored =
-        kept ||
-        (await restoreMemory(writer, r.memory_key, { ...session, if_superseded_by: r.superseded_by || undefined }))
-          .restored;
+      const { restored } = await bringBack(
+        { org: identity.org, namespace: identity.namespace, agent: r.agent },
+        r.memory_key,
+        { user_id: r.user_id, session_id: r.session_id, if_superseded_by: r.superseded_by || undefined },
+        r.current?.expired,
+      );
       if (!mounted.current) return;
       setOutcome((m) => new Map(m).set(k, restored ? "restored" : "gone"));
       const said = restored ? `Restored ${r.memory_key}` : `${r.memory_key} changed since; nothing undone`;
@@ -2464,7 +2461,7 @@ function AutoResolvedPanel() {
     <div>
       <p className="text-sm text-text-muted mb-3 max-w-2xl">
         Memories Loom retired on its own in the last 30 days. They no longer come back in recall, but history keeps
-        them. Undo brings one back; one the automatic clean-up expired, for 14 days.
+        them. Undo brings one back. An expired memory can be brought back for 14 days.
       </p>
       <p className="sr-only" aria-live="polite">
         {announcement}

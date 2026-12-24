@@ -1063,6 +1063,10 @@ class AuthSettings(BaseModel):
     # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
     # their expiry from the write, so a change applies to rows written after it.
     run_reads_retention_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
+    # Namespaces one write's label may name after its removals (the target, its default
+    # label, what the public or everyone in the org reaches). A wider label is refused
+    # (label_too_wide) rather than stored for almost nobody.
+    write_label_max_namespaces: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -1880,6 +1884,7 @@ class CodeSettings(BaseModel):
     code_ingest_lanes: int = Field(default=1, ge=1, le=8)
     # Worker processes of a `loom code backfill` index phase that passes no
     # `--workers`. 0 = sized from the host's CPUs and free memory and the run's files.
+    # A LOOM_STORAGE=chdb run always uses one process.
     code_backfill_workers: int = Field(default=0, ge=0)
     # --- vector table compaction ---
     # A bulk `loom code` pass that wrote at least this many chunk rows ends by

@@ -1213,7 +1213,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
-    "memory.clean_up": ("sdk_method",),
+    "memory.clean_up": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.clear": (
         "sdk_method",
         "dashboard",

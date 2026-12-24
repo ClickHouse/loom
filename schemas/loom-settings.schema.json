@@ -913,7 +913,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files."
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A LOOM_STORAGE=chdb run always uses one process."
         },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
@@ -10453,6 +10453,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out."
+        },
+        "write_label_max_namespaces": {
+          "default": 16,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody."
         }
       }
     }

@@ -369,7 +369,7 @@ async def check_acceptance(
 
 class ClickHouseUnreachable(SystemExit):
     """An operator command found no ClickHouse at the configured address, or could not
-    open chDB's data directory: it exits with the reason, not with a traceback."""
+    start chDB: it exits with the reason, not with a traceback."""
 
 
 class ModeStepsOpen(SystemExit):

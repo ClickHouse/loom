@@ -1393,6 +1393,11 @@ settings:
   # their expiry from the write, so a change applies to rows written after it. [live]
   # run_reads_retention_days: 30
 
+  # Namespaces one write's label may name after its removals (the target, its default
+  # label, what the public or everyone in the org reaches). A wider label is refused
+  # (label_too_wide) rather than stored for almost nobody. [live]
+  # write_label_max_namespaces: 16
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -2022,7 +2027,8 @@ settings:
   # code_ingest_lanes: 1
 
   # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
-  # = sized from the host's CPUs and free memory and the run's files. [restart]
+  # = sized from the host's CPUs and free memory and the run's files. A
+  # LOOM_STORAGE=chdb run always uses one process. [restart]
   # code_backfill_workers: 0
 
   # --- vector table compaction ---

@@ -275,10 +275,12 @@ _WRAPPED_BY_CALLERS = {"server/core/chdb.py"}
 
 
 def test_every_client_on_loom_clickhouse_is_wrapped() -> None:
+    # A builder calls a factory of the driver, or the driver's client class by its name.
+    builds = re.compile(r"clickhouse_connect\.get_(?:async_)?client\(|(?<![.\w])AsyncClient\(")
     builders = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
-        if re.search(r"clickhouse_connect\.get_(?:async_)?client\(", path.read_text("utf-8"))
+        if builds.search(path.read_text("utf-8"))
     }
     assert builders == _CLIENT_MODULES | _UNWRAPPED | _WRAPPED_BY_CALLERS
     for module in _CLIENT_MODULES:

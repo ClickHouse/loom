@@ -50,7 +50,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { PageContainer } from "../../layout/PageContainer";
-import { elapsedText } from "../../lib/agentUse";
+import { elapsedText, usedCode } from "../../lib/agentUse";
 import { clientLabel, EMPTY_WORDS } from "../../lib/agentUseWords";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, hoursSince, listTime } from "../../lib/format";
@@ -59,7 +59,16 @@ import { parseChTime } from "../../lib/chTime";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { readBackLabel } from "../../lib/place";
 import { isSessionId } from "../../lib/sessionId";
-import { coverageLines, namesSession, noMemoryLine, SESSIONLESS, silentLine, TRUNCATED } from "../../lib/sessionWords";
+import {
+  coverageLines,
+  memoriesServed,
+  namesSession,
+  noMemoryLine,
+  sessionClient,
+  SESSIONLESS,
+  silentLine,
+  TRUNCATED,
+} from "../../lib/sessionWords";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
 import {
   codeKey,
@@ -521,7 +530,7 @@ export function SessionTimelinePage({
     >
       <span className="font-mono text-xs">{session.slice(0, 16)}</span>
       <CopyButton text={session} label="Copy session id" className="shrink-0" />
-      {client && <Badge text={clientLabel(client)} state="neutral" size="sm" />}
+      {client && <Badge text={sessionClient(client)} state="neutral" size="sm" />}
       <ScopeBadge kind="org" value={org} />
     </PageHeader>
   );
@@ -632,7 +641,7 @@ export function SessionTimelinePage({
                         : codeCount !== null
                           ? counted(codeCount, "code step")
                           : memoryCount !== null && counted(memoryCount, "memory step"),
-                      served > 0 && `${counted(served, "memory", "memories")} served`,
+                      served > 0 && memoriesServed(served),
                       start && end && `${listTime(start)} to ${listTime(end)}`,
                       own && "your session",
                     ]
@@ -1043,7 +1052,8 @@ function CompareDialog({
       .join(" · ");
   };
   const needle = filter.trim().toLowerCase();
-  const others = (listed?.rows ?? []).filter((s) => s.session_id !== session);
+  // A session that used only memory touched no path or symbol to compare.
+  const others = (listed?.rows ?? []).filter((s) => s.session_id !== session && usedCode(s));
   const matching = needle
     ? others.filter((s) =>
         [s.own ? "you" : s.actor, ...s.namespaces.map(label)].some((t) => t.toLowerCase().includes(needle)),
@@ -1114,7 +1124,7 @@ function CompareDialog({
           <div className="space-y-2">
             {matching.length === 0 ? (
               <p className="text-sm text-text-muted">
-                {others.length === 0
+                {others.length === 0 && !listed.next
                   ? `No other session in the last ${COMPARE_DAYS} days; paste a session id.`
                   : "No loaded session matches; load more or paste a session id."}
               </p>

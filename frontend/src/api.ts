@@ -290,6 +290,8 @@ export interface MemoryListEntry extends FactScopeFields {
   // When set, the row is deleted: a restore brings it back within 14 days, unless its text
   // is refused.
   tombstoned_at?: string | null;
+  /** Its expiry has passed and its deletion is not written yet: no read serves it. */
+  expired?: boolean;
   pinned: boolean;
   tags: string[];
   // Writer identity, so cross-agent list views can re-issue memory.get
@@ -485,11 +487,11 @@ export interface MemoryApplyExpire {
 /** The block of a label, a lock or a lowered confidence: the one its action names. A lock
  *  with no `ttl_seconds` lasts until it is unlocked; a lowering multiplies the confidence
  *  by `confidence_factor` or adds the negative `confidence_delta`, and leaves no memory
- *  below `floor`. */
+ *  below `floor`, the server's own when none is sent. */
 export interface MemoryApplyChange {
   lock?: { mode: "read_only" | "no_delete"; ttl_seconds?: number };
   label?: { tags: string[]; mode: "add" | "replace" | "remove" };
-  demote?: { confidence_factor: number; floor: number } | { confidence_delta: number; floor: number };
+  demote?: { confidence_factor: number; floor?: number } | { confidence_delta: number; floor?: number };
 }
 
 /** The preview of a bulk expire of one agent's memories filed under no user and no

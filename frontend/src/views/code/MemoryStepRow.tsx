@@ -12,6 +12,7 @@ import { ListRow, MetaList, MetaRow } from "../../components/ui";
 import { KeyButton } from "../../components/ui/KeyButton";
 import { withCode } from "../../components/ui/withCode";
 import { fmtInt, listTimeTitle } from "../../lib/format";
+import { LIKELY_USED } from "../../lib/runsWords";
 import { SAME_SECOND, triggerText } from "../../lib/sessionWords";
 import { useStore } from "../../lib/state";
 import { StepBadge, StepHead, type TimelineStepRowProps } from "./TimelineStepRow";
@@ -35,7 +36,7 @@ const REPORTED: readonly Fact[] = [
   },
   {
     text: "likely used",
-    tip: "Loom saw a distinctive term of the memory in the agent's work.",
+    tip: LIKELY_USED,
     state: "neutral",
     counted: false,
     holds: (m) => m.likely_used,

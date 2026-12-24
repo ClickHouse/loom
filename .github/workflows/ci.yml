@@ -1457,6 +1457,7 @@ jobs:
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
+          tests/integration/test_write_labels_http.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -2215,6 +2216,7 @@ jobs:
           tests/integration/test_corrections_apply.py::test_a_wrong_hash_is_refused_with_the_current_one
           tests/integration/test_corrections_apply.py::test_an_edited_source_makes_the_plan_stale_and_writes_nothing
           tests/integration/test_corrections_apply.py::test_a_moved_target_makes_the_plan_stale
+          tests/integration/test_corrections_apply.py::test_a_row_stored_again_with_its_text_keeps_its_plan
           tests/integration/test_corrections_apply.py::test_a_reviewer_without_source_access_is_refused_and_the_plan_stays_open
           tests/integration/test_corrections_apply.py::test_a_second_accept_answers_applied_with_the_first_accepts_revision
           tests/integration/test_corrections_apply.py::test_accept_on_a_rejected_stale_or_applied_plan_writes_nothing

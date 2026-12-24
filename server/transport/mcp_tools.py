@@ -200,7 +200,7 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
-    unlisted = frozenset().union(*(_UNLISTED_SEARCH_FIELDS.get(part, ()) for part in parts))
+    unlisted = _unlisted(_LOOM_SEARCH_TOOL_NAME, toolset)
     for d in out:
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
             props = d["inputSchema"]["properties"]
@@ -319,17 +319,28 @@ _EXPAND_OPTION: dict[str, Any] = {
 }
 
 
-# The loom_search fields a tier's listing leaves out, since the listing sits at its
+# The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
-# out the tag, section and shaping options, the live deadline and the linked items; the
-# coding tier also leaves out the date window.
+# out loom_search's tag, section and shaping options, its live deadline and its linked
+# items, and the coding tier its date window and memory.set's `labels` too: there a bot's
+# write that declares nothing after reading nothing is stored unchecked, and the one
+# refusal that names `labels` answers a call that sent it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, *_EXPAND_OPTION, "live_deadline_ms"}
 )
-_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
-    "tasks": _UNLISTED_BY_BOTH_TIERS,
+_UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
+    "coding": {
+        _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
+        "memory.set": frozenset({"labels"}),
+    },
+    "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
 }
+
+
+def _unlisted(name: str, toolset: str) -> frozenset[str]:
+    """The fields of tool or op `name` a listing on `toolset` leaves out."""
+    tiers = (_UNLISTED_FIELDS.get(part, {}) for part in toolset_parts(toolset))
+    return frozenset().union(*(tier.get(name, ()) for tier in tiers))
 
 
 # The body budget `bodies: "unit"` spends when the call sends none: memory.search's default.
@@ -628,7 +639,7 @@ def _with_identity(
     return out
 
 
-def _without(schema: dict[str, Any], names: set[str]) -> dict[str, Any]:
+def _without(schema: dict[str, Any], names: Set[str]) -> dict[str, Any]:
     """Omit optional properties from a tool listing."""
     if not isinstance(schema.get("properties"), dict):
         return schema
@@ -1081,6 +1092,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        input_schema = _without(input_schema, _unlisted(op.name, toolset))
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
