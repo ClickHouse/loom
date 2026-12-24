@@ -940,9 +940,9 @@ class LoomClientTest {
   @Test
   void theStringFormOfAClientAndOfItsBuilderHoldsNoUserInformationQueryOrFragmentOfTheAddress() {
     LoomClient.Builder builder = onAddress(urlWithUser() + "/base?key=word#frag");
-    assertNoUserInformationQueryOrFragment(String.valueOf(builder), "the builder");
+    assertEquals("LoomClient.Builder[redacted]", builder.toString());
     LoomClient client = onAddress(urlWithQueryAndFragment()).build();
-    assertNoUserInformationQueryOrFragment(String.valueOf(client), "the client");
+    assertEquals("LoomClient[redacted]", client.toString());
   }
 
   private static final String RUN_HEADER = "X-Loom-Run-Id";

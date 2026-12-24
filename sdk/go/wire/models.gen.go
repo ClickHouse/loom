@@ -885,6 +885,45 @@ type BlacklistSweepOutput struct {
 	SkippedProtected *int64             `json:"skipped_protected,omitempty"`
 }
 
+// BlockFacet is a model used by Loom operations.
+type BlockFacet struct {
+	Kind  string `json:"kind"`
+	Block string `json:"block"`
+	Key   string `json:"key"`
+}
+
+// BlockFieldDef is a model used by Loom operations.
+type BlockFieldDef struct {
+	Type  string              `json:"type"`
+	Multi *bool               `json:"multi,omitempty"`
+	Link  Optional[BlockLink] `json:"link,omitempty"`
+}
+
+// BlockLink is a model used by Loom operations.
+type BlockLink struct {
+	Relation  string `json:"relation"`
+	Extractor string `json:"extractor"`
+}
+
+// BlockRule is a model used by Loom operations.
+type BlockRule struct {
+	ID       string                   `json:"id"`
+	Version  int64                    `json:"version"`
+	Marker   string                   `json:"marker"`
+	Format   string                   `json:"format"`
+	Fields   map[string]BlockFieldDef `json:"fields"`
+	Enums    *map[string][]string     `json:"enums,omitempty"`
+	Required *[]string                `json:"required,omitempty"`
+	Authors  *[]string                `json:"authors,omitempty"`
+}
+
+// BoilerplateRule is a model used by Loom operations.
+type BoilerplateRule struct {
+	ID      string           `json:"id"`
+	Heading Optional[string] `json:"heading,omitempty"`
+	Pattern Optional[string] `json:"pattern,omitempty"`
+}
+
 // BranchDiffDefinition is a model used by Loom operations.
 type BranchDiffDefinition struct {
 	Path          string    `json:"path"`
@@ -8237,6 +8276,16 @@ type DiagramNode struct {
 	Touched  *bool   `json:"touched,omitempty"`
 }
 
+// DictionaryFacet is a model used by Loom operations.
+type DictionaryFacet struct {
+	Kind        string `json:"kind"`
+	Input       string `json:"input"`
+	SourceURI   string `json:"source_uri"`
+	DatasetID   string `json:"dataset_id"`
+	KeyColumn   string `json:"key_column"`
+	ValueColumn string `json:"value_column"`
+}
+
 // DigestRow is a model used by Loom operations.
 type DigestRow struct {
 	SessionID   string           `json:"session_id"`
@@ -11640,6 +11689,10 @@ type KnowledgeFacetExplain struct {
 	Entry      Optional[int64]    `json:"entry,omitempty"`
 	Generation Optional[string]   `json:"generation,omitempty"`
 	Inputs     Optional[[]string] `json:"inputs,omitempty"`
+	Block      Optional[string]   `json:"block,omitempty"`
+	Author     Optional[string]   `json:"author,omitempty"`
+	Dataset    Optional[string]   `json:"dataset,omitempty"`
+	Snapshot   Optional[string]   `json:"snapshot,omitempty"`
 }
 
 // KnowledgeFormat is a model used by Loom operations.
@@ -12974,6 +13027,13 @@ type KnowledgeSourceAssignment struct {
 	ChangedSince  bool   `json:"changed_since"`
 }
 
+// KnowledgeSourceBlockIssue is a model used by Loom operations.
+type KnowledgeSourceBlockIssue struct {
+	Address string `json:"address"`
+	Block   string `json:"block"`
+	Reason  string `json:"reason"`
+}
+
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel struct {
 	ID              string          `json:"id"`
@@ -12993,6 +13053,13 @@ type KnowledgeSourceChannel struct {
 	Documents       Optional[int64] `json:"documents,omitempty"`
 	ListingState    *string         `json:"listing_state,omitempty"`
 	ACLState        *string         `json:"acl_state,omitempty"`
+}
+
+// KnowledgeSourceCheck is a model used by Loom operations.
+type KnowledgeSourceCheck struct {
+	Name    string  `json:"name"`
+	Outcome string  `json:"outcome"`
+	Detail  *string `json:"detail,omitempty"`
 }
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
@@ -13025,6 +13092,7 @@ type KnowledgeSourceCheckOutput struct {
 	MissingScope *string                      `json:"missing_scope,omitempty"`
 	Users        Optional[int64]              `json:"users,omitempty"`
 	Repositories *[]KnowledgeSourceRepository `json:"repositories,omitempty"`
+	Checks       *[]KnowledgeSourceCheck      `json:"checks,omitempty"`
 }
 
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
@@ -13484,6 +13552,7 @@ type KnowledgeSourceProbe struct {
 	MissingScope *string                      `json:"missing_scope,omitempty"`
 	Users        Optional[int64]              `json:"users,omitempty"`
 	Repositories *[]KnowledgeSourceRepository `json:"repositories,omitempty"`
+	Checks       *[]KnowledgeSourceCheck      `json:"checks,omitempty"`
 }
 
 // KnowledgeSourcePropose is a model used by Loom operations.
@@ -13749,6 +13818,7 @@ type KnowledgeSourceSync struct {
 	FacetsWritten                 *int64                              `json:"facets_written,omitempty"`
 	FacetsDropped                 *int64                              `json:"facets_dropped,omitempty"`
 	FacetRules                    *map[string]map[string]int64        `json:"facet_rules,omitempty"`
+	BlockIssues                   *[]KnowledgeSourceBlockIssue        `json:"block_issues,omitempty"`
 	Skipped                       *int64                              `json:"skipped,omitempty"`
 	Error                         *string                             `json:"error,omitempty"`
 	ChecksHeld                    *[]DocumentChecksHeld               `json:"checks_held,omitempty"`
@@ -22596,6 +22666,15 @@ type PreviewBackfill struct {
 	Classes *[]string `json:"classes,omitempty"`
 }
 
+// PreviewBlock is a model used by Loom operations.
+type PreviewBlock struct {
+	Block   string           `json:"block"`
+	Author  *string          `json:"author,omitempty"`
+	State   string           `json:"state"`
+	Trusted *bool            `json:"trusted,omitempty"`
+	Reason  Optional[string] `json:"reason,omitempty"`
+}
+
 // PreviewFacet is a model used by Loom operations.
 type PreviewFacet struct {
 	Field  string `json:"field"`
@@ -22621,6 +22700,9 @@ type PreviewItem struct {
 	Keys         Optional[[]PreviewKey]   `json:"keys,omitempty"`
 	KeysTotal    Optional[int64]          `json:"keys_total,omitempty"`
 	Facets       Optional[[]PreviewFacet] `json:"facets,omitempty"`
+	Stripped     Optional[[]PreviewStrip] `json:"stripped,omitempty"`
+	Blocks       Optional[[]PreviewBlock] `json:"blocks,omitempty"`
+	Refetch      Optional[bool]           `json:"refetch,omitempty"`
 }
 
 // PreviewKey is a model used by Loom operations.
@@ -22651,6 +22733,15 @@ type PreviewMatch struct {
 	After     *string  `json:"after,omitempty"`
 	Address   *string  `json:"address,omitempty"`
 	Outcome   string   `json:"outcome"`
+}
+
+// PreviewStrip is a model used by Loom operations.
+type PreviewStrip struct {
+	Rule    string  `json:"rule"`
+	Start   int64   `json:"start"`
+	End     int64   `json:"end"`
+	Chars   int64   `json:"chars"`
+	Excerpt *string `json:"excerpt,omitempty"`
 }
 
 // Principal is a model used by Loom operations.
@@ -26746,6 +26837,8 @@ type SourceProfile struct {
 	Extractors  *[]json.RawMessage      `json:"extractors,omitempty"`
 	Container   Optional[ContainerRule] `json:"container,omitempty"`
 	Facets      *[]FacetRule            `json:"facets,omitempty"`
+	Blocks      *[]BlockRule            `json:"blocks,omitempty"`
+	Boilerplate *[]BoilerplateRule      `json:"boilerplate,omitempty"`
 }
 
 // SourceRef is a model used by Loom operations.
@@ -26946,6 +27039,15 @@ type StackEntry struct {
 	Actor          *string                  `json:"actor,omitempty"`
 	Namespace      *string                  `json:"namespace,omitempty"`
 	Event          Optional[EventFlag]      `json:"event,omitempty"`
+}
+
+// StackSignatureFacet is a model used by Loom operations.
+type StackSignatureFacet struct {
+	Kind         string           `json:"kind"`
+	Heading      Optional[string] `json:"heading,omitempty"`
+	Fence        Optional[string] `json:"fence,omitempty"`
+	Frames       *int64           `json:"frames,omitempty"`
+	FramePattern Optional[string] `json:"frame_pattern,omitempty"`
 }
 
 // StatusSet is a model used by Loom operations.

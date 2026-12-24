@@ -317,6 +317,9 @@ These filters are `knowledge.search` via `loom_op` (`since`, `until`,
   `if_match_sha256`, which clears the mark.
   `unresolved` means it was renamed or removed and not followed: find it again;
   `missing` means it is gone.
+  `dependencies_note` ("Code it relies on changed: ...") comes while
+  `code_state` is `fresh` or `moved` and names code that the linked code calls
+  or reads: read that code, then do as for `changed`.
 
 ## End-of-task review (before you report done)
 

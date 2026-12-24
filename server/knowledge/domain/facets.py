@@ -5,11 +5,14 @@ A facet rule names a field, a value type and how its raw text is found: a metada
 (`field`), a label map (`label_map`), the longest-prefix map of a path (`path_map`), the
 first line under a heading of the item's template generation (`template`), bracketed tags
 in the title (`title_tag`), headings or their lines (`section`), other facets of the item
-(`derived`), or a pattern's capture (`capture`). Every raw value is parsed to its type and
+(`derived`), a pattern's capture (`capture`), a key of a machine block (`block`), the
+signature of a stack trace (`stack_signature`), or the name a dataset gives another
+facet's code (`dictionary`). Every raw value is parsed to its type and
 stored in its canonical text; one that does not parse is dropped and counted under its
 rule, never stored as text. The first rule that yields a value wins its field, so a later
 rule of the same field is a fall-through. Rules are data: this module holds no label,
-heading or taxonomy of its own.
+heading or taxonomy of its own. A dictionary rule reads a dataset, so it runs in a
+second phase (`dictionary_inputs`, then `apply_dictionaries`) once the names are read.
 
 `facet_diff` replaces an item's live facet rows by the wanted ones, so an unchanged item
 writes nothing at any revision. Pure: no I/O; the patterns come compiled.
@@ -19,17 +22,18 @@ from __future__ import annotations
 
 import math
 import re
+import string
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
-from typing import Annotated, Any, Final, Literal, NamedTuple, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple, get_args
 
 from pydantic import Field, model_validator
 
-from server.core.hashing import canonical_json
+from server.core.hashing import canonical_json, sha256_text
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.addresses import (
     ENTITY_SCHEME,
@@ -40,7 +44,10 @@ from server.knowledge.domain.addresses import (
 )
 from server.knowledge.domain.item_links import EPOCH, ItemRef, Writer, passing
 from server.knowledge.domain.reference_rules import inside
-from server.knowledge.domain.section_split import Section
+from server.knowledge.domain.section_split import Section, closes_fence, fence_marker
+
+if TYPE_CHECKING:
+    from server.knowledge.domain.machine_blocks import BlockOutcome
 
 FacetType = Literal[
     "keyword", "enum", "number", "version", "datetime", "duration", "boolean", "person", "address"
@@ -49,6 +56,9 @@ FacetType = Literal[
 VALUE_TYPES: Final[tuple[str, ...]] = get_args(FacetType)
 FIELD_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
 RULE_ID_PATTERN: Final = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+# A block or strip rule's id, at most 58 characters so a trust entry's `rule` names a
+# block as `block:<id>`.
+BLOCK_RULE_ID_PATTERN: Final = r"^[a-z][a-z0-9_-]{0,57}$"
 # A dotted path into the stored metadata.
 PATH_PATTERN: Final = r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
 VALUE_CHARS_MAX: Final = 256  # not a setting: a facet value is a label, not text
@@ -67,6 +77,9 @@ RULE_KINDS: Final = (
     "section",
     "derived",
     "capture",
+    "block",
+    "stack_signature",
+    "dictionary",
 )
 # Why a raw value was not stored, counted as `<rule id>:<reason>`.
 DROP_REASONS: Final = (
@@ -80,6 +93,8 @@ DROP_REASONS: Final = (
     "cap",
     "pattern_unloadable",
     "code_unknown",
+    "dictionary_unknown",
+    "dictionary_unavailable",
 )
 # Counted per item beside the drops: a template rule whose item matched no generation,
 # and a stored rule of a kind this build does not read.
@@ -88,6 +103,9 @@ RULE_UNKNOWN: Final = "rule_unknown"
 # The prefix of an item's facet counts on its derivation record (`facet:<reason>`) and
 # of its facet drops in a profile preview (`facet:<rule id>:<reason>`).
 COUNT_PREFIX: Final = "facet:"
+STACK_LINES_MAX: Final = 400  # not a setting: the lines of a stack section read
+FRAME_CHARS_MAX: Final = 1_000  # not a setting: a frame's characters kept before normalising
+_SIGNATURE_CHARS: Final = 16
 # Where an explained value came from: a metadata path is `metadata.<path>`.
 INPUT_TITLE: Final = "title"
 INPUT_TEXT: Final = "text"
@@ -244,6 +262,49 @@ class CaptureRule(ClosedModel):
     first: bool = True
 
 
+class BlockFacet(ClosedModel):
+    """The values of one key of the item's last valid machine block of a block rule by a
+    listed author (`profile.blocks`); a block by anyone else sets nothing."""
+
+    kind: Literal["block"]
+    block: str = Field(pattern=BLOCK_RULE_ID_PATTERN)
+    key: str = Field(min_length=1, max_length=64)
+
+
+class StackSignatureFacet(ClosedModel):
+    """A fingerprint of the stack trace in a heading's section or a fenced block: its top
+    `frames` frames, each without addresses, line numbers, template and call arguments,
+    hashed. Two traces that differ only in those give one signature."""
+
+    kind: Literal["stack_signature"]
+    heading: str | None = Field(None, min_length=1, max_length=200)
+    # The first word of the fenced block's info string.
+    fence: str | None = Field(None, pattern=r"^[A-Za-z0-9_.+-]{1,32}$")
+    frames: int = Field(5, ge=1, le=20)
+    # RE2: only the lines it matches are frames; every line by default.
+    frame_pattern: str | None = Field(None, min_length=1, max_length=PATTERN_CHARS_MAX)
+
+    @model_validator(mode="after")
+    def _one_section(self) -> StackSignatureFacet:
+        if (self.heading is None) == (self.fence is None):
+            raise ValueError("a stack signature reads one heading or one fence")
+        return self
+
+
+class DictionaryFacet(ClosedModel):
+    """The name a dataset's column gives each code of another facet field: a dataset
+    document in the source's own namespace, read at the snapshot its live document
+    serves."""
+
+    kind: Literal["dictionary"]
+    # The facet field that holds the codes.
+    input: str = Field(pattern=FIELD_PATTERN)
+    source_uri: str = Field(min_length=1, max_length=2_048)
+    dataset_id: str = Field(min_length=1, max_length=64)
+    key_column: str = Field(min_length=1, max_length=128)
+    value_column: str = Field(min_length=1, max_length=128)
+
+
 Rule = Annotated[
     FieldRule
     | LabelMapRule
@@ -252,7 +313,10 @@ Rule = Annotated[
     | TitleTagRule
     | SectionRule
     | DerivedRule
-    | CaptureRule,
+    | CaptureRule
+    | BlockFacet
+    | StackSignatureFacet
+    | DictionaryFacet,
     Field(discriminator="kind"),
 ]
 
@@ -290,6 +354,8 @@ def patterned(rule: FacetRule) -> str | None:
     r = rule.rule
     if isinstance(r, CaptureRule | SectionRule):
         return r.pattern
+    if isinstance(r, StackSignatureFacet):
+        return r.frame_pattern
     return None
 
 
@@ -301,12 +367,21 @@ def reads_code(rule: FacetRule) -> bool:
 
 
 def reads_sections(rule: FacetRule) -> bool:
-    """Whether the rule reads the item's sections: a template, a section rule, or a path
-    map over a section's lines."""
+    """Whether the rule reads the item's sections: a template, a section rule, a path
+    map over a section's lines, or a stack signature of a heading's section."""
     r = rule.rule
-    return isinstance(r, TemplateRule | SectionRule) or (
-        isinstance(r, PathMapRule) and r.input.source == "section"
-    )
+    if isinstance(r, PathMapRule):
+        return r.input.source == "section"
+    if isinstance(r, StackSignatureFacet):
+        return r.heading is not None
+    return isinstance(r, TemplateRule | SectionRule)
+
+
+def reads_fences(rule: FacetRule) -> bool:
+    """Whether the rule reads the item's text for a fenced block: a stack signature of
+    one."""
+    r = rule.rule
+    return isinstance(r, StackSignatureFacet) and r.fence is not None
 
 
 # ---- values ----
@@ -317,7 +392,7 @@ class FacetInput:
     """What the rules read of a stored item: never a fetch."""
 
     title: str
-    # '' when no rule reads it (`reads_code`, `reads_sections`)
+    # '' when no rule reads it (`reads_code`, `reads_sections`, `reads_fences`)
     text: str
     metadata: Mapping[str, Any]
     # `section_split.detect_sections` of the text with `hidden` blanked
@@ -326,7 +401,7 @@ class FacetInput:
     sections: Sequence[Section]
     # The hidden passages `text` keeps (a hidden slide or sheet, one a person shows to
     # agents; a derive's text leaves the others out): no value is read of them. Sorted
-    # and apart.
+    # and apart. A machine block's values (`blocks`) are read apart from the text.
     hidden: Sequence[tuple[int, int]] = ()
     # The text's fenced blocks and inline code spans, sorted and apart
     # (`reference_rules.code_spans`), scanned once per item: a capture rule over the
@@ -339,6 +414,9 @@ class FacetInput:
     # (`hidden_text.cut_points`), sorted: no value spans one, since a read that leaves
     # the passage out serves no value its span covers.
     joins: Sequence[int] = ()
+    # Each block rule's last valid block by a listed author, by block rule id
+    # (`machine_blocks.Evaluated.facet_blocks`).
+    blocks: Mapping[str, BlockOutcome] = dataclass_field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,7 +603,7 @@ def _texts(metadata: Mapping[str, Any], path: str) -> list[str]:
     return [t for v in items if (t := _scalar(v)) is not None]
 
 
-def _norm(heading: str) -> str:
+def norm_heading(heading: str) -> str:
     """A heading as a template compares it: case and spacing ignored."""
     return _SPACES.sub(" ", heading).strip().casefold()
 
@@ -565,8 +643,8 @@ def _lines(item: FacetInput, s: Section) -> Iterable[tuple[str, int, int]]:
 
 
 def _under(item: FacetInput, headings: Iterable[str]) -> list[Section]:
-    wanted = {_norm(h) for h in headings}
-    return [s for s in item.sections if _norm(_title(s)) in wanted]
+    wanted = {norm_heading(h) for h in headings}
+    return [s for s in item.sections if norm_heading(_title(s)) in wanted]
 
 
 def _matches(entry: MapEntry, text: str) -> int:
@@ -638,9 +716,9 @@ def _path_map(item: FacetInput, rule: PathMapRule, longest: PathLookup) -> Itera
 
 
 def _template(item: FacetInput, rule: TemplateRule) -> list[_Raw] | None:
-    present = {_norm(_title(s)) for s in item.sections}
+    present = {norm_heading(_title(s)) for s in item.sections}
     for g in rule.generations:
-        if all(_norm(h) in present for h in g.detect):
+        if all(norm_heading(h) in present for h in g.detect):
             for sec in _under(item, [g.heading]):
                 for line, s, e in _lines(item, sec):
                     return [(line, {"input": INPUT_TEXT, "generation": g.id, "span": [s, e]})]
@@ -671,9 +749,9 @@ def _heading_span(item: FacetInput, s: Section) -> list[int]:
 
 def _section(item: FacetInput, rule: SectionRule, pattern: Any) -> Iterator[_Raw]:
     if rule.take == "heading":
-        listed = {_norm(h): h for h in rule.headings}
+        listed = {norm_heading(h): h for h in rule.headings}
         for sec in item.sections:
-            if (h := listed.get(_norm(_title(sec)))) is not None:
+            if (h := listed.get(norm_heading(_title(sec)))) is not None:
                 span = _heading_span(item, sec)
                 if not _hidden(item, *span):
                     yield h, {"input": INPUT_TEXT, "span": span}
@@ -735,6 +813,171 @@ def _sources(v: FacetValue) -> list[dict[str, Any]]:
     return [dict(v.explain)]
 
 
+def _block(item: FacetInput, rule: BlockFacet) -> list[_Raw]:
+    o = item.blocks.get(rule.block)
+    if o is None:  # no valid block by a listed author
+        return []
+    ex = {
+        "input": INPUT_TEXT,
+        "span": [o.start, o.end],
+        "author": o.author,
+        "block": f"{o.rule.id}@{o.rule.version}",
+    }
+    return [(raw, ex) for raw in o.values.get(rule.key.casefold(), ())]
+
+
+def _fenced(text: str, info: str) -> tuple[int, int, list[str]] | None:
+    """The body of the first fenced block whose info string's first word is `info`
+    (case-folded): its span in `text` and its lines; None for none."""
+    wanted = info.casefold()
+    offset = 0
+    opener, start, taken = "", 0, False
+    body: list[str] = []
+    for line in text.split("\n"):
+        end = offset + len(line) + 1
+        if opener:
+            if closes_fence(line, opener):
+                if taken:
+                    return start, offset, body
+                opener = ""
+            elif taken:
+                body.append(line)
+        elif fence := fence_marker(line):
+            opener = fence
+            words = line.strip()[len(fence) :].split(maxsplit=1)
+            taken, start, body = bool(words) and words[0].casefold() == wanted, end, []
+        offset = end
+    return (start, len(text), body) if opener and taken else None
+
+
+def _frame_lines(item: FacetInput, start: int, lines: Iterable[str]) -> list[str]:
+    """The first STACK_LINES_MAX lines of a section whose body starts at `start` that may
+    be frames: neither blank, a fence line nor in a passage the text hides."""
+    out: list[str] = []
+    offset = start
+    for line in lines:
+        end = offset + len(line)
+        if line.strip() and not fence_marker(line) and not _hidden(item, offset, end):
+            out.append(line)
+            if len(out) == STACK_LINES_MAX:
+                break
+        offset = end + 1
+    return out
+
+
+def _stack_signature(
+    item: FacetInput, rule: StackSignatureFacet, pattern: Any
+) -> list[_Raw] | None:
+    """The signature of the rule's section's top frames; None when the section is not
+    found or holds no frame."""
+    if rule.heading is not None:
+        wanted = norm_heading(rule.heading)
+        sec = next((s for s in item.sections if norm_heading(_title(s)) == wanted), None)
+        found = (sec.start, sec.end, sec.lines) if sec is not None else None
+    else:
+        found = _fenced(item.text, rule.fence or "")
+    if found is None:
+        return None
+    start, end, lines = found
+    candidates = _frame_lines(item, start, lines)
+    if pattern is not None:
+        candidates = [ln for ln in candidates if pattern.search(ln)]
+    frames = stack_frames(candidates, rule.frames)
+    if not frames:
+        return None
+    return [(stack_signature(frames), {"input": INPUT_TEXT, "span": [start, end]})]
+
+
+def stack_frames(lines: Iterable[str], n: int) -> list[str]:
+    """The first `n` non-empty frames of `lines`, each normalised (`normal_frame`)."""
+    out: list[str] = []
+    for line in lines:
+        if frame := normal_frame(line):
+            out.append(frame)
+            if len(out) == n:
+                break
+    return out
+
+
+def stack_signature(frames: Sequence[str]) -> str:
+    """The first 16 hex of the SHA-256 of the frames, one a line."""
+    return sha256_text("\n".join(frames))[:_SIGNATURE_CHARS]
+
+
+def _is_hex(word: str) -> bool:
+    return all(c in string.hexdigits for c in word)
+
+
+def _word(c: str) -> bool:
+    return c.isascii() and c.isalnum()
+
+
+def _without_index(s: str) -> str:
+    """A frame without its leading index (`#12`, `12.`, `[12]`) and `at `."""
+    lead = s[:1] if s[:1] in ("#", "[") else ""
+    rest = s[len(lead) :]
+    digits = len(rest) - len(rest.lstrip("0123456789"))
+    after = rest[digits : digits + 1]
+    if digits and (lead == "#" or (lead == "[" and after == "]") or (not lead and after == ".")):
+        s = rest[digits + (after in ("]", ".")) :]
+    s = s.lstrip()
+    return s[3:].lstrip() if s[:3] == "at " else s
+
+
+def normal_frame(line: str) -> str:
+    """One frame as a signature reads it, in one left-to-right scan with no pattern:
+    its first FRAME_CHARS_MAX characters, without a leading index or `at `, each balanced
+    `<...>` or `(...)` removed at any depth (an unbalanced opener drops the rest), `0x`
+    and hex digits as `0x_`, a hex word of 8 or more characters as `_`, `:<digits>`
+    suffixes and `line <digits>` dropped, spaces collapsed."""
+    s = _without_index(line[:FRAME_CHARS_MAX].strip())
+    kept: list[str] = []
+    depth = 0
+    for c in s:
+        if c in "<(":
+            depth += 1
+        elif depth:
+            if c in ">)":
+                depth -= 1
+        else:
+            kept.append(c)
+    t = "".join(kept)
+    out: list[str] = []
+    i, n = 0, len(t)
+    while i < n:
+        c = t[i]
+        if _word(c):
+            j = i
+            while j < n and _word(t[j]):
+                j += 1
+            word = t[i:j]
+            if word.casefold() == "line":
+                k = j
+                while k < n and t[k] == " ":
+                    k += 1
+                m = k
+                while m < n and t[m].isdigit():
+                    m += 1
+                if m > k and (m == n or not _word(t[m])):
+                    i = m
+                    continue
+            if word[:2] in ("0x", "0X") and len(word) > 2 and _is_hex(word[2:]):
+                out.append("0x_")
+            elif len(word) >= 8 and _is_hex(word):
+                out.append("_")
+            else:
+                out.append(word)
+            i = j
+        elif c == ":" and i + 1 < n and t[i + 1].isdigit():
+            i += 1
+            while i < n and t[i].isdigit():
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    return " ".join("".join(out).split())
+
+
 # ---- extraction ----
 
 
@@ -746,7 +989,8 @@ def extract(
     compiled: Mapping[str, Any] | None = None,
 ) -> FacetResult:
     """The facet values `rules` give `item`, at most `limit`: the non-derived rules in
-    profile order, then the derived ones, the first rule that yields a value winning its
+    profile order, then the derived ones (the dictionary ones are `apply_dictionaries`'),
+    the first rule that yields a value winning its
     field; each raw value parsed to the rule's type, kept once, and the first only for a
     rule that is not `multi`. A value that does not parse, one past `multi`, one past
     `limit` (in profile order) and a capture's match where the text's code is not known
@@ -762,7 +1006,8 @@ def extract(
     won: dict[str, int] = {}  # field -> the profile position of the rule that set it
     dropped: Counter[str] = Counter()
     unmatched: Counter[str] = Counter()
-    ranked = [r for r in rules if r.rule.kind != "derived"]
+    # a dictionary rule reads a dataset: its phase is `apply_dictionaries`
+    ranked = [r for r in rules if r.rule.kind not in ("derived", "dictionary")]
     ranked += [r for r in rules if r.rule.kind == "derived"]
     for r in ranked:
         if r.field in by_field:
@@ -829,6 +1074,89 @@ def _raw(
             return _capture(item, rule, compiled, dropped, f"{r.id}:code_unknown")
         case DerivedRule() as rule:
             return _derived(rule, by_field)
+        case BlockFacet() as rule:
+            return _block(item, rule)
+        case StackSignatureFacet() as rule:
+            return _stack_signature(item, rule, compiled)
+        case DictionaryFacet():
+            return []
+
+
+# ---- dictionaries ----
+
+
+@dataclass(frozen=True, slots=True)
+class Dictionary:
+    """What one dictionary rule's dataset names: the snapshot read, and each code asked
+    for with its name, None for a code the snapshot does not hold."""
+
+    snapshot_id: int
+    names: Mapping[str, str | None]
+
+
+def dictionary_inputs(result: FacetResult, rules: Sequence[FacetRule]) -> dict[str, set[str]]:
+    """Each dictionary rule's id -> the codes its input field holds in `result`."""
+    return {
+        r.id: {v.value for v in result.values if v.field == r.rule.input}
+        for r in rules
+        if isinstance(r.rule, DictionaryFacet)
+    }
+
+
+def apply_dictionaries(
+    result: FacetResult,
+    rules: Sequence[FacetRule],
+    named: Mapping[str, Dictionary | None],
+    *,
+    limit: int,
+) -> FacetResult:
+    """`result` with the values each dictionary rule names, the codes' own values kept:
+    a code's name parsed to the rule's type; a code the snapshot does not hold is
+    counted `dictionary_unknown`, and every code of a rule whose dataset has no served
+    snapshot (none in `named`) `dictionary_unavailable`. A field another rule set keeps
+    its values, and the per-item `limit` holds over the whole."""
+    values = list(result.values)
+    dropped = Counter(result.dropped)
+    fields = {v.field for v in values}
+    for r in rules:
+        d = r.rule
+        if not isinstance(d, DictionaryFacet) or r.field in fields:
+            continue
+        codes = list(dict.fromkeys(v.value for v in result.values if v.field == d.input))
+        if not codes:
+            continue
+        if (dic := named.get(r.id)) is None:
+            dropped[f"{r.id}:dictionary_unavailable"] += len(codes)
+            continue
+        dataset = f"{d.source_uri}#{d.dataset_id}"
+        typed: dict[str, FacetValue] = {}
+        for code in codes:
+            if (name := dic.names.get(code)) is None:
+                dropped[f"{r.id}:dictionary_unknown"] += 1
+                continue
+            v = parse(r.type, name, r.values)
+            if isinstance(v, str):
+                dropped[f"{r.id}:{v}"] += 1
+            elif v.value not in typed:
+                ex = {
+                    "input": INPUT_DERIVED,
+                    "inputs": [d.input],
+                    "dataset": dataset,
+                    "snapshot": str(dic.snapshot_id),
+                }
+                typed[v.value] = replace(v, field=r.field, rule_id=r.id, explain=ex)
+        kept = list(typed.values())
+        if not r.multi and len(kept) > 1:
+            dropped[f"{r.id}:multi"] += len(kept) - 1
+            kept = kept[:1]
+        for v in kept:
+            if len(values) < limit:
+                values.append(v)
+            else:
+                dropped[f"{r.id}:cap"] += 1
+        if kept:
+            fields.add(r.field)
+    return replace(result, values=values, dropped=dropped)
 
 
 # ---- the owned-set diff ----

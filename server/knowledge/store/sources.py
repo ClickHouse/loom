@@ -2900,6 +2900,10 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'derived_at') AS derived_at, "
         # A tracker copy's team or data set.
         f"{_CONTAINER} AS source_container, "
+        # The strip rules that removed text from the copy, joined by commas (no rule id
+        # holds one).
+        "arrayStringConcat(JSONExtract(metadata, 'stripped_by', 'Array(String)'), ',')"
+        " AS stripped_by, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2944,6 +2948,7 @@ async def _with_liveness(
             "import_job": str(r.get("import_job") or ""),
             "derived_at": str(r.get("derived_at") or ""),
             "source_container": str(r.get("source_container") or ""),
+            "stripped_by": str(r.get("stripped_by") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }

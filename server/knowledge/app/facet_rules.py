@@ -51,7 +51,7 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     sections: Sequence[Section] = ()
     code: Sequence[tuple[int, int]] = ()
     code_end: int | None = None
-    if code_read or sections_read:
+    if code_read or sections_read or any(facets.reads_fences(r) for r in rules):
         prepared = reference_rules.prepare(item.text)
         text = prepared.text
         if code_read:  # what a capture over the text skips
@@ -60,6 +60,7 @@ def facets_contributor(item: DeriveInput) -> Contribution:
         if sections_read:
             # The hidden passages blanked, offsets kept: a heading the answer cuts opens none.
             sections = detect_sections(hidden_text.blank_ranges(text, item.hidden))
+    blocks = item.blocks.facet_blocks if item.blocks is not None else {}
     res = facets.extract(
         FacetInput(
             title,
@@ -69,7 +70,8 @@ def facets_contributor(item: DeriveInput) -> Contribution:
             item.hidden,
             code,
             code_end,
-            hidden_text.cut_points(item.cuts),
+            joins=hidden_text.cut_points(item.cuts),
+            blocks=blocks,
         ),
         rules,
         limit=item.facet_limit,
@@ -88,7 +90,8 @@ def facets_contributor(item: DeriveInput) -> Contribution:
 def _at_stored(v: FacetValue, cuts: tuple[tuple[int, int], ...]) -> FacetValue:
     """`v` with each span of the text read, its own or a derived value's sources'
     (`EXPLAIN_SOURCES`), as offsets into the stored text, which holds `cuts` that text
-    leaves out (`hidden_text.stored_span`)."""
+    leaves out (`hidden_text.stored_span`). A machine block's span is one into the text
+    the block rules read already (`DeriveInput.block_text`), a write's stored text."""
     ex = v.explain
     if ex.get("input") != INPUT_DERIVED:
         return replace(v, explain=_explain_at_stored(ex, cuts))
@@ -97,7 +100,7 @@ def _at_stored(v: FacetValue, cuts: tuple[tuple[int, int], ...]) -> FacetValue:
 
 
 def _explain_at_stored(ex: Mapping[str, Any], cuts: tuple[tuple[int, int], ...]) -> dict[str, Any]:
-    if ex.get("input") != INPUT_TEXT:
+    if ex.get("input") != INPUT_TEXT or "block" in ex:
         return dict(ex)
     return {**ex, "span": list(hidden_text.stored_span(cuts, *ex["span"]))}
 

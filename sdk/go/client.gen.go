@@ -245,6 +245,21 @@ type BlacklistSweepInput = wire.BlacklistSweepInput
 // BlacklistSweepOutput is the response from blacklist.sweep.
 type BlacklistSweepOutput = wire.BlacklistSweepOutput
 
+// BlockFacet is a model used by Loom operations.
+type BlockFacet = wire.BlockFacet
+
+// BlockFieldDef is a model used by Loom operations.
+type BlockFieldDef = wire.BlockFieldDef
+
+// BlockLink is a model used by Loom operations.
+type BlockLink = wire.BlockLink
+
+// BlockRule is a model used by Loom operations.
+type BlockRule = wire.BlockRule
+
+// BoilerplateRule is a model used by Loom operations.
+type BoilerplateRule = wire.BoilerplateRule
+
 // BranchDiffDefinition is a model used by Loom operations.
 type BranchDiffDefinition = wire.BranchDiffDefinition
 
@@ -1802,6 +1817,9 @@ type DerivedRule = wire.DerivedRule
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
 
+// DictionaryFacet is a model used by Loom operations.
+type DictionaryFacet = wire.DictionaryFacet
+
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
 
@@ -2942,8 +2960,14 @@ type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
 // KnowledgeSourceAssignment is a model used by Loom operations.
 type KnowledgeSourceAssignment = wire.KnowledgeSourceAssignment
 
+// KnowledgeSourceBlockIssue is a model used by Loom operations.
+type KnowledgeSourceBlockIssue = wire.KnowledgeSourceBlockIssue
+
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel = wire.KnowledgeSourceChannel
+
+// KnowledgeSourceCheck is a model used by Loom operations.
+type KnowledgeSourceCheck = wire.KnowledgeSourceCheck
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
@@ -5111,6 +5135,9 @@ type PrecisionBucket = wire.PrecisionBucket
 // PreviewBackfill is a model used by Loom operations.
 type PreviewBackfill = wire.PreviewBackfill
 
+// PreviewBlock is a model used by Loom operations.
+type PreviewBlock = wire.PreviewBlock
+
 // PreviewFacet is a model used by Loom operations.
 type PreviewFacet = wire.PreviewFacet
 
@@ -5125,6 +5152,9 @@ type PreviewLink = wire.PreviewLink
 
 // PreviewMatch is a model used by Loom operations.
 type PreviewMatch = wire.PreviewMatch
+
+// PreviewStrip is a model used by Loom operations.
+type PreviewStrip = wire.PreviewStrip
 
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
@@ -6172,6 +6202,9 @@ type SpeakerUnchecked = wire.SpeakerUnchecked
 
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
+
+// StackSignatureFacet is a model used by Loom operations.
+type StackSignatureFacet = wire.StackSignatureFacet
 
 // StatusSet is a model used by Loom operations.
 type StatusSet = wire.StatusSet

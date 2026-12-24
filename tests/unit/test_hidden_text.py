@@ -88,30 +88,24 @@ def test_served_keeps_a_labelled_passage_and_re_offsets_it() -> None:
     )
 
 
-def test_a_span_of_the_served_text_maps_to_the_stored_text_and_back() -> None:
-    """Each end of a served span moves past the cuts before it, a span across the place
-    a cut was made covers the cut, and a stored span maps back with no end inside a
-    cut, so no offset says how long a left-out passage is."""
+def test_a_span_of_the_served_text_maps_to_the_stored_text() -> None:
+    """Each end of a served span moves past the cuts before it, and a span across the
+    place a cut was made covers the cut."""
     content, spans = _joined(Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."))
     s = served(content, spans)
     assert s.text == "Alpha one.\n\nBeta two."
     beta = s.text.index("Beta")
     stored = hidden_text.stored_span(s.cuts, beta, beta + 4)
     assert content[slice(*stored)] == "Beta"
-    assert hidden_text.served_span(s.cuts, *stored) == (beta, beta + 4)
     one = s.text.index("one")
     across = hidden_text.stored_span(s.cuts, one, beta + 4)
     assert content[slice(*across)] == "one.\n\nHidden.\n\nBeta"
-    assert hidden_text.served_span(s.cuts, *across) == (one, beta + 4)
-    inside = content.index("Hidden")
-    assert hidden_text.served_span(s.cuts, inside, inside + 3) == (beta - 2, beta - 2)
     assert hidden_text.stored_span((), 3, 5) == (3, 5)
 
 
 def test_spans_map_past_two_adjacent_cut_passages() -> None:
     """Two passages side by side are two cuts with no text between them: both join the
-    served text at one place, a span past them moves by both, and a stored span inside
-    either maps to that place."""
+    served text at one place, and a span past them moves by both."""
     content, spans = _joined(
         Part("Alpha."), Part("First.", "vanish"), Part("Second.", "vanish"), Part("Beta.")
     )
@@ -122,12 +116,8 @@ def test_spans_map_past_two_adjacent_cut_passages() -> None:
     beta = s.text.index("Beta")
     stored = hidden_text.stored_span(s.cuts, beta, beta + 4)
     assert content[slice(*stored)] == "Beta"
-    assert hidden_text.served_span(s.cuts, *stored) == (beta, beta + 4)
     across = hidden_text.stored_span(s.cuts, 0, beta + 4)
     assert content[slice(*across)] == content[: content.index("Beta") + 4]
-    for passage in ("First", "Second"):
-        at = content.index(passage)
-        assert hidden_text.served_span(s.cuts, at, at + 3) == (join, join)
 
 
 def test_a_passage_at_the_start_takes_the_separator_after_it() -> None:
@@ -141,7 +131,6 @@ def test_a_passage_at_the_start_takes_the_separator_after_it() -> None:
     one = s.text.index("one")
     stored = hidden_text.stored_span(s.cuts, one, one + 3)
     assert content[slice(*stored)] == "one"
-    assert hidden_text.served_span(s.cuts, *stored) == (one, one + 3)
     # A span from the start of the served text starts past the cut, not inside it.
     assert content[slice(*hidden_text.stored_span(s.cuts, 0, 5))] == "Alpha"
 

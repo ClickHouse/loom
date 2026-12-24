@@ -247,11 +247,11 @@ def _key_input(
 def rows_matcher(
     stored: StoredProfile, rows: Sequence[DocumentRow]
 ) -> Callable[[DeriveInput], KeyRun]:
-    """`key_spans` over the key text of one of the stored `rows` (`key_text` of its
-    `hidden_text.row_spans`), as `document_keys` reads it: a dry run's key step, which
-    runs beside the contributors. Each span is an offset into the text the input a
-    derive reads holds (`DeriveInput.text`, which leaves `DeriveInput.cuts` out), as
-    the dry run's matches are."""
+    """`key_spans` over the key text of one of `rows` (`key_text` of its
+    `hidden_text.row_spans`), as `document_keys` reads a stored row: a dry run's key
+    step, which runs beside the contributors. The dry run passes each row as a read
+    serves it (`source_profile._as_served`), whose key text is the stored row's, so each
+    span is an offset into the text a read serves, as the dry run's matches are."""
     # An ingested file's row is left out: its chunks hold its artifact's keys, none of a
     # key output.
     by_uri = {r.source_uri: r for r in rows if not r.format}
@@ -264,11 +264,7 @@ def rows_matcher(
         # the key text alone: `cuts` and `hidden` of the derive's input index another text
         keyed = replace(inp, text=text.text, cuts=(), hidden=())
         spans, counts = key_spans(stored, keyed, _kept(text))
-        shown = [
-            KeySpan(s.kind, s.value, *hidden_text.served_span(inp.cuts, s.start, s.end))
-            for s in _at_stored(spans, text.cuts)
-        ]
-        return shown, counts
+        return _at_stored(spans, text.cuts), counts
 
     return run
 

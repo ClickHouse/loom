@@ -402,26 +402,6 @@ def stored_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[
     return at, max(at, _stored_at(cuts, end, past=False))
 
 
-def served_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[int, int]:
-    """A span of the stored text as offsets into a served text, which leaves `cuts` of it
-    out (in order): each end moved back by the cuts before it, and an end inside a cut to
-    where the cut was made, so no offset says how long a left-out passage is."""
-    at = _served_at(cuts, start)
-    return at, max(at, _served_at(cuts, end))
-
-
-def _served_at(cuts: Sequence[tuple[int, int]], pos: int) -> int:
-    shift = 0
-    for a, b in cuts:
-        if b <= pos:
-            shift += b - a
-        elif a < pos:
-            return a - shift
-        else:
-            break
-    return pos - shift
-
-
 def _stored_at(cuts: Sequence[tuple[int, int]], pos: int, *, past: bool) -> int:
     """Offset `pos` of a served text in the stored text; a cut made exactly there is
     passed over when `past` (the character at `pos` follows it), else not."""

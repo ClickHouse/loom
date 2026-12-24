@@ -913,7 +913,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A LOOM_STORAGE=chdb run always uses one process."
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A `LOOM_STORAGE=chdb` run always uses one process."
         },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,

@@ -52,8 +52,10 @@ from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
     from server.knowledge.domain.facets import FacetResult
+    from server.knowledge.domain.machine_blocks import Evaluated
     from server.knowledge.domain.source_profile import StoredProfile
 
 # schemas/migrations/317_item_links.sql: the tables.
@@ -832,6 +834,10 @@ class FacetRuleCount:
     unmatched: int = 0
 
 
+# not a setting: the ignored machine blocks one sync turn's state lists
+BLOCK_ISSUES_KEPT: Final = 20
+
+
 @dataclass
 class LinkTally:
     """One sync turn's sum of its writes' counts, as the source's sync state records it."""
@@ -849,6 +855,9 @@ class LinkTally:
     facets_written: int = 0
     facets_dropped: int = 0
     facet_rules: dict[str, FacetRuleCount] = field(default_factory=dict)
+    # the last BLOCK_ISSUES_KEPT machine blocks the turn's derives ignored, oldest first:
+    # {"address", "block", "reason"}
+    block_issues: list[dict[str, str]] = field(default_factory=list)
 
     def add(self, c: WriteCounts) -> None:
         self.written += c.written
@@ -868,6 +877,12 @@ class LinkTally:
             self.facet_rules.setdefault(rule_id, FacetRuleCount()).dropped += n
         for rule_id, n in result.unmatched.items():
             self.facet_rules.setdefault(rule_id, FacetRuleCount()).unmatched += n
+
+    def add_block_issues(self, address: str, issues: Iterable[tuple[str, str]]) -> None:
+        """The blocks one item's derive ignored, as (block rule id, reason), the last
+        BLOCK_ISSUES_KEPT of the turn kept."""
+        self.block_issues += [{"address": address, "block": b, "reason": r} for b, r in issues]
+        del self.block_issues[:-BLOCK_ISSUES_KEPT]
 
     def add_extractors(self, counts: Mapping[str, ExtractorCount]) -> None:
         for label, c in counts.items():
@@ -904,6 +919,7 @@ class LinkTally:
                 rule_id: {"written": c.written, "dropped": c.dropped, "unmatched": c.unmatched}
                 for rule_id, c in sorted(self.facet_rules.items())
             },
+            "block_issues": list(self.block_issues),
         }
 
 
@@ -943,6 +959,18 @@ class DeriveInput:
     # the ranges of the stored text `text` leaves out, in order (`Served.cuts`): a facet
     # value's span is stored as offsets into the stored text (`hidden_text.stored_span`)
     cuts: tuple[tuple[int, int], ...] = ()
+    # for a profile with block rules, the text they read, the row's as the derive holds
+    # it (a write's stored text, a dry run's served one), and the passages it hides: no
+    # block is read of them but one written as an HTML comment, which the text hides by
+    # its form, so a write reads such a block though no read serves it
+    block_text: str = ""
+    block_hidden: tuple[tuple[int, int], ...] = ()
+    # the item's turn map, read on the event loop for a profile with block rules: who
+    # wrote each block, offsets into `block_text`
+    turn_map: TurnMap | None = None
+    # the item's machine blocks under its profile's block rules, read in the
+    # contributors' step before any contributor runs; None for a profile with none
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -963,6 +991,10 @@ class Contribution:
     notes: tuple[MatchNote, ...] = ()
     # the facets contributor's values and drops; None from every other contributor
     facets: FacetResult | None = None
+    # the machine blocks the item's derive ignored, as (block rule id, reason), and
+    # every block it read, from the blocks contributor
+    block_issues: tuple[tuple[str, str], ...] = ()
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)

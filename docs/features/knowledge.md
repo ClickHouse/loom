@@ -406,9 +406,17 @@ operation.
   repository needs `--private-repositories-attested`, a person's statement that the
   namespace's readers are its intended audience, which MCP refuses. It covers the
   private repositories the source holds when it is given, so one added or made private
-  later needs it again. Not in the dashboard's Add a source form yet. The Library lists
-  the source; each repository's state is in the `repositories` sync block of
-  `knowledge.source.list` and `knowledge.source.inspect`, in
+  later needs it again. In the dashboard, Library → Sources → Add a source → GitHub
+  issues takes the App's id, the installation's id and its private key (pasted or read
+  from a file), the repositories, and under Filters the labels and logins to leave out;
+  a repository's description is set afterwards on the source's card (Edit card…).
+  Check answers a checklist (credential, permissions, repositories, private
+  repositories, issues and the source's mode) whose refused line keeps Add off, and a
+  private repository needs the statement ticked before Add. Edit items adds a
+  repository by name, and asks for the statement when the update is refused for a
+  private one. `knowledge.source.check` answers the same checklist in `checks`. The
+  Library lists the source; each repository's state is in the `repositories` sync
+  block of `knowledge.source.list` and `knowledge.source.inspect`, in
   `loom knowledge source inspect` and in the source's details under **Repositories**,
   and `ops.incidents` names the repositories of a failing source that could not be read.
   A listing page that GitHub keeps failing with a server error or no answer, asked again
@@ -596,9 +604,10 @@ fields in place of a kind and content
 ([a source assigned to a worker subject](#a-source-assigned-to-a-worker-subject)). For
 every kind but `recording`, Select content then takes pasted links or
 ids: a `gdrive` folder or a `notion` page or database may be given as a link. A
-`recording` source takes Zoom meeting ids instead, and a `slack` source its channels'
+`recording` source takes Zoom meeting ids instead, a `slack` source its channels'
 links or ids, one per line, with the notice to post in them
-([a Slack source](#a-slack-source)). With pasted links, Check first shows
+([a Slack source](#a-slack-source)), and a `github` source its repositories by
+`owner/name`, with a checklist of what Check found. With pasted links, Check first shows
 what each one resolves to, then checks access. Edit items adds pasted links to a source
 or removes its items. The form checks the server's rules for those ids before Check is
 offered; Check sends `knowledge.source.add` with `dry_run`, and Add stays off until the
@@ -2859,6 +2868,17 @@ served text for a value read from the revision served. A dry run lists each samp
 answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
 pass ([facets](../guides/source-profiles.md#facets)).
 
+A profile's `blocks` read machine blocks, such as a bot's verdict in a fenced block or
+an HTML comment, as typed keys: the last valid block by an author the rule lists sets
+the facets of kind `block`, and a key's `link` states links that are strong only for a
+listed author a trust entry names. A block the derive ignores (malformed, invalid, or
+by an unlisted author) is listed in the source's `sync.block_issues`
+([machine blocks](../guides/source-profiles.md#machine-blocks)). A profile's
+`boilerplate` rules strip template text, a heading's section or a pattern's matches,
+from each item before the sync stores it: chunks, search snippets, its description and
+`knowledge.get` never hold it, and the stored item names the rules that stripped it
+([boilerplate](../guides/source-profiles.md#boilerplate)).
+
 ### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
@@ -3986,6 +4006,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_invalid`                    | Links it did not store because an attribute, an address or the validity was not of its declared type, or their asserter was outside the writer's classes or of no known kind.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `links_capped`                     | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `block_issues`                     | Machine blocks the last turn's derives ignored, the last 20: each item's `address`, the `block` rule and the `reason` (`block_malformed`, `block_missing_required`, `block_invalid_enum`, `block_untrusted`). See [machine blocks](../guides/source-profiles.md#machine-blocks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `purged_unrederived`               | `gdrive`, a shared source in its namespace only, 0 for every other: the live copies the governance pass removed at their window less 24 hours, none derived again, since the source began rolling ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -7176,11 +7197,11 @@ loom docs cat https://docs.example.com/d/plan --fresh
   stored with `fresh_unavailable: "unavailable"`. A copy any reader of the namespace
   reads, whose source's own credential lost access, is served with
   `fresh.state: "no_access"`.
-- **Never stored.** Nothing the source returns is written: not the copy, not a cache, not
-  the request ledger, which counts each outcome alone (`out_fresh`). A document found
-  changed, gone or moved asks its source's sync to run. Each source read leaves one
-  `live.leg` row in the audit log naming the source, its credential mode and, outside
-  private work, the document's address
+- **Never stored.** Nothing the source returns of the document is written: not the copy,
+  not a cache, not the request ledger, which counts each outcome alone (`out_fresh`). A
+  document found changed, gone or moved asks its source's sync to run. Each source read
+  leaves one `live.leg` row in the audit log naming the source, its credential mode and,
+  outside private work, the document's address
   ([live broker](../architecture/live-broker.md#spans-and-audit-rows)); a document with
   no binding leaves none.
 - **Once a document.** Under a reply budget, the first page answers `fresh`; its
@@ -7197,6 +7218,13 @@ loom docs cat https://docs.example.com/d/plan --fresh
 - **Bounded in time.** Each source read stops at `knowledge_live_search_timeout_s`, or
   sooner when the op's latency budget for a read with `fresh` runs out, and then answers
   `fresh_unavailable: "deadline"`.
+- **A GitHub issue** is read by its own lookup through the source's App installation,
+  which answers its state, `#<number> <title>`, link and revision. A deleted issue reads
+  `gone` and one transferred to another repository `moved`; a repository no sync of the
+  source has listed yet, and a private one no person's statement covers, read
+  `no_access` with nothing sent. The installation's token, minted from the App's key, is
+  kept in the server's memory for up to 30 minutes and dropped when GitHub refuses it
+  ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
 it with `fresh=True`, and `loom docs cat --fresh` prints, after the text, one line per

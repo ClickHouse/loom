@@ -80,7 +80,13 @@ def test_facet_rules_are_stored_one_row_each_without_their_defaults() -> None:
 
 
 def test_a_stored_rule_of_a_kind_this_build_does_not_read_is_kept_unread() -> None:
-    later = {"id": "b", "field": "b", "type": "keyword", "rule": {"kind": "block"}, "position": 1}
+    later = {
+        "id": "b",
+        "field": "b",
+        "type": "keyword",
+        "rule": {"kind": "embedding"},
+        "position": 1,
+    }
     rows = [*_rows(_profile(facets=[TEAM])), _row("p_facet_b", later)]
     back = profiles.decode(rows)
     assert [r.id for r in back.profile.facets] == ["team"]
@@ -96,7 +102,13 @@ async def test_an_apply_keeps_the_rows_of_rules_it_does_not_read(
     profile_world: ProfileWorld,
 ) -> None:
     profile_world.store(_profile(facets=[TEAM]), 1)
-    later = {"id": "b", "field": "b", "type": "keyword", "rule": {"kind": "block"}, "position": 0}
+    later = {
+        "id": "b",
+        "field": "b",
+        "type": "keyword",
+        "rule": {"kind": "embedding"},
+        "position": 0,
+    }
     (row,) = [r for r in profile_world.rows if r["rule_id"] == "p_facet_team"]
     profile_world.rows.append({**row, "rule_id": "p_facet_b", "value": json.dumps(later)})
     answer = await source_profile.apply(SOURCE, _profile(facets=[SEV]))
@@ -515,7 +527,13 @@ async def test_a_stored_rule_of_a_later_kind_is_counted_and_its_values_kept(
 ) -> None:
     row = _ticket_doc(team="billing")
     _store_profile(links, _profile(facets=[TEAM]))
-    later = {"id": "b", "field": "b", "type": "keyword", "rule": {"kind": "block"}, "position": 1}
+    later = {
+        "id": "b",
+        "field": "b",
+        "type": "keyword",
+        "rule": {"kind": "embedding"},
+        "position": 1,
+    }
     (team,) = [r for r in links.profiles if r["rule_id"] == "p_facet_team"]
     links.profiles.append({**team, "rule_id": "p_facet_b", "value": json.dumps(later)})
     # the value a later build's derive wrote under that rule
