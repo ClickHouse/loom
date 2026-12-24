@@ -36,7 +36,7 @@ pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
 The dashboard is at <http://127.0.0.1:7777/>. Set `LOOM_ADOPTION_TELEMETRY_ENABLED=false`
 to disable [adoption telemetry](../features/observability/telemetry.md#can-i-disable-telemetry).
 [`--ephemeral`](../architecture/loom-lite.md#an-ephemeral-start) sends no report unless
-that setting is given.
+`LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
 [Local memory server without Docker](../guides/local-memory-server-without-docker.md) ·
 [Loom Lite](../architecture/loom-lite.md)
 
