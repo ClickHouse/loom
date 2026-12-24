@@ -13449,6 +13449,10 @@ export interface KnowledgeSourceRepositoryState {
   last_synced_at?: string;
   stamp?: string;
   documents?: number;
+  pulls_status?: "ok" | "backfilling" | "deferred" | "missing_permission" | "";
+  pull_documents?: number;
+  ids_status?: "ok" | "backfilling" | "deferred" | "";
+  backfill_stamp?: string;
 }
 
 export interface KnowledgeSourceTraversal {

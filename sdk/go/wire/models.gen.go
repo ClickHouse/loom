@@ -13889,15 +13889,19 @@ type KnowledgeSourceRepository struct {
 
 // KnowledgeSourceRepositoryState is a model used by Loom operations.
 type KnowledgeSourceRepositoryState struct {
-	Repository   string  `json:"repository"`
-	Status       *string `json:"status,omitempty"`
-	Reason       *string `json:"reason,omitempty"`
-	StuckSince   *string `json:"stuck_since,omitempty"`
-	StuckSize    *int64  `json:"stuck_size,omitempty"`
-	ResetAt      *string `json:"reset_at,omitempty"`
-	LastSyncedAt *string `json:"last_synced_at,omitempty"`
-	Stamp        *string `json:"stamp,omitempty"`
-	Documents    *int64  `json:"documents,omitempty"`
+	Repository    string  `json:"repository"`
+	Status        *string `json:"status,omitempty"`
+	Reason        *string `json:"reason,omitempty"`
+	StuckSince    *string `json:"stuck_since,omitempty"`
+	StuckSize     *int64  `json:"stuck_size,omitempty"`
+	ResetAt       *string `json:"reset_at,omitempty"`
+	LastSyncedAt  *string `json:"last_synced_at,omitempty"`
+	Stamp         *string `json:"stamp,omitempty"`
+	Documents     *int64  `json:"documents,omitempty"`
+	PullsStatus   *string `json:"pulls_status,omitempty"`
+	PullDocuments *int64  `json:"pull_documents,omitempty"`
+	IdsStatus     *string `json:"ids_status,omitempty"`
+	BackfillStamp *string `json:"backfill_stamp,omitempty"`
 }
 
 // KnowledgeSourceRevocation is a model used by Loom operations.

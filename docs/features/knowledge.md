@@ -435,18 +435,33 @@ operation.
   repositories, issues and the source's mode) whose refused line keeps Add off, and a
   private repository needs the statement ticked before Add. Edit items adds a
   repository by name, and asks for the statement when the update is refused for a
-  private one. `knowledge.source.check` answers the same checklist in `checks`. The
-  Library lists the source; each repository's state is in the `repositories` sync
+  private one. `knowledge.source.check` answers the same checklist in `checks`. A
+  repository's pull requests are read only when its item sets `pulls`: the
+  **Pull requests** switch of the add form or of Edit items, or the held item with
+  `pulls` set in `add_items` or `--item-json`, such as
+  `--item-json '{"type":"repository","id":"acme/api","owner":"acme","name":"api","ignore_labels":["wontfix"],"pulls":true}'`.
+  An added item replaces the held item of its repository, so it carries the whole item
+  as `loom knowledge source list` shows it, its ignore lists included: a field left out
+  is dropped. With `pulls`, the App needs `pull_requests: read`, without which Check
+  refuses the permissions line and a sync turn reports the repository's pull requests as
+  `missing_permission`, keeping those already stored. Without `pulls`, the repository's
+  stored pull requests are retired. A pull request's facets `state`, `merged_at`,
+  `base_ref`, `head_ref` and `merge_commit` come from the kind's default rules, and a
+  search's `facets` and `facet_counts` take them as they take a profile's own. The
+  Library lists the source; each repository's state, its pull requests' included
+  (`pulls_status`, `pull_documents`, `backfill_stamp`), is in the `repositories` sync
   block of `knowledge.source.list` and `knowledge.source.inspect`, in
   `loom knowledge source inspect` and in the source's details under **Repositories**,
-  and `ops.incidents` names the repositories of a failing source that could not be read.
-  A listing page that GitHub keeps failing with a server error or no answer, asked again
-  at smaller sizes (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`),
-  leaves its repository stuck there (`stuck_since`, `stuck_size`): the CLI
-  prints `stuck` and the `sync-now` command to run once the outage ends, and the details
-  show **Stuck** with what to do. An issue is retired once its
-  own lookup answers it deleted or moved to another repository, once an ignore list
-  leaves it out, or once its repository leaves the items or the installation; an issue a
+  and `ops.incidents` names the repositories of a failing source that could not be
+  read. A listing page that GitHub keeps failing with
+  a server error or no answer, asked again at smaller sizes
+  (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`), leaves its
+  repository stuck there (`stuck_since`, `stuck_size`): the CLI prints `stuck` and the
+  `sync-now` command to run once the outage ends, and the details show **Stuck** with
+  what to do. An issue is retired once its own lookup answers it deleted or moved to
+  another repository, once an ignore list leaves it out, or once its repository leaves
+  the items or the installation, and a pull request once an ignore list leaves it out,
+  its item no longer sets `pulls` or its repository leaves; an issue or pull request a
   failing or rate-limited read left out stays
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - A tracker source of teams:
@@ -7371,8 +7386,10 @@ loom docs cat https://docs.example.com/d/plan --fresh
   which answers its state, `#<number> <title>`, link and revision. A deleted issue reads
   `gone` and one transferred to another repository `moved`; a repository no sync of the
   source has listed yet, and a private one no person's statement covers, read
-  `no_access` with nothing sent. The installation's token, minted from the App's key, is
-  kept in the server's memory for up to 30 minutes and dropped when GitHub refuses it
+  `no_access` with nothing sent, and a pull request reads `unknown` with nothing sent,
+  since its sync and the revalidation of the open ones read it again. The installation's
+  token, minted from the App's key, is kept in the server's memory for up to 30 minutes
+  and dropped when GitHub refuses it
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
