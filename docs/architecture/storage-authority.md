@@ -3042,7 +3042,13 @@ list, answers the same and deletes and records nothing, until
 `loom reconcile --restored clickhouse --point <time> --apply` publishes the head again
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A 409
 that repeats after a fresh read of the source is a head not yet published: the caller
-does not retry it. A user or namespace erasure deletes such a head; a speaker erasure
+does not retry it. A privacy removal (`document_removals.privacy_remove`) whose call
+holds such a source (one it was given, or the live summary a recording's transcript takes
+with it) is refused with the same 409 before it writes a removal record, a tombstone or
+an audit row for any address of the call; `knowledge.source.set_rules`
+answers it for a `document` rule's copy with the rule stored, and a pass, a turn or an
+erasure step that removes for privacy fails where it called. A user or namespace erasure
+deletes such a head; a speaker erasure
 fails its `speaker.rewrite` step while a document it lists has one, and completes once
 the head is published or, for a document whose privacy removal is purged, deleted by the
 reconcile of a Postgres restore. The step fails before it records such a document as

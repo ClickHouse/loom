@@ -309,8 +309,11 @@ row is past its expiry list no revisions. Neither does a key whose newest write 
 reached the version history yet: a read of one of its versions answers `pending` until
 it has. A key deleted and written again lists no revision of the earlier life once the
 retention window has removed that life. Every revision of a key an expiry anonymized is
-listed as its redaction marker, with no text or hash. A revision whose text matches a
-deletion is listed with `withheld: "refused"` and no text.
+listed as its redaction marker, with no text or hash. The anonymized revision's
+`redaction_reason` is `expired:anonymize|<expire_reason>`, and an earlier revision's is
+`expired:anonymize` alone: the expiry reason may be text copied from outside Loom, and only
+the anonymized revision names the class it was written under. A revision whose text
+matches a deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).

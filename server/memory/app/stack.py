@@ -15,6 +15,7 @@ import server.memory.store as memory_repo
 from server.core import label_scope, scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
+from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
@@ -213,11 +214,22 @@ class _StackFill:
         return True
 
     def add(self, entry: _StackEntry, row: dict[str, Any] | None = None) -> None:
+        entry.use_guidance = _fail_closed(entry.use_guidance)
         self.entries.append(entry)
         self.used += entry.tokens
         self.section_counts[entry.section] += 1
         if row is not None:
             self.rows.append((entry, row))
+
+
+def _fail_closed(guidance: UseGuidance | None) -> UseGuidance | None:
+    """`guidance` with an `unknown` class, a row or document stored before rows kept one,
+    read as `imported` (`fenced_class`), as its entry's own class reads: the fence reads a
+    nested record by the class it names, so an `unknown` one would serve the scope of a
+    definition's dispute unfenced under an entry read as copied."""
+    if guidance is None or guidance.source_class != "unknown":
+        return guidance
+    return guidance.model_copy(update={"source_class": fenced_class(guidance.source_class)})
 
 
 async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
@@ -346,8 +358,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
-            # Required: a statement that left the column out would read as trusted.
-            source_class=fenced_class(str(r["source_class"])),
+            source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -447,8 +458,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
-            # Required: a statement that left the column out would read as trusted.
-            source_class=fenced_class(str(r["source_class"])),
+            source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -505,6 +515,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
             cost = _est_tokens(val)
             if not fill.fits(cost):
                 break
+            guidance = getattr(m, "use_guidance", None)
             fill.add(
                 _StackEntry(
                     section="procedure",
@@ -515,9 +526,9 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
                     actor=m.actor,
                     # a procedure can be matched in another of the caller's namespaces
                     namespace=m.namespace if m.namespace != input.namespace else "",
-                    use_guidance=getattr(m, "use_guidance", None),
-                    source_class=fenced_class(
-                        m.use_guidance.source_class if m.use_guidance else ""
+                    use_guidance=guidance,
+                    source_class=copied_class(
+                        fenced_class(guidance.source_class if guidance else "")
                     ),
                 )
             )
@@ -574,7 +585,7 @@ def _render(
             value=value,
             tokens=cost,
             use_guidance=document_guidance(source_class, states.get(stored, "")),
-            source_class=fenced_class(source_class),
+            source_class=copied_class(fenced_class(source_class)),
         )
         # The stack's hits come from its own search, which notes nothing: the entry is
         # where a hit is known to be shown, so its receipt and its revision start here.

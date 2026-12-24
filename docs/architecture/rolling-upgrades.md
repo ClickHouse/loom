@@ -19075,7 +19075,8 @@ in ClickHouse as before.
      each proposal of `memory.proposals` and its `replaces[]` rows, on a `memory.move` dry
      run and on each `memory.stack` entry; N-1's answers carry none, which a client reads
      as `""`. N names `imported` there for a row that names no class, and still `""` on a
-     capped definition entry, a turn of `memory.evidence` and the stack's profile entry. On
+     capped definition entry and one the refusal check withholds, which serve no names, a
+     turn of `memory.evidence` and the stack's profile entry. On
      a record whose `source_class` is `imported` or `external`, N fences the start of a
      memory's text on `memory.brief`'s evidence anchors and `memory.inspect`'s newest rows
      (`excerpt`), a link's `evidence` and the words for the trace (`source_label`) on
@@ -19202,44 +19203,67 @@ in ClickHouse as before.
      `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
      check N's side; the mixed-version gate does not check this rule.
 
-802. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
+802. **The class a memory read names for the fence, and the text of a decision's edges**
+     (no migration). On the records rule 797 lists, N names only `imported` or `external`,
+     `imported` for a row that names no class, and `""` for text written in Loom, which an
+     MCP lean reply leaves out; N-1 names the stored class there, such as `asserted`. N
+     also names `imported` where N-1 names `""` for the stated source of a proposal whose
+     row names no class (`source.source_class`), and where N-1 names `unknown` for the
+     guidance of a stack entry whose row or document names none
+     (`use_guidance.source_class`): N fences the scope of a definition's dispute that such
+     an entry carries, and `context.pack` fences the stack section that prints it. A
+     record nested in another that names `""` is read by the class of the one that holds
+     it, so N fences a derived item of a copied memory's `memory.evidence` whose source was
+     written in Loom, and a row written in Loom that a copied proposal's keep replaces,
+     which N-1 serves as they are. On `memory.history` N names `expired:anonymize` alone
+     as the `redaction_reason` of a version an anonymized one redacts, where N-1 repeats
+     the anonymized version's reason with its expiry reason. N's `decision.record` writes
+     each edge with the evidence `decision.record` and no explanation, where N-1 writes the
+     decision's scenario and outcome there; both builds read either edge the same way, and
+     an edge N-1 stored keeps its text until the decision is recorded again. A rollback
+     needs no step. `tests/unit/test_untrusted_fence.py` and
+     `tests/unit/test_decision_ops.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+803. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
      `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
-     echo in both answers, `source_class` on `memory.clean_up`'s rows). N classes as content the free text a writer sent that each
-     serves, `memory.changes`' `source_trace` and `memory.clean_up`'s `source_ref`, as
-     `memory.get` and `memory.history` class their `source_trace`. So on N each op reads
-     for the audience its field, the `X-Loom-Audience` header or the token's
-     `aud_principal` claim names, serves under it only the rows of no one user, and
-     echoes it (rule 660); it records the namespace among its run's reads, refuses a bot
-     that must name an audience and names none (rule 666), and refuses a grants-only bot
-     in the words of a namespace that does not exist. N binds a `memory.changes` cursor
-     to the audience its page was read for, and binds none for a read for the caller
-     alone, as N-1 binds none: a paged read for an audience whose pages land on
-     different builds is refused 422 as a cursor the op did not issue, and one for the
-     caller alone pages across both. N's `memory.changes` also leaves out of its pages
-     and its `counts`, and N's `namespace.history_coverage` out of its `changes`, a key
-     whose head a read by key would not serve (`past_time.head_verdict`, joined into the
-     change statement) and, under a speaker erasure's fence, the extractor's keys; N-1
-     lists and counts both. A caller-alone read whose pages land on both builds takes
-     the first page's counts on a later page, so the counts can be the other build's,
-     and a later N-1 page can list a key N left out; a page cut short still names at
-     least one key in its `cut` gap whichever build counted. For a key with a head in
-     the namespace and one in a shadow the request reads, N's `bounds_and_heads` keeps
-     the head a read by key serves (`past_time._HEAD_BY_KEY`), and under the Postgres
-     authority reads the shadow's heads as well (`pg_memory.served_key_heads`), so
-     every past-time read by key, `memory.history` and N's check of a `memory.changes`
-     page judge such a key by that head. N-1 judges it by whichever head it read last, and
-     under the Postgres authority by the namespace's head alone, so on N-1 a past-time
-     read answers a key whose only head is in the shadow as one that never existed.
-     N's `memory.clean_up` rows name the copied class of their memory's head
+     echo in both answers, `source_class` on `memory.clean_up`'s rows). N classes as
+     content the free text a writer sent that each serves, `memory.changes`'
+     `source_trace` and `memory.clean_up`'s `source_ref`, as `memory.get` and
+     `memory.history` class their `source_trace`. So on N each op reads for the audience
+     its field, the `X-Loom-Audience` header or the token's `aud_principal` claim names,
+     serves under it only the rows of no one user, and echoes it (rule 660); it records
+     the namespace among its run's reads, refuses a bot that must name an audience and
+     names none (rule 666), and refuses a grants-only bot in the words of a namespace
+     that does not exist. N binds a `memory.changes` cursor to the audience its page was
+     read for, and binds none for a read for the caller alone, as N-1 binds none: a
+     paged read for an audience whose pages land on different builds is refused 422 as a
+     cursor the op did not issue, and one for the caller alone pages across both. N's
+     `memory.changes` also leaves out of its pages and its `counts`, and N's
+     `namespace.history_coverage` out of its `changes`, a key whose head a read by key
+     would not serve (`past_time.head_verdict`, joined into the change statement) and,
+     under a speaker erasure's fence, the extractor's keys; N-1 lists and counts both. A
+     caller-alone read whose pages land on both builds takes the first page's counts on
+     a later page, so the counts can be the other build's, and a later N-1 page can list
+     a key N left out; a page cut short still names at least one key in its `cut` gap
+     whichever build counted. For a key with a head in the namespace and one in a shadow
+     the request reads, N's `bounds_and_heads` keeps the head a read by key serves
+     (`past_time._HEAD_BY_KEY`), and under the Postgres authority reads the shadow's
+     heads as well (`pg_memory.served_key_heads`), so every past-time read by key,
+     `memory.history` and N's check of a `memory.changes` page judge such a key by that
+     head. N-1 judges it by whichever head it read last, and under the Postgres
+     authority by the namespace's head alone, so on N-1 a past-time read answers a key
+     whose only head is in the shadow as one that never existed. N's `memory.clean_up`
+     rows name the copied class of their memory's head
      (`ifc.copied_class(provenance.fenced_class(...))`, from the head the page reads
      already), so over MCP a copied memory's `source_ref` is fenced; N-1's rows name no
-     class and serve it unfenced. N-1 answers as before: it names the new fields in
-     `ignored_args`, reads neither the header nor the claim, and answers for the caller
-     alone with no echo, which the SDKs and `loom call` read as not applied when they
-     sent an audience; it serves a bot that names no audience, records no run read for
-     the call, and refuses a grants-only bot by the op's name.
-     Each replica answers by its own rule, and neither stores anything N-1 cannot read,
-     so a rollback needs no step. `tests/unit/test_memory_changes.py`,
+     class and serve it unfenced. N-1 answers as before: it names the new input fields
+     in `ignored_args`, reads neither the header nor the claim, and answers for the
+     caller alone with no echo, which the SDKs and `loom call` read as not applied when
+     they sent an audience; it serves a bot that names no audience, records no run read
+     for the call, and refuses a grants-only bot by the op's name. Each replica answers
+     by its own rule, and neither stores anything N-1 cannot read, so a rollback needs
+     no step. `tests/unit/test_memory_changes.py`,
      `tests/unit/test_past_time_label_sql.py`, `tests/unit/test_past_time_read.py`,
      `tests/unit/test_clean_up_cache.py`, `tests/unit/test_untrusted_fence.py`,
      `tests/unit/test_returns_content_audience_models.py`,
