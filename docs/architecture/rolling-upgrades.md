@@ -17691,7 +17691,7 @@ in ClickHouse as before.
      `tests/unit/test_ledger_scrub_args.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-752. **A derive reads the text a read serves, and every item is derived again once the
+753. **A derive reads the text a read serves, and every item is derived again once the
      fleet does** (`382_served_text_derive_gate.sql`, no statement;
      `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
      values from the text a read serves of it, without the hidden passages a read leaves

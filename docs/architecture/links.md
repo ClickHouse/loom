@@ -2277,7 +2277,7 @@ check starts no lap. The hourly check of each idle source
 source's record versions written since its last read or the lap's end, finds such an
 item and starts a catch-up lap, which derives each of them again; a sync turn of a
 source whose turns compare their copies may derive one first
-([rule 752](rolling-upgrades.md#the-rules)).
+([rule 753](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every
