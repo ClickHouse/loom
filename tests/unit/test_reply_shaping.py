@@ -41,6 +41,7 @@ from server.transport import lean_results
 from server.transport.reply_budget import HTTP_MEASURE, Measure, fit_reply
 from server.transport.reply_shaping import (
     HIT_LISTS,
+    PROJECTED_ONLY,
     PROJECTION_ALWAYS,
     list_form,
     project_items,
@@ -160,6 +161,22 @@ def test_a_projection_keeps_the_fields_asked_and_each_sections_address():
     ]
     # The envelope around the hits is not projected.
     assert out["knowledge"]["cut"] == {"reason": "limit"} and out["memory"]["total"] == 2
+
+
+def test_the_callers_private_notes_are_projected_and_never_a_table():
+    """A table of them would take the place of the memory section's own."""
+    payload = _payload()
+    note = {"memory_key": "n1", "namespace": "personal-a", "private": True, "value": "v3"}
+    payload["memory"]["private_results"] = [note]
+    asked = _search(fields=["title"], format="table")
+    out = shaped(payload, "search.query", asked)["memory"]
+    lean = {"memory_key": "n1", "namespace": "personal-a", "private": True}
+    assert out["private_results"] == [lean]
+    assert [hit["memory_key"] for hit in _objects(out)] == ["m1", "m2"]
+    form = list_form("search.query", asked)
+    assert form is not None and form("memory.private_results", [note]) == (None, [lean])
+    whole = list_form("search.query", asked, whole_hits=True)
+    assert whole is not None and whole("memory.private_results", [note]) == (None, [note])
 
 
 def test_shaping_leaves_the_reply_unchanged_when_nothing_is_asked():
@@ -323,6 +340,7 @@ def test_the_shaped_lists_are_the_lists_each_op_fits():
         shape = OPERATIONS_BY_NAME[op].reply_shape
         assert shape is not None and set(shape.paths) <= set(lists), op
         assert set(lists.values()) <= set(PROJECTION_ALWAYS), op
+        assert set(PROJECTED_ONLY.get(op, {})) == set(shape.spare), op
 
 
 # ------------------------------------------------------------------ the fence

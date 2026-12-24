@@ -92,6 +92,9 @@ LEGACY: dict[tuple[str, str], str] = {
     ("memory.search", "taken_up_results[].next"): (
         "stable; a continuation hint in words on each hit"
     ),
+    ("memory.search", "private_results[].next"): (
+        "stable; a continuation hint in words on each hit"
+    ),
     ("memory.for_file", "namespaces_skipped"): (
         "stable; names what a `fanout_limit` leg's `namespaces` names"
     ),

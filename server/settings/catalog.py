@@ -3238,6 +3238,9 @@ RELATION_ATTRIBUTES_CEILING: Final = 64
 # The most linked items one search hit may ever carry: the wire bound of
 # `expand.links.limit` and knowledge_links_expand_max's ceiling.
 LINKS_EXPAND_CEILING: Final = 100
+# The most facet rules one source profile may ever declare: the wire bound of
+# `profile.facets` and knowledge_facet_rules_per_source_max's ceiling.
+FACET_RULES_CEILING: Final = 2_048
 
 
 class KnowledgeSettings(BaseModel):
@@ -4070,6 +4073,17 @@ class KnowledgeSettings(BaseModel):
     knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
         default=500, ge=10, le=10_000
     )
+    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+    # rest are dropped and counted under their rule (`cap`).
+    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
+    # The facet rules one source profile declares, 1 to 2,048; a profile past it is
+    # refused with 422 `facet_rules_max`.
+    knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
+        default=256, ge=1, le=FACET_RULES_CEILING
+    )
+    # The frontmatter properties a document's `properties` hold, 1 to 256; the rest are
+    # listed in its skipped properties.
+    knowledge_frontmatter_properties_max: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -10916,11 +10930,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # guidance's measured increase on the "decision" shape, 15 ms on memory.get_by_id
     # (86 ms) and 30 ms on memory.get, inside 150 ms; it is not measured with the
     # guidance on.
+    # "private": a miss in the namespace of a person whose own private notes were asked for
+    # the key, whether they hold one or not: that read is cut at 300 ms
+    # (`private_notes.READ_S`), on top of the base budget. Not measured.
     "memory.get": {
         "audited": 75,
         "decision": 90,
         "audited_decision": 140,
         "decision_reviews": 150,
+        "private": 325,
     },
     "memory.get_by_id": {
         "audited": 100,
@@ -10932,8 +10950,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.history": {"audited": 130},
     # "past_time": a page at another time, read from the version history (measured by
     # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
-    # a page at another time reads no link.
-    "memory.list": {"past_time": 1500, "code_links": 400},
+    # a page at another time reads no link. "private": the caller's own private notes were
+    # listed beside the page, cut at 300 ms (`private_notes.READ_S`). Not measured.
+    "memory.list": {"past_time": 1500, "code_links": 400, "private": 400},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
     # "citations": a page whose proposals cite documents, which adds one quote check of at

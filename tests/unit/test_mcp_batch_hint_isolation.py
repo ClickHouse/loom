@@ -1,11 +1,11 @@
-"""A batched MCP call's ledger row carries only its own mentor hint and
-traffic class.
+"""A batched MCP entry's ledger row carries only its own mentor hint, traffic
+class, run and consumer.
 
-A JSON-RPC batch runs its entries sequentially in one task, and both live
-in ContextVars the ledger row reads (`out_hint_code`, `traffic_class`). Left
-set by a call that succeeded, they would put the previous entry's values on
-the next entry's row — a refusal that showed no hint and never reached the
-classifier.
+A JSON-RPC batch runs its entries sequentially in one task, and each of these
+lives in a ContextVar the ledger row reads (`out_hint_code`, `traffic_class`,
+`run_id`, `consumer`). Left set by a call that succeeded, they would put the
+previous entry's values on the next entry's row — a refusal that showed no hint
+and never reached the classifier.
 """
 
 from __future__ import annotations
@@ -15,8 +15,10 @@ from typing import Any
 
 import pytest
 
-from server.observability import ledger, traffic_class
-from server.transport import mcp_call, mcp_outcome
+from server.auth.context import set_current_auth
+from server.observability import consumer, ledger, run_context, traffic_class
+from server.transport import mcp, mcp_call, mcp_outcome, mcp_primer
+from tests.unit.principals import principal
 
 
 def test_a_refused_entry_does_not_record_the_previous_entrys_hint_or_class(
@@ -50,3 +52,87 @@ def test_a_refused_entry_does_not_record_the_previous_entrys_hint_or_class(
 
     asyncio.run(batch())
     assert seen == [("VALIDATION_FAILED", "", "")]
+
+
+# The token of the connection that sends the handshake or the primer read, which a
+# gateway presents for its subject.
+_CALLER = principal(
+    subject="alice@example.com",
+    org="o",
+    namespaces=("ns",),
+    service_account=False,
+    impersonated_by="sa:gateway",
+)
+# The principal the earlier entry's call binds. `/mcp` cannot produce this state, since
+# every entry of one POST shares one verified token; it stands in for whatever the task
+# holds, so a row that took the task's token names the wrong subject.
+_EARLIER = principal(subject="sa:earlier", org="o", namespaces=("ns",))
+_ENTRIES = {
+    "initialize": ({"method": "initialize", "params": {}}, "mcp.initialize"),
+    "loom_prompt": ({"method": "prompts/get", "params": {"name": "loom"}}, "prompts.loom"),
+    "loom_activate": (
+        {"method": "tools/call", "params": {"name": "loom_activate", "arguments": {}}},
+        "loom_activate",
+    ),
+}
+
+
+@pytest.mark.parametrize("sent", ["alone", "after_a_served_call"])
+@pytest.mark.parametrize("entry", sorted(_ENTRIES))
+def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
+    monkeypatch: pytest.MonkeyPatch, entry: str, sent: str
+) -> None:
+    """An `initialize` and a primer read (the `loom` prompt, a `loom_activate` tool call)
+    write a row of their own, sent alone or after a served call in a batch (MCP forbids
+    `initialize` in one, but a client may send it): the connection's token names its
+    subject, the party acting for it and its consumer, and it carries none of the call's
+    hint, traffic class or run."""
+    rows: list[Any] = []
+
+    class _Emitter:
+        def emit(self, ev: Any) -> None:
+            rows.append(ev)
+
+    async def _rendered(*_a: Any, **_k: Any) -> str:
+        return "primer"
+
+    async def _no_repository(*_a: Any, **_k: Any) -> tuple[str, str]:
+        return "", ""
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "o", "namespace": "ns", "agent": "a"}
+
+    monkeypatch.setattr(ledger, "get_emitter", lambda: _Emitter())
+    monkeypatch.setattr(mcp, "_initialize_instructions", _rendered)
+    monkeypatch.setattr(mcp, "_code_connection", _no_repository)
+    monkeypatch.setattr(mcp_primer, "_loom_primer_text", _rendered)
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        if req["params"].get("name") == "loom_memory_get":
+            # What a served `loom_memory_get` of a missing key leaves on the task.
+            set_current_auth(_EARLIER)
+            ledger.set_hint_context("get_miss")
+            traffic_class.set_current_traffic_class("bench", "claim")
+            run_context.set_ledger_run("run-1")
+            consumer.set_current_consumer("harness", "self-reported")
+            return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+        return await mcp._dispatch_request(req, auth=_CALLER, client_name="client")
+
+    message, operation = _ENTRIES[entry]
+    get = {"name": "loom_memory_get", "arguments": {"memory_key": "missing"}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": get}
+    if sent == "alone":
+        asyncio.run(dispatch({"jsonrpc": "2.0", "id": 2, **message}))
+    else:
+        asyncio.run(mcp._dispatch_batch([call, {"jsonrpc": "2.0", "id": 2, **message}], dispatch))
+    (row,) = rows
+    assert (
+        row.operation,
+        row.subject,
+        row.impersonated_by,
+        row.consumer,
+        row.args.get("out_hint_code"),
+        row.traffic_class,
+        row.run_id,
+    ) == (operation, "alice@example.com", "sa:gateway", "user", None, "", "")

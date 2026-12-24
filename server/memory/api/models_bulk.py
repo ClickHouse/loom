@@ -22,6 +22,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
     AS_OF_HELP,
+    HIGH_TEXT,
     KNOWN_AS_OF_HELP,
     ChecksHeld,
     MemorySetPeer,
@@ -38,7 +39,7 @@ from server.memory.domain.protection import REASON
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 # ============================================================
@@ -70,7 +71,12 @@ class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
     entry refuses the entire batch; this operation never splits the request.
     """
 
-    entries: list[_AppendBatchEntry] = Field(..., min_length=1, max_length=MAX_BULK_ENTRIES)
+    # The occurrences to append, each a fresh key with its value. The ledger row keeps only
+    # their length: a refused batch can name a key that holds a row and restate its value,
+    # whose tier the call cannot tell.
+    entries: Annotated[list[_AppendBatchEntry], LEDGER_WITHHELD] = Field(
+        ..., min_length=1, max_length=MAX_BULK_ENTRIES
+    )
 
 
 class _BulkSetEntry(BaseModel):
@@ -168,8 +174,9 @@ class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
     """
 
     # The entries to write, each with its own key, value and per-entry fields; all
-    # share the caller's identity.
-    entries: list[_BulkSetEntry] = Field(
+    # share the caller's identity. An entry that sends its stored value again keeps the
+    # stored row's level, so the ledger row keeps only the entries' length.
+    entries: Annotated[list[_BulkSetEntry], LEDGER_WITHHELD] = Field(
         ..., min_length=1, max_length=MAX_BULK_ENTRIES, fail_fast=True
     )
     # Treat this call's entries as one document and prepend a
@@ -242,8 +249,10 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
 
     # 400, not 100: an unattended session or a grouped batch of sessions is
     # longer than a chat turn, and topic segmentation exists
-    # to split exactly that into topic-sized extraction calls.
-    messages: list[_Message] = Field(..., min_length=1, max_length=400)
+    # to split exactly that into topic-sized extraction calls. A passage that reads as high
+    # is stored with no vector and read by key, so the ledger row keeps only the length of
+    # messages that read as high.
+    messages: Annotated[list[_Message], HIGH_TEXT] = Field(..., min_length=1, max_length=400)
     # Applied to every extracted fact, merged with the LLM-extracted tags.
     extra_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # A downgrade every extracted fact is stored with in place of `extracted`: `imported`
@@ -258,7 +267,7 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     # the values they wrote, the queries they asked, the results they got
     # (the plugin reads them from the transcript at SessionEnd). A fact that
     # restates one is an echo of what the tool already persisted or served.
-    session_values: list[str] = Field(
+    session_values: Annotated[list[str], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=100, json_schema_extra=MCP_HIDDEN
     )
     # The files of the checkout that differ from their state when the session began,
@@ -306,9 +315,9 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     # Prior turns from the SAME session not being extracted this call — lets the
     # extractor resolve pronouns/follow-ups/cross-turn references without
     # re-extracting earlier facts. Capped at 20 to bound prompt cost.
-    last_messages: list[_Message] = Field(default_factory=list, max_length=20)
+    last_messages: Annotated[list[_Message], HIGH_TEXT] = Field(default_factory=list, max_length=20)
     # Per-request extraction-prompt suffix for workload-specific tuning.
-    extraction_instructions: str = Field(default="", max_length=4096)
+    extraction_instructions: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=4096)
     # The coverage sweep (turn- and sentence-level
     # second reading) per call — None = the namespace, then the density gates. A
     # statement-dense ingest (a fact list, a long update) asks for it; a chat
@@ -729,8 +738,10 @@ class MemoryBulkGetOutput(AudienceEcho):
 class MemoryImportCuratedInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
-    # Raw markdown; caller fetches the doc (the server doesn't read the filesystem).
-    content: str = Field(..., min_length=1, max_length=2_000_000)
+    # Raw markdown; caller fetches the doc (the server doesn't read the filesystem). Each
+    # section is written as a `memory.set` value is, so the ledger row keeps only its
+    # length.
+    content: Annotated[str, LEDGER_WITHHELD] = Field(..., min_length=1, max_length=2_000_000)
     # Stored in source_trace for lineage.
     source_uri: str = Field(default="", max_length=512)
     # Heading depth to split on; h2 is the typical AGENTS.md / CLAUDE.md layout.

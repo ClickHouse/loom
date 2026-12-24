@@ -778,17 +778,17 @@ For a document, filter `kind = 'document'` with the source URI as `item_key`, an
 
 A session capture that counts [user corrections](../features/memory/user-corrections.md)
 reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
-pack, prompt recall and file context the session's reads were labelled with. The
-plugin's file-context lookups (`memory.for_file`) and its packs for a session's start, a
-prompt, a subagent's task and a failed command (`context.pack`) send the session's run
-in `X-Loom-Run-Id`, so the rows they print are filed under that run. A pack's body names
-the run too, which files its receipts and its ledger row; the search inside the pack is
-handed no run, so its exposure row takes the header's. The statement filters on `run_id`
-alone, which `run_id_bloom_idx` serves; an `OR session_id` would read the namespace's
-receipts of the whole month. For a correction of a memory the corrections call was shown
-but the session was not served, one more statement asks whether the session or its run
-read that key (`keys_read_in_session`). Both return key names only, which never leave
-the server.
+pack, prompt recall, a subagent's recall, the lookup after a failed command and file
+context the session's reads were labelled with. The plugin's file-context lookups
+(`memory.for_file`) and its packs for a session's start, a prompt, a subagent's task and a
+failed command (`context.pack`) send the session's run in `X-Loom-Run-Id`, so the rows
+they print are filed under that run. A pack's body names the run too, which files its
+receipts and its ledger row; the search inside the pack is handed no run, so its exposure
+row takes the header's. The statement filters on `run_id` alone, which `run_id_bloom_idx`
+serves; an `OR session_id` would read the namespace's receipts of the whole month. For a
+correction of a memory the corrections call was shown but the session was not served, one
+more statement asks whether the session or its run read that key (`keys_read_in_session`).
+Both return key names only, which never leave the server.
 
 A [copy rule](copy-rules.md#candidates) whose conditions hold `served_to` reads the table
 when it is evaluated: the receipts of kind `memory` in the rule's source namespace, by
@@ -1732,7 +1732,7 @@ While a live process is known to run one, a covered read of those ops queues its
 receipts as at `off` while `read_receipts_enabled` is on, and writes none while it is
 off; once every live process runs this release it commits them, and with no recent read
 of the replica list it commits or is refused as any covered read is (`required_from` on
-`records_receipts`, `_covered_at_start`). A write that runs the conflict check
+`records_receipts`, `_required_at_start`). A write that runs the conflict check
 (`memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages`),
 `decision.record`, and a `code.catch_up` that has kept its caller's position
 (`remembered: true`) when its receipts are committed, never commits its receipts first:
@@ -1740,12 +1740,21 @@ it queues them as an uncovered read does, and writes none while `read_receipts_e
 is off. The write, or the position, has landed by then, and a refusal would not undo it;
 a refused catch-up would leave the position past pull requests it never served. A
 catch-up keeps its position once its reply may leave (`once_served`): where the
-transport holds its receipts for the run record, after it commits them, so a refusal
-keeps nothing; under a reply budget, before the flush that commits them, which then
-queues them. A catch-up that asks with `remember` and keeps nothing
-(`remembered: false`) moved nothing, and commits as a covered read does. A write's dry
-run (`dry_run` on `memory.set` and `memory.pin`) writes nothing, and commits them as a
-covered read does.
+transport holds its receipts for the run record, on release, after it commits them, so a
+refusal keeps nothing; under a reply budget, or for a call that continues a cut answer,
+on release before the flush that commits them, which then queues them; and where the
+transport does not hold them (`run_reads.recording` answers None), at once. Every MCP
+call is under a reply budget (`mcp_reply_max_chars`, 48,000 characters by default), so
+over MCP the position is kept before the commit. A catch-up that asks with `remember`
+and keeps nothing (`remembered: false`) commits as a covered read does. It moved
+nothing, except a `write_failed` answer whose insert landed and lost only its
+acknowledgement, which may have moved the position in any of the three cases. Such an
+answer still commits its receipts first: treating it as written would queue a covered
+read's receipts when the position may not have moved. In the last two cases, where the
+position is kept before the commit, a refused commit then answers 503 with the position
+moved, and the caller lists the same pull requests again with `since` set to a date or a
+commit. A write's dry run (`dry_run` on `memory.set` and `memory.pin`) writes nothing,
+and commits them as a covered read does.
 
 A value other than `off` is refused at save with 409 `PRECONDITION_FAILED`, reason
 `fleet_not_ready`, until every live process runs the release that commits receipts

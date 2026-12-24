@@ -1475,6 +1475,27 @@ ON_MASTER = ("c3" * 20, {"checkPartsLimit": "added", "loadDataParts": "modified"
 ON_RELEASE = ("d4" * 20, {"checkPartsLimit": "added", "loadDataParts": "unchanged"})
 
 
+def test_a_mirror_that_cannot_list_the_renames_still_hides_the_deleted_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The diff, already read, names them."""
+
+    async def broken(*a: Any) -> Any:
+        raise gitrepo.GitError("bad pack", returncode=128)
+
+    mirror, index = _Mirror(monkeypatch), _index()
+    mirror.diffs = dict.fromkeys(mirror.diffs, GONE_DIFF)
+    monkeypatch.setattr(gitrepo, "diff_paths_renamed", broken)
+    ov = _load(index)
+    assert ov.replaced == {UTIL} and ov.changed_paths == [UTIL]
+    rows = po.apply_overlay(index.edges, ov, ov.gone, direction="callers").rows
+    assert [(r["path"], r["resolved"]) for r in rows] == [
+        (APP, False),
+        (APP, False),
+        (OTHER, False),
+    ]
+
+
 @pytest.mark.parametrize("order", [("master", "release"), ("release", "master")])
 def test_a_pr_read_against_two_branches_of_one_mirror_gets_each_its_own_overlay(
     monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
@@ -1918,7 +1939,7 @@ def test_the_overlay_adds_its_own_reads_once_and_none_without_a_pull_request(
     answer = _hop(monkeypatch, index, "callees", "pkg.app::run")
     assert [e[1] for e in _ends(answer)] == ["pkg.util::load", "pkg.util::store"]
     hop = ["symbols_by_name", "edges_for_symbols", "scip_covered_paths", "scip_stale_paths"]
-    hop.append("live_call_misses_for_paths")
+    hop += ["live_call_misses_for_paths", "registrations_of"]  # the last: the events it sends
     assert Counter(index.reads) == Counter([*hop, "live_call_misses_for_path"])
 
     with_pr = _index()
@@ -2480,11 +2501,13 @@ def test_a_renamed_file_keeps_its_rows_until_the_calls_of_its_new_path_are_known
     )
 
 
-@pytest.mark.parametrize("state", ["past the cap", "past the cut", "read"])
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("state", ["past the cap", "past the cut", "too large", "read"])
 def test_a_file_renamed_in_the_mirror_keeps_its_rows_until_its_new_path_is_read(
-    monkeypatch: pytest.MonkeyPatch, state: str
+    monkeypatch: pytest.MonkeyPatch, state: str, listed: bool
 ) -> None:
-    """The mirror's diff is without renames: its hunks have every line of the new path."""
+    """The mirror's diff is without renames: its hunks have every line of the new path. Also
+    when git cannot list them (`listed`), and the old path is one of a deleted file."""
     mirror = _Mirror(monkeypatch)
     old, new, empty = "src/a.cpp", "src/b.cpp", "src/__init__.py"
     mirror.paths = {old: new, empty: "lib/__init__.py"}
@@ -2498,17 +2521,25 @@ def test_a_file_renamed_in_the_mirror_keeps_its_rows_until_its_new_path_is_read(
     async def show(git_dir: str, head: str, path: str, **kw: Any) -> bytes:
         return CPP_WAS.encode()
 
+    async def broken(*a: Any) -> Any:
+        raise gitrepo.GitError("bad pack", returncode=128)
+
     monkeypatch.setattr(gitrepo, "show_file", show)
+    if not listed:
+        monkeypatch.setattr(gitrepo, "diff_paths_renamed", broken)
     if state == "past the cap":
         monkeypatch.setattr(po, "MAX_FILES", 0)
+    if state == "too large":
+        monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 1)
     index, read = _renamed_index(), state == "read"
     ov = _load(index, diff_max_bytes=200 if state == "past the cut" else po.MAX_DIFF_BYTES)
     load = next(r["symbol_id"] for r in index.symbols if r["name"] == "load")
     merged = po.apply_overlay(index.edges, ov, [load], direction="callers")
     assert sorted(r["path"] for r in merged.rows) == [new if read else old, "src/c.cpp"]
     assert not any("resolved" in r for r in merged.rows)
+    why = po.TOO_LARGE if state == "too large" else po.OVER_CAP
     # the empty file has no line in the diff and nothing to read: it is no unread file
-    assert ov.unused == ({} if read else {new: po.OVER_CAP}) and empty in ov.replaced
+    assert ov.unused == ({} if read else {new: why}) and (empty in ov.replaced) is listed
 
 
 JOB = """\
@@ -2693,6 +2724,20 @@ deleted file mode 100644
 @@ -1,6 +0,0 @@
 -def load():
 """
+
+
+def test_a_file_whose_registrations_cannot_be_read_keeps_those_of_the_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def read(pf: Any, path: str) -> list[Any]:
+        if path == APP:
+            raise RecursionError
+        return []
+
+    monkeypatch.setattr(po, "registrations", read)
+    ov = _overlay_of(_index(), {APP: APP_WAS, OTHER: OTHER_WAS}, GONE_DIFF)
+    assert ov.replaced == {APP, OTHER, UTIL}, "its calls are those of its text"
+    assert ov.registrations == {OTHER: (), UTIL: ()}
 
 
 def test_a_change_that_only_deletes_a_file_hides_its_rows() -> None:

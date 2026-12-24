@@ -97,8 +97,10 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 **CLI.** `loom lookup def <name>`, `loom lookup callers <name>` and
 `loom lookup outline <path>` print the places `code.symbol`, `code.callers` and
 `code.outline` answer, one `path:line` a line, and exit 3 for an ambiguous name and 4 when
-the index holds nothing to print ([CLI reference](../../reference/cli.md#commands));
-`loom call <op>` reaches every other search and read op and prints its answer as JSON.
+the index holds nothing to print ([CLI reference](../../reference/cli.md#commands)). The
+places are those of the indexed commit: `loom lookup` sends no edited files. To include your
+edits, call the op [with your edited files](freshness.md#ask-with-your-edited-files).
+`loom call <op>` reaches every search and read op and prints its answer as JSON.
 `loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
 `loom code …` (`init`, `backfill`,
@@ -914,9 +916,23 @@ missing one, and a role that could not be checked answers 503.
 | `code.rename_plan`      | rename a definition: a diff for `git apply`, and the references the plan could not bind                                                                                                                                                |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
-grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
-resolver declined as a separate `candidate_sites` block. Read `epistemic` and `causes`
-on the answer ([overview.md](overview.md#reading-an-answer)).
+grade (compiler edges are always 1.0). `candidate_sites` lists apart from the edges the
+call sites that may call the function: those the resolver declined, and in JavaScript,
+TypeScript and Python those that send an event or a signal the function handles
+(`reason: "same_event"`). `code.callees` lists there the calls of the function that the
+resolver declined, and the functions that handle an event or a signal it sends.
+`include_ambiguous: false` leaves the block out. Read `epistemic` and `causes` on the answer
+([overview.md](overview.md#reading-an-answer)).
+
+`code.symbol` and `code.callers` list in `registrations` where a function is put in a table,
+handed to an event emitter or added to a list, in C, C++, JavaScript, TypeScript and Python:
+"registered in `redisCommandTable` (field `proc` of `struct redisCommand`) at
+`server.c:210`". Such a function can be called although no caller is indexed. When the
+place can mean several functions, the text says so ("one of 3 functions named `init`"). Only
+the repository's functions are counted, so a function of a library is taken for the one of
+the repository that has its name. At most 20 are listed and `registrations_more` counts the
+rest, a floor when more than 200 places have the name. They are in no count: `code.impact`,
+`code.test_gate` and fan-in do not know them.
 
 `code.callers` and `code.impact` take `repo_group` to add a `cross_repo` block: the call
 sites in the group's other repositories that reach the target through an HTTP route it

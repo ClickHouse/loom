@@ -153,6 +153,7 @@ READS: dict[str, frozenset[str]] = {
             "first_written_s",
             "list_for_doc",
             "live_inputs",
+            "live_keys_by_uri",
             "live_versions_by_uri",
             "revision_chunks",
             "vectors_by_input",
@@ -452,7 +453,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     ),
     # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
     # and lose every link, explicit ones too
-    "knowledge.app.item_links_write._caught_up": "writer",
+    "knowledge.app.item_links_write.catch_up_wave": "writer",
+    # a source's re-derivation reads its own stored copies to write each one again over
+    # the version it read: a withheld copy is derived as the sync derives it
+    "knowledge.app.item_derive._Page._keyed": "retirement and sync",
     # a move reads the old address's identity columns, of a retired head too, for the
     # aliases it writes under the new one
     "knowledge.app.item_links_write.record_move": "writer",
@@ -678,6 +682,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     # A draft's state reads the live revision of the draft's own document.
     "server/knowledge/store/document_drafts.py": "writer",
+    # A source's re-derivation pages its own copies' keys and counts them, and the alias
+    # pass pages every item's key: no text, and a withheld copy is derived as any other.
+    "server/knowledge/store/item_derive.py": "retirement and sync, count",
     # A removed document's purge deletes every version and copy, a withheld one too, and
     # its residue check counts what is left.
     "server/knowledge/store/document_purge.py": "retirement and sync, count",

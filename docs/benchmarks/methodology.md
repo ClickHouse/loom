@@ -166,9 +166,10 @@ fact is among the first three for at least 90 percent of the prompts it was with
 and at most 2 percent of the prompts show another repository's rule in the plugin's hook.
 One prompt of the small set is 8 percent, so there one prompt may be lost and no such rule
 shown. A run is not valid and prints no score when its rows do not read back with the labels
-they were written with, when the hook's pack lacks a section that its deadline cut or that
-failed, or when a read finds less than 80 percent of the facts at tier 0. Answers for which
-the server fell back on something are scored, and the table counts them as `degraded`.
+they were written with, when the hook's pack lacks its memories because its deadline cut
+them or their search failed, or when a read finds less than 80 percent of the facts at
+tier 0. Answers for which the server fell back on something are scored, and the table
+counts them as `degraded`.
 
 ### Trace decomposition
 
@@ -902,6 +903,55 @@ The model cost counts tokens only: a reduce path's container time is not priced.
 `ledger.jsonl`, `proofs.json`, `rows.jsonl`, `aa_rows.jsonl`, `calibration.json` and
 `spend.jsonl` (`RUN_FILES` in `bench/goal_records.py`). A proof can be computed again
 from the plan, the trials and the ledger rows alone (`read_surface.py prove`).
+
+## Sessions of five turns
+
+`bench/session_steps/` compares what a resolved session costs in four arms. A session is
+resolved when its patch passes every hidden test of both bugs.
+
+| Arm          | Plugin                                                                                 | What it separates                      |
+| ------------ | -------------------------------------------------------------------------------------- | -------------------------------------- |
+| `none`       | none                                                                                   | whether the plugin pays for itself     |
+| `today`      | a released one, with its defaults                                                      | what the options of `program` add      |
+| `program`    | this checkout's, with its recalls on                                                   | the arm the others are compared with   |
+| `irrelevant` | as `program`, every recalled text replaced by prose about gardening of the same length | whether what a note says does the work |
+
+**The bill.** The client takes the five prompts in one process, and each turn's `result`
+states the running total of the whole call, an error's too. The bill is the last total above 0;
+the sum of the totals would count the first turn five times.
+
+**Valid.** A row is compared only when the stream shows that the session was set up as its arm
+says: the client lists the plugin at its version, every hook that ran exited 0, each prompt
+started a hook, and the server answered the first `context.pack`. In `none` no plugin and no
+server of Loom is listed. In `irrelevant` every recalled text has the length of the real one and
+no note is in what the hooks printed. A session with more results than prompts, one whose client
+ended inside a turn, one with a turn that ended in an error (the key was refused, the model
+provider failed) and one that the budget cut are invalid too. A session over the time limit is
+valid and graded as it is; its last turn has no bill, and `out_of_time` counts such sessions.
+
+**Set aside.** The agent can read a note itself, by one of Loom's tools. In `irrelevant` that
+undoes the arm, so the session is counted and not compared.
+
+**What an arm did is a result.** A session of `program` in which nothing was recalled stays in the
+comparison: leaving it out would keep the sessions in which recall had something to say. The
+recalls by kind, the characters added, the notes shown, and whether the note about the planned
+failure came before the agent's next edit are columns of the row, and the report prints each arm's
+share of sessions with a recall apart from the comparison.
+
+**The comparison.** Both ratios are sums over the repetitions that `program` and the other arm
+both have valid and graded: dollars over resolved sessions, and seconds over resolved sessions.
+The bounds resample whole chains (`bootstrap_statistic`), since repetitions of one chain
+move together. A resample in which an arm resolved nothing has no ratio, and with more than 1%
+of those the bounds are not measured. With few chains they are too narrow
+([few clusters](#few-clusters)).
+`bench/session_steps/preregistration.txt` fixes the measure, the order and the stop rule.
+
+Limits: a released plugin of another version can also differ from `program` in what is not an
+option, so `today` measures the release and not one switch. The client tells the model how much
+of its budget is left, and that shrinks over a run. Each hook of `irrelevant` that can print a note
+starts a shell and a second Node process, so its seconds are a little higher than those of `program`
+for the same work. The container is on the server's Docker network. The agent's token names one
+session's namespace and the chain's code.
 
 ## The measured-goal report
 

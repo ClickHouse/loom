@@ -324,7 +324,10 @@ first: the text now, each change asked for with its reason, and who changed the 
 since the agent read it (`changed_by`, `changed_at`). A memory the caller may not read is
 neither listed nor counted. The text of a memory whose sensitivity is `high` is withheld
 (`current.withheld`), with the text and the reason of each request on it; read the memory
-with `memory.get_by_id`. The worklist counts the same memories as `change_request`.
+with `memory.get_by_id`. The worklist counts the same memories as `change_request`. The
+dashboard lists them on the Review queue's **Suggestions** tab, under **Changes agents ask
+for**, where a person accepts or rejects each
+([the Review queue](../dashboard.md#the-review-queue)).
 
 `memory.change_request_decide` is a person's own HTTP call with the writer role; an agent's
 answers 403, and MCP does not serve it. It takes the change's `fingerprint` and the

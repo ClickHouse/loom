@@ -994,8 +994,10 @@ jobs:
       # their tests are node:test files beside them.
       - name: node --test (hook scripts shared by the Claude Code and Codex plugins)
         run: node --test integrations/claude-code-plugin/tests/*.test.mjs
-      # Many sessions of hook processes, whose outcome no platform changes: this job alone runs them.
+      # Many sessions of hook processes, whose outcome no platform changes: this job alone runs them,
+      # whatever the suite said.
       - name: node --test (labelled failures replayed through the recall hooks)
+        if: ${{ !cancelled() }}
         run: node --test integrations/claude-code-plugin/tests/replay/failures.test.mjs
       - name: node --test (grep shim)
         run: node --test integrations/grep-shim/tests/*.test.mjs
@@ -2003,6 +2005,8 @@ jobs:
           tests/integration/test_memory_protection.py
           tests/integration/test_private_notes.py
           tests/integration/test_change_requests.py
+          tests/integration/test_private_reads.py
+          tests/integration/test_empty_says_where.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py
@@ -2259,6 +2263,7 @@ jobs:
           tests/integration/test_vector_index_read.py
           tests/integration/test_vector_index_writes.py
           tests/integration/test_vector_search_option.py
+          tests/integration/test_cost_measures.py::test_index_memory_is_the_loaded_bytes_the_vector_search_status_reports
           tests/integration/test_vector_method_slots.py
           tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py

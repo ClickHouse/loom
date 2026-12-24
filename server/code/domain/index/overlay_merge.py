@@ -40,6 +40,8 @@ _CLASSES = frozenset({"class", "struct"})
 _CONSTRUCTORS = frozenset({"constructor", "__init__", "__new__", "__construct", "<init>"})
 _SEPARATOR = re.compile(r"::|[./#]")
 _OPERATOR = re.compile(r"operator(\W.*)")
+# One template argument list with no list inside it; `<=>` names an operator.
+_TEMPLATE_ARGUMENTS = re.compile(r"<(?!=>)[^<>]*>")
 _WORD = re.compile(r"[\w$]+")
 # Starts the kind of a group whose rows come from the SQL in the file's strings
 _SQL = "sql "
@@ -151,6 +153,15 @@ def norm(qualified: str) -> str:
             head = qualified[:i]
             cut = head and head[-1] not in ":./#" and not head.endswith("operator")
             return head if cut else qualified
+    return qualified
+
+
+def without_template_arguments(qualified: str) -> str:
+    """`qualified` as the compiler tier names a member of a template, `Box::init` for
+    `Box<T>::init`."""
+    dropped = 1
+    while dropped:  # innermost first: `A<B<int>>` takes two passes
+        qualified, dropped = _TEMPLATE_ARGUMENTS.subn("", qualified)
     return qualified
 
 

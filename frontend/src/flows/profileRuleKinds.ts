@@ -1,7 +1,7 @@
 // The rule keys of a source's link profile the editor shows, one entry each: the template a
-// new rule starts from, the name and one-line summary of a rule, and the rules "Add rule"
-// offers beside the template. `ProfileRuleList` draws every entry with one control; a later
-// key adds an entry here and no control.
+// new rule starts from (or one per rule kind), the name and one-line summary of a rule, and
+// the rules "Add rule" offers beside the template. `ProfileRuleList` draws every entry with
+// one control; a later key adds an entry here and no control.
 import type { ExtractorDefault } from "../lib/knowledgeSources";
 import type { ProfileRule } from "../lib/sourceProfile";
 
@@ -12,7 +12,7 @@ export interface ProfileRulePreset {
 }
 
 export interface ProfileRuleKind {
-  key: "links" | "trust" | "extractors" | "container";
+  key: "links" | "trust" | "extractors" | "container" | "facets";
   /** The list's heading. */
   label: string;
   /** What the list is for, under its heading. */
@@ -29,6 +29,9 @@ export interface ProfileRuleKind {
    *  server ships. A kind with this function opens a menu from "Add rule", even with no
    *  preset. */
   presets?(rules: readonly ProfileRule[], defaults: readonly ExtractorDefault[] | undefined): ProfileRulePreset[];
+  /** Whole rules "Add rule" offers in a menu, each opening the dialog prefilled with it, in
+   *  place of `template`'s one. */
+  templates?: readonly ProfileRulePreset[];
 }
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -76,6 +79,91 @@ function extractorPresets(
     .map((d) => ({ label: `Default ${d.id} v${d.version}`, rule: { default: d.id } }));
 }
 
+/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it. */
+function facetSummary(rule: ProfileRule): string {
+  const inner = (rule.rule ?? {}) as Record<string, unknown>;
+  return `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+}
+
+/** One whole rule per facet rule kind, in the order the server lists the kinds. */
+const FACET_TEMPLATES: readonly ProfileRulePreset[] = [
+  { label: "field", rule: { id: "team", field: "team", type: "keyword", rule: { kind: "field", path: "team" } } },
+  {
+    label: "label_map",
+    rule: {
+      id: "component",
+      field: "component",
+      type: "keyword",
+      rule: { kind: "label_map", path: "labels", entries: [{ match: ["comp-a"], prefix: true, value: "A" }] },
+    },
+  },
+  {
+    label: "path_map",
+    rule: {
+      id: "area",
+      field: "area",
+      type: "keyword",
+      rule: {
+        kind: "path_map",
+        input: { source: "field", path: "files" },
+        entries: [{ match: ["src/billing/"], value: "billing" }],
+      },
+    },
+  },
+  {
+    label: "template",
+    rule: {
+      id: "version",
+      field: "version",
+      type: "version",
+      rule: { kind: "template", generations: [{ id: "g1", detect: ["Version", "Region"], heading: "Version" }] },
+    },
+  },
+  {
+    label: "title_tag",
+    rule: {
+      id: "priority",
+      field: "priority",
+      type: "enum",
+      values: ["High", "Low"],
+      rule: {
+        kind: "title_tag",
+        entries: [
+          { match: ["P1"], value: "High" },
+          { match: ["P2"], value: "Low" },
+        ],
+      },
+    },
+  },
+  {
+    label: "section",
+    rule: {
+      id: "severity",
+      field: "severity",
+      type: "keyword",
+      rule: { kind: "section", take: "lines", headings: ["Severity"], pattern: "(?P<value>SEV-[0-9])" },
+    },
+  },
+  {
+    label: "derived",
+    rule: {
+      id: "time_to_resolve",
+      field: "time_to_resolve",
+      type: "duration",
+      rule: { kind: "derived", op: "duration", inputs: ["opened", "resolved"] },
+    },
+  },
+  {
+    label: "capture",
+    rule: {
+      id: "ticket",
+      field: "ticket",
+      type: "keyword",
+      rule: { kind: "capture", pattern: "\\b(?P<value>[A-Z]{2,5}-[0-9]{1,6})\\b" },
+    },
+  },
+];
+
 export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
   {
     key: "links",
@@ -122,5 +210,15 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
     name: () => "container",
     summary: (rule) => `${text(rule.pattern)} under ${text(rule.prefix)}`,
     single: true,
+  },
+  {
+    key: "facets",
+    label: "Facets",
+    caption:
+      "Typed field values read of each item, shown with its properties: the first rule of a field that gives a value wins it, so a later rule is a fall-through.",
+    template: FACET_TEMPLATES[0].rule,
+    name: byId,
+    summary: facetSummary,
+    templates: FACET_TEMPLATES,
   },
 ];

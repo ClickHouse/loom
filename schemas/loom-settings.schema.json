@@ -4292,6 +4292,20 @@
           "type": "integer",
           "description": "The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`."
         },
+        "knowledge_facet_rules_per_source_max": {
+          "default": 256,
+          "maximum": 2048,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The facet rules one source profile declares, 1 to 2,048; a profile past it is refused with 422 `facet_rules_max`."
+        },
+        "knowledge_facets_per_item_max": {
+          "default": 64,
+          "maximum": 1024,
+          "minimum": 8,
+          "type": "integer",
+          "description": "The facet values one item holds over all its profile's facet rules, 8 to 1,024; the rest are dropped and counted under their rule (`cap`)."
+        },
         "knowledge_fetch_fresh_max_items": {
           "default": 10,
           "maximum": 50,
@@ -4305,6 +4319,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "The most documents, 1 to 200, one knowledge.get reads of those it names in `items`. Without `links` a call naming more is refused with 422 `limit_exceeded`, which names this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds, and those past this many are deferred under a `cap` cut whose `next` reads them."
+        },
+        "knowledge_frontmatter_properties_max": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The frontmatter properties a document's `properties` hold, 1 to 256; the rest are listed in its skipped properties."
         },
         "knowledge_gaps_enabled": {
           "default": false,

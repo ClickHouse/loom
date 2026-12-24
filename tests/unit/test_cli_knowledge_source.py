@@ -51,7 +51,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None}
-    base |= {"profile_file": None, "apply": False, "json": False}
+    base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -2745,7 +2745,7 @@ def test_every_update_flag_that_changes_the_source_is_refused_beside_pause() -> 
     update = source._subparsers._group_actions[0].choices["update"]  # type: ignore[union-attr]
     dests = {a.dest for a in update._actions}
     own = {"namespace", "org", "server_url", "token", "profile", "name", "paused", "help"}
-    own |= {"profile_file", "dry_run", "apply", "json"}
+    own |= {"profile_file", "dry_run", "apply", "json", "derivation"}
     assert dests - own == {*cli._UPDATE_CHANGES, *cli._CARD_OPTIONS}
 
 
@@ -3377,7 +3377,36 @@ def test_a_preview_prints_each_items_keys_and_counts_the_rest(
     assert capsys.readouterr().out.splitlines()[2:] == [
         "    key error_code:62 12-20",
         "    2 more keys",
-        "  more items, links or keys than listed",
+        "  more items, links, facets or keys than listed",
+    ]
+
+
+def test_a_preview_prints_each_items_facets_and_their_drops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a facet line loses its sign or rule, when a facet drop is folded into the
+    plain dropped line, or when a value breaks its line."""
+    facet = {"field": "component", "type": "enum", "rule_id": "component"}
+    item = {
+        "source_uri": "linear://acme/ENG-1",
+        "unchanged": 0,
+        "facets": [
+            {**facet, "value": "A", "change": "added"},
+            {**facet, "value": "B", "change": "removed"},
+            {**facet, "field": "owner", "value": "x\ny", "rule_id": "owner", "change": "unchanged"},
+        ],
+        "dropped": {"cap": 1, "facet:component:enum_unknown": 2, "facet:due:empty": 1},
+    }
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": False}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "    + facet component=A  (component)",
+        "    - facet component=B  (component)",
+        "      facet owner=x y  (owner)",
+        "    dropped: cap 1",
+        "    dropped component: enum_unknown 2",
+        "    dropped due: empty 1",
     ]
 
 
@@ -3511,3 +3540,117 @@ def test_add_names_the_update_when_the_stored_source_lacks_its_profile(
     ]
     assert _run([*add, "--dry-run"]) == 0
     assert capsys.readouterr().err == ""
+
+
+# ---- the re-derivation after a profile change ----
+
+
+def test_list_notes_a_derivation_that_is_not_current(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a lap's progress or its unprocessed items leave the notes, when a
+    current source gets a line, or when the answer's JSON is not printed."""
+    lap = {"state": "backfill", "profile_version": 3, "done": 1200, "total": 5000}
+    sources = [
+        {"name": "tickets", "kind": "linear", "derivation": lap},
+        {"name": "wiki", "kind": "web", "derivation": {"state": "current", "profile_version": 3}},
+        {"name": "runbooks", "kind": "web", "derivation": {**lap, "unprocessed": {"too_large": 2}}},
+        {"name": "specs", "kind": "web", "derivation": {**lap, "state": "cancelled"}},
+        {
+            "name": "shared",
+            "kind": "gdrive",
+            "derivation": {"state": "catch_up", "profile_version": 1},
+        },
+    ]
+    _slack_server(monkeypatch, 200, {"sources": sources})
+    argv = ["knowledge", "source", "list", "--namespace", "eng", "--org", "acme"]
+    assert cli._cmd_list(_command(argv)) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["sources"] == sources
+    assert err.strip().split("\n") == [
+        "tickets: derivation backfill v3, 1,200 / 5,000",
+        "runbooks: derivation backfill v3, 1,200 / 5,000, unprocessed: too_large 2",
+        "specs: derivation cancelled at 1,200 / 5,000: the backfill stops; items the sync "
+        "reads again still re-derive",
+        "shared: derivation catch_up v1",
+    ]
+
+
+def test_derivation_cancel_sends_the_name_and_the_action_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {
+        "name": "handbook",
+        "derivation": {"state": "cancelled", "profile_version": 3, "done": 1200, "total": 5000},
+    }
+    sent = _answers(monkeypatch, 200, answer)
+    assert _run([*UPDATE, "--derivation", "cancel"]) == 0
+    call = {"op": "knowledge.source.update", "org": "acme", "namespace": "docs"}
+    assert sent == [{**call, "name": "handbook", "derivation": "cancel"}]
+    assert capsys.readouterr().out.strip() == (
+        "handbook: derivation cancelled at 1,200 / 5,000: the backfill stops; items the "
+        "sync reads again still re-derive"
+    )
+
+
+def test_update_help_tells_derivation_resume_from_resume(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        _run(["update", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "--derivation {cancel,resume}" in help_text
+    assert "(not --resume, which resumes a paused source)" in help_text
+
+
+@pytest.mark.parametrize(
+    ("flags", "line"),
+    [
+        (["--profile-file", "{p}"], "--derivation is given alone: run it without --profile-file"),
+        (["--pause"], "--derivation is given alone: run it without --pause"),
+        (["--link", LINK], "--derivation is given alone: run it without --link"),
+        (["--description", "x"], "--derivation is given alone: run it without --description"),
+    ],
+)
+def test_derivation_beside_another_change_sends_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    line: str,
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "handbook"})
+    path = _profile_file(tmp_path)
+    argv = [*UPDATE, "--derivation", "cancel", *(f.replace("{p}", path) for f in flags)]
+    assert _run(argv) == 2
+    assert sent == [] and line in capsys.readouterr().err
+
+
+def test_a_server_that_ignores_derivation_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _answers(monkeypatch, 200, {"name": "handbook", "ignored_args": ["derivation"]})
+    assert _run([*UPDATE, "--derivation", "resume"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "derivation" in err
+
+
+def test_a_preview_prints_its_backfill_and_an_apply_the_lap_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preview = {**PREVIEW, "backfill": {"items": 1200, "classes": ["links"]}}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "backfill: 1,200 items"
+    # 0 where the source's counts are not shown, as for a mirrored source: no line
+    hidden = {**PREVIEW, "backfill": {"items": 0, "classes": ["links"]}}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": hidden})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert "backfill:" not in capsys.readouterr().out
+    derivation = {"state": "backfill", "profile_version": 2}
+    _answers(monkeypatch, 200, {"name": "handbook", "profile": APPLIED, "derivation": derivation})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path), "--apply"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "profile: version 2, digest links=0123456789abcdef, changed true",
+        "backfill: started for profile version 2",
+    ]

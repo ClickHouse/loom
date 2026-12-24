@@ -677,6 +677,7 @@ async def _journal_ready(
         return code
     with timed(steps, "journal_drain") as step:
         code = await journal.drain(apply=apply, ch=ch)
+        # The outbox records the journal lacked, one per id, not the outbox rows read.
         step.rows = sum(journal.report.drained.values())
     if code:
         return code

@@ -1329,6 +1329,15 @@ export interface CodeCandidateSiteWire {
   candidates?: number;
 }
 
+export interface RegistrationWire {
+  text: string;
+  role: string;
+  key: string;
+  container?: string;
+  path: string;
+  line: number;
+}
+
 export interface CrossRepoBlock {
   rows: CrossRepoRow[];
   per_member: Record<string, number>;
@@ -1376,6 +1385,8 @@ export interface CodeCallersOutput {
   causes?: string[];
   by_hop_counts?: Record<string, number>;
   candidate_sites?: CodeCandidateSitesWire | null;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
   cross_repo?: CrossRepoBlock | null;
   trace_run_id?: string;
 }
@@ -2183,6 +2194,8 @@ export interface CodeSymbolOutput {
   lessons_left_out?: number;
   ambiguous?: boolean;
   hierarchy?: Record<string, Array<Record<string, unknown>>>;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
   candidates?: Array<Record<string, unknown>>;
   tokens_returned?: number;
   trace_run_id?: string;
@@ -9974,6 +9987,7 @@ export interface KnowledgeGetInput {
   draft?: "mine" | null;
   draft_id?: string | null;
   links?: LinksRequest | null;
+  explain?: "facets" | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -10076,6 +10090,19 @@ export interface DiscussionParticipant {
   email?: string | null;
 }
 
+export interface KnowledgeFacetExplain {
+  field: string;
+  value: string;
+  type: string;
+  rule_id: string;
+  input: string;
+  span?: [number, number] | null;
+  excerpt?: string | null;
+  entry?: number | null;
+  generation?: string | null;
+  inputs?: string[] | null;
+}
+
 export interface FetchItemOut {
   namespace?: string | null;
   body_total?: number | null;
@@ -10145,6 +10172,8 @@ export interface FetchItemOut {
   set_changed?: boolean | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  facets?: Record<string, string[]> | null;
+  facet_explain?: KnowledgeFacetExplain[] | null;
   deferred?: boolean;
 }
 
@@ -10270,6 +10299,8 @@ export interface KnowledgeGetOutput {
   set_changed?: boolean | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  facets?: Record<string, string[]> | null;
+  facet_explain?: KnowledgeFacetExplain[] | null;
   items?: FetchItemOut[] | null;
   graph?: Graph | null;
   applied?: Applied[];
@@ -12231,6 +12262,7 @@ export interface SourceProfile {
   trust?: TrustEntry[];
   extractors?: Array<DefaultExtractor | ReferenceRule>;
   container?: ContainerRule | null;
+  facets?: FacetRule[];
 }
 
 export interface LinkFieldRule {
@@ -12335,6 +12367,86 @@ export interface KeyOutput {
 export interface ContainerRule {
   pattern: string;
   prefix: string;
+}
+
+export interface FacetRule {
+  id: string;
+  field: string;
+  type: "keyword" | "enum" | "number" | "version" | "datetime" | "duration" | "boolean" | "person" | "address";
+  values?: string[] | null;
+  multi?: boolean;
+  rule: FieldRule | LabelMapRule | PathMapRule | TemplateRule | TitleTagRule | SectionRule | DerivedRule | CaptureRule;
+}
+
+export interface FieldRule {
+  kind: "field";
+  path: string;
+}
+
+export interface LabelMapRule {
+  kind: "label_map";
+  path?: string;
+  entries: MapEntry[];
+}
+
+export interface MapEntry {
+  match: string[];
+  value: string;
+  prefix?: boolean;
+}
+
+export interface PathMapRule {
+  kind: "path_map";
+  input: PathInput;
+  entries: PathEntry[];
+}
+
+export interface PathInput {
+  source: "field" | "section";
+  path?: string | null;
+  heading?: string | null;
+}
+
+export interface PathEntry {
+  match: string[];
+  value: string;
+}
+
+export interface TemplateRule {
+  kind: "template";
+  generations: TemplateGeneration[];
+}
+
+export interface TemplateGeneration {
+  id: string;
+  detect: string[];
+  heading: string;
+}
+
+export interface TitleTagRule {
+  kind: "title_tag";
+  entries?: MapEntry[] | null;
+  keep_unmapped?: boolean;
+}
+
+export interface SectionRule {
+  kind: "section";
+  take: "heading" | "lines";
+  headings: string[];
+  pattern?: string | null;
+}
+
+export interface DerivedRule {
+  kind: "derived";
+  op: "duration" | "first_of";
+  inputs: string[];
+}
+
+export interface CaptureRule {
+  kind: "capture";
+  pattern: string;
+  input?: "text" | "title";
+  first?: boolean;
 }
 
 export interface KnowledgeSourceAddInput {
@@ -12832,6 +12944,12 @@ export interface KnowledgeSourceSync {
   links_capped?: number;
   /** The links the last sync pass did not store because the namespace's relation registry refused them, by reason: relation_unknown, relation_retired, endpoint_type  */
   links_refused?: Record<string, number>;
+  /** The facet rows the last sync pass's writes stored: new values and values whose type, rule or source span changed. */
+  facets_written?: number;
+  /** The facet values the last sync pass's facet rules dropped: a value that did not parse to its type, one past a rule that keeps one value, and one past LOOM_KNOWL */
+  facets_dropped?: number;
+  /** Each facet rule's counts over the last sync pass, by rule id: `written` (the values it produced), `dropped`, and `unmatched` (the items no generation of a templ */
+  facet_rules?: Record<string, Record<string, number>>;
   skipped?: number;
   error?: string;
   /** The files whose write a required regression suite holds, by address, at most 20: each with the suite, its revision, the state and counts of the file's text unde */
@@ -13130,6 +13248,16 @@ export interface SourceDecisions {
   frozen?: number;
 }
 
+export interface KnowledgeSourceDerivation {
+  profile_version?: number;
+  state?: "current" | "backfill" | "catch_up" | "cancelled";
+  done?: number;
+  total?: number;
+  unprocessed?: Record<string, number>;
+  started_at?: string;
+  finished_at?: string;
+}
+
 export interface KnowledgeSourceInspectOutput {
   audience?: string | null;
   name: string;
@@ -13246,6 +13374,8 @@ export interface KnowledgeSourceInspectOutput {
   profile?: SourceProfile | null;
   /** The stored link profile's version, 0 while none is stored; absent with `profile`. */
   profile_version?: number | null;
+  /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
+  derivation?: KnowledgeSourceDerivation | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -13362,6 +13492,8 @@ export interface KnowledgeSourceEntry {
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the source */
   extractors?: SourceExtractor[];
+  /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
+  derivation?: KnowledgeSourceDerivation | null;
 }
 
 export interface SourceExtractor {
@@ -13979,6 +14111,8 @@ export interface KnowledgeSourceUpdateInput {
   preview_sha256?: string;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
+  /** Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. */
+  derivation?: "cancel" | "resume" | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -13999,6 +14133,7 @@ export interface ProfilePreview {
   totals?: Record<string, number>;
   rules?: Record<string, RuleChanges>;
   truncated?: boolean;
+  backfill?: PreviewBackfill | null;
 }
 
 export interface PreviewItem {
@@ -14015,6 +14150,7 @@ export interface PreviewItem {
   matches_total?: number | null;
   keys?: PreviewKey[] | null;
   keys_total?: number | null;
+  facets?: PreviewFacet[] | null;
 }
 
 export interface PreviewLink {
@@ -14044,10 +14180,23 @@ export interface PreviewKey {
   span: [number, number];
 }
 
+export interface PreviewFacet {
+  field: string;
+  value: string;
+  type: string;
+  rule_id: string;
+  change: "added" | "removed" | "unchanged";
+}
+
 export interface RuleChanges {
   added?: string[];
   removed?: string[];
   changed?: string[];
+}
+
+export interface PreviewBackfill {
+  items?: number;
+  classes?: string[];
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -14098,6 +14247,8 @@ export interface KnowledgeSourceUpdateOutput {
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
   preview?: ProfilePreview | null;
+  /** The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. */
+  derivation?: KnowledgeSourceDerivation | null;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -16378,6 +16529,8 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -16709,6 +16862,8 @@ export interface MemoryBulkGetInput {
 
 export interface MemoryGetOutput {
   audience?: string | null;
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -16730,6 +16885,8 @@ export interface MemoryGetOutput {
   withheld?: "refused" | null;
   found: boolean;
   next?: string;
+  searched?: string;
+  namespace?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
   memory_id?: string;
@@ -17055,11 +17212,14 @@ export interface MemoryChangeRequestDecideOutput {
 }
 
 export interface MemoryChangeRequestsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   fresh?: boolean;
   limit?: number;
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ChangeRequestCard {
@@ -17094,6 +17254,7 @@ export interface ChangeSuggestion {
 }
 
 export interface MemoryChangeRequestsOutput {
+  audience?: string | null;
   cards?: ChangeRequestCard[];
   total?: number;
   next_cursor?: string;
@@ -17444,7 +17605,7 @@ export interface MemoryCopyToInput {
   target_key?: string | null;
   /** Attribution in the target; '-' reads as namespace-owned. */
   target_agent?: string;
-  /** Human-readable reason; the audit row keeps only its SHA-256 and length. */
+  /** Human-readable reason; the audit and ledger rows keep only its length. */
   rationale?: string;
 }
 
@@ -17466,7 +17627,7 @@ export interface MemoryCrossPromoteInput {
   target_key?: string | null;
   /** Agent identity to attribute the target row to. Defaults to '-' so the row reads as namespace-owned, not bound to any single agent in the target. */
   target_agent?: string;
-  /** Human-readable reason; the audit row keeps only its SHA-256 and length. */
+  /** Human-readable reason; the audit and ledger rows keep only its length. */
   rationale?: string;
 }
 
@@ -18009,6 +18170,8 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -18947,6 +19110,7 @@ export interface MemoryListInput {
   cursor?: string | null;
   tags?: string[];
   tags_every?: boolean;
+  private_to?: string;
   contains?: string | null;
   marker?: string;
   instruction_state?: "" | "present" | "declined";
@@ -18960,6 +19124,8 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  private?: boolean;
+  private_to?: string;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
@@ -19032,6 +19198,9 @@ export interface MemoryListOutput {
   coverage?: Coverage | null;
   next_cursor?: string | null;
   degraded?: string[];
+  private_entries?: MemoryListEntry[];
+  private_total?: number;
+  private_namespace?: string;
 }
 
 export interface MemoryLockInput {
@@ -19980,6 +20149,8 @@ export interface MemorySearchOutput {
   audience?: string | null;
   results: MemorySearchHit[];
   taken_up_results?: MemorySearchHit[];
+  private_results?: MemorySearchHit[];
+  searched?: string;
   coverage?: Coverage | null;
   code_note?: string;
   reader_block?: string;
@@ -24927,6 +25098,7 @@ export interface SearchQueryOutput {
   namespaces_unread_count?: number | null;
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
+  searched?: string;
   applied?: Applied[];
   abstain_code?: string | null;
   set_changed?: boolean | null;
@@ -28384,7 +28556,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "fresh": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "links": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "explain": "", "fresh": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "links": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
@@ -28463,8 +28635,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": "", "audience": "audience"} },
-  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": "", "audience": "audience"} },
-  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"vector_class": "", "reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": ""} },
+  { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"vector_class": "", "reply_offset": ""} },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },

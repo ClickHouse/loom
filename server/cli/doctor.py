@@ -1672,18 +1672,20 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
 
 def _read_failure(e: Exception, bound_s: float) -> str:
     """Why a diagnostic read failed, on one line: `<ExceptionType>: <message>` for an error
-    whose text ClickHouse, Loom's Postgres checks or the operating system writes; the type
-    and the code `error_summary` gives (a ClickHouse code, an HTTP status or a SQLSTATE)
-    alone for any other, whose text may quote a setting's value (a malformed LOOM_PG_DSN
-    quotes part of its password); the bound for a read that did not answer."""
+    whose text ClickHouse, Loom's Postgres checks or the operating system writes, with any
+    password a quoted statement holds cut out (`cut_passwords`: the SQL surface's probe sets
+    one); the type and the code `error_summary` gives (a ClickHouse code, an HTTP status or
+    a SQLSTATE) alone for any other, whose text may quote a setting's value (a malformed
+    LOOM_PG_DSN quotes part of its password); the bound for a read that did not answer."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
+    from server.core.ch_errors import cut_passwords
     from server.core.error_summary import error_summary
     from server.core.pg import AuthorityMismatch, PostgresUnavailableError
 
     if isinstance(e, TimeoutError) and not str(e):
         return f"TimeoutError: no answer within {bound_s:g} s"
-    text = " ".join(str(e).split())
+    text = cut_passwords(" ".join(str(e).split()))
     if text and isinstance(
         e, (DatabaseError, AuthorityMismatch, PostgresUnavailableError, OSError)
     ):
