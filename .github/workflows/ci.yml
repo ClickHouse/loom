@@ -2007,6 +2007,8 @@ jobs:
           tests/integration/test_change_requests.py
           tests/integration/test_private_reads.py
           tests/integration/test_empty_says_where.py
+          tests/integration/test_private_runs.py
+          tests/integration/test_context_pack_private_notes.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py

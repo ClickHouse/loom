@@ -8,10 +8,11 @@ then the cell (`ensure_held`). Only callers with no verified principal (the sign
 agent claim, JIT sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`,
 which runs after the gate's acted-for check. A route that admits only an org the cell
 holds (`is_held`) and then writes for it calls `check_registry` too. A request route that
-calls either alone draws the deadline first itself; the CLI and a worker draw none. With
-`LOOM_CELL` unset, under the ClickHouse authority with auth on, `ensure_held` refuses only
-an org the deployment's own directory suspended (403 `ORG_SUSPENDED`). With `LOOM_CELL`
-set, it decides:
+calls either alone draws the deadline first itself; the CLI, a worker and
+`code_answers.connection_binding`, which admits no call, draw none. With `LOOM_CELL`
+unset, under the ClickHouse authority with auth on, `ensure_held` refuses only an org the
+deployment's own directory suspended (403 `ORG_SUSPENDED`). With `LOOM_CELL` set, it
+decides:
 
 - a principal that may not act in the org (a token of another org) is refused first,
   as the gate would refuse it, so it records, places and learns nothing;

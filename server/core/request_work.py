@@ -633,8 +633,7 @@ def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]
     places, an assistant connection's `namespace.worklist` rows). The ledger row reads
     both, once the fit has narrowed them (`reply_carried`). The read receipts take the
     note as it stands before the fit and follow what the fit keeps
-    (`mcp_outcome._answer_kept`); the MCP transport takes it before it notes the worklist
-    cut, so the receipts follow only the `code.search` places."""
+    (`mcp_outcome._answer_kept`)."""
     bag = _current.get()
     if bag is not None:
         bag.reply_carried_op, bag.reply_carried = op_name, dict(carried)

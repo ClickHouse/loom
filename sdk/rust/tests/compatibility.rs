@@ -468,6 +468,27 @@ fn a_live_source_status_this_build_does_not_know_reads_unknown() {
     assert_eq!(read("a_later_status"), LiveSourceOutcomeStatus::Unknown);
 }
 
+// A GitHub source's repository, as a newer server serves it: a status this build does not
+// know reads as `Unknown` instead of failing the source list.
+#[test]
+fn a_repository_status_this_build_does_not_know_reads_unknown() {
+    use clickhouse_loom::{KnowledgeSourceRepositoryState, KnowledgeSourceRepositoryStateStatus};
+    let read = |status: &str| -> KnowledgeSourceRepositoryStateStatus {
+        let value = json!({"repository": "acme/api", "status": status});
+        let state: KnowledgeSourceRepositoryState = serde_json::from_value(value).unwrap();
+        state.status
+    };
+    assert_eq!(
+        read("withdrawn_pending"),
+        KnowledgeSourceRepositoryStateStatus::WithdrawnPending
+    );
+    assert_eq!(read(""), KnowledgeSourceRepositoryStateStatus::Empty);
+    assert_eq!(
+        read("a_later_status"),
+        KnowledgeSourceRepositoryStateStatus::Unknown
+    );
+}
+
 // A source's budget, as a newer server serves it: a state this build does not know reads as
 // `Unknown`, the state the server sends for a budget with nothing recorded.
 #[test]
@@ -483,6 +504,69 @@ fn a_source_rate_state_this_build_does_not_know_reads_unknown() {
     assert_eq!(
         serde_json::to_value(KnowledgeSourceRateState::Unknown).unwrap(),
         json!("unknown")
+    );
+}
+
+// A vector search status and set, as a newer server serves them: a scope's or a dry run's
+// warning code this build does not know reads as `Unknown` instead of failing the answer.
+#[test]
+fn a_vector_search_warning_code_this_build_does_not_know_reads_unknown() {
+    use clickhouse_loom::{
+        DryRunWarningCode, ScopeWarningCode, VectorSearchSetOutput, VectorSearchStatusOutput,
+    };
+    let warnings = json!([
+        {"code": "cold_load", "text": "The first search after a restart loads the graph."},
+        {"code": "a_later_code", "text": "A fact this build does not know."}
+    ]);
+    let class = json!({
+        "vector_class": "documents",
+        "default": "exact",
+        "embedding_model": "m",
+        "embedding_dim": 8,
+        "scopes": [{
+            "scope": "",
+            "configured": "hnsw",
+            "serving": "exact",
+            "phase": "building",
+            "source": "override",
+            "warnings": warnings
+        }]
+    });
+    let status: VectorSearchStatusOutput =
+        serde_json::from_value(json!({"classes": [class.clone()]})).unwrap();
+    let codes: Vec<ScopeWarningCode> = status.classes[0].scopes[0]
+        .warnings
+        .iter()
+        .map(|w| w.code.clone())
+        .collect();
+    assert_eq!(
+        codes,
+        [ScopeWarningCode::ColdLoad, ScopeWarningCode::Unknown]
+    );
+    let dry_run = json!({
+        "method": "hnsw",
+        "partitions": 1,
+        "parts": 1,
+        "table_parts": 1,
+        "part_budget": 100,
+        "memory_bytes": 0,
+        "storage_bytes": 0,
+        "build_seconds": 0,
+        "rebuild_seconds": 0,
+        "cold_load_seconds": 0,
+        "warnings": warnings
+    });
+    let set: VectorSearchSetOutput =
+        serde_json::from_value(json!({"classes": [class], "dry_run": dry_run})).unwrap();
+    let codes: Vec<DryRunWarningCode> = set
+        .dry_run
+        .warnings
+        .iter()
+        .map(|w| w.code.clone())
+        .collect();
+    assert_eq!(
+        codes,
+        [DryRunWarningCode::ColdLoad, DryRunWarningCode::Unknown]
     );
 }
 

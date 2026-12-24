@@ -478,7 +478,7 @@ change to other people's turns, a reply or another author's edit, never refuses:
 document is erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`:
 each identifier as `person_hash`, the narrowed labels as name hashes), and a requester who
 is the person as `person:<hash>`. Every request then waits until every live replica runs
-migration 376 (`scopes.SCOPE_VERSIONS_MIGRATION`), which implies 371
+migration 377 (`scopes.SCOPE_VERSIONS_MIGRATION`), which implies 371
 (`scopes.MIRROR_VERSIONS_MIGRATION`) and 327 (`scopes.PERSON_SOURCES_MIGRATION`), and
 answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then, having written nothing
 ([rolling upgrade](#rolling-upgrade)). The request answers `in_progress` at once: the saga
@@ -950,14 +950,14 @@ for one it cannot (a newer build's), so a later run reaches it.
 
 ## Rolling upgrade
 
-A speaker scope is written only once every live replica runs migration 376
+A speaker scope is written only once every live replica runs migration 377
 (`machines.require_fleet`), the last check of the confirmation, which implies the
 migrations each earlier build of the saga waited for: 261 knows the scope, and 276
 (`read_receipts.MIGRATION_V2`) the receipt columns and the private store that
 `speaker.receipts` erases, which a replica below it would skip on a resume while its
 census passed with the receipts left. Until then `erasure.request` answers 503
 `OVERLOADED`, reason `rollout_incomplete`, with the message `machines.ROLLOUT_INCOMPLETE`
-and a retry in 30 seconds ([rolling upgrades](rolling-upgrades.md), rules 505 and 741). A
+and a retry in 30 seconds ([rolling upgrades](rolling-upgrades.md), rules 505 and 742). A
 non-empty `reference` is written
 only once every live replica runs migration 261, which stores it; until then the request
 answers 503 `OVERLOADED` with its own message and a retry in 30 seconds. After a
@@ -1003,7 +1003,7 @@ source removed since the preview, and whose saga writes `uid_sha256`, strips the
 removed passage. A build N-1 parses no stored scope that holds either key, refuses a
 removed passage as `preview_stale`, has no `speaker.code_rows` step, and ignores an
 entry's upstream ids and the `erased` and `already_removed` items. Every request waits for
-migration 376, which implies 327, and answers 503 `OVERLOADED`, reason
+migration 377, which implies 327, and answers 503 `OVERLOADED`, reason
 `rollout_incomplete`, until every live replica runs it, erasing nothing and writing no
 hash. A saga N-1 resumes runs
 N-1's own steps, skipping those completed, and never reads a step name it lacks: it fails
@@ -1028,7 +1028,7 @@ saga reads an included mirror by every stored version (S6a), records `erased` a 
 document whose head no longer holds the person, and whose census counts one it did not
 record. A build N-1 reads a mirror by its heads alone, so it would leave the versions
 below a head edited or deleted since the preview and its census would not count them.
-Every confirmation waits for migration 376, which implies 371, and a stored scope that includes a mirror also holds `mirror_versions: true`, a key N-1's
+Every confirmation waits for migration 377, which implies 371, and a stored scope that includes a mirror also holds `mirror_versions: true`, a key N-1's
 parser refuses: a saga N started that N-1 resumes fails before any step, and N's
 `loom erasure-re-verify --resume` finishes it. A scope
 N-1 stored with an included mirror parses on N, and a saga of it N resumes reads the
@@ -1048,7 +1048,7 @@ with a mirror included may have left such versions: once N serves alone,
 `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the steps
 that own them again ([rolling upgrades](rolling-upgrades.md), rule 728).
 
-Migration 376 (`scopes.SCOPE_VERSIONS_MIGRATION`, no statement) marks the build that
+Migration 377 (`scopes.SCOPE_VERSIONS_MIGRATION`, no statement) marks the build that
 judges a decision at the revision it was mined from and reads each scope namespace past
 the listed documents by every stored version. Its `speaker.decisions`, its
 `speaker.purge_versions` before each purge and its release runner read the stored map of
@@ -1062,8 +1062,8 @@ their heads, so a saga it runs leaves a decision whose quote is the person's tur
 version below a head, which no census key of either build counts and, once
 `speaker.purge_versions` took that version, no later erasure finds; it would also leave
 the versions below a head that stopped naming the person before the preview, and its
-census would not count them. Migration 376 gates both: every confirmation answers 503
-`OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 376, which
+census would not count them. Migration 377 gates both: every confirmation answers 503
+`OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 377, which
 implies 371, 327, 276 and 261, and every scope it stores holds `scope_versions: true`, a
 key N-1's parser refuses: a saga N started that N-1 resumes fails before any step, N's
 `loom erasure-re-verify --resume` finishes it, and N-1's `erasure.status` and
@@ -1081,12 +1081,12 @@ rollback, N-1's release runner judges a held document N recorded `erased` by eve
 match, a name alone included: it rewrites a live head that names the person by a name
 alone, which N keeps, and removes for good such a deleted head, which N recorded with
 `deleted: false` and keeps; and it purges the versions below a released head having
-judged its decisions at the head alone. A saga a build before 376 completed may have left
+judged its decisions at the head alone. A saga a build before 377 completed may have left
 such versions: once N serves alone,
 `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the steps
 that own them again, whose purge judges their decisions; a decision whose version a build
-before 376 purged is found by no build ([rolling upgrades](rolling-upgrades.md), rule
-741).
+before 377 purged is found by no build ([rolling upgrades](rolling-upgrades.md), rule
+742).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a

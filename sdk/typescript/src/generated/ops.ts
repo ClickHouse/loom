@@ -5025,7 +5025,7 @@ export interface ContextPackInput {
   section_token_budgets?: Record<string, number>;
   block_order?: string[];
   session_block?: string;
-  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills" | "vocabulary">;
+  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills" | "vocabulary" | "private_notes">;
   include_decisions?: boolean;
   reviewed_only?: boolean;
   deadline_ms?: number;
@@ -12227,7 +12227,7 @@ export interface KnowledgeSourcePrivateAccess {
 export interface SourceRetentionInput {
   /** Days after an item's own time its copy is deleted for good; 0 or unset: no source retention. */
   retention_days?: number | null;
-  /** discussions (meeting transcripts and Slack items) or all documents; unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear need all) */
+  /** discussions (transcripts and Slack items) or all documents; unset: the kind's default (discussions on gdrive, else all; notion, linear and github need all). */
   retention_scope?: "discussions" | "all" | null;
   /** Recording sources: delete copies of transcripts Zoom deleted, on from the first sync pass (a new source stores nothing to check); unset: off. */
   follow_store?: boolean | null;
@@ -13014,7 +13014,7 @@ export interface KnowledgeSourceRevocation {
 
 export interface KnowledgeSourceRepositoryState {
   repository: string;
-  status?: "ok" | "no_access" | "rate_limited" | "";
+  status?: "ok" | "no_access" | "rate_limited" | "withdrawn_pending" | "";
   reason?: string;
   reset_at?: string;
   last_synced_at?: string;
@@ -15578,7 +15578,7 @@ export interface VectorIvfStatus {
 }
 
 export interface ScopeWarning {
-  code: string;
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built";
   text: string;
 }
 
@@ -22841,6 +22841,7 @@ export interface OpsFailingSource {
   namespace: string;
   name: string;
   status: string;
+  no_access?: string[];
 }
 
 export interface OpsNoticeWaiting {
@@ -24436,6 +24437,7 @@ export interface RunCompleteOutput {
   duration_ms: number;
   already_closed?: boolean;
   used_applied?: number;
+  private_used?: number;
   undelivered?: number;
   evidence_applied?: number;
   harm_applied?: number;
@@ -24493,10 +24495,17 @@ export interface RunRow {
   used_versions?: string[];
   misled?: string[];
   likely_used?: string[];
+  private_signals?: PrivateSignal[];
   memories_written?: string[];
   metadata?: Record<string, unknown>;
   budget_usd?: number;
   budget_seconds?: number;
+}
+
+export interface PrivateSignal {
+  memory_key: string;
+  signal: "used" | "misled" | "likely_used";
+  at: string;
 }
 
 export interface RequirementView {
@@ -24841,6 +24850,7 @@ export interface RunRetractCreditOutput {
   harm_retracted?: number;
   misled_retracted?: number;
   likely_used_retracted?: number;
+  private_retracted?: number;
   events_written?: number;
   more?: boolean;
   dry_run?: boolean;

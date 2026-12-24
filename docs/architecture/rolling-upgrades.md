@@ -1469,7 +1469,8 @@ in ClickHouse as before.
     release that serves it is on every replica. The section reads existing tables
     through existing statements and writes only the read receipts and served counters
     a pack already writes, under each row's own namespace, so a rollback leaves nothing
-    behind. No gate holds the rollout.
+    behind. No gate holds the rollout. The `private_notes` section follows the same rule: a
+    client asks for `memories`, which brings it on N and is no error on N-1.
     `tests/unit/test_context_pack_other_namespaces.py` checks N's side, and the
     mixed-version gate does not check this rule.
 
@@ -6755,9 +6756,9 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 636),
-     `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
-     their field rows' copies (rule 553), `table_copied:instances`, which copies every
+     487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
+     their field rows' copies (rule 553), `heads_copied:legal_holds`, the legal holds' copy
+     into their record (rule 636), `table_copied:instances`, which copies every
      process's heartbeat row, stopped and old ones too, before the first beat and keeps the
      KeeperMap, and last `shared_copy` and `shared_unpartition`, which copy each shared
      copy's newest `loom.shared` row into its Postgres head, then rebuild `loom.shared`
@@ -17319,9 +17320,44 @@ in ClickHouse as before.
      op that reaches one of those writers to a mark or to a reason it holds no such text;
      the mixed-version gate does not check this rule.
 
-741. **A person erasure judges a decision at the revision it was mined from and reads
+741. **GitHub issues retire on their own lookup, and a GitHub source keeps a retention**
+     (`376_github_retention_gate.sql`, no statement;
+     `source_controls.GITHUB_RETENTION_MIGRATION`). N-1's GitHub turn retires nothing;
+     N's retires an issue its listing no longer names once the issue's own lookup
+     answers it deleted or moved to another repository, and retires the issues an ignore
+     list leaves out or whose repository left the items or the installation. Either
+     build's turn keeps the sync state keys it does not know, so N's per-repository
+     `phase: sweep`, `swept_after`, `ruled`, `in_installation` and `withdrawn_listings`,
+     and the detail's `github_installation_listed_at` and `no_access`, outlive an N-1
+     turn. N-1 reads a `sweep` phase as no listing under way and starts its next full
+     listing over it, so N sweeps that repository after the following full listing. N-1
+     writes again an issue `ruled` names once no ignore list leaves it out, and moves its
+     stamp past it; N keeps each entry with the revision of the issue's copy and drops one
+     whose copy no longer has it, so the stale entry retires nothing. N-1 reads a
+     repository status of `withdrawn_pending` as a status its sync block shows as `""`,
+     and its next read of the repository writes `ok` or `no_access` again, which only
+     delays the second listing that retires it. A Rust crate built before this rule has a
+     closed `KnowledgeSourceRepositoryStateStatus` enum, so it fails to parse a
+     `knowledge.source.list` or `knowledge.source.inspect` answer that carries a
+     `withdrawn_pending` repository: upgrade Rust clients together with the server. N's
+     crate reads a status it does not know as `Unknown`, and the Python, TypeScript and Go
+     clients read it as a string. N-1 refuses a retention on a `github` source and decodes
+     a stored one as unreadable controls, which stops its turns of the source
+     (`retention_unreadable`). So `knowledge.source.set_retention` and
+     `knowledge.source.add` with `retention` store a positive retention on a `github`
+     source only once `machines.fleet_at` says every live process runs the gate migration
+     (503 `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
+     answered), and no N-1 process is live when the first such row exists. The
+     `ops.incidents` field `no_access` is additive: N-1 serves none, and an older SDK
+     ignores it. Rolled back to N-1 with a retention stored on a `github` source: that
+     source's turns stop until its retention is set to 0 on N before the rollback or the
+     fleet runs N again. `tests/unit/test_source_set_retention.py` and
+     `tests/unit/test_source_controls.py` check the gate, and
+     `tests/unit/test_knowledge_source_sync_github.py` an entry of `ruled` whose copy
+     another build wrote again; the mixed-version gate does not check this rule.
+742. **A person erasure judges a decision at the revision it was mined from and reads
      each scope namespace past the listed documents by every stored version**
-     (`376_speaker_scope_versions_gate.sql`, no statement;
+     (`377_speaker_scope_versions_gate.sql`, no statement;
      `scopes.SCOPE_VERSIONS_MIGRATION`): N reads the stored map of each revision below a
      found document's head, or of every revision of one with no head, that a served
      decision edge cites, and records a decision whose quote is the person's turn there,
@@ -17340,9 +17376,9 @@ in ClickHouse as before.
      quoting the person in a version below a head, which no census key of either build
      counts and, once `speaker.purge_versions` took that version, no later erasure finds,
      and leaves the versions below a head that stopped naming the person before the
-     preview, which its census does not count. Migration 376 gates both behaviours: every
+     preview, which its census does not count. Migration 377 gates both behaviours: every
      confirmation on N answers 503 `OVERLOADED`, reason `rollout_incomplete`, until
-     `machines.fleet_at` says every live replica runs migration 376, which implies 371,
+     `machines.fleet_at` says every live replica runs migration 377, which implies 371,
      327, 276 and 261, erasing nothing; and N stores every scope with
      `scope_versions: true`, a top-level key N-1's parser refuses, as it refuses any key
      it does not know (rule 695). An N-1 replica that resumes a saga N started fails it
@@ -17365,11 +17401,11 @@ in ClickHouse as before.
      the person by a name alone, which N keeps, and removes for good such a deleted head,
      which N recorded with `deleted: false` and keeps (`_release_deleted` hands it to
      `remove_deleted` and `purge_deleted`); and it purges the versions below a released
-     head having judged its decisions at the head alone. A saga a build before 376
+     head having judged its decisions at the head alone. A saga a build before 377
      completed may have left such versions: once N serves alone,
      `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
      steps that own them again, whose purge judges their decisions; a decision whose
-     version a build before 376 purged is found by no build. `tests/unit/test_speaker_prepare_refusals.py`,
+     version a build before 377 purged is found by no build. `tests/unit/test_speaker_prepare_refusals.py`,
      `tests/unit/test_speaker_scope.py`, `tests/unit/test_speaker_saga_steps.py`,
      `tests/unit/test_speaker_release_runner.py` and
      `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version

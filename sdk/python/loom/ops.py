@@ -16519,6 +16519,7 @@ class ContextPackInput(TypedDict, total=False):
                 "other_namespaces",
                 "skills",
                 "vocabulary",
+                "private_notes",
             ]
         ]
     ]
@@ -16579,6 +16580,7 @@ class ContextPackBody(TypedDict, total=False):
                 "other_namespaces",
                 "skills",
                 "vocabulary",
+                "private_notes",
             ]
         ]
     ]
@@ -27154,7 +27156,7 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
     "One repository of a github source as its sync passes left it: ids, times and counts."
 
     repository: Required[str]
-    status: NotRequired[Literal["ok", "no_access", "rate_limited", ""]]
+    status: NotRequired[Literal["ok", "no_access", "rate_limited", "withdrawn_pending", ""]]
     reason: NotRequired[str]
     reset_at: NotRequired[str]
     last_synced_at: NotRequired[str]
@@ -29902,7 +29904,19 @@ class VectorIvfStatus(TypedDict, total=False):
 class ScopeWarning(TypedDict, total=False):
     "A fact of a scope's state worth reading, in one sentence."
 
-    code: Required[str]
+    code: Required[
+        Literal[
+            "below_min_size",
+            "budget_share",
+            "org_share",
+            "part_budget",
+            "scoped_graph",
+            "cold_load",
+            "no_reference",
+            "one_cluster",
+            "default_not_built",
+        ]
+    ]
     text: Required[str]
 
 
@@ -40361,6 +40375,7 @@ class OpsFailingSource(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     status: Required[str]
+    no_access: NotRequired[list[str]]
 
 
 class OpsNoticeWaiting(TypedDict, total=False):
@@ -42532,6 +42547,7 @@ class RunCompleteOutput(TypedDict, total=False):
     duration_ms: Required[int]
     already_closed: NotRequired[bool]
     used_applied: NotRequired[int]
+    private_used: NotRequired[int]
     undelivered: NotRequired[int]
     evidence_applied: NotRequired[int]
     harm_applied: NotRequired[int]
@@ -42627,10 +42643,19 @@ class RunRow(TypedDict, total=False):
     used_versions: NotRequired[list[str]]
     misled: NotRequired[list[str]]
     likely_used: NotRequired[list[str]]
+    private_signals: NotRequired[list["PrivateSignal"]]
     memories_written: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+
+
+class PrivateSignal(TypedDict, total=False):
+    "What the caller reported on a run of one of their own private notes."
+
+    memory_key: Required[str]
+    signal: Required[Literal["used", "misled", "likely_used"]]
+    at: Required[str]
 
 
 class RequirementView(TypedDict, total=False):
@@ -43094,6 +43119,7 @@ class RunRetractCreditOutput(TypedDict, total=False):
     harm_retracted: NotRequired[int]
     misled_retracted: NotRequired[int]
     likely_used_retracted: NotRequired[int]
+    private_retracted: NotRequired[int]
     events_written: NotRequired[int]
     more: NotRequired[bool]
     dry_run: NotRequired[bool]

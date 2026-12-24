@@ -134,6 +134,16 @@ test("a failed command brings the note that names its port", async (t) => {
   });
 });
 
+test("the note is noted after the command that brought it, for the run's likely used keys", async (t) => {
+  const { payload, start, state } = await fixture(t, pack(LINE.replace("make ch-up", "`make ch-up`")));
+  context(await start(HOOK, payload("make test-unit", refused())));
+  const noted = state(() => readLog("likely-used", "session")).map(({ e, k }) => [e, k]);
+  assert.deepEqual(noted, [
+    ["call", undefined],
+    ["served", ["ch-port"]],
+  ]);
+});
+
 test("it asks for the sections it reads", async (t) => {
   const { asked, fail } = await fixture(t);
   await fail();

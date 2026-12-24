@@ -929,10 +929,10 @@ async def _pin_maker(input: MemorySetInput) -> str:
     return await app_provenance.hold_mark() if input.pinned else ""
 
 
-def _as_restated(input: MemorySetInput, head: MemoryRow, advice: list[str]) -> MemorySetInput:
+def _as_restated(input: MemorySetInput, head: MemoryRow) -> tuple[MemorySetInput, str]:
     """A restatement of the live `head`: refused when it would make a pinned row undecided
-    (a pin decides), else with the tags `_kept_tags` keeps, appending to `advice` the
-    advisory that names a scope it kept."""
+    (a pin decides), else with the tags `_kept_tags` keeps, and the advisory that names a
+    scope it kept ("" for none)."""
     if head.pinned and input.stage == "undecided":
         raise ValidationError(
             "A pin decides: unpin the memory before stage='undecided'.",
@@ -940,11 +940,9 @@ def _as_restated(input: MemorySetInput, head: MemoryRow, advice: list[str]) -> M
             memory_key=input.memory_key,
         )
     kept = _kept_tags(input, head)
-    if kept != input.tags:
-        if kept_advice := fact_scope.kept_advisory(input.tags, kept):
-            advice.append(kept_advice)
-        input = input.model_copy(update={"tags": kept})
-    return input
+    if kept == input.tags:
+        return input, ""
+    return input.model_copy(update={"tags": kept}), fact_scope.kept_advisory(input.tags, kept)
 
 
 def _as_held(input: MemorySetInput, head: MemoryRow) -> MemorySetInput:
@@ -1005,7 +1003,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
     if _restated and existing is not None:
-        input = _as_restated(input, existing, advice)
+        input, kept_advice = _as_restated(input, existing)
+        if kept_advice:
+            advice.append(kept_advice)
 
     if held and existing is not None:
         input = _as_held(input, existing)

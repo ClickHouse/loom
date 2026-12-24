@@ -21321,9 +21321,10 @@ type OpsCapabilitiesOutput struct {
 
 // OpsFailingSource is a model used by Loom operations.
 type OpsFailingSource struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
+	Namespace string    `json:"namespace"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	NoAccess  *[]string `json:"no_access,omitempty"`
 }
 
 // OpsHealthCheck is a model used by Loom operations.
@@ -22557,6 +22558,13 @@ type Principal struct {
 	LastSeen       Optional[string] `json:"last_seen,omitempty"`
 	CanAlreadyPost *bool            `json:"can_already_post,omitempty"`
 	Listed         *bool            `json:"listed,omitempty"`
+}
+
+// PrivateSignal is a model used by Loom operations.
+type PrivateSignal struct {
+	MemoryKey string `json:"memory_key"`
+	Signal    string `json:"signal"`
+	At        string `json:"at"`
 }
 
 // ProbeOut is a model used by Loom operations.
@@ -24535,6 +24543,7 @@ type RunCompleteOutput struct {
 	DurationMs            int64              `json:"duration_ms"`
 	AlreadyClosed         *bool              `json:"already_closed,omitempty"`
 	UsedApplied           *int64             `json:"used_applied,omitempty"`
+	PrivateUsed           *int64             `json:"private_used,omitempty"`
 	Undelivered           *int64             `json:"undelivered,omitempty"`
 	EvidenceApplied       *int64             `json:"evidence_applied,omitempty"`
 	HarmApplied           *int64             `json:"harm_applied,omitempty"`
@@ -24877,6 +24886,7 @@ type RunRetractCreditOutput struct {
 	HarmRetracted       *int64             `json:"harm_retracted,omitempty"`
 	MisledRetracted     *int64             `json:"misled_retracted,omitempty"`
 	LikelyUsedRetracted *int64             `json:"likely_used_retracted,omitempty"`
+	PrivateRetracted    *int64             `json:"private_retracted,omitempty"`
 	EventsWritten       *int64             `json:"events_written,omitempty"`
 	More                *bool              `json:"more,omitempty"`
 	DryRun              *bool              `json:"dry_run,omitempty"`
@@ -25007,6 +25017,7 @@ type RunRow struct {
 	UsedVersions    *[]string                   `json:"used_versions,omitempty"`
 	Misled          *[]string                   `json:"misled,omitempty"`
 	LikelyUsed      *[]string                   `json:"likely_used,omitempty"`
+	PrivateSignals  *[]PrivateSignal            `json:"private_signals,omitempty"`
 	MemoriesWritten *[]string                   `json:"memories_written,omitempty"`
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`

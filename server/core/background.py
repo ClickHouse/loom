@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from typing import Any, Literal, overload
@@ -96,6 +97,11 @@ async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+class _NotStarted(Exception):
+    """An awaitable `bounded_gather` did not start, since another of its awaitables had
+    failed."""
+
+
 @overload
 async def bounded_gather[T](
     limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[False] = False
@@ -109,12 +115,32 @@ async def bounded_gather[T](
 ) -> list[T] | list[T | BaseException]:
     """The results of `aws` in order, with at most `limit` of them awaited at once. With
     `return_exceptions`, each failure is its awaitable's result; without, the first
-    failure cancels the others and escapes once they have stopped (`gather_or_cancel`)."""
+    failure cancels the others and escapes once they have stopped (`gather_or_cancel`),
+    and an awaitable whose slot that failure freed is not started. A coroutine that is
+    never started, that one or one cancelled while it waits, is closed, so it does not
+    warn that it was never awaited."""
     gate = asyncio.Semaphore(limit)
+    failed = False
 
     async def one(aw: Awaitable[T]) -> T:
-        async with gate:
-            return await aw
+        nonlocal failed
+        started = False
+        try:
+            async with gate:
+                # Set before the slot is released, so the waiter it wakes sees it; that
+                # waiter's error comes after the failure's, which is the one raised.
+                if failed:
+                    raise _NotStarted
+                started = True
+                try:
+                    return await aw
+                except Exception:
+                    if not return_exceptions:
+                        failed = True
+                    raise
+        finally:
+            if not started and inspect.iscoroutine(aw):
+                aw.close()
 
     runs = [one(aw) for aw in aws]
     if return_exceptions:

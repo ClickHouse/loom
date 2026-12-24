@@ -315,6 +315,12 @@ Ask, in order — and write only what earns a "yes":
    everywhere; on yes call
    `loom_op memory.apply_everywhere {"namespace": "<namespace>", "memory_key": "<key>", "agent": "*"}`.
 
+A memory that changed what you did or misled you is named in one call, in the same
+message as your last check:
+`loom_op run.complete {"status": "completed", "memories_used": ["ch-port"]}`.
+`memories_misled` takes the keys of those that misled you. `status` is required.
+`run_id` is that of a run your `run.begin` returned.
+
 Then, where the server offers it, call `namespace.validate` for the
 namespace you wrote to and act on findings that name your keys (a
 `conflicted` row you created, a `stale_valid_to` fact you touched). A clean
