@@ -1152,6 +1152,8 @@ class MemoryClient:
         private: bool = False,
         labels: list[str] | None = None,
         derived_from_run: str = "",
+        stage: str | None = None,
+        only_for: str | None = None,
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1262,6 +1264,17 @@ class MemoryClient:
         sends neither is stored with `label_checked: false`. A set with either
         is sent alone, never coalesced; a server a release behind ignores them
         and the SDK raises `NotAppliedError`.
+
+        `stage="undecided"` stores an idea nobody has settled ("maybe"): a search
+        serves it with that label and automatic recall leaves it out. None stores
+        it decided. `only_for` keeps a one-off ("for now") to the `"session"` the
+        call names or to its `"branch"` (tag it `branch:<name>`), under a key no
+        rule has; None applies a new memory everywhere, and the text of a scoped
+        memory said again keeps its scope (`memory.apply_everywhere` lifts it).
+        It never limits who can read the memory. A call that names no branch and
+        repository keeps it for the session, and one that names no session either
+        is refused (422, `SCOPE_UNKNOWN`). A set with `stage` or `only_for` is
+        sent and checked as one with `labels` is.
         """
         payload = self._set_payload(
             memory_key,
@@ -1291,6 +1304,8 @@ class MemoryClient:
             private=private,
             labels=labels,
             derived_from_run=derived_from_run,
+            stage=stage,
+            only_for=only_for,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1424,10 +1439,12 @@ class MemoryClient:
         private: bool = False,
         labels: list[str] | None = None,
         derived_from_run: str = "",
+        stage: str | None = None,
+        only_for: str | None = None,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
-        instead of conflicting.
+        instead of conflicting. A pin decides, so `stage="undecided"` is refused.
 
         Returns the server response, as `set` does: a merged or no-op pin
         says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
@@ -1464,6 +1481,8 @@ class MemoryClient:
             private=private,
             labels=labels,
             derived_from_run=derived_from_run,
+            stage=stage,
+            only_for=only_for,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 

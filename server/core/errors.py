@@ -412,11 +412,13 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeUnknownError(ValidationError):
-    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the
-    call names no session to keep it for (the `X-Loom-Lineage` header, `session_id` or the
-    `X-Loom-Conversation-Id` header) nor, for `branch`, a branch and its repository; or it
-    has the tag `scope:branch` and the call names no branch. Nothing was written. Send
-    `session_id`, or leave `only_for` out for a memory that applies everywhere."""
+    """422 — a save with `only_for` names no session, nor, for `branch`, a branch and its
+    repository: add the tags `branch:<name>` and `repo:<id>`, or pass `session_id`. The save
+    is a `memory.set`, a `memory.pin` or an entry of a `memory.bulk_set`. The `X-Loom-Branch`
+    and `X-Loom-Repo` headers name the first two, `X-Loom-Lineage` or
+    `X-Loom-Conversation-Id` the session. An entry with the tag `scope:branch` needs its
+    branch and repository whatever session is named. Nothing was written. Leave `only_for`
+    out only for a memory that applies everywhere."""
 
     code = "SCOPE_UNKNOWN"
     status_code = 422
@@ -2216,6 +2218,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
     when the namespace's team vocabulary could not be read, never an empty block: resend
     the call.
+    `knowledge.source.update` with card fields answers it with `reason:
+    "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
+    `knowledge.get` names a card whose look-up could not tell whether the probe's reader
+    is shown it: nothing was written, so resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

@@ -44,6 +44,7 @@ import { readSession, writeSession } from "../lib/afterPaint";
 import {
   applyEverywhere,
   getMemory,
+  getNamespace,
   isSingleUser,
   setMemory,
   pinMemory,
@@ -101,7 +102,8 @@ import {
 import { CopyButton } from "./CopyButton";
 import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
-import { CODE_STATE, codeMark } from "../lib/codeState";
+import { CODE_STATE, codeMark, hiddenForCode } from "../lib/codeState";
+import { useAbortableEffect } from "../lib/hooks";
 import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
@@ -2015,7 +2017,12 @@ export function MemoryInspector({
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 {/* One Still true for these marks: with an event it stands beside Edit and Delete,
                     else with the code mark, else with what it names of a replaced decision. */}
-                <CodeMark detail={detail} confirmClears={confirmOffered}>
+                <CodeMark
+                  detail={detail}
+                  place={identity}
+                  confirmClears={confirmOffered}
+                  stillTrue={stillTrueButton !== null}
+                >
                   {!standing?.event && stillTrueButton}
                 </CodeMark>
                 <CodeLinks links={detail.code ?? []} />
@@ -3456,14 +3463,19 @@ function TrustPanel({ detail, conflictCount }: { detail: MemoryDetail; conflictC
 }
 
 /** The mark on the memory's code, and Still true beside it (the `children`): drawn only while
- *  one stands. `confirmClears`: the decision offers Confirm, which clears it too. */
+ *  one stands. `confirmClears`: the decision offers Confirm, which clears it too. `stillTrue`:
+ *  the drawer shows Still true, here or beside an out-of-date event. */
 function CodeMark({
   detail,
+  place,
   confirmClears,
+  stillTrue,
   children,
 }: {
   detail: MemoryDetail;
+  place: Identity;
   confirmClears: boolean;
+  stillTrue: boolean;
   children: React.ReactNode;
 }) {
   const mark = codeMark(detail);
@@ -3474,11 +3486,42 @@ function CodeMark({
         <Icon name="warning" size="sm" color="var(--color-warn)" aria-hidden="true" className="mt-0.5 shrink-0" />
         <div className="min-w-0 space-y-1">
           <p className="text-sm font-medium text-warn break-words">{withCode(mark)}</p>
+          {hiddenForCode(detail) && (
+            <HiddenForCode key={place.namespace} detail={detail} place={place} stillTrue={stillTrue} />
+          )}
           {confirmClears && <p className="text-xs text-text-muted">Confirm also clears this.</p>}
         </div>
       </div>
       {children && <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>}
     </section>
+  );
+}
+
+/** That search leaves out a memory all of whose linked code is gone. Only a namespace whose
+ *  policy was read says so: under `flag` such a memory is still served. */
+function HiddenForCode({
+  detail,
+  place: { org, namespace },
+  stillTrue,
+}: {
+  detail: MemoryDetail;
+  place: Identity;
+  stillTrue: boolean;
+}) {
+  const [policy, setPolicy] = useState<string | null>(null);
+  useAbortableEffect(
+    async (signal, live) => {
+      const row = await getNamespace({ org, namespace }, { signal });
+      if (live()) setPolicy(row?.code_change_policy ?? "");
+    },
+    [org, namespace],
+  );
+  if (policy === null || !hiddenForCode(detail, policy)) return null;
+  return (
+    <p className="text-xs text-text-muted">
+      Search and recall leave out a memory when all its linked code is gone.
+      {stillTrue && " Still true brings it back."}
+    </p>
   );
 }
 

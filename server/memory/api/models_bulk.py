@@ -149,7 +149,7 @@ class _BulkSetEntry(BaseModel):
     # bulk write reads them itself.
     _notes: tuple[Note, ...] | None = PrivateAttr(default=None)
     # Not on the wire: as MemorySetInput's.
-    _branch_unknown: bool = PrivateAttr(default=False)
+    _branch_unknown: str = PrivateAttr(default="")
 
     @field_validator("source_trace")
     @classmethod

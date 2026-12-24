@@ -75,6 +75,7 @@ from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
     auth_env,
     communicate_or_kill,
+    git_args,
     git_config_env,
     nul_fields,
 )
@@ -199,7 +200,7 @@ async def _changed_paths(checkout: Path, base: str, head: str) -> list[str]:
         *UNQUOTED_PATHS,
         "-C",
         str(checkout),
-        "diff",
+        *git_args("diff"),
         "--name-only",
         "-z",
         "--no-renames",

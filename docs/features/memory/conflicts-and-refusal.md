@@ -161,6 +161,12 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
   422 in place of a verdict.
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
+- A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts
+  with `okf:`) reinforces the row it merges into once: the `evidence` usage event is
+  recorded only while the write's agent has none on that row, since the import sends a
+  merged concept again on every run. In `memory.bulk_set` this holds for a batch whose
+  every entry carries such a trace, and also for the rows that its identity duplicates and
+  restatements reinforce.
 
 ### Namespace conflict policy
 

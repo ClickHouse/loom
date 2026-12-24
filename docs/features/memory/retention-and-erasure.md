@@ -446,8 +446,10 @@ curator's 30-day read of `used` labels stays inside what the table keeps.
 
 - **Readers count the last N - 1 days.** `include_usage`'s counters, the usage fold's
   `used_cited` credit, retractions and clock, the quarantine's rejection count, the
-  `misleading` group of `memory.clean_up` and `run.retract_credit` count only credits whose
-  time is inside the last N - 1 days. A label and its compensations share that time, so
+  `misleading` group of `memory.clean_up`, an
+  [OKF import](../integrations/okf.md#limits)'s check of the rows its agent already
+  reinforced and `run.retract_credit` count only credits whose time is inside the last
+  N - 1 days. A label and its compensations share that time, so
   they enter and leave the window together. The day short of the TTL covers clocks up to
   12 hours apart: a compensation written by a replica running behind, and a merging server
   running ahead of the reader.
@@ -617,9 +619,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 385 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 387 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `386_erasure_receipts.sql`
+holds erasures from the last time any build before migration `388_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1138,7 +1140,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`386_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`388_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 

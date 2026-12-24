@@ -284,6 +284,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_symbol:CodeEditContextTarget.resolved_by": "enum",
     "server.code.api.models_symbol:CodeImpactOutput.causes": "enum",
     "server.code.api.models_symbol:CodeImpactOutput.epistemic": "enum",
+    "server.code.api.models_symbol:CodeImpactOutput.note": "server_text",
     "server.code.api.models_symbol:CodeImpactOutput.overlay_note": "enum",
     "server.code.api.models_symbol:CodeImpactOutput.owners": "id",
     "server.code.api.models_symbol:CodeImpactOutput.resolved_by": "enum",
