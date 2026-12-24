@@ -439,6 +439,21 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
     assert "count" not in table.kinds() and not any(page.complete for page in pages)
 
 
+async def test_rows_no_listing_names_may_share_an_id(password: Path) -> None:
+    """Fails when two rows with an empty id, or two sharing an id past the bound, which no
+    listing names, refuse the table at its full listing or keep its snapshot listing from
+    being complete."""
+    long = "x" * (table_reader.MAX_ID_BYTES + 1)
+    unnamed = [Row("", START_MS + 10_000), Row("", START_MS + 11_000)]
+    unnamed += [Row(long, START_MS + 12_000), Row(long, START_MS + 13_000)]
+    table = Table([*_rows(3), *unnamed])
+    reader = table.reader(profile(password))
+    pages = await _listed(reader)
+    assert _ids(pages) == ["row-1", "row-2", "row-3"] and pages[-1].complete
+    assert reader.kit == KitResult(True)
+    assert table.of("unique") == [{"id_bytes": str(table_reader.MAX_ID_BYTES)}]
+
+
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
     """Fails when a column table reads a count, retires the copy of a row it no longer
     holds, sends an absence observation, keeps the copy of a row it marks deleted, says

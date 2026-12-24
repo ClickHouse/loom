@@ -14,14 +14,17 @@ _LINK = {"relation": "cites", "target": "https://acme.example.com/spec"}
 
 
 def test_a_link_is_kept_with_its_relation_target_and_string_attributes() -> None:
-    """Fails when a well-formed link is dropped, when its text is kept with the space
-    around it, or when the order of the kept links changes."""
+    """Fails when a well-formed link is dropped, as one whose attributes are null, when
+    its text is kept with the space around it, or when the order of the kept links
+    changes."""
     second = {"relation": "parent", "target": "ACME-7", "attributes": {"role": " owner "}}
-    kept, invalid = clean_links([{**_LINK, "relation": " cites "}, second])
+    third = {**_LINK, "attributes": None}
+    kept, invalid = clean_links([{**_LINK, "relation": " cites "}, second, third])
     assert invalid == 0
     assert kept == [
         EntryLink("cites", _LINK["target"], {}),
         EntryLink("parent", "ACME-7", {"role": "owner"}),
+        EntryLink("cites", _LINK["target"], {}),
     ]
 
 

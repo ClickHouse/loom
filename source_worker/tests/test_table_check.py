@@ -108,6 +108,9 @@ def test_a_conforming_per_document_snapshot_table_passes_and_reports_its_freshne
     ]
     assert not any("pat@example.com" in line or "row-" in line for line in lines)
     assert table.of("freshness") == [{"lag": "3600"}]
+    # The snapshot check reads one row of the listing: each carries the count.
+    assert [values["page_rows"] for values in table.of("listing")] == ["1"]
+    assert [request.url.params["max_result_rows"] for request in table.asked("listing")] == ["1"]
 
 
 @pytest.mark.parametrize(

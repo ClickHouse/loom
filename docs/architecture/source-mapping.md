@@ -704,9 +704,10 @@ with. Any other call goes on with an unfinished listing, or starts 60 seconds be
 the time of a finished one. The last page is `complete` only when one call read the
 listing from the table's start to a page shorter than `page_rows`. One call lists 1,000
 pages at most and leaves `more` true on its last page when rows are left. A row that
-sorts before the cursor, as a time column finer than a millisecond causes, raises
-`protocol`: the cursor holds milliseconds, so no later page would name that row. A
-full page that does not move the cursor raises `protocol` too.
+sorts before the cursor raises `protocol`: the cursor holds milliseconds, so no later
+page would name that row. The `columns` check refuses a time column finer than a
+millisecond, which would cause it, before the first read. A full page that does not
+move the cursor raises `protocol` too.
 
 A `snapshot` profile's listing from the table's start reads the item's row count, as
 the listing bounds its rows, with its first page, as a scalar subquery of that page's

@@ -14,7 +14,7 @@ The checks, in the order they run:
    says it reads none (`acl_columns: ignore`).
 7. `clock`: no row's `updated_at` is ahead of the table server's clock by more than
    CLOCK_SKEW_S, so a listing by time names every row.
-8. `unique_id`: no two current rows share an id.
+8. `unique_id`: no two current rows a listing names share an id.
 9. `snapshot_count`: a snapshot listing's count is the scope's `count()`.
 10. `access_freshness`: how many per-document rows are served to nobody for an access
     list that is missing or older than the profile's lag; never a failure.

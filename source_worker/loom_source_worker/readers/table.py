@@ -440,10 +440,9 @@ class _Statements:
             f"SELECT max({at}) <= now64(3) + toIntervalSecond({{skew:UInt32}}) AS ok "
             f"FROM {source}{where} FORMAT JSON"
         )
-        self.unique = (
-            f"SELECT count() AS n, uniqExact(sipHash128({key})) AS u FROM {table}{where} "
-            "FORMAT JSON"
-        )
+        # Over the rows a listing names: a row with no id or one past the bound is
+        # never listed, so two of them name no document twice.
+        self.unique = f"SELECT count() AS n, uniqExact(sipHash128({key})) AS u {scope} FORMAT JSON"
         self.freshness = ""
         if acl:
             checked = column(acl[-1])
@@ -496,7 +495,7 @@ class _Session:
         self._url = httpx.URL(origin)
         self._config, self._statements = config, statements
         self._transport, self._resolve = transport, resolve
-        self._scope = dict(scope)
+        self.scope = dict(scope)
         self._pinned: httpx.URL | None = None
         self._password = ""
         self.kit: KitResult | None = None
@@ -538,10 +537,14 @@ class _Session:
         for _check, step in self._steps():
             for found in await step(pinned):
                 if found.status == "FAIL":
-                    self.kit = KitResult.failed(found)
-                    raise ReaderError(KIT_CODES[found.check])
+                    raise self.refused(found)
         self.kit = KitResult(passed=True)
         return pinned
+
+    def refused(self, found: Finding) -> ReaderError:
+        """The error the failed check `found` ends the turn with, once `kit` holds it."""
+        self.kit = KitResult.failed(found)
+        return ReaderError(KIT_CODES[found.check])
 
     async def inspect(self, *, deadline: float) -> list[Finding]:
         """What `table-check` prints of the session's start: each check's finding, a
@@ -628,7 +631,7 @@ class _Session:
         ]
 
     async def _clock(self, pinned: httpx.URL) -> list[Finding]:
-        values = {"skew": str(CLOCK_SKEW_S), **self._scope}
+        values = {"skew": str(CLOCK_SKEW_S), **self.scope}
         return [judge_clock(await self._send(pinned, self._statements.clock, values, 1))]
 
     async def _send(
@@ -880,7 +883,7 @@ class TableReader:
         pages_per_call: int = PAGES_PER_CALL,
     ) -> None:
         self._config, self._statements, self._session = config, statements, session
-        self._item = {"item": binding.items[0]} if config.columns.container else {}
+        self._item = session.scope
         # The source as a log line names it: its namespace and name.
         self._source = f"{binding.namespace}/{binding.name}"
         self._pages_per_call = pages_per_call
@@ -946,16 +949,14 @@ class TableReader:
             raise ReaderError("upstream_unavailable")
 
     async def _refuse_repeated_ids(self, deadline: float) -> None:
-        """End the turn when two current rows of the scope share an id (`unique_id`):
-        a listing would name the document twice, and its copy would follow either."""
-        found = await self._session.rows(
-            self._statements.unique, self._item, most=1, deadline=deadline
-        )
+        """End the turn when two current rows a listing names share an id (`unique_id`):
+        it would name the document twice, and its copy would follow either."""
+        values = {"id_bytes": str(MAX_ID_BYTES), **self._item}
+        found = await self._session.rows(self._statements.unique, values, most=1, deadline=deadline)
         judged = judge_unique(found)
         if judged.status == "FAIL":
-            self._session.kit = KitResult.failed(judged)
             log.warning("table source ids repeat: source=%r", self._source)
-            raise ReaderError(KIT_CODES[judged.check])
+            raise self._session.refused(judged)
 
     async def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -1009,8 +1010,8 @@ class TableReader:
                 if (listed_at, listed_id) == (at, key):
                     continue  # a second row of one key
                 if (listed_at, listed_id) < (at, key):
-                    # The table's order is not the cursor's, as with a time column
-                    # finer than a millisecond: no listing would name this row.
+                    # The table's order is not the cursor's (the columns check refuses
+                    # a time finer than a millisecond): no listing would name this row.
                     raise ReaderError("protocol")
                 at, key = listed_at, listed_id
                 seen += 1
@@ -1258,6 +1259,16 @@ class TableSource:
             transport, self._transport = self._transport, None
             await transport.aclose()
 
+    def _session(self, item: str) -> _Session:
+        """A session whose statements read `item`, sent with the transport this class
+        builds on the first turn or check: `--check` opens nothing."""
+        if self._transport is None:
+            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        scope = {"item": item} if self._config.columns.container else {}
+        return _Session(
+            self._origin, self._config, self._statements, self._transport, self._resolve, scope
+        )
+
     def reader(self, binding: SyncBinding) -> SourceReader:
         config = self._config
         if (
@@ -1269,17 +1280,10 @@ class TableSource:
             # The profile was approved for other namespaces or other items.
             raise ReaderError("tool_not_allowed")
         lag_s = self._served_lag_s(binding)
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        scope = {"item": binding.items[0]} if config.columns.container else {}
-        session = _Session(
-            self._origin, config, self._statements, self._transport, self._resolve, scope
-        )
         return TableReader(
             config,
             self._statements,
-            session,
+            self._session(binding.items[0]),
             binding,
             lag_s=lag_s,
             wall=self._wall,
@@ -1308,25 +1312,24 @@ class TableSource:
         statement fails is a FAIL that names the failure's code, and a failed connection,
         `readonly` or grant check runs no further one."""
         config, statements = self._config, self._statements
-        if self._transport is None:
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        scope = {"item": item} if config.columns.container else {}
-        session = _Session(self._origin, config, statements, self._transport, self._resolve, scope)
+        session = self._session(item)
         findings = await session.inspect(deadline=deadline)
         if any(found.status == "FAIL" and found.check in _STOPS for found in findings):
             return findings
+
+        scope, bound = session.scope, {"id_bytes": str(MAX_ID_BYTES)}
 
         async def rows(statement: str, values: dict[str, str], most: int) -> list[dict[str, Any]]:
             return await session.rows(statement, {**values, **scope}, most=most, deadline=deadline)
 
         async def unique() -> Finding:
-            return judge_unique(await rows(statements.unique, {}, 1))
+            return judge_unique(await rows(statements.unique, bound, 1))
 
         async def snapshot() -> Finding:
-            # A snapshot listing's first page, with the count it reads as a scalar.
-            bound = {"id_bytes": str(MAX_ID_BYTES)}
-            first = {"at": _stamp(0), "id": "", "page_rows": str(config.page_rows), **bound}
-            listed = await rows(statements.first_page, first, config.page_rows)
+            # A snapshot listing's first statement, for one row: each row carries the
+            # count it reads as a scalar.
+            first = {"at": _stamp(0), "id": "", "page_rows": "1", **bound}
+            listed = await rows(statements.first_page, first, 1)
             counted = await rows(statements.end_count, bound, 1)
             total = answered_count(listed[0].get("total")) if listed else 0
             return judge_snapshot(

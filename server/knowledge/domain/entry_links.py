@@ -57,7 +57,9 @@ def _link(entry: object) -> EntryLink | None:
         return None
     relation = _text(entry.get("relation"), RELATION_CHARS_MAX)
     target = _text(entry.get("target"), TARGET_CHARS_MAX)
-    attributes = entry.get("attributes", {})
+    attributes = entry.get("attributes")
+    if attributes is None:  # absent or JSON null: no attributes
+        attributes = {}
     if (
         relation is None
         or target is None
@@ -93,7 +95,7 @@ def clean_facets(raw: Mapping[str, object]) -> tuple[dict[str, list[str]], int]:
     dropped = 0
     for name, values in raw.items():
         if _text(name, FACET_NAME_CHARS_MAX) != name or not isinstance(values, list):
-            dropped += max(1, len(values) if isinstance(values, list) else 1)
+            dropped += max(1, len(values)) if isinstance(values, list) else 1
             continue
         held = [_text(value, FACET_VALUE_CHARS_MAX) for value in values]
         unique = list(dict.fromkeys(value for value in held if value is not None))

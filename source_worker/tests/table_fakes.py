@@ -344,7 +344,13 @@ class Table(httpx.AsyncBaseTransport):
         return [{"stale": int(self.stale), "newest": "2026-01-04 23:00:00.000"}]
 
     def _inside(self, values: dict[str, str]) -> list[Row]:
-        return [row for row in self.rows if "item" not in values or row.container == values["item"]]
+        """The rows of the item `values` names, of an id of 1 to `id_bytes` bytes when
+        the statement bounds the ids it reads."""
+        rows = [row for row in self.rows if "item" not in values or row.container == values["item"]]
+        if "id_bytes" in values:
+            most = int(values["id_bytes"])
+            rows = [row for row in rows if 0 < len(row.id.encode("utf-8", "surrogatepass")) <= most]
+        return rows
 
     @staticmethod
     def _marks_of(statement: str, row: Row) -> dict[str, Any]:

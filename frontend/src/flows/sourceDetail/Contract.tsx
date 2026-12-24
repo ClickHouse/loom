@@ -24,7 +24,7 @@ const DELETION_WORDS: Record<string, string> = {
 
 /** The contract line: "Table contract 1 · Access: per document · Deletion: snapshot". A
  *  value this dashboard has no words for is shown as the server wrote it. */
-export function contractLine(c: KnowledgeSourceTableContract): string {
+function contractLine(c: KnowledgeSourceTableContract): string {
   const kind = KIND_WORDS[c.kind] ?? c.kind;
   const access = ACCESS_WORDS[c.access] ?? c.access;
   const deletion = DELETION_WORDS[c.deletion_mode] ?? c.deletion_mode;
@@ -33,7 +33,7 @@ export function contractLine(c: KnowledgeSourceTableContract): string {
 
 /** The line under it when the last turn's checks failed: the check and what it found, which
  *  the server answers a namespace admin alone. */
-export function failedLine(c: KnowledgeSourceTableContract): string {
+function failedLine(c: KnowledgeSourceTableContract): string {
   if (!c.kit_check) return "Contract check failed";
   return c.kit_detail
     ? `Contract check failed: ${c.kit_check} — ${c.kit_detail}`

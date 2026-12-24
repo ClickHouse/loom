@@ -1,6 +1,6 @@
 /** A source's Contract section: the contract line of a table or push source, the failed
- *  check under it, nothing from a server that does not send the contract, and no section
- *  for a caller who is not the place's admin. */
+ *  check under it, nothing from a server that does not send the contract, no section for
+ *  a caller who is not the place's admin, and the request id of a failed read. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeSourceDetail, KnowledgeSourceTableContract, SourceCaller } from "../../lib/knowledgeSources";
 import { useStore } from "../../lib/state";
@@ -60,15 +60,41 @@ const contractSection = (contract?: KnowledgeSourceTableContract | null) => (
 );
 
 let inspected: KnowledgeSourceDetail;
+// The request id of a failed read of the source's details; '' answers them.
+let failedWith = "";
 const fetchMock = vi.fn(async (path: string) => {
-  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), { status, headers });
+  if (path === "/v1/knowledge.source.inspect" && failedWith)
+    return json({ detail: { code: "INTERNAL_ERROR", message: "" } }, 500, { "X-Request-Id": failedWith });
   if (path === "/v1/knowledge.source.inspect") return json(inspected);
   return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
 });
 
+const callerOf = (role: TestRole): SourceCaller => ({
+  subject: `${role}@example.com`,
+  admin: role === "admin",
+  writer: role !== "viewer",
+  platformAdmin: false,
+  closed: false,
+});
+
+const dialog = (role: TestRole) => (
+  <SourceDetailsDialog
+    org="dev"
+    namespace={ROLE_NAMESPACE}
+    name={DETAIL.name}
+    noun="namespace"
+    caller={callerOf(role)}
+    onChanged={() => {}}
+    onClose={() => {}}
+  />
+);
+
 beforeEach(() => {
   vi.clearAllMocks();
   inspected = DETAIL;
+  failedWith = "";
   useStore.setState(roleState("admin"));
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -126,26 +152,9 @@ describe("Contract", () => {
   // Fails when the source's details leave the line out of an admin's Contract section, or
   // show a caller who is not the place's admin a Contract section.
   it("is shown in the source's details to the place's admin alone", async () => {
-    const callerOf = (role: TestRole): SourceCaller => ({
-      subject: `${role}@example.com`,
-      admin: role === "admin",
-      writer: role !== "viewer",
-      platformAdmin: false,
-      closed: false,
-    });
     for (const role of ["viewer", "writer", "admin"] as const) {
       await renderAsRoles(
-        () => (
-          <SourceDetailsDialog
-            org="dev"
-            namespace={ROLE_NAMESPACE}
-            name={DETAIL.name}
-            noun="namespace"
-            caller={callerOf(role)}
-            onChanged={() => {}}
-            onClose={() => {}}
-          />
-        ),
+        () => dialog(role),
         [role],
         async (_role, view) => {
           await view.findByRole("heading", { name: "Overview" });
@@ -159,5 +168,15 @@ describe("Contract", () => {
         },
       );
     }
+  });
+
+  // Fails when a failed read of the source's details shows a contract line, or leaves out
+  // the request id the reader may be asked to send.
+  it("shows the request id of a failed read and no contract", async () => {
+    failedWith = "req-5c1d";
+    render(dialog("admin"));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Request id req-5c1d.");
+    expect(screen.queryByText(/Table contract 1/)).toBeNull();
   });
 });
