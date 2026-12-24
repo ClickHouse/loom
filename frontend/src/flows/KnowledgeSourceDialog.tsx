@@ -206,11 +206,17 @@ function ProbeResult({
 }
 
 /** What transcribing the source's audio and video would take, as the probe's answer
- *  projects it: its lines, a warning as an alert. */
-function TranscriptionProjection({ transcription }: { transcription?: KnowledgeSourceTranscription | null }) {
+ *  projects it, or that it could not be read (`unread`): its lines, a warning as an alert. */
+function TranscriptionProjection({
+  transcription,
+  unread,
+}: {
+  transcription?: KnowledgeSourceTranscription | null;
+  unread?: boolean;
+}) {
   return (
     <>
-      {transcriptionLines(transcription).map((line) =>
+      {transcriptionLines(transcription, unread).map((line) =>
         line.warning ? <Alert key={line.text} state="warning" text={line.text} /> : <p key={line.text}>{line.text}</p>,
       )}
     </>
@@ -410,8 +416,9 @@ function SourceRegistration({
     /** A slack source: the notice to post and its channels as probed. */
     notice: string;
     channels: KnowledgeSourceChannel[];
-    /** A source with media: what transcribing it would take. */
+    /** A source with media: what transcribing it would take, or that it could not be read. */
     transcription: KnowledgeSourceTranscription | null;
+    transcriptionUnread: boolean;
   } | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
@@ -667,6 +674,7 @@ function SourceRegistration({
           notice: out.notice ?? "",
           channels: out.channels ?? out.probe.channels ?? [],
           transcription: out.transcription ?? null,
+          transcriptionUnread: out.transcription_unread ?? false,
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
@@ -899,7 +907,7 @@ function SourceRegistration({
           {rule.stated && destination && <p>Of the people who can see {destination.title}:</p>}
           {rule.stated &&
             [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
-          <TranscriptionProjection transcription={checked.transcription} />
+          <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
       {!worker && lines && <SourceChecklist lines={lines} />}
@@ -1025,7 +1033,7 @@ export function CheckSourceDialog({
           <SlackCheck result={result} />
         ) : (
           <ProbeResult connected={connected} probe={result} subject="Reachable: it">
-            <TranscriptionProjection transcription={result.transcription} />
+            <TranscriptionProjection transcription={result.transcription} unread={result.transcription_unread} />
           </ProbeResult>
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}

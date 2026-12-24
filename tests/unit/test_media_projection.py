@@ -188,6 +188,30 @@ def test_the_window_is_the_sources_rolling_days(drive: Drive) -> None:
     assert got is not None and got.window_days == 14
 
 
+@pytest.mark.parametrize(
+    "kind_options",
+    [
+        {rolling.DAYS_KEY: 14, rolling.REDERIVE_KEY: False},
+        {rolling.ATTESTATION_KEY: {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}},
+    ],
+    ids=["strict", "not-rolling"],
+)
+def test_a_source_whose_copies_are_not_derived_again_projects_its_first_sync_alone(
+    drive: Drive, monkeypatch: pytest.MonkeyPatch, kind_options: dict[str, Any]
+) -> None:
+    """Fails when a strict window's source, whose copies are removed at their window's end
+    and not transcribed again, or a source that is not rolling, whose copies are kept, is
+    projected as transcribing every file each window and warned that its copies expire
+    first: each file is transcribed once, so only the first sync counts."""
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", 0.006)
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(30)]
+    got = _project(_drive(kind_options=kind_options))
+    assert got is not None
+    assert (got.audio_hours_per_window, got.window_days, got.fits) == (None, None, True)
+    assert (got.backfill_hours, got.backfill_days_at_quota) == (30.0, 30)
+    assert got.cost_usd_per_window is None
+
+
 @pytest.mark.parametrize("cut_by", ["incomplete", "recursive", "bound"])
 def test_a_count_it_could_not_finish_is_a_floor(
     drive: Drive, monkeypatch: pytest.MonkeyPatch, cut_by: str
@@ -283,6 +307,24 @@ def test_a_failed_listing_answers_none_and_a_rate_limit_or_the_bound_a_floor(
     assert got is not None and got.cut
 
 
+def test_an_answer_tells_a_projection_it_could_not_read_from_none(drive: Drive) -> None:
+    """Fails when a source that transcribes, whose listing failed, answers as one that
+    transcribes nothing: `transcription_unread` tells them apart."""
+    from server.knowledge.app import sources
+
+    async def run(src: KnowledgeSource) -> tuple[Any, bool]:
+        found = source_probes.Probe(documents=0, deadline=asyncio.get_running_loop().time() + 30)
+        return await sources._transcription(src, "key", found)
+
+    drive.files = [_video("v1", HOUR_MS)]
+    drive.error = Unreachable("listing: no answer")
+    assert asyncio.run(run(_drive())) == (None, True)
+    assert asyncio.run(run(_drive(include=["docs"]))) == (None, False)
+    drive.error = None
+    got, unread = asyncio.run(run(_drive()))
+    assert got is not None and got.audio_hours_per_window == 1.0 and not unread
+
+
 # ---- a recording source ------------------------------------------------------------------
 
 USERS = [f"person{n}@example.com" for n in range(50)]
@@ -367,6 +409,24 @@ def test_a_scope_of_fifty_people_read_twenty_scales_their_hours(store: Recording
     assert (got.cut, got.estimated, got.window_days, got.backfill_days) == (True, False, 30, 30)
 
 
+def test_a_first_listing_the_probe_cut_makes_a_floor(store: Recordings) -> None:
+    """Fails when the first person's month, which the probe's page bound cut, is answered
+    as whole."""
+    s = store.store
+    listed = [_meeting(s, "m-0", 60, transcript=False)]
+    source = _recording(users=USERS[:1])
+    got = _project(
+        source,
+        credential=ZOOM_KEY,
+        listed=listed,
+        listed_cut=True,
+        users=1,
+        scope_users=USERS[:1],
+    )
+    assert got is not None and got.cut and s.requests == []
+    assert (got.files_counted, got.audio_hours_per_window) == (1, 1.0)
+
+
 def test_a_meeting_with_a_transcript_or_no_media_is_not_counted(store: Recordings) -> None:
     """A meeting whose store transcript is done needs no transcriber; one with no audio
     or video has nothing to send; one with no listed length counts its file's size."""
@@ -390,18 +450,18 @@ def test_a_meeting_with_a_transcript_or_no_media_is_not_counted(store: Recording
 def test_the_bound_stops_the_listings_and_scales_from_the_people_read(
     store: Recordings,
 ) -> None:
-    """Each request takes 0.2 s and 0.7 s of the probe's bound is left: the token
+    """Each request takes 0.5 s and 1.75 s of the probe's bound is left: the token
     exchange and two more people's listings fit, the third is cut, and the hours of the
     three people read stand for the five the scope reads."""
     s = store.store
-    s.latency_s = 0.2
+    s.latency_s = 0.5
     for n, email in enumerate(USERS[:5]):
         s.add_meeting(email, _meeting(s, f"m-{n}", 60, transcript=False))
     first = [_meeting(s, "m-0", 60, transcript=False)]
     got = _project(
         _recording(users=USERS[:5]),
         credential=ZOOM_KEY,
-        left_s=0.7,
+        left_s=1.75,
         listed=first,
         users=5,
         scope_users=USERS[:5],

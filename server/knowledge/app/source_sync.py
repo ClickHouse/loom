@@ -2224,7 +2224,9 @@ async def rederive_unlisted(
     """The due copies an incremental listing left out (`listed`, by file id), earliest due
     first, `ROLLING_LOOKUPS_PER_TURN` at most: each file read on its own (`look_up`) and
     handled by `sync_file`. A file given up on at its stored revision takes no lookup,
-    since `sync_file` would not fetch it. A file that is gone, trashed or reached by none
+    since `sync_file` would not fetch it, and neither does a media file whose job at that
+    revision is still open (`media_sources.job_open`, a job the daily quota holds), since
+    the job writes its copy. A file that is gone, trashed or reached by none
     of the source's items is not derived again, and is counted: the next full listing
     retires its copy. A failed lookup leaves the file to the next sweep. The sweep is
     recorded (`rolling.SWEPT_KEY`) once every due copy it took was looked up: a rate
@@ -2235,10 +2237,13 @@ async def rederive_unlisted(
         return
     due: list[tuple[datetime, str]] = []
     for file_id, d in stored.items():
-        if file_id in listed or _given_up(turn, file_id, d["source_revision"]):
+        revision = d["source_revision"]
+        if file_id in listed or _given_up(turn, file_id, revision):
             continue
         derived_at, uri = parse_iso_aware(d.get("derived_at")), d["source_uri"]
-        if clock.due(derived_at, uri) != "keep":
+        if clock.due(derived_at, uri) != "keep" and not await media_sources.job_open(
+            src, turn, uri, revision
+        ):
             due.append((clock.due_at(derived_at, uri), file_id))
     due.sort()
     gone = 0

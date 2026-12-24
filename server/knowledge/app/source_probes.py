@@ -47,6 +47,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.clients.github_feed import Application
     from server.clients.github_issues import Installation, InstalledRepo, IssuePage
+    from server.clients.recording import Listing
 
 # Titles a probe returns, at most.
 SAMPLE_TITLES = 5
@@ -156,10 +157,12 @@ class Probe:
     checks: list[CheckLine] = field(default_factory=list)
     # What the dry run's transcription projection reads instead of asking again, never
     # answered: for a recording source read by scope the meetings of the newest window it
-    # listed, as the store listed them, and for an id list its listing items; and for one
-    # read by scope up to `media_projection.PROJECTION_USERS` of the people it reads, in
-    # the order the probe read them, the first the one `listed` is of.
+    # listed, as the store listed them, and whether its page bound cut that listing; for
+    # an id list its listing items; and for one read by scope up to
+    # `media_projection.PROJECTION_USERS` of the people it reads, in the order the probe
+    # read them, the first the one `listed` is of.
     listed: list[dict[str, Any]] = field(default_factory=list)
+    listed_cut: bool = False
     scope_users: list[str] = field(default_factory=list)
     # The event-loop time the probe's bound ends (`probe`): what is left of it bounds the
     # projection. 0, already past, for a probe made another way.
@@ -557,7 +560,7 @@ async def _probe_recording(
         lost: list[str] = []
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
-            listed = found
+            listed = recording.Listing(found, cut=False)  # its items, read whole
         elif rs.scope == "users":
             unknown = await _look_up(session.token, read[:PROBE_USERS])
             found, listed = await _probe_users(session.token, read, rs.backfill_days)
@@ -600,7 +603,8 @@ async def _probe_recording(
         users=users if scoped else None,
         users_estimated=account is not None and account.estimated,
         unknown_user=unknown,
-        listed=listed,
+        listed=listed.meetings,
+        listed_cut=listed.cut,
         scope_users=[u for _, u in read[:PROJECTION_USERS]] if scoped else [],
     )
 
@@ -662,14 +666,15 @@ async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
 
 async def _probe_users(
     token: str, read: list[tuple[int, str]], backfill_days: int
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], Listing]:
     """The listing items of the newest window of the first of the users a scope reads
-    (`recording_scope.first_named`), and its meetings as the store listed them."""
+    (`recording_scope.first_named`), and that listing as the store answered it."""
     from server.clients import recording
     from server.knowledge.app.recording_discovery import listing_entry
 
+    none = recording.Listing([], cut=False)
     if not read:
-        return [], []
+        return [], none
     window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
     pages = -(-PROBE_DOCUMENTS // recording.RECORDINGS_PAGE) + 1
     try:
@@ -677,11 +682,11 @@ async def _probe_users(
             token, read[0][1], start=window[0], end=window[1], max_pages=pages
         )
     except recording.UserGone:
-        return [], []  # unknown to the store: each sync pass counts the user
+        return [], none  # unknown to the store: each sync pass counts the user
     except recording.PageTokenExpired:
         raise SourceUnreachable("the store refused a page token; retry") from None
-    meetings = listing.meetings
-    return [f for e in meetings if (f := listing_entry(e, user_key="")) is not None], meetings
+    entries = [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
+    return entries, listing
 
 
 def unknown_user_refusal(found: Probe) -> BadConfigError | None:

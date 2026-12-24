@@ -1443,6 +1443,34 @@ describe("a transcription projection", () => {
     expect(transcriptionLines(null)).toEqual([]);
     expect(transcriptionLines(undefined)).toEqual([]);
   });
+
+  it("says a source that transcribes each file once projects its first sync alone", () => {
+    const once = {
+      ...drive,
+      audio_hours_per_window: null,
+      window_days: null,
+      backfill_hours: 30,
+      backfill_days_at_quota: 30,
+      backfill_cost_usd: 10.8,
+      route: "remote" as const,
+    };
+    expect(transcriptionLines(once)).toEqual([
+      {
+        text: "Each audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 1.0 h a day.",
+        warning: false,
+      },
+      { text: "First sync: about 30.0 h of audio, about 30 days at the daily quota, about $10.80.", warning: false },
+    ]);
+  });
+
+  it("says when the projection could not be read", () => {
+    expect(transcriptionLines(null, true)).toEqual([
+      {
+        text: "The audio and video this source transcribes could not be counted just now; a later dry run or check counts them.",
+        warning: false,
+      },
+    ]);
+  });
 });
 
 describe("retiredMessage", () => {

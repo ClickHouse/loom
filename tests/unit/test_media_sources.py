@@ -374,6 +374,26 @@ def test_a_due_copy_whose_job_is_open_or_refused_is_not_counted_queued(
     assert world["submitted"] == [] and turn.rederive_queued == 0
 
 
+@pytest.mark.parametrize(
+    ("state", "revision", "is_open"),
+    [("pending", "r1", True), ("ready", "r1", False), ("pending", "r0", False)],
+)
+def test_job_open_names_a_job_still_open_at_the_copy_s_revision(
+    world: dict[str, Any], state: str, revision: str, is_open: bool
+) -> None:
+    """A due copy's sweep skips its lookup only while a job of its stored revision is open:
+    one that ended, or one of another revision, leaves the copy to be looked up. The jobs
+    are read once a turn, and not at all for a source that transcribes nothing."""
+    world["jobs"] = {media.job_uri(SOURCE_ID, ADDRESS): _job(state, revision)}
+    turn = source_sync.TurnResult()
+    for _ in range(2):
+        assert asyncio.run(media_sources.job_open(_src(), turn, ADDRESS, "r1")) is is_open
+    assert world["reads"] == 1
+    docs = dataclasses.replace(_src(), config={"folder_ids": ["f1"], "include": ["docs"]})
+    assert not asyncio.run(media_sources.job_open(docs, source_sync.TurnResult(), ADDRESS, "r1"))
+    assert world["reads"] == 1
+
+
 def test_a_job_failed_at_another_revision_is_submitted_again(world: dict[str, Any]) -> None:
     world["jobs"] = {media.job_uri(SOURCE_ID, ADDRESS): _job("failed", "r0", "no_speech")}
     turn = source_sync.TurnResult()

@@ -7304,6 +7304,11 @@ fn knowledge_source_add() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.add:transcription"
     );
+    assert_eq!(
+        encoded["transcription_unread"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.add:transcription_unread"
+    );
 }
 #[test]
 fn knowledge_source_update() {
@@ -7594,6 +7599,11 @@ fn knowledge_source_check() {
         encoded["transcription"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.check:transcription"
+    );
+    assert_eq!(
+        encoded["transcription_unread"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.check:transcription_unread"
     );
 }
 #[test]

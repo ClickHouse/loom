@@ -2890,7 +2890,9 @@ async def _add_shared(
         **shown,
     )
     if input.dry_run:
-        out.transcription = await _transcription(src, input.credential, found)
+        out.transcription, out.transcription_unread = await _transcription(
+            src, input.credential, found
+        )
         return out
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
     catalog_admin.start_index(src)
@@ -3431,7 +3433,7 @@ async def _check_by_mode(
             checked_at=checked_at,
         )
     await release_disabled(src, checked_at)
-    transcription = await _transcription(src, credential, found)
+    transcription, unread = await _transcription(src, credential, found)
     plus = "+" if found.more else ""
     answer = _sample_answer(found, checked, src.kind, src.items)
     if src.kind == "slack":
@@ -3469,21 +3471,25 @@ async def _check_by_mode(
         repositories=answer.repositories,
         checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
         transcription=transcription,
+        transcription_unread=unread,
     )
 
 
 async def _transcription(
-    src: KnowledgeSource, credential: Credential, found: source_probes.Probe
-) -> KnowledgeSourceTranscription | None:
-    """What transcribing the source's media would take, projected within what is left of
-    the bound of the probe that `found` it (`media_projection.project`); None for a source
-    that transcribes nothing, and when the projection's listing failed."""
-    from server.knowledge.app import media_projection  # it reaches this module
+    src: KnowledgeSource, credential: str, found: source_probes.Probe
+) -> tuple[KnowledgeSourceTranscription | None, bool]:
+    """What transcribing the shared source's media would take, projected within what is
+    left of the bound of the probe that `found` it (`media_projection.project`), and
+    whether a source that transcribes could not be projected (a failed read); (None,
+    False) for a source that transcribes nothing."""
+    from server.knowledge.app import media_projection, media_sources  # they reach this module
 
+    if not media_sources.transcribes(src):
+        return None, False
     projected = await media_projection.project(src, credential, found)
     if projected is None:
-        return None
-    return KnowledgeSourceTranscription.model_validate(dataclasses.asdict(projected))
+        return None, True
+    return KnowledgeSourceTranscription.model_validate(dataclasses.asdict(projected)), False
 
 
 async def release_disabled(src: KnowledgeSource, checked_at: str) -> None:

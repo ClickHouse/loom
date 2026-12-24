@@ -27676,6 +27676,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     card: NotRequired[Optional["SourceCardSummary"]]
     profile: NotRequired[Optional["ProfileAnswer"]]
     transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
+    transcription_unread: NotRequired[bool]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -27775,8 +27776,8 @@ class ProfileAnswer(TypedDict, total=False):
 class KnowledgeSourceTranscription(TypedDict, total=False):
     "What transcribing a source's audio and video would take, projected from a listing"
 
-    audio_hours_per_window: Required[float]
-    window_days: Required[int]
+    audio_hours_per_window: NotRequired[Optional[float]]
+    window_days: NotRequired[Optional[int]]
     daily_quota_hours: Required[float]
     fits: Required[bool]
     files_counted: NotRequired[int]
@@ -27830,6 +27831,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
     transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
+    transcription_unread: NotRequired[bool]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):

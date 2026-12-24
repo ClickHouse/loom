@@ -27,8 +27,8 @@ from server.cli.knowledge_source import (
     _governance_lines,
     _held_lines,
     _one_line,
+    _projection_lines,
     _suite_held_lines,
-    _transcription_lines,
 )
 from server.core.hashing import sha256_text
 
@@ -144,7 +144,13 @@ INSPECT_UNPRINTED = (
 )
 # And for `check`, `users_estimated`, which its summary words as "about", and the
 # transcription projection, which prints as sentences after the text.
-CHECK_UNPRINTED = ("mirrored", "users_estimated", "transcription", *NOTE_KEYS)
+CHECK_UNPRINTED = (
+    "mirrored",
+    "users_estimated",
+    "transcription",
+    "transcription_unread",
+    *NOTE_KEYS,
+)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
 SYNC = "sync"
@@ -578,7 +584,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         answered.update(out)
         for line in _text(out, (), CHECK_SECTIONS, CHECK_UNPRINTED):
             print(line)
-        for line in _transcription_lines(out.get("transcription")):
+        for line in _projection_lines(out):
             print(line)
 
     def keep(out: dict[str, Any]) -> list[str]:

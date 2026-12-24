@@ -1696,8 +1696,9 @@ export interface KnowledgeSourceMissingScope {
 /** What transcribing a source's audio and video would take, as an add dry run and a check
  *  project it (`transcriptionLines` words it). */
 export interface KnowledgeSourceTranscription {
-  audio_hours_per_window: number;
-  window_days: number;
+  /** Null, with `window_days`, for a Drive source that transcribes each file once. */
+  audio_hours_per_window: number | null;
+  window_days: number | null;
   daily_quota_hours: number;
   fits: boolean;
   files_counted: number;
@@ -1723,6 +1724,8 @@ export interface KnowledgeSourceAddResult {
   dry_run: boolean;
   /** A dry run of a source with media; absent from an older server. */
   transcription?: KnowledgeSourceTranscription | null;
+  /** A dry run of a source with media whose projection could not be read. */
+  transcription_unread?: boolean;
   /** Who would read the source's copies; absent from an older server. */
   access_rule?: AccessRule | null;
   /** The request fields the server did not know: a build a release behind names `repo`. */
@@ -1742,6 +1745,8 @@ export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
   checked_at: string;
   /** A source with media; absent from an older server. */
   transcription?: KnowledgeSourceTranscription | null;
+  /** A source with media whose projection could not be read. */
+  transcription_unread?: boolean;
 }
 
 export interface KnowledgeSourceRotateResult {
@@ -5217,12 +5222,24 @@ const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
 const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
 const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_costFmt.format(usd)}`);
 
-/** What a transcription projection says, the CLI's sentences (`_transcription_lines`): the
- *  hours a window transcribes against the namespace's daily quota, the first sync's (Drive)
- *  or backfill's (recording) hours, days and cost, and a warning when the quota does not
- *  cover a window; in place of them one warning when no transcriber, or no price, would take
- *  the media. "At least" in place of "about" for a floor. [] for none. */
-export function transcriptionLines(t: KnowledgeSourceTranscription | null | undefined): TranscriptionLine[] {
+/** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
+ *  hours a window transcribes against the namespace's daily quota (for a Drive source that
+ *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
+ *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
+ *  in place of them one warning when no transcriber, or no price, would take the media.
+ *  "At least" in place of "about" for a floor. With none, the one line saying it could not
+ *  be read (`unread`), else []. */
+export function transcriptionLines(
+  t: KnowledgeSourceTranscription | null | undefined,
+  unread = false,
+): TranscriptionLine[] {
+  if (unread)
+    return [
+      {
+        text: "The audio and video this source transcribes could not be counted just now; a later dry run or check counts them.",
+        warning: false,
+      },
+    ];
   if (!t) return [];
   const recording = t.backfill_days != null;
   if (t.route === "none") {
@@ -5247,13 +5264,15 @@ export function transcriptionLines(t: KnowledgeSourceTranscription | null | unde
       },
     ];
   const about = t.cut || t.estimated ? "at least" : "about";
-  const window = projectedDays(t.window_days);
+  const window = projectedDays(t.window_days ?? 0);
+  const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [
     {
       text:
-        `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ${window}` +
-        `${projectedCost(t.cost_usd_per_window)}; this namespace transcribes up to ` +
-        `${projectedHours(t.daily_quota_hours)} a day.`,
+        t.audio_hours_per_window == null
+          ? `Each audio or video file is transcribed once, as it is new or changed; ${quota}`
+          : `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ` +
+            `${window}${projectedCost(t.cost_usd_per_window)}; ${quota}`,
       warning: false,
     },
   ];

@@ -13141,10 +13141,10 @@ export interface ProfileAnswer {
 }
 
 export interface KnowledgeSourceTranscription {
-  /** Hours of audio the source transcribes in one window: every media file once per rolling window, or a recording window's meetings without a transcript. */
-  audio_hours_per_window: number;
-  /** The window in days: the source's rolling window, or the recording listing's 30 days. */
-  window_days: number;
+  /** Hours of audio the source transcribes in one window: every media file once per rolling window, or a recording window's meetings without a transcript; null for a */
+  audio_hours_per_window?: number | null;
+  /** The window in days: the source's rolling window, or the recording listing's 30 days; null when audio_hours_per_window is. */
+  window_days?: number | null;
   /** Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds). */
   daily_quota_hours: number;
   /** Whether the window's hours fit the quota over the window; false means copies expire before they are transcribed again, or meetings wait longer for a transcript. */
@@ -13196,8 +13196,10 @@ export interface KnowledgeSourceAddOutput {
   card?: SourceCardSummary | null;
   /** The link profile stored with the source; left out when none was sent, when the call only probed, and when the source was stored but its profile could not be (`d */
   profile?: ProfileAnswer | null;
-  /** Dry run only. A source that transcribes audio or video (a Drive source including audio or video, a recording source with transcribe): the hours a window transcr */
+  /** A dry run's projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcrib */
   transcription?: KnowledgeSourceTranscription | null;
+  /** On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that coul */
+  transcription_unread?: boolean;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -13232,8 +13234,10 @@ export interface KnowledgeSourceCheckOutput {
   users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
-  /** A source that transcribes audio or video (a Drive source including audio or video, a recording source with transcribe): the hours a window transcribes, the dail */
+  /** The projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the h */
   transcription?: KnowledgeSourceTranscription | null;
+  /** True when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that could not be read) */
+  transcription_unread?: boolean;
 }
 
 export interface KnowledgeSourceExcludeInput {

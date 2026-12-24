@@ -3869,6 +3869,22 @@ NO_ROUTE = (
                 "The transcriber could not be read just now, so its cost is not known.",
             ],
         ),
+        (
+            _projection(
+                audio_hours_per_window=None,
+                window_days=None,
+                backfill_hours=30.0,
+                backfill_days_at_quota=30,
+                backfill_cost_usd=10.8,
+                route="remote",
+            ),
+            [
+                "Each audio or video file is transcribed once, as it is new or changed; this "
+                "namespace transcribes up to 1.0 h a day.",
+                "First sync: about 30.0 h of audio, about 30 days at the daily quota, about "
+                "$10.80.",
+            ],
+        ),
         (None, []),
     ],
     ids=[
@@ -3880,6 +3896,7 @@ NO_ROUTE = (
         "none-recording",
         "unpriced",
         "unread",
+        "once",
         "absent",
     ],
 )
@@ -3887,6 +3904,16 @@ def test_the_transcription_projection_reads_as_sentences(
     projection: dict[str, Any] | None, lines: list[str]
 ) -> None:
     assert cli._transcription_lines(projection) == lines
+    answer = {"transcription": projection, "transcription_unread": False}
+    assert cli._projection_lines(answer) == lines
+
+
+def test_a_projection_that_could_not_be_read_says_so() -> None:
+    answer = {"transcription": None, "transcription_unread": True}
+    assert cli._projection_lines(answer) == [
+        "The audio and video this source transcribes could not be counted just now; a later "
+        "dry run or check counts them."
+    ]
 
 
 def _drive_argv(tmp_path: Path) -> list[str]:

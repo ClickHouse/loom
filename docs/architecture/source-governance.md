@@ -162,8 +162,11 @@ outside a turn, so no turn purges below it: the version below is purged by this 
 rolling leg at its expire age, below. A job that the namespace's daily audio quota
 (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) or its cost share holds past the copy's expire
 age leaves the copy to be removed with cause `rolling_expired`, as any copy not derived
-again; the job writes it again when it runs. A dry run of the add, and a check, project
-whether the quota covers a window
+again; the job writes it again when it runs. While that job is open, the sweep of a turn
+that lists only changed files looks the file up no more (`media_sources.job_open`), so held
+transcripts do not spend the lookups the due documents need. A strict source's transcript
+is handed to no job: it goes at its expire age, as any strict copy. A dry run of the add,
+and a check, project whether the quota covers a window
 ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 
 **Removal at the window's end.** The governance pass's rolling leg

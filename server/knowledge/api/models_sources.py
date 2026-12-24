@@ -1206,13 +1206,17 @@ class KnowledgeSourceTranscription(BaseModel):
     first sync's or backfill's hours, days and cost. A floor when `cut` or `estimated`
     is set; it never blocks an add."""
 
-    audio_hours_per_window: float = Field(
+    audio_hours_per_window: float | None = Field(
+        default=None,
         description="Hours of audio the source transcribes in one window: every media file "
-        "once per rolling window, or a recording window's meetings without a transcript."
+        "once per rolling window, or a recording window's meetings without a transcript; "
+        "null for a Drive source that transcribes each file once, as it is new or changed "
+        "(a strict rolling window, or none).",
     )
-    window_days: int = Field(
+    window_days: int | None = Field(
+        default=None,
         description="The window in days: the source's rolling window, or the recording "
-        "listing's 30 days."
+        "listing's 30 days; null when audio_hours_per_window is.",
     )
     daily_quota_hours: float = Field(
         description="Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds)."
@@ -1220,7 +1224,7 @@ class KnowledgeSourceTranscription(BaseModel):
     fits: bool = Field(
         description="Whether the window's hours fit the quota over the window; false means "
         "copies expire before they are transcribed again, or meetings wait longer for a "
-        "transcript."
+        "transcript. True for a source that transcribes each file once."
     )
     files_counted: int = Field(
         default=0, description="The media files or meetings the projection counted."
@@ -1267,10 +1271,15 @@ class KnowledgeSourceTranscription(BaseModel):
 
 
 _TRANSCRIPTION = (
-    "A source that transcribes audio or video (a Drive source including audio or video, a "
-    "recording source with transcribe): the hours a window transcribes, the daily quota and "
-    "what the first sync or backfill takes; null for any other source and when its listing "
-    "failed."
+    "projection of what transcribing the source's audio and video takes, for a Drive source "
+    "including audio or video or a recording source with transcribe: the hours a window "
+    "transcribes, the daily quota and what the first sync or backfill takes; null for any "
+    "other source and when transcription_unread is set."
+)
+_TRANSCRIPTION_UNREAD = (
+    "the source transcribes audio or video but its projection could not be read (a listing "
+    "the store refused, or an upstream budget that could not be read), so transcription is "
+    "null; a later dry run or check projects it again."
 )
 
 
@@ -3162,7 +3171,10 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         "not be (`degraded` names profile_not_stored; knowledge.source.update applies it).",
     )
     transcription: KnowledgeSourceTranscription | None = Field(
-        default=None, description=f"Dry run only. {_TRANSCRIPTION}"
+        default=None, description=f"A dry run's {_TRANSCRIPTION} Null on an add that stores."
+    )
+    transcription_unread: bool = Field(
+        default=False, description=f"On a dry run, true when {_TRANSCRIPTION_UNREAD}"
     )
 
 
@@ -4173,7 +4185,10 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # that states none (every kind but github).
     checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
     transcription: KnowledgeSourceTranscription | None = Field(
-        default=None, description=_TRANSCRIPTION
+        default=None, description=f"The {_TRANSCRIPTION}"
+    )
+    transcription_unread: bool = Field(
+        default=False, description=f"True when {_TRANSCRIPTION_UNREAD}"
     )
 
 

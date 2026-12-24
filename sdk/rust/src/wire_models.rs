@@ -69504,8 +69504,10 @@ pub enum KnowledgeSourceTranscriptionRoute {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceTranscription {
-    pub audio_hours_per_window: f64,
-    pub window_days: Integer,
+    #[serde(default = "default_knowledge_source_transcription_audio_hours_per_window")]
+    pub audio_hours_per_window: Option<f64>,
+    #[serde(default = "default_knowledge_source_transcription_window_days")]
+    pub window_days: Option<Integer>,
     pub daily_quota_hours: f64,
     pub fits: bool,
     #[serde(default = "default_knowledge_source_transcription_files_counted")]
@@ -69568,6 +69570,8 @@ pub struct KnowledgeSourceAddOutput {
     pub profile: Option<ProfileAnswer>,
     #[serde(default = "default_knowledge_source_add_output_transcription")]
     pub transcription: Option<KnowledgeSourceTranscription>,
+    #[serde(default = "default_knowledge_source_add_output_transcription_unread")]
+    pub transcription_unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72474,6 +72478,8 @@ pub struct KnowledgeSourceCheckOutput {
     pub checks: Vec<KnowledgeSourceCheck>,
     #[serde(default = "default_knowledge_source_check_output_transcription")]
     pub transcription: Option<KnowledgeSourceTranscription>,
+    #[serde(default = "default_knowledge_source_check_output_transcription_unread")]
+    pub transcription_unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163734,6 +163740,12 @@ fn default_knowledge_source_add_output_card() -> Option<SourceCardSummary> {
 fn default_knowledge_source_add_output_profile() -> Option<ProfileAnswer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_transcription_audio_hours_per_window() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_transcription_window_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_transcription_files_counted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -163757,6 +163769,9 @@ fn default_knowledge_source_transcription_backfill_cost_usd() -> Option<f64> {
 }
 fn default_knowledge_source_add_output_transcription() -> Option<KnowledgeSourceTranscription> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_add_output_transcription_unread() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -163811,6 +163826,9 @@ fn default_knowledge_source_check_output_checks() -> Vec<KnowledgeSourceCheck> {
 }
 fn default_knowledge_source_check_output_transcription() -> Option<KnowledgeSourceTranscription> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_check_output_transcription_unread() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_exclude_output_excluded() -> Integer {
     serde_json::from_str("0").expect("schema default")

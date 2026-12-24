@@ -13386,31 +13386,32 @@ type KnowledgeSourceAddInput struct {
 
 // KnowledgeSourceAddOutput is the response from knowledge.source.add.
 type KnowledgeSourceAddOutput struct {
-	IgnoredArgs    *[]string                              `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string                     `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                                  `json:"mirrored,omitempty"`
-	Degraded       *[]string                              `json:"degraded,omitempty"`
-	Audience       Optional[string]                       `json:"audience,omitempty"`
-	CrawlProof     Optional[KnowledgeSourceCrawlProof]    `json:"crawl_proof,omitempty"`
-	Name           string                                 `json:"name"`
-	Kind           string                                 `json:"kind"`
-	Namespace      string                                 `json:"namespace"`
-	Items          *[]map[string]json.RawMessage          `json:"items,omitempty"`
-	Include        *[]string                              `json:"include,omitempty"`
-	Config         *map[string]json.RawMessage            `json:"config,omitempty"`
-	Probe          *KnowledgeSourceProbe                  `json:"probe,omitempty"`
-	DryRun         *bool                                  `json:"dry_run,omitempty"`
-	AccessRule     Optional[KnowledgeSourceAccessRule]    `json:"access_rule,omitempty"`
-	Repo           *string                                `json:"repo,omitempty"`
-	KindOptions    Optional[KnowledgeSourceKindOptions]   `json:"kind_options,omitempty"`
-	AuthorTagTypes Optional[[]string]                     `json:"author_tag_types,omitempty"`
-	Channels       *[]KnowledgeSourceChannel              `json:"channels,omitempty"`
-	BackfillDays   Optional[int64]                        `json:"backfill_days,omitempty"`
-	Notice         *string                                `json:"notice,omitempty"`
-	RecordingLinks *bool                                  `json:"recording_links,omitempty"`
-	Card           Optional[SourceCardSummary]            `json:"card,omitempty"`
-	Profile        Optional[ProfileAnswer]                `json:"profile,omitempty"`
-	Transcription  Optional[KnowledgeSourceTranscription] `json:"transcription,omitempty"`
+	IgnoredArgs         *[]string                              `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string                     `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                                  `json:"mirrored,omitempty"`
+	Degraded            *[]string                              `json:"degraded,omitempty"`
+	Audience            Optional[string]                       `json:"audience,omitempty"`
+	CrawlProof          Optional[KnowledgeSourceCrawlProof]    `json:"crawl_proof,omitempty"`
+	Name                string                                 `json:"name"`
+	Kind                string                                 `json:"kind"`
+	Namespace           string                                 `json:"namespace"`
+	Items               *[]map[string]json.RawMessage          `json:"items,omitempty"`
+	Include             *[]string                              `json:"include,omitempty"`
+	Config              *map[string]json.RawMessage            `json:"config,omitempty"`
+	Probe               *KnowledgeSourceProbe                  `json:"probe,omitempty"`
+	DryRun              *bool                                  `json:"dry_run,omitempty"`
+	AccessRule          Optional[KnowledgeSourceAccessRule]    `json:"access_rule,omitempty"`
+	Repo                *string                                `json:"repo,omitempty"`
+	KindOptions         Optional[KnowledgeSourceKindOptions]   `json:"kind_options,omitempty"`
+	AuthorTagTypes      Optional[[]string]                     `json:"author_tag_types,omitempty"`
+	Channels            *[]KnowledgeSourceChannel              `json:"channels,omitempty"`
+	BackfillDays        Optional[int64]                        `json:"backfill_days,omitempty"`
+	Notice              *string                                `json:"notice,omitempty"`
+	RecordingLinks      *bool                                  `json:"recording_links,omitempty"`
+	Card                Optional[SourceCardSummary]            `json:"card,omitempty"`
+	Profile             Optional[ProfileAnswer]                `json:"profile,omitempty"`
+	Transcription       Optional[KnowledgeSourceTranscription] `json:"transcription,omitempty"`
+	TranscriptionUnread *bool                                  `json:"transcription_unread,omitempty"`
 }
 
 // KnowledgeSourceArchiveImport is a model used by Loom operations.
@@ -13496,29 +13497,30 @@ type KnowledgeSourceCheckInput struct {
 
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput struct {
-	IgnoredArgs    *[]string                              `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string                     `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                                  `json:"mirrored,omitempty"`
-	Degraded       *[]string                              `json:"degraded,omitempty"`
-	Audience       Optional[string]                       `json:"audience,omitempty"`
-	Name           string                                 `json:"name"`
-	Reachable      *bool                                  `json:"reachable,omitempty"`
-	Documents      *int64                                 `json:"documents,omitempty"`
-	More           *bool                                  `json:"more,omitempty"`
-	Sample         *[]string                              `json:"sample,omitempty"`
-	Checked        *int64                                 `json:"checked,omitempty"`
-	Sampled        *bool                                  `json:"sampled,omitempty"`
-	Summary        *string                                `json:"summary,omitempty"`
-	CheckedAt      *string                                `json:"checked_at,omitempty"`
-	Channels       *[]KnowledgeSourceChannel              `json:"channels,omitempty"`
-	Participants   *string                                `json:"participants,omitempty"`
-	MissingScope   *string                                `json:"missing_scope,omitempty"`
-	MissingScopes  *[]KnowledgeSourceMissingScope         `json:"missing_scopes,omitempty"`
-	Users          Optional[int64]                        `json:"users,omitempty"`
-	UsersEstimated *bool                                  `json:"users_estimated,omitempty"`
-	Repositories   *[]KnowledgeSourceRepository           `json:"repositories,omitempty"`
-	Checks         *[]KnowledgeSourceCheck                `json:"checks,omitempty"`
-	Transcription  Optional[KnowledgeSourceTranscription] `json:"transcription,omitempty"`
+	IgnoredArgs         *[]string                              `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string                     `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                                  `json:"mirrored,omitempty"`
+	Degraded            *[]string                              `json:"degraded,omitempty"`
+	Audience            Optional[string]                       `json:"audience,omitempty"`
+	Name                string                                 `json:"name"`
+	Reachable           *bool                                  `json:"reachable,omitempty"`
+	Documents           *int64                                 `json:"documents,omitempty"`
+	More                *bool                                  `json:"more,omitempty"`
+	Sample              *[]string                              `json:"sample,omitempty"`
+	Checked             *int64                                 `json:"checked,omitempty"`
+	Sampled             *bool                                  `json:"sampled,omitempty"`
+	Summary             *string                                `json:"summary,omitempty"`
+	CheckedAt           *string                                `json:"checked_at,omitempty"`
+	Channels            *[]KnowledgeSourceChannel              `json:"channels,omitempty"`
+	Participants        *string                                `json:"participants,omitempty"`
+	MissingScope        *string                                `json:"missing_scope,omitempty"`
+	MissingScopes       *[]KnowledgeSourceMissingScope         `json:"missing_scopes,omitempty"`
+	Users               Optional[int64]                        `json:"users,omitempty"`
+	UsersEstimated      *bool                                  `json:"users_estimated,omitempty"`
+	Repositories        *[]KnowledgeSourceRepository           `json:"repositories,omitempty"`
+	Checks              *[]KnowledgeSourceCheck                `json:"checks,omitempty"`
+	Transcription       Optional[KnowledgeSourceTranscription] `json:"transcription,omitempty"`
+	TranscriptionUnread *bool                                  `json:"transcription_unread,omitempty"`
 }
 
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
@@ -14402,8 +14404,8 @@ type KnowledgeSourceTeam struct {
 
 // KnowledgeSourceTranscription is a model used by Loom operations.
 type KnowledgeSourceTranscription struct {
-	AudioHoursPerWindow float64           `json:"audio_hours_per_window"`
-	WindowDays          int64             `json:"window_days"`
+	AudioHoursPerWindow Optional[float64] `json:"audio_hours_per_window,omitempty"`
+	WindowDays          Optional[int64]   `json:"window_days,omitempty"`
 	DailyQuotaHours     float64           `json:"daily_quota_hours"`
 	Fits                bool              `json:"fits"`
 	FilesCounted        *int64            `json:"files_counted,omitempty"`

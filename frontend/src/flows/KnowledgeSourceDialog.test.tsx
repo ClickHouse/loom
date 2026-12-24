@@ -234,11 +234,13 @@ describe("AddSourceDialog", () => {
     expect(await screen.findByText(/lists 12 documents/)).toBeInTheDocument();
     const window = "About 30.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.";
     expect(screen.getByText(window).tagName).toBe("P");
+    expect(screen.getByText(window).closest("[data-testid='click-alert']")).toBeNull();
     expect(
       screen.getByText("First sync: about 30.0 h of audio, about 30 days at the daily quota."),
     ).toBeInTheDocument();
     const warning = screen.getByText(/^That is more than the daily quota transcribes in 28 days/);
-    expect(warning.closest("p")?.textContent ?? warning.textContent).toContain("copies expire before");
+    expect(warning).toHaveTextContent("copies expire before");
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
     expect(await axeViolations(document.body)).toEqual([]);
   });
@@ -1334,9 +1336,28 @@ describe("CheckSourceDialog", () => {
     render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="design-docs" />);
     expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
     // No transcriber: the one warning in place of the hours.
-    expect(screen.getByText(/^No transcriber serves audio or video on this deployment/)).toBeInTheDocument();
+    const warning = screen.getByText(/^No transcriber serves audio or video on this deployment/);
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
     expect(screen.queryByText(/of audio to transcribe/)).toBeNull();
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("says when a source's transcription projection could not be read", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      reachable: true,
+      documents: 40,
+      more: false,
+      sample: ["Storage design"],
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+      transcription: null,
+      transcription_unread: true,
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="design-docs" />);
+    expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
+    expect(screen.getByText(/^The audio and video this source transcribes could not be counted/)).toBeInTheDocument();
+    expect(screen.queryByText(/of audio to transcribe/)).toBeNull();
   });
 
   it("says why an unreachable source failed", async () => {

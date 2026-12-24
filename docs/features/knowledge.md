@@ -5136,7 +5136,10 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   job writes the new copy when it runs. A job that the namespace's daily audio quota
   (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) holds past the copy's window less 24 hours
   leaves the copy to be removed with cause `rolling_expired`; the job writes it again when
-  it runs.
+  it runs. While the job waits, a turn that lists only changed files spends none of its
+  lookups on the copy. In strict mode a transcript is not transcribed again: it is
+  removed at its window less 24 hours, and the file is transcribed again only once it
+  changes.
 - **What transcribing takes.** A dry run of `knowledge.source.add` and a
   `knowledge.source.check` of a source that transcribes answer `transcription`: the hours
   of audio and video one window transcribes (`audio_hours_per_window` over `window_days`,
@@ -5156,8 +5159,12 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   their hours to every person it reads. A count stopped at 2,000 files or meetings, by the time bound
   or a rate limit, by a search the store did not finish, or at a recursive folder's
   subfolders, which it does not walk, answers `cut: true`: like an estimated one, its
-  hours are a floor. A read that fails otherwise answers no `transcription`; the dry run
-  or check answers as it would without it. A connected source answers none.
+  hours are a floor. A Drive source whose copies are not derived again (strict mode, or a
+  source that is not rolling) transcribes each file once, as it is new or changed: its
+  `audio_hours_per_window` and `window_days` are null, `fits` is true, and only the first
+  sync is projected. A read that fails otherwise answers no `transcription` and
+  `transcription_unread: true`; the dry run or check answers as it would without it. A
+  connected source answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after the
   answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.

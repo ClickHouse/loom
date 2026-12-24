@@ -2577,7 +2577,7 @@ def _notice_dry_run(args: argparse.Namespace, body: dict[str, Any], *, confirm: 
         lines = _notice_lines(notice, first, command)
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
-        print("\n".join(lines + _transcription_lines(out.get("transcription"))), file=sys.stderr)
+        print("\n".join(lines + _projection_lines(out)), file=sys.stderr)
 
     # An asked dry run prints the answer itself.
     code = _call(
@@ -2651,15 +2651,30 @@ def _asked(body: Mapping[str, Any]) -> list[str]:
 _NO_QUOTA = (
     "and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised"
 )
+# What an answer says of a source that transcribes when its projection could not be read.
+_UNREAD = (
+    "The audio and video this source transcribes could not be counted just now; a later "
+    "dry run or check counts them."
+)
+
+
+def _projection_lines(out: Mapping[str, Any]) -> list[str]:
+    """The transcription lines of an add dry run's or a check's answer `out`: its
+    projection's (`_transcription_lines`), or the one line saying it could not be read
+    (`transcription_unread`)."""
+    if out.get("transcription_unread"):
+        return [_UNREAD]
+    return _transcription_lines(out.get("transcription"))
 
 
 def _transcription_lines(t: object) -> list[str]:
     """What an add dry run's or a check's `transcription` projection says, the sentences
     the dashboard shows (`transcriptionLines`): the hours a window transcribes against the
-    namespace's daily quota, the first sync's (Drive) or backfill's (recording) hours, days
-    and cost, and a warning when the quota does not cover a window; in place of them one
-    warning when no transcriber, or no price, would take the media. "At least" in place of
-    "about" for a floor (`cut`, `estimated`). [] for none."""
+    namespace's daily quota (for a Drive source that transcribes each file once, that it
+    does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
+    warning when the quota does not cover a window; in place of them one warning when no
+    transcriber, or no price, would take the media. "At least" in place of "about" for a
+    floor (`cut`, `estimated`). [] for none."""
     if not isinstance(t, dict):
         return []
     recording = t.get("backfill_days") is not None
@@ -2677,11 +2692,14 @@ def _transcription_lines(t: object) -> list[str]:
         ]
     about = "at least" if t.get("cut") or t.get("estimated") else "about"
     window = _days(t.get("window_days"))
-    lines = [
-        f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to transcribe "
-        f"every {window}{_cost(t.get('cost_usd_per_window'))}; this namespace transcribes up "
-        f"to {_hours(t.get('daily_quota_hours'))} a day."
-    ]
+    quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
+    if t.get("audio_hours_per_window") is None:
+        lines = [f"Each audio or video file is transcribed once, as it is new or changed; {quota}"]
+    else:
+        lines = [
+            f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to "
+            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}"
+        ]
     first = f"{about} {_hours(t.get('backfill_hours'))} of audio"
     if recording:
         first = f"First backfill: {first} over the last {_days(t.get('backfill_days'))}"
@@ -2730,7 +2748,7 @@ class _AppliedCheck:
     answers without applying them). `stored`: the request was an add that made the source,
     which now stands without them, so the line says so, never asks for the add again, and
     each field's `_REMEDY` and line of `after` follow it. Then an add dry run's
-    transcription projection (`_transcription_lines`). `answer` keeps the answer."""
+    transcription projection (`_projection_lines`). `answer` keeps the answer."""
 
     def __init__(
         self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
@@ -2746,7 +2764,7 @@ class _AppliedCheck:
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
-        for line in [*self._unapplied_lines(), *_transcription_lines(out.get("transcription"))]:
+        for line in [*self._unapplied_lines(), *_projection_lines(out)]:
             print(line, file=sys.stderr)
 
     def _unapplied_lines(self) -> list[str]:
