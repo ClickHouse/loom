@@ -37,6 +37,8 @@ SITES = {
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
+    "server/code/app/index/store_sweep.py::_free_claimed": "the code chunk tables",
+    "server/code/app/index/store_sweep.py::held_stores": "the code chunk tables",
     "server/core/backup_groups.py::_table_list": "a backup or restore statement",
     "server/core/backup_groups.py::restore_statement": "a backup or restore statement",
     "server/core/backup_groups.py::structure_statement": "a backup or restore statement",
