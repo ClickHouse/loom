@@ -133,10 +133,12 @@ write the run makes afterwards is labelled from them.
 
 - **Computed link candidates.** `tracker.links` answers its candidates `not_computed`;
   its record's `fixes` come from the binding's strong links.
-- **Similar items.** No worker embeds a binding on Loom's store, and the lexical and
-  frames legs would scan every item's text. `tracker.similar` answers no items on it, each
-  leg `not_computed`, and reads nothing. A duplicate check's lexical and frames legs find
-  nothing on it, and a bisect reads no vocabulary from it.
+- **Text searches.** No worker embeds a binding on Loom's store, and a search of item text
+  would scan every item's body. `tracker.similar` answers no items on it, each leg
+  `not_computed`, and reads nothing. A duplicate check's lexical and frames legs and its
+  error names find nothing on it, a bisect reads no vocabulary and no cause statements
+  from it, and a review brief and a symbol history list no open issue that names a
+  function.
 - **Credential and mapping operations.** `tracker.source.rotate`, `tracker.source.inspect`
   and `tracker.source.set_mapping` refuse a binding on Loom's store with `NOT_EXTERNAL`.
   `tracker.source.set_mapping` refuses `store` and `store_spec` on any binding with
@@ -157,7 +159,10 @@ an admin of every one of its namespaces.
 
 A read's rows stay in the process cache for at most `tracker_loom_store_cache_ttl_s`
 seconds (30 by default, at most 300; 0 caches nothing), keyed by the caller's read scope.
-A deleted or erased document leaves tracker answers within that bound. The binding keeps
+A deleted or erased document leaves tracker answers within that bound. No other cache
+keeps what a read of the binding answers, as it follows each caller's reach: a review
+brief that read it is served and not stored, a pull request's context pack leaves its
+tracker section out, and a duplicate check that read it is not replayed. The binding keeps
 no copy of the documents, facets or links it reads; its registry row holds namespace
 names, kinds, facet fields and relation names, and no content.
 

@@ -2661,9 +2661,9 @@ def test_a_binding_on_loom_over_another_tenants_namespace_answers_as_over_a_miss
     control_plane_url, seed, tokens
 ) -> None:
     """Tenant B's writer passes the gate of `tracker.source.add` and asks for a binding on
-    Loom's store that reads tenant A's namespace: the refusal, whichever check gives it, is
-    the one a namespace nobody created gets, so it confirms nothing. A dry run, so a wrong
-    answer writes no row."""
+    Loom's store that reads tenant A's namespace: the read-namespace admin check refuses it
+    with the refusal a namespace nobody created gets, so it confirms nothing. A dry run, so a
+    wrong answer writes no row."""
     nobody = f"tracker-nobody-{uuid.uuid4().hex[:8]}"
 
     def shown(read: str) -> tuple[int, Any]:
@@ -2679,7 +2679,10 @@ def test_a_binding_on_loom_over_another_tenants_namespace_answers_as_over_a_miss
         assert r.status_code >= 400, f"{r.status_code} {r.text[:200]}"
         return r.status_code, json.loads(r.text.replace(read, "NS"))
 
-    assert shown(seed.ns_a) == shown(nobody)
+    status, answer = shown(seed.ns_a)
+    # the admin check answers, not a refusal both bodies meet before it
+    assert (status, answer["detail"]["code"]) == (403, "AUTH_INSUFFICIENT"), answer
+    assert (status, answer) == shown(nobody)
 
 
 def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(

@@ -837,10 +837,11 @@ class ItemReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Open issues whose text carries any of `tokens` (function names the
         upstream body index tokenises), most severe first, then newest — "a
-        bug is already reported in the function you are changing"."""
+        bug is already reported in the function you are changing". [] over Loom's
+        store, where it would scan every issue's body."""
         repos = self.repos()
         toks = sorted({t for t in tokens if t})
-        if not repos or not toks:
+        if not repos or not toks or self.on_loom:
             return []
         lim = max(1, min(int(limit), 20))
         params: dict[str, Any] = {"limit": lim}

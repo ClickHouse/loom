@@ -16,9 +16,9 @@ from server.tracker.store.embed import EmbedHit, TrackerEmbedRepo
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import split_source, upstream_dt
 
-# (org, namespace, scope digest, caller scope digest) -> (read's start, error name ->
-# code); the reader checks the start against the live TTL too.
-_ERROR_NAMES: TtlCache[tuple[str, str, str, str], tuple[float, dict[str, int]]] = TtlCache(
+# (org, namespace, scope digest) -> (read's start, error name -> code); the reader checks
+# the start against the live TTL too.
+_ERROR_NAMES: TtlCache[tuple[str, str, str], tuple[float, dict[str, int]]] = TtlCache(
     lambda: settings.tracker_error_names_ttl_s, name="tracker.error_names", maxsize=10_000
 )
 # a ClickHouse server error line: `Code: 9. DB::Exception: … (SIZES_OF_COLUMNS_DOESNT_MATCH)`
@@ -251,23 +251,18 @@ class EmbedReads(SourceBase):
         the record's own bodies (`Code: 9. DB::Exception: … (NAME)`, the most
         frequent code per name). A draft that quotes `SIZES_OF_COLUMNS_DOESNT_MATCH`
         without `Code: 9` then matches the issues carrying code 9. Cached per
-        source and caller scope for `tracker_error_names_ttl_s`, as its rows are (over
-        Loom's store two callers read different bodies, and an erased one leaves the
-        names within `tracker_loom_store_cache_ttl_s`); {} without repositories, and a
-        failed read raises `TrackerUnavailable`."""
-        scope = await self.read_scope()  # admits first, so the binding is known
+        source for `tracker_error_names_ttl_s`; {} without repositories and over Loom's
+        store, where it would scan every issue's body, and a failed read raises
+        `TrackerUnavailable`."""
+        repos = self.repos()
+        if not repos or self.on_loom:
+            return {}
         assert self.cfg is not None
-        key = (self.org, self.namespace, self.cfg.scope_key, scope.digest)
-        ttl = float(settings.tracker_error_names_ttl_s)
-        if self.on_loom:
-            ttl = min(ttl, float(settings.tracker_loom_store_cache_ttl_s))
+        key = (self.org, self.namespace, self.cfg.scope_key)
         hit = _ERROR_NAMES.get(key)
         now = time.monotonic()
-        if hit is not None and now - hit[0] < ttl:
+        if hit is not None and now - hit[0] < settings.tracker_error_names_ttl_s:
             return hit[1]
-        repos = self.repos()
-        if not repos:
-            return {}
         priv = self._item_scope()
         rows = await self._rows(
             "error_name_codes",
@@ -283,8 +278,7 @@ class EmbedReads(SourceBase):
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
         )
         out = {str(r["name"]): int(r["code"]) for r in rows if r.get("name") and r.get("code")}
-        if ttl > 0:  # a 0 cap keeps nothing
-            _ERROR_NAMES.put(key, (now, out), ttl_s=ttl, started=now)
+        _ERROR_NAMES.put(key, (now, out), started=now)
         return out
 
     async def fingerprint_issues(

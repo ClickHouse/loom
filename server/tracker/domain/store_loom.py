@@ -35,6 +35,7 @@ from pydantic import Field, ValidationError, field_validator, model_validator
 
 from server.core import naming
 from server.core.input_bounds import ClosedModel
+from server.knowledge.domain import kinds as source_kinds
 from server.tracker.domain import item_ids
 from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.contract import (
@@ -315,16 +316,17 @@ def address_regex(template: str) -> str:
     return f"^{re.escape(before)}(.+){re.escape(after)}([0-9]+)$"
 
 
-# The source kinds whose item addresses spell a container lower-cased: the github kind
-# lower-cases `owner/repo`.
-_LOWER_CASED_KINDS: Final = frozenset({"github"})
+def _lower_cases(kind: str) -> bool:
+    """Whether the source kind spells a container lower-cased in its item addresses."""
+    found = source_kinds.spec(kind)
+    return found is not None and found.numbered is not None and found.numbered.lower_cased
 
 
 def spelled(spec: StoreSpec | None, text: str) -> str:
     """`text`, a container or a ref (`container#number`), as `spec`'s addresses spell it:
     lower-cased when every family's kind lower-cases containers, else as given."""
-    kinds = (spec.kinds or {}).values() if spec is not None else ()
-    if kinds and all(fs.kind in _LOWER_CASED_KINDS for fs in kinds):
+    families = (spec.kinds or {}).values() if spec is not None else ()
+    if families and all(_lower_cases(fs.kind) for fs in families):
         return text.lower()
     return text
 

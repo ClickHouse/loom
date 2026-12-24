@@ -3,7 +3,10 @@ version or by component reads only those items: it carries a bound, which `rewri
 renders into the projection as the items' addresses or the facet value's driving set.
 Only the list statements named here read a whole projection, no reader that follows an
 item's links reads the `edges` projection (those take the items' own links), and no
-reader scans every item's text: `tracker.similar` reads nothing there."""
+reader searches the text of every item: the similar legs and their vocabulary, the error
+names, the open issues that name a function and the change requests that state a cause
+read nothing there. The embedding and links workers' reads, which do, never run on such a
+binding."""
 
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ from server.tracker.domain import store_loom
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source import TrackerSource
 from tests.unit import _tracker_loom as tl
-from tests.unit._tracker_statements import CALLS
+from tests.unit._tracker_statements import CALLS, READER_CALLS
 
 REF = f"{tl.REPO}#7"
 SPEC = store_loom.filled(
@@ -43,12 +46,12 @@ SPEC = store_loom.filled(
         }
     )
 )
-# The statements that read a whole item projection: lists that name no item, and the
-# vector leg, which ranks every other item against the one it names.
+# The statements that read a whole item projection: lists that name no item (the embedding
+# and links workers' among them), and the vector leg, which ranks every other item against
+# the one it names.
 WHOLE = {
     "backport_wanted",
     "backports_of",
-    "cause_statements",
     "changelog",
     "component_dirs",
     "count:github_issues",
@@ -58,10 +61,8 @@ WHOLE = {
     "embed_items",
     "embed_keys",
     "embed_upstream",
-    "error_name_codes",
     "fingerprint_issues",
     "flaky",
-    "issues_naming",
     "link_issues",
     "link_pr_candidates",
     "links_totals",
@@ -84,6 +85,15 @@ EDGE_READERS: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {
     "fix_prs_of_issues": (([(tl.REPO, 7)],), {}),
     "release_blockers_with_fixes": ((), {"version": "26.1"}),
 }
+# The readers that search item text, each of which would scan every item's body.
+TEXT_SEARCHES = (
+    "cause_statements",
+    "error_name_codes",
+    "open_issues_naming",
+    "similar_frames",
+    "similar_lexical",
+    "token_stats",
+)
 _BY_REFS = re.compile(r"source_id IN \{refs:Array\(String\)\}")
 _NOT_BY_REFS = re.compile(r"NOT IN \{refs:Array\(String\)\}")
 _BY_VALUE = re.compile(r"(release_version = \{v:String\}|primary_component = \{component:String\})")
@@ -230,3 +240,11 @@ async def test_similar_items_read_nothing(gate) -> None:
     assert out.items == [] and not out.tracker_unavailable
     assert out.legs and set(out.legs.values()) == {"not_computed"}
     assert gate.statements == [] and gate.edge_calls == []
+
+
+@pytest.mark.parametrize("reader", TEXT_SEARCHES)
+async def test_a_reader_that_searches_item_text_reads_nothing(gate, reader: str) -> None:
+    args, kwargs = READER_CALLS[reader]
+    source = TrackerSource(tl.ORG, tl.NAMESPACE)
+    assert not await getattr(source, reader)(tl.ORG, tl.NAMESPACE, *args, **kwargs)
+    assert gate.statements == [], reader

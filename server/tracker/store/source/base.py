@@ -21,6 +21,7 @@ from uuid import UUID
 from server.core.errors import caller_text
 from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain import store_loom
@@ -218,7 +219,13 @@ class SourceBase:
         """What this request's caller reads of the binding, read once per instance (a
         request) after admission: over Loom's store the namespaces it may read and their
         label condition; over an external source the namespace's scope digest. A grant,
-        classification or label state that cannot be read makes the read unavailable."""
+        classification or label state that cannot be read makes the read unavailable.
+
+        Every read over Loom's store passes here, and each marks what its unit builds
+        unkeepable (`degradations.unkeepable`): its rows follow this caller's reach and
+        the documents an erasure removes, so no stored brief, memo or answer cache keeps
+        them, only the rows cache under the scope's digest, for at most
+        `tracker_loom_store_cache_ttl_s`."""
         async with self._scope_lock:
             if self._read_scope is None:
                 await self._admit()
@@ -229,7 +236,10 @@ class SourceBase:
                 except Exception as e:
                     log.warning("tracker: the read scope failed: %s", type(e).__name__)
                     raise TrackerUnavailable(f"read scope: {caller_text(e)}") from e
-            return self._read_scope
+            scope = self._read_scope
+        if self.on_loom:
+            degradations.unkeepable()
+        return scope
 
     async def _loom_edges(
         self, refs: Sequence[str], rel_types: Sequence[str] | None
@@ -553,27 +563,7 @@ class SourceBase:
             )
             return [row for part in parts for row in part]
         scope = await self.read_scope()
-        if self.cfg.store == "loom":
-            spec = self.cfg.store_spec
-            if spec is None:
-                raise TrackerUnavailable(f"{tag}: the binding's stored spec does not parse")
-            try:
-                sql, extra = store_loom.rewrite(sql, spec, scope, bound)
-            except MappingError as e:
-                raise TrackerUnavailable(f"{tag}: {e}") from e
-            params = {**params, **extra}
-            # a deleted or erased document leaves the answers within this bound
-            ttl_cap: float | None = float(settings.tracker_loom_store_cache_ttl_s)
-        else:
-            # The statement names the contract's columns; the
-            # source's report says how this source spells them
-            report = contract_reports.cached(self.cfg.credential)
-            if report is not None:
-                sql = report.rewrite(sql, self.db)
-            ttl_cap = None
-        # the scope values the statement binds; the digest keys them in the cache
-        bound_scope = {k: v for k, v in self._scope_params().items() if "{" + k + ":" in sql}
-        params = {**params, **bound_scope}
+        sql, params, ttl_cap = self._statement(tag, sql, params, scope, bound)
         args = json.dumps(cache_key, sort_keys=True, default=str)
         key = (
             f"{self.org}|{self.namespace}|{self.cfg.store}|{self.cfg.scope_key}|{scope.digest}"
@@ -620,6 +610,39 @@ class SourceBase:
         if ttl > 0:  # a 0 cap stores nothing
             _cache.put(key, rows, ttl_s=ttl, started=started)
         return rows
+
+    def _statement(
+        self,
+        tag: str,
+        sql: str,
+        params: dict[str, Any],
+        scope: ReadScope,
+        bound: store_loom.ItemBound | None,
+    ) -> tuple[str, dict[str, Any], float | None]:
+        """A contract statement as the binding's store reads it, with the scope values it
+        binds (the digest keys them in the cache), and the cap on how long its rows are
+        cached; None leaves the reader's own time."""
+        assert self.cfg is not None
+        if self.cfg.store == "loom":
+            spec = self.cfg.store_spec
+            if spec is None:
+                raise TrackerUnavailable(f"{tag}: the binding's stored spec does not parse")
+            try:
+                sql, extra = store_loom.rewrite(sql, spec, scope, bound)
+            except MappingError as e:
+                raise TrackerUnavailable(f"{tag}: {e}") from e
+            params = {**params, **extra}
+            # a deleted or erased document leaves the answers within this bound
+            ttl_cap: float | None = float(settings.tracker_loom_store_cache_ttl_s)
+        else:
+            # The statement names the contract's columns; the
+            # source's report says how this source spells them
+            report = contract_reports.cached(self.cfg.credential)
+            if report is not None:
+                sql = report.rewrite(sql, self.db)
+            ttl_cap = None
+        bound_scope = {k: v for k, v in self._scope_params().items() if "{" + k + ":" in sql}
+        return sql, {**params, **bound_scope}, ttl_cap
 
     async def _resolve_ids(
         self,

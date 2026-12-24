@@ -217,10 +217,12 @@ async def tracker_section_rows(
     own fact (what it fixes / caused / backports) and the open issues whose text names
     the touched functions. Shared by the pack's `qa` section and the review brief's; the
     gate is the same for both — packs and briefs are built by the ingest process and
-    cached under the CODE namespace, so only a tracker namespace that is NOT restricted
-    may feed one: a restricted tracker namespace's rows must never be readable through a
-    code namespace's cache. Status is `not_bound`, `restricted`, `served` or `empty`; a
-    failed read raises."""
+    cached under the CODE namespace, so only rows every reader of it reads alike may feed
+    one: a restricted tracker namespace's rows must never be readable through a code
+    namespace's cache, and a binding on Loom's store answers each caller from its own
+    reach, so its rows are `caller` rows, served to this caller and stored by nothing
+    (the read marks them unkeepable). Status is `not_bound`, `restricted`, `caller`,
+    `served` or `empty`; a failed read raises."""
     from server.identity.app.namespace_classification import is_restricted
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
     from server.tracker.app.facts import fact_of, tracker_fact_line
@@ -264,6 +266,8 @@ async def tracker_section_rows(
                 "title": str(r.get("title") or "")[:110],
             }
         )
+    if source.on_loom:
+        return "caller", out
     return ("served" if out else "empty"), out
 
 
@@ -271,7 +275,8 @@ async def _tracker_lines(
     org: str, ns: str, pr_number: int, changed_symbols: list[dict[str, Any]]
 ) -> list[str]:
     """The `qa` section, or [] (absence, never a failed pack). The reads and the
-    restricted-namespace gate are tracker_section_rows'."""
+    restricted-namespace gate are tracker_section_rows'; a pack is stored, so only
+    `served` rows enter it, never `caller` ones."""
     try:
         status, rows = await tracker_section_rows(org, ns, pr_number, changed_symbols)
     except Exception as e:  # noqa: BLE001 — a pack section degrades to absence

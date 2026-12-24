@@ -4994,7 +4994,11 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
   walk; for `github`, the start of the repository's last listing that reached its end,
   for a pull request the last such listing that read its pull requests with no backfill
   under way; for every other kind, the end of the source's last turn that completed
-  without an error (`last_complete_at` in the sync state's detail).
+  without an error (`last_complete_at` in the sync state's detail);
+- how its addresses name numbered items (`numbered`), which a
+  [tracker binding on Loom's store](../features/tracker/loom-store.md) reads as its items:
+  the address root, and whether the container is lower-cased. Only `github` has one: an
+  item address ends in the number, under `github://`, with the repository lower-cased.
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
 `source_author` and `source_item_type` from what each kind's listing says of the item

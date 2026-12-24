@@ -5,11 +5,14 @@ parameter and fails closed on a table it does not project."""
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
 import pytest
 from pydantic import ValidationError
 
+from server.knowledge.domain import kinds
+from server.knowledge.domain.kinds import NumberedItems
 from server.tracker.domain import store_loom
 from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.contract import CONTRACT_RELATIONS
@@ -181,15 +184,22 @@ def test_a_ref_and_its_address_name_each_other() -> None:
     )
 
 
-def test_a_container_is_spelled_as_its_kind_spells_it_in_addresses() -> None:
-    """The github kind lower-cases a repository in its addresses; another kind's
-    containers, and an external source's (no spec), are kept as given."""
-    assert store_loom.spelled(store_loom.default_spec(["team"]), "Acme/Widgets#7") == (
-        "acme/widgets#7"
-    )
+def test_a_container_is_spelled_as_its_kind_spells_it_in_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The github kind lower-cases a repository in its addresses (`KindSpec.numbered`);
+    another kind's containers, and an external source's (no spec), are kept as given."""
+    spec = store_loom.default_spec(["team"])
+    assert store_loom.spelled(spec, "Acme/Widgets#7") == "acme/widgets#7"
     other = _spec(kinds={"issue": {"kind": "tickets", "address": "tickets://{container}/{number}"}})
     assert store_loom.spelled(other, "Acme/Widgets") == "Acme/Widgets"
     assert store_loom.spelled(None, "Acme/Widgets") == "Acme/Widgets"
+    # the kind says how it spells a container, not the tracker
+    github = kinds.spec("github")
+    assert github is not None and github.numbered is not None
+    kept = dataclasses.replace(github, numbered=NumberedItems(root=github.numbered.root))
+    monkeypatch.setattr(kinds, "spec", lambda kind: kept if kind == "github" else None)
+    assert store_loom.spelled(spec, "Acme/Widgets#7") == "Acme/Widgets#7"
 
 
 # --- the report ----------------------------------------------------------------------

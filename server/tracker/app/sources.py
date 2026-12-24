@@ -1133,15 +1133,6 @@ async def _require_store_fleet() -> None:
     await machines.require_fleet(ch.get_client(), store_loom.TRACKER_STORE_MIGRATION)
 
 
-def _item_roots() -> dict[str, str]:
-    """The address root of each kind whose documents can be a tracker's items: those whose
-    address ends in the item's number, which a family's template reads. A linear item's
-    address ends in its id, so that kind keeps no numbered items."""
-    from server.knowledge.domain.kinds import github
-
-    return {"github": github.ADDRESS_ROOT}
-
-
 async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
     """Refuse a spec this binding may not read: too many read namespaces, a mirror or
     derived one, one the caller does not administer (or that does not exist, in the same
@@ -1174,20 +1165,21 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
             raise AuthInsufficientError(
                 f"principal {subject!r} does not administer read namespace {ns!r}"
             )
-    roots = _item_roots()
     for family, fs in (spec.kinds or {}).items():
-        if kinds.spec(fs.kind) is None:
+        found = kinds.spec(fs.kind)
+        if found is None:
             raise ValidationError(
                 f"store_spec.kinds.{family}.kind {fs.kind!r} is not a source kind",
                 code="BAD_STORE_SPEC",
             )
-        root = roots.get(fs.kind)
-        if root is None:
+        # a family's template reads the number its kind's item addresses end in
+        if found.numbered is None:
             raise ValidationError(
                 f"store_spec.kinds.{family}.kind {fs.kind!r} keeps no numbered items: "
                 "its item addresses carry no number",
                 code="BAD_STORE_SPEC",
             )
+        root = found.numbered.root
         if not fs.address.startswith(root):
             raise ValidationError(
                 f"store_spec.kinds.{family}.address must start with {root!r}",

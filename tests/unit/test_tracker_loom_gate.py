@@ -2,9 +2,9 @@
 namespaces it may view (under a narrowed audience, of those the audience reads), their
 shadows its label scope admits and the restricted ones among them, fixed once per request
 and hashed into the rows cache's key; a grant that could not be verified refuses the read;
-the statement runs on Loom's own client, tagged after the request's operation. What comes
-from item bodies is kept no longer than the rows, and a duplicate check that read the
-binding is never replayed."""
+the statement runs on Loom's own client, tagged after the request's operation. What a unit
+builds from a read of the binding is kept by no cache past the rows cache, and a duplicate
+check that read the binding is never replayed."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import pytest
 from server.auth import authz
 from server.core import ch, label_scope, naming
 from server.core.label_scope import LabelScope
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.app import loom_gate
@@ -277,25 +278,16 @@ async def test_two_callers_never_share_a_cached_read(monkeypatch: pytest.MonkeyP
     assert len(gate.statements) == 6
 
 
-async def test_two_callers_never_share_the_error_names_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The error names come from item bodies, which differ by caller over Loom's store."""
-    from server.tracker.store.source import embed
-
-    embed._ERROR_NAMES.clear()
+async def test_a_read_of_the_binding_is_kept_by_no_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its rows follow the caller's reach and the documents an erasure removes: what a unit
+    builds from them, a stored brief or a memo, is not kept, a hit of the rows cache's
+    included."""
     gate = tl.install(monkeypatch, tl.LoomGate())
-
-    async def read() -> None:
-        await TrackerSource(tl.ORG, tl.NAMESPACE).error_name_codes(tl.ORG, tl.NAMESPACE)
-
-    await read()
-    await read()
-    assert len(gate.statements) == 1
-    tl.reach(monkeypatch, {"team": True})  # a narrower caller reads its own bodies
-    await read()
-    assert len(gate.statements) == 2
-    embed._ERROR_NAMES.clear()
+    for _ in range(2):  # the second read is a hit of the rows cache
+        with degradations.unit():
+            await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
+            assert not degradations.keepable()
+    assert len(gate.statements) == 2  # one per family, both of the first read
 
 
 async def test_an_external_report_cached_under_the_name_never_rewrites_a_loom_read(
@@ -313,23 +305,6 @@ async def test_an_external_report_cached_under_the_name_never_rewrites_a_loom_re
     gate = tl.install(monkeypatch, tl.LoomGate())
     await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
     assert gate.statements and all("FROM loom.documents" in s.sql for s in gate.statements)
-
-
-async def test_the_error_names_of_a_binding_on_loom_keep_no_longer_than_its_rows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """They come from item bodies an erasure removes, so the rows' cache bound caps them:
-    at 0 each read reads them again."""
-    from server.tracker.store.source import embed
-
-    embed._ERROR_NAMES.clear()
-    monkeypatch.setattr(settings, "tracker_loom_store_cache_ttl_s", 0.0)
-    gate = tl.install(monkeypatch, tl.LoomGate())
-    source = TrackerSource(tl.ORG, tl.NAMESPACE)
-    await source.error_name_codes(tl.ORG, tl.NAMESPACE)
-    await source.error_name_codes(tl.ORG, tl.NAMESPACE)
-    assert len(gate.statements) == 2
-    embed._ERROR_NAMES.clear()
 
 
 def test_a_duplicate_check_that_read_a_binding_on_loom_is_never_replayed(

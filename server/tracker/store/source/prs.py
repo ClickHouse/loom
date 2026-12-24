@@ -287,10 +287,11 @@ class PrReads(SourceBase):
         candidate. One bounded read, without FINAL (a replaced row repeats a
         statement; the caller dedupes, and FINAL tripled the scan); each row
         carries the naming PR's number, title, merge time, changed files and
-        the numbers it names."""
+        the numbers it names. [] over Loom's store, where it would scan the body of
+        every merged change request."""
         repos = self.repos()
         wanted = sorted({int(n) for n in numbers if int(n or 0) > 0})[:40]
-        if not repos or not wanted:
+        if not repos or not wanted or self.on_loom:
             return []
         needles = [f"#{n}" for n in wanted] + [f"/pull/{n}" for n in wanted]
         refs = "arrayMap(x -> toUInt32OrZero(x), extractAll(body, {re:String}))"
