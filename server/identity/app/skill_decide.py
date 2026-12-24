@@ -116,7 +116,7 @@ def _contributed(same: list[str], reviewer: Reviewer) -> str:
     if reviewer.own_call:
         return (
             f"{named}, and this namespace requires independent review. Another "
-            "administrator must approve or publish it."
+            "administrator can publish this revision or approve it if it is an open draft."
         )
     return (
         f"{named}. Another administrator publishes it, or you do yourself, signed in as "

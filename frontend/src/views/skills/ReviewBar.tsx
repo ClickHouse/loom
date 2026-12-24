@@ -346,7 +346,7 @@ export function ReviewBar({
           {waiting && (
             <p className="m-0 text-xs text-text-muted">
               {detail.approvals.some((review) => review.admin)
-                ? "An administrator approved this revision. Its author can publish it."
+                ? "An administrator approved this revision."
                 : "Peer reviews are advisory. An administrator can approve or publish this revision."}
             </p>
           )}
