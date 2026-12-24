@@ -9793,9 +9793,9 @@ async def test_parked_heads_page_in_the_deliveries_key_order(
     )
     assert (await call("memory.set", _set(ns, "d", "the d fact, again"))).status_code == 200
     try:
-        first = await pg_memory.parked_heads(org, ns, after=None, limit=1)
-        second = await pg_memory.parked_heads(org, ns, after=(ns, first[0].seq), limit=1)
-        last = await pg_memory.parked_heads(org, ns, after=(ns, second[0].seq), limit=1)
+        first = await pg_memory.parked_heads(org, [ns], after=None, limit=1)
+        second = await pg_memory.parked_heads(org, [ns], after=(ns, first[0].seq), limit=1)
+        last = await pg_memory.parked_heads(org, [ns], after=(ns, second[0].seq), limit=1)
         ids = {
             r["memory_key"]: str(r["memory_id"])
             for r in await pg_conn.fetch(

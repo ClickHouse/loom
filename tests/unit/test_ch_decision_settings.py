@@ -61,7 +61,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import journal_widening
+from server.cli import doctor_rollback, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -77,9 +77,11 @@ from server.core import (
     idempotency,
     lease_writes,
     org_admins,
+    pg,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LABEL_READER_MIGRATION
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -344,6 +346,20 @@ async def _held_name(client: _SettingsRecorder) -> None:
         patch.setattr(org_admins, "local", lambda: True)
         with pytest.raises(HTTPException):
             await self_signup.refuse_empowered(client, "acme", "team")
+
+
+async def _rollback_check(client: _SettingsRecorder) -> None:
+    """`loom doctor --rollback-to` below the reader release: its reads of the bot writers,
+    the registered bots and the labelled state, which decide whether a rollback is safe.
+    The doctor sends each over HTTP with `ch.query_settings()`."""
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        client.sent.append((" ".join(sql.split())[:120], ch.query_settings()))
+        return [_Counts()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: False)
+        doctor_rollback.rollback_checks(LABEL_READER_MIGRATION - 1, query=query)
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -2717,6 +2733,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
         ch=c,  # type: ignore[arg-type]
     ),
+    "rollback check": _rollback_check,
 }
 
 

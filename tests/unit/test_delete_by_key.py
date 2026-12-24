@@ -20,6 +20,7 @@ from server.memory import store as memory_repo
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.store import key_write_lock
+from tests.unit.memory_store import pair_read_from
 
 
 def test_home_namespace_prefers_the_callers_own() -> None:
@@ -108,6 +109,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     monkeypatch.setattr(key_write_lock.key_write_locks, "hold", _no_lease)
     # memory.delete_version's re-read after its tombstone: no write landed in between.
     monkeypatch.setattr(memory_repo, "versions_above", _no_later_write)
@@ -419,6 +421,7 @@ async def test_wildcard_deletion_keeps_the_requested_user_and_session_ceiling(
     )
     monkeypatch.setattr(hm, "request_scope", lambda: scope)
     monkeypatch.setattr(memory_repo, "get_by_key", read)
+    pair_read_from(monkeypatch, read)
     out = await hm.handle_memory_delete(
         MemoryDeleteInput(
             org="clickhouse",
@@ -429,11 +432,11 @@ async def test_wildcard_deletion_keeps_the_requested_user_and_session_ceiling(
         )
     )
     assert out.tombstoned
-    assert scopes == [
-        ReadFilters(
-            "own_session" if scope_name == "own_session" else "own_user", "alice", scope.session_id
-        )
-    ]
+    ceiling = ReadFilters(
+        "own_session" if scope_name == "own_session" else "own_user", "alice", scope.session_id
+    )
+    # The wildcard read, and the read again under the served version's own identity.
+    assert scopes == [ceiling, ceiling]
 
 
 @pytest.mark.asyncio
@@ -484,6 +487,7 @@ def held(monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]) -> list[Any]:
         return max(seen, key=lambda r: r.version) if seen else None
 
     monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     return rows
 
 

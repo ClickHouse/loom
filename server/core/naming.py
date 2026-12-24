@@ -173,6 +173,13 @@ def shadow_name_sql(column: str = "namespace") -> str:
     return f"match({column}, '^{_SHADOW_FORM}$')"
 
 
+def key_names(namespace: str) -> list[str]:
+    """The names one key, record key, memory id or document address is held under:
+    `namespace`'s target, then the target's derived shadow."""
+    target = target_of(namespace)
+    return [target, shadow_of(target)]
+
+
 def is_reserved_name(namespace: str) -> bool:
     """Whether `namespace` has a mirror's, a code store's or a derived shadow's name: a name
     the gate admits no token to, and no org-wide read or export shows."""

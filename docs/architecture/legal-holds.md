@@ -122,8 +122,10 @@ read reaches a mirror.
    else's names none.
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
    `insert_many`, which every document write goes through, reads the holds of each
-   namespace it tombstones in and refuses a held address with the same 423. Under the
-   Postgres memory authority this runs before the head commits.
+   namespace it tombstones in and refuses a held address with the same 423. A derived
+   shadow has no holds of its own: a tombstone stored there is checked under its
+   target's holds, and the refusal names the target. Under the Postgres memory authority
+   this runs before the head commits.
 3. **Internal callers keep the document.** The sync's retirement of an absent document,
    a removed source's retirement, a repository's document retirement and the undo of an
    interrupted restore catch the refusal, log it and leave the document as it is. The

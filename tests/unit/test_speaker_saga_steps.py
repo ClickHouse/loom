@@ -434,10 +434,12 @@ def _hold_on_plans(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     async def held_set(org: str, ns: str) -> HeldSet:
         return HeldSet({"plans": (7,)}, {})
 
-    async def no_row(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+    async def no_row(org: str, ns: str, uris: Sequence[str], **_: Any) -> dict[str, Any]:
         return {}
 
-    async def committed(org: str, ns: str, uris: Sequence[str]) -> dict[str, frozenset[str]]:
+    async def committed(
+        org: str, ns: str, uris: Sequence[str], **_: Any
+    ) -> dict[str, frozenset[str]]:
         return {u: world.live[(ns, u)].source_names for u in uris if (ns, u) in world.live}
 
     monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
@@ -576,9 +578,11 @@ async def test_a_head_written_during_the_rewrite_that_a_hold_covers_is_listed_an
     committed = legal_holds.store.committed_names_of
     loads_at_each_read: list[int] = []
 
-    async def counted(org: str, ns: str, uris: Sequence[str]) -> dict[str, frozenset[str]]:
+    async def counted(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> dict[str, frozenset[str]]:
         loads_at_each_read.append(world.loads.count(("current", PLANNING)))
-        return await committed(org, ns, uris)
+        return await committed(org, ns, uris, **kw)
 
     monkeypatch.setattr(legal_holds.store, "committed_names_of", counted)
     # The head written since holds two turns of the person, the planned head one.
