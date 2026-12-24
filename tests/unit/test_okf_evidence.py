@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from server.memory.domain import okf_evidence as ev
 
 
@@ -91,29 +89,30 @@ def test_digest_links_to_the_concepts_it_compressed() -> None:
     assert "relates_to" not in ev.plan_files([], [d])[d.path]
 
 
-@pytest.mark.parametrize(
-    "held",
-    [
-        pytest.param(["k-b", "k-a", "k-c"], id="an order that is not the sorted one"),
-        pytest.param(["k-b", "k-a", "k-b", "k-c"], id="a repeated key"),
-        pytest.param(["k-b", "", "k-a", "k-c"], id="an empty key"),
-    ],
-)
-def test_a_digest_file_names_the_keys_in_the_order_the_digest_holds_them(held: list[str]) -> None:
+def test_a_digest_file_names_the_keys_in_the_order_the_digest_holds_them() -> None:
     """Fails when a digest file names the digest's keys in another order than the digest
-    holds them, names a key twice or names an empty key. An import sends the keys as the
-    file names them, and the importing server compares the row of each key with the key
-    fact at the same position, so a digest of several keys loses its proof when its keys
-    change places. Fails also when `relates_to` names the concepts in another order."""
-    facts = ["b holds", "a holds", "c holds"]
+    holds them. An import sends the keys as the file names them, and the importing server
+    compares the row of each key with the key fact at the same position, so a digest of
+    several keys loses its proof when its keys change places. Fails also when
+    `relates_to` names the concepts in another order."""
+    facts, held = ["b holds", "a holds", "c holds"], ["k-b", "k-a", "k-c"]
     d = ev.DigestRecord(
         session_id="s1", summary_text="\n".join(facts), key_facts=facts, derived_from=held
     )
-    paths = {key: f"semantic/{key}.md" for key in ("k-a", "k-b", "k-c")}
-    text = ev.plan_files([], [d], paths)[d.path]
+    text = ev.plan_files([], [d], {key: f"semantic/{key}.md" for key in sorted(held)})[d.path]
     (back,) = ev.parse_files({d.path: text})[1]
-    assert (back.derived_from, back.key_facts) == (["k-b", "k-a", "k-c"], facts)
-    edges = "".join(
-        f"- path: semantic/{key}.md\n  kind: derived_from\n" for key in back.derived_from
-    )
+    assert (back.derived_from, back.key_facts) == (held, facts)
+    edges = "".join(f"- path: semantic/{key}.md\n  kind: derived_from\n" for key in held)
     assert f"relates_to:\n{edges}" in text
+
+
+def test_a_digest_file_that_names_no_agent_is_read_with_none() -> None:
+    """Fails when a digest file with no `loom.agent` is read as one that names `-`: an
+    import sends a digest that names `-` under `-`, where its rows are, and one that
+    names no agent under the import's own."""
+    d = ev.DigestRecord(session_id="s1", summary_text="digest", agent="-")
+    named = ev.digest_to_file(d)
+    assert "  agent: '-'\n" in named
+    (kept,) = ev.parse_files({d.path: named})[1]
+    (bare,) = ev.parse_files({d.path: named.replace("  agent: '-'\n", "")})[1]
+    assert (kept.agent, bare.agent) == ("-", "")

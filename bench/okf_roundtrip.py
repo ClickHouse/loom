@@ -376,7 +376,10 @@ async def run(args: argparse.Namespace) -> int:
         if not args.no_evidence and not args.skip_import:
             ev_chunks, ev_digests = _walk_evidence(bundle_dir)
             ev_args = argparse.Namespace(namespace=target, agent=args.import_agent, user_id="-")
-            ev_totals = await _import_evidence(client, args.org, ev_args, ev_chunks, ev_digests)
+            # The target namespace is the harness's own: no session of it is ahead of the bundle.
+            ev_totals = await _import_evidence(
+                client, args.org, ev_args, ev_chunks, ev_digests, set()
+            )
         t_import = (datetime.now(UTC) - t1).total_seconds()
         imported, *_ = await _fetch_namespace(
             client, args.org, target, include_tombstoned=False, include_high=True

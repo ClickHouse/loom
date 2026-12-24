@@ -386,7 +386,10 @@ digest's own session, and the copies land in session `-`. The import's evidence 
 counts such a digest as skipped
 (`0/1 session digests re-embedded by the server, 1 skipped`) and the run exits 0. The
 digest of the default session, `-`, of rows with no user is stored: the copies of its
-rows are where the import looks for them.
+rows are where the import looks for them. The import leaves that digest out, and prints
+its file as skipped, while this machine holds under the import's agent a row of its own
+that the folder does not hold, such as a copy rewritten here whose fact the writer then
+deleted ([Import](../features/integrations/okf.md#import)).
 
 A machine that stores the other machine's digest of the default session no longer
 exports its own. The evidence export reads one digest for each session id, the one
