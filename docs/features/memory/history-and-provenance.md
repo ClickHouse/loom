@@ -98,14 +98,14 @@ carries `use_guidance.definition_dispute`:
 | `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text, when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text, or when the definition is labelled `medium` on a stack that leaves `medium` rows out of its recent entries. |
-| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (one comparison carries at most twenty, a search that keeps reviewed rows only carries none that only its writer attested, and a stack that leaves `medium` rows out of its recent entries carries none of a definition labelled `medium`), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                                           |
+| `incomplete` | True when more than three other definitions hold the names, a definition or a body was cut or left out (one comparison carries at most twenty bodies, a search that keeps reviewed rows only carries none that only its writer attested, and a stack that leaves `medium` rows out of its recent entries lists no definition labelled `medium`), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                             |
 
 The object prefers no definition: a later date does not make one replace another. Each
 definition listed in `others` is recorded as a row the read served. A `memory.stack`
 answer, and the `memory_stack` section of a `context.pack`, lists rows labelled `medium`
 among its recent entries only when the question that seeds it (`seed_query`, or the
 pack's `situation` or `query`) asks for a contact detail or a bank account; on any other
-stack a definition labelled `medium` is listed in `others` with a null `body`.
+stack `others` lists no definition labelled `medium`, and the object reads `incomplete`.
 
 One revision of a definition reads the same `dispute`, step, reason and object on each
 of these reads:
@@ -134,7 +134,8 @@ A definition reads `unknown`, with no object, on every read:
 - when the namespace holds more definitions than one read compares and the definition
   is in no dispute found;
 - when the comparison failed or took longer than its bound: 0.2 seconds, or half of the
-  time left to a file read that runs under its caller's deadline when that is less. The
+  time left to a read that runs under its caller's deadline when that is less (a file's
+  lessons in a code answer, a section of a `context.pack` with `deadline_ms`). The
   response's `degraded` then names `use_guidance: dispute_mark_unread`.
 
 `procedure.match` and `knowledge.search` serve no such definition and compare nothing.
@@ -164,8 +165,9 @@ in the stack, after its rows are read: it adds at most 0.2 seconds. A `context.p
 makes one for its memory search or its listing and one for its stack section, and a
 code answer one for each read of a file's lessons. Each comparison carries at most
 twenty bodies, so an answer made of several carries as many for each. A file's lessons
-read gives its comparison at most half of the time the read has left: a comparison that
-ends later leaves the file's lessons served with `unknown`. The rows a code answer lists
+read, and a section of a `context.pack` with `deadline_ms`, give their comparison at
+most half of the time they have left: a comparison that ends later leaves the rows
+served with `unknown`. The rows a code answer lists
 as the decisions about its paths (`code.why`, `code.catch_up`, `code.review_brief`)
 carry no guidance and are not compared. With `code_result_lessons_tokens` set, a
 lesson's tokens count its `use_guidance`: the lesson of a disputed definition costs up

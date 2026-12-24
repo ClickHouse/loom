@@ -11,8 +11,8 @@ the request's budget. A code answer's lessons read declares the bound of its fil
 the same way (`path_lessons._read_paths`). A wait inside that bounds itself by what is
 left reads `left_s`, which counts every cut, and ends first, so the task answers with
 what it has: the knowledge section's wait for its sources' states
-(`coverage_sources.beside`) reads it once, a file read's comparison of a definition
-(`for_file.guided_file_rows`) takes half of it, and the local reranker's wait for its
+(`coverage_sources.beside`) reads it once, a listing's comparison of its definitions
+(`dispute_mark.row_marks`) takes at most half of it, and the local reranker's wait for its
 inference slot reads it again as it waits, since a moving cut can move out meanwhile.
 The knowledge reranker (`knowledge_search._rerank`) reads it before its call, making
 none with no time left, and again as the call runs (`ahead`). Work its caller cannot

@@ -96,8 +96,9 @@ guidance
 Each one is an item of the answer too, at the version the guidance names for it, noted
 where the read compares the definitions: on a search hit, on an entry of `memory.stack`,
 on a lesson of a code answer, and on a hit of `memory.for_file`, which carries the
-guidance of its row whether the block prints the row or not. `memory.brief` serves an evidence entry for each hit and no other
-definition, so its items are the hits alone. `context.pack` lists the guidance of each
+guidance of its row whether the block prints the row or not. `memory.brief` serves an
+evidence entry for each hit and no other definition, so its items are the hits alone.
+`context.pack` lists the guidance of each
 row it printed beside its text, so its items include the other definitions that
 guidance carries, in the namespace of the row they were listed with.
 
@@ -244,8 +245,9 @@ session, and one op can read a row through more than one table.
   - No note under the key: no receipt.
   - A note of a revision the answer carries as an item with its version, another
     definition a served one's guidance lists, is not counted among them unless a read of
-    the row itself noted the same version. A listed row whose key a later definition
-    also holds keeps the revision its listing read, and the receipt names both.
+    the row itself noted the same version. A listed row that another row's guidance
+    also carries, at a later version of its key, keeps the revision its listing read,
+    and the receipts name both.
 - **A chunk hit** is filed under its parent row's key. The read held a
   passage, not the row, so its receipt has version 0 and no hash, and it is left out when
   the answer also carries the row itself.

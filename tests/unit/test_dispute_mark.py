@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.core import ch as core_ch
-from server.core import label_scope, usage_counters
+from server.core import cut_deadline, label_scope, usage_counters
 from server.core.hashing import served_content_sha256
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -1285,9 +1285,41 @@ async def test_a_slow_row_mark_reads_unknown_within_the_deadline(
     namespace["hold"] = asyncio.Event()  # never set: the locate does not answer
     loop = asyncio.get_running_loop()
     started = loop.time()
-    [listed] = await _listed(_served(namespace, A), timeout_s=0.05)
+    with cut_deadline.cut_at(started + 0.1):
+        [listed] = await _listed(_served(namespace, A))
     assert loop.time() - started < 2
     assert listed.dispute == "unknown" and listed.definition_dispute is None
+    assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]
+
+
+async def test_a_row_mark_under_a_cut_takes_at_most_half_of_what_is_left(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stack section of a pack with a deadline and a code answer's lessons read are
+    cancelled at their caller's cut and then serve nothing. Fails when a listing under a
+    cut gives its comparison the whole bound, or when one whose cut has passed sends a
+    statement."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    given: list[float] = []
+    holding = disputes.disputes_holding
+
+    async def recorded(*args: Any, timeout_s: float) -> disputes.KeyDisputes:
+        given.append(timeout_s)
+        return await holding(*args, timeout_s=timeout_s)
+
+    monkeypatch.setattr(disputes, "disputes_holding", recorded)
+    loop = asyncio.get_running_loop()
+    [free] = await _listed(_served(namespace, A))
+    with cut_deadline.cut_at(loop.time() + 0.3):
+        [cut] = await _listed(_served(namespace, A))
+    assert given[0] == dispute_mark.MARK_TIMEOUT_S and 0 < given[1] <= 0.15
+    assert free.dispute == cut.dispute == "unresolved"
+    assert degradations.current() == []
+    namespace["order"].clear()
+    with cut_deadline.cut_at(loop.time() - 1):
+        [late] = await _listed(_served(namespace, A))
+    assert late.dispute == "unknown" and late.definition_dispute is None
+    assert namespace["order"] == []
     assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]
 
 
@@ -1489,39 +1521,46 @@ async def test_a_path_that_lists_rows_adds_one_locate_and_what_a_dispute_needs(
         ("How do I reach the billing team by phone?", True),
     ],
 )
-async def test_a_stack_that_withholds_medium_rows_carries_no_medium_claim_body(
+async def test_a_stack_that_withholds_medium_rows_lists_no_medium_claim(
     namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch, seed_query: str, admitted: bool
 ) -> None:
     """A stack lists `medium` rows among its recent entries only for a seed query that
-    asks for a contact detail. Fails when a stack that withholds them carries the text
-    of another definition labelled `medium` in a mark, when it then does not read
-    `incomplete`, when it drops the claim or the body of a claim with no label, or when
-    a stack that lists `medium` rows carries no body."""
+    asks for a contact detail. Fails when a stack that withholds them lists another
+    definition labelled `medium` in a mark (its term and its note are text of the row,
+    as its body is) or files a receipt for it, when it then does not read `incomplete`,
+    when it drops the claim or the body of a claim with no label, or when a stack that
+    lists `medium` rows leaves the claim or its body out."""
     c = "definition/c"
     _put(namespace, (A, THIRTY))
     _put(namespace, (B, NINETY), sensitivity="medium")
     _put(namespace, (c, {"term": "Active user", "body": "Paid in the last year."}))
     assert stack.recent_recall_admits_medium(seed_query) is admitted
-    [served] = await _stack_rows(
-        monkeypatch, [_served(namespace, A)], seed_query=seed_query, procedure_limit=0
-    )
+    bag = read_receipts._Bag()
+    token = read_receipts._notes.set(bag)
+    try:
+        [served] = await _stack_rows(
+            monkeypatch, [_served(namespace, A)], seed_query=seed_query, procedure_limit=0
+        )
+    finally:
+        read_receipts._notes.reset(token)
     detail = served.definition_dispute
     assert served.dispute == "unresolved" and detail is not None
-    assert [(o.memory_key, o.version) for o in detail.others] == [(B, 1), (c, 1)]
-    medium, plain = detail.others
-    assert medium.body == (NINETY["body"] if admitted else None)
-    assert plain.body == "Paid in the last year."
+    listed = {o.memory_key: o.body for o in detail.others}
+    plain = {c: "Paid in the last year."}
+    assert listed == ({B: NINETY["body"], **plain} if admitted else plain)
     assert detail.incomplete is not admitted
+    # the rows the read noted as served: the withheld claim is not among them
+    assert sorted(key for _, _, key in bag.paired()) == ([A, B, c] if admitted else [A, c])
     # A search lists `medium` rows whatever its query, and carries the body.
     searched_detail = (await searched(namespace, A)).definition_dispute
     assert searched_detail is not None
     assert [o.body for o in searched_detail.others] == [NINETY["body"], "Paid in the last year."]
 
 
-def test_a_mark_with_no_medium_body_is_served_as_it_is() -> None:
-    """A mark with no object, and one whose `medium` claim already has no body, are not
-    marked `incomplete` for a body they never carried."""
-    head = _head(B, NINETY, sensitivity="medium")
+def test_a_mark_with_no_medium_claim_is_served_as_it_is() -> None:
+    """A mark with no object, and one that lists no claim labelled `medium`, are not
+    marked `incomplete` for a claim they never listed."""
+    head = _head(B, NINETY)
     listed = OtherClaim(
         memory_key=B,
         memory_id=head.memory_id,
@@ -1536,7 +1575,7 @@ def test_a_mark_with_no_medium_body_is_served_as_it_is() -> None:
         state="suspected", names=["active user"], applies_to={}, others=[listed], incomplete=False
     )
     for mark in (None, dispute_mark.Mark("none"), dispute_mark.Mark("unresolved", detail, (head,))):
-        assert dispute_mark.without_medium_bodies(mark) is mark
+        assert dispute_mark.without_medium_claims(mark) is mark
 
 
 # ---- the pure rule

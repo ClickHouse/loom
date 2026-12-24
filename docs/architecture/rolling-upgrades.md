@@ -18644,8 +18644,8 @@ in ClickHouse as before.
      disputed one, and `use_guidance.definition_dispute` with the other claims, as
      `memory.search` does on both builds. On those reads N-1 serves `unknown` with the
      reason `dispute_unknown` and no object, and so does N for a comparison that failed
-     or ended after its bound. The value is derived on each read and
-     stored in no row, blob or parked page. While both builds serve, the same revision
+     or ended after its bound. The value is derived on each read and stored in no row,
+     blob or parked page. While both builds serve, the same revision
      reads `unknown` from N-1 and `none` or `unresolved` from N: N-1's answer is the
      weaker one, which asks for the comparison that N made, and never says `none` where
      N says `unresolved`. The fields and their values are the ones `memory.search`

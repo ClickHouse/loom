@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
 from server.code.domain.index.repos import derived_once
-from server.core import cut_deadline, label_scope, pg
+from server.core import label_scope, pg
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
@@ -1721,9 +1721,9 @@ async def guided_file_rows(
     `namespace` is the one the read addresses: a definition saved for the whole of it
     reads its dispute as a search hit does (`dispute_mark.row_marks`), beside the other
     reads. With none, as for rows read across namespaces, a definition reads `unknown`.
-    Under a caller's cut (`cut_deadline`, a code answer's lessons read) the comparison
-    takes at most half of what is left, so one that is late reads `unknown` and the rows
-    are still served."""
+    Under a caller's cut (a code answer's lessons read) the comparison takes at most
+    half of what is left (`dispute_mark.row_marks`), so one that is late reads `unknown`
+    and the rows are still served."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
     # Nested: `gather` is typed for six awaitables at most.
     (
@@ -1742,13 +1742,7 @@ async def guided_file_rows(
             ),
         ),
         _set_procedure_fields(org, rows),
-        dispute_mark.row_marks(
-            org,
-            namespace,
-            rows,
-            # Past the cut the read answers nothing at all; half leaves it time to answer.
-            timeout_s=min(dispute_mark.MARK_TIMEOUT_S, cut_deadline.left_s() / 2),
-        ),
+        dispute_mark.row_marks(org, namespace, rows),
     )
     for row, state, source_state, flag, (upstream_state, changed), mark in zip(
         rows, code_states, source_states, flags, upstream, marks, strict=True

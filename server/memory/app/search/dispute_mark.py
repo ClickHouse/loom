@@ -14,8 +14,8 @@ compared and the namespace's definitions were all located. Every other outcome i
 A search that keeps reviewed rows only serves another claim's body only when a person
 other than its writer attested the claim's current content; any other claim is listed
 without its body and the object reads `incomplete`. A stack whose recent section
-withholds `medium` rows lists another claim labelled `medium` the same way
-(`without_medium_bodies`).
+withholds `medium` rows lists no other claim labelled `medium`, as it lists no such row,
+and the object reads `incomplete` (`without_medium_claims`).
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from server.core import cut_deadline
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 
@@ -64,8 +65,7 @@ log = logging.getLogger(__name__)
 
 _NAMESPACE_WIDE = ("-", "-", "-")
 # The deadline of a response's guidance reads, the mark among them. A mark that misses
-# it reads `unknown`. A file read under its caller's cut gives the mark less
-# (`for_file.guided_file_rows`).
+# it reads `unknown`. A listing under its caller's cut gives the mark less (`row_marks`).
 # not a setting: a share of one read's time, kept well under a search's own deadline
 MARK_TIMEOUT_S = 0.2
 
@@ -153,8 +153,6 @@ async def row_marks(
     org: str,
     namespace: str,
     rows: Sequence[Mapping[str, Any]],
-    *,
-    timeout_s: float = MARK_TIMEOUT_S,
 ) -> list[Mark | None]:
     """The mark of each row a listing read, aligned with `rows`; None for a row that
     reads `unknown`. `namespace` is the one the read addresses, '' for a read that
@@ -162,8 +160,11 @@ async def row_marks(
     that namespace, and it is its claim at the version the listing read. A row of
     another namespace, a definition saved for one agent, user or session and every row
     of a read that addresses no namespace have no mark. As `read_marks`: never raises,
-    and no statement runs for a listing with no such row or for a narrowed token. The
-    bodies one comparison may carry are counted over `rows`: an answer made of several
+    and no statement runs for a listing with no such row or for a narrowed token. Under
+    a caller's cut (`cut_deadline`: a code answer's lessons read, a section of a pack
+    with a deadline) the comparison takes at most half of what is left, since past the
+    cut the listing answers nothing at all; with none left it reads nothing. The bodies
+    one comparison may carry are counted over `rows`: an answer made of several
     comparisons (a pack's two, a code answer's one for each file read) carries as many
     for each."""
     wanted = {
@@ -172,6 +173,7 @@ async def row_marks(
         for i, row in enumerate(rows)
         if namespace and _definition_row(namespace, row)
     }
+    timeout_s = min(MARK_TIMEOUT_S, cut_deadline.left_s() / 2)
     marks = await _marks_of(org, namespace, wanted, timeout_s=timeout_s, reviewed_only=False)
     return [marks.get(i) for i in range(len(rows))]
 
@@ -224,20 +226,24 @@ def marked(guidance: UseGuidance, mark: Mark | None) -> UseGuidance:
     return with_dispute(guidance, mark.dispute, mark.detail)
 
 
-def without_medium_bodies(mark: Mark | None) -> Mark | None:
+def without_medium_claims(mark: Mark | None) -> Mark | None:
     """`mark` as a listing that withholds `medium` rows serves it: another claim whose
-    head is labelled `medium` stays listed with no body, and the object then reads
-    `incomplete`. `mark` as it is when it carries no such body."""
+    head is labelled `medium` is left out whole, as the row itself is (the label is read
+    over the whole value, so its term and its note are withheld with its body), and the
+    object then reads `incomplete`. `mark` as it is when it lists no such claim."""
     if mark is None or mark.detail is None:
         return mark
-    others = [
-        other.model_copy(update={"body": None}) if head.sensitivity == "medium" else other
+    listed = [
+        (other, head)
         for other, head in zip(mark.detail.others, mark.heads, strict=True)
+        if head.sensitivity != "medium"
     ]
-    if others == mark.detail.others:
+    if len(listed) == len(mark.heads):
         return mark
-    detail = mark.detail.model_copy(update={"others": others, "incomplete": True})
-    return replace(mark, detail=detail)
+    detail = mark.detail.model_copy(
+        update={"others": [other for other, _ in listed], "incomplete": True}
+    )
+    return replace(mark, detail=detail, heads=tuple(head for _, head in listed))
 
 
 def apply_marks(hits: list[_MemorySearchHit], marks: dict[int, Mark]) -> None:

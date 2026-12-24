@@ -458,10 +458,12 @@ async def _mark_definitions(input: MemoryStackInput, fill: _StackFill) -> None:
     and recent rows the stack serves that is saved for the whole of its namespace. One
     comparison for both sections: the stack locates the namespace's definitions once
     and carries the bodies one comparison may. A stack whose recent section withholds
-    `medium` rows carries no body of another claim labelled `medium`."""
+    `medium` rows lists no other claim labelled `medium`. Under a pack's deadline the
+    comparison takes at most half of what the section has left (`dispute_mark.row_marks`),
+    so a late one reads `unknown` and the section is still served."""
     marks = await dispute_mark.row_marks(input.org, input.namespace, [row for _, row in fill.rows])
     if not recent_recall_admits_medium(str(getattr(input, "seed_query", "") or "")):
-        marks = [dispute_mark.without_medium_bodies(mark) for mark in marks]
+        marks = [dispute_mark.without_medium_claims(mark) for mark in marks]
     for (entry, _row), mark in zip(fill.rows, marks, strict=True):
         if entry.use_guidance is not None:
             entry.use_guidance = dispute_mark.marked(entry.use_guidance, mark)
