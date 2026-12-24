@@ -1,6 +1,6 @@
 """The pure half of agent findings (`server.knowledge.domain.findings`): a schema's link
-declaration and its refusals in order, its stored form, the record's address, the title
-its node shows and the endpoint token a relation check reads."""
+declaration and its refusals in order, its stored form, the record's address and the
+title its node shows."""
 
 from __future__ import annotations
 
@@ -12,14 +12,12 @@ from server.identity.domain import relations
 from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.findings import (
-    RECORD_END,
     TITLE_CHARS,
     FieldSpec,
     FindingRef,
     LinkRefusal,
     SchemaLink,
     dropped,
-    endpoint_token,
     finding_address,
     finding_title,
     link_relation,
@@ -115,12 +113,6 @@ def test_any_other_spelling_is_no_finding_address(address: str) -> None:
 
 def test_the_key_a_head_read_takes() -> None:
     assert FindingRef("eng", "finding", "k").key == ("eng", "finding", "k")
-
-
-def test_each_end_has_its_endpoint_token() -> None:
-    assert endpoint_token("issue://example/app/2") == "item"
-    assert endpoint_token("record:eng/finding/k") == RECORD_END
-    assert endpoint_token("entity:service/billing") == "entity:service"
 
 
 # --- a link declaration ------------------------------------------------------------------

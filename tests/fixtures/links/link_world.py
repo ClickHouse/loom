@@ -241,8 +241,8 @@ class LinkWorld:
     ) -> list[EndRow]:
         # The read binds its scope's rule, by which the rows below are served.
         scope: Any = SimpleNamespace(downgraded=self.downgraded)
-        rule = item_links_read.authority_terms(scope, "strong" if terms.where else "all")
-        assert org == ORG and terms == rule
+        strong = item_links_read.authority_terms(scope, "strong")
+        assert org == ORG and terms in (strong, item_links_read.authority_terms(scope, "all"))
         out: list[EndRow] = []
         for k in keys:
             rows = sorted(
@@ -261,7 +261,10 @@ class LinkWorld:
                 rows = [r for r in rows if (r.relation, r.direction) in set(pairs)]
             elif direction != "both":
                 rows = [r for r in rows if r.direction == direction]
-            if terms.where:  # the strong rule
+            # a decision relation's row only as decision lineage asserted it
+            reserved, lineage = terms.params["reserved_relations"], terms.params["lineage_asserter"]
+            rows = [r for r in rows if r.relation not in reserved or r.asserter == lineage]
+            if terms == strong:
                 rows = [r for r in rows if r.authority == "strong"]
             past = after.get(k)
             if isinstance(past, LinkPosition):

@@ -1,5 +1,5 @@
-"""The seed vocabulary passes the check a registration does, and no spelling or inverse
-repeats across it."""
+"""The seed vocabulary passes the check a registration does, no spelling or inverse
+repeats across it, and the decision relations are reserved for decision lineage."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from server.identity.domain import relations
-from server.identity.domain.relation_seed import SEED
+from server.identity.domain.relation_seed import RESERVED, SEED
+from server.knowledge.domain.addresses import DECISION_END
 
 _DASHBOARD = Path(__file__).resolve().parents[2] / "frontend/src/api/structure.ts"
 
@@ -21,17 +22,18 @@ def test_every_seed_relation_passes_the_registration_check(rel: relations.Relati
         relations={n: d for n, d in others.items() if n != rel.name}, spellings={}
     )
     assert relations.check_definition(rel, rest, attributes_max=1) is None
+    direction = ("item", DECISION_END) if rel.name == "decided_in" else None
     assert (rel.origin, rel.status, rel.direction, rel.cardinality, rel.attributes) == (
         "seed",
         "accepted",
-        None,
+        direction,
         "",
         (),
     )
     assert rel.description and "\n" not in rel.description
 
 
-def test_the_seed_names_the_eleven_relations() -> None:
+def test_the_seed_names_the_fifteen_relations() -> None:
     assert [r.name for r in SEED] == [
         "references",
         "duplicate_of",
@@ -44,7 +46,27 @@ def test_the_seed_names_the_eleven_relations() -> None:
         "mentions",
         "member_of",
         "moved_to",
+        "decided_in",
+        "supersedes",
+        "restates",
+        "revises",
     ]
+
+
+def test_the_decision_relations_are_reserved_with_their_inverses_ends_and_class() -> None:
+    assert frozenset({"decided_in", "supersedes", "restates", "revises"}) == RESERVED
+    assert {r.name for r in SEED if r.reserved} == RESERVED
+    decision = (DECISION_END,)
+    assert DECISION_END == "item:decision"
+    shapes = {
+        r.name: (r.inverse, r.from_types, r.to_types, r.authority_class) for r in SEED if r.reserved
+    }
+    assert shapes == {
+        "decided_in": ("decided_from", ("item",), decision, "strong"),
+        "supersedes": ("superseded_by", decision, decision, "strong"),
+        "restates": ("restated_by", decision, decision, "strong"),
+        "revises": ("revised_by", decision, decision, "strong"),
+    }
 
 
 def test_no_spelling_repeats_and_every_inverse_is_unique() -> None:

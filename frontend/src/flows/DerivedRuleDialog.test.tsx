@@ -37,6 +37,8 @@ const STORED: OntologyEntry = {
   code_refs_unread: false,
   transitive: false,
   rejected: false,
+  reserved: false,
+  shadowed: false,
   derived: {
     path: [
       { relation: "fixes", direction: "out", optional: false },

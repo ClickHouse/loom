@@ -45,7 +45,7 @@ from server.identity.domain.relations import RelationIndex
 from server.knowledge.app import anchoring, facet_dictionaries, facet_rules, source_profile
 from server.knowledge.app.source_claims import ClaimNested, claim_sources
 from server.knowledge.domain import declared_links, hidden_text, machine_blocks, source_fields
-from server.knowledge.domain.addresses import canonical, end_kind, key
+from server.knowledge.domain.addresses import canonical, endpoint_token, key
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.discussion import TurnMap, discussion_kind
 from server.knowledge.domain.document_access import source_id
@@ -65,6 +65,7 @@ from server.knowledge.domain.item_links import (
     ALL_ALIAS_REASONS,
     DERIVE_ALIAS_REASONS,
     FAILED_ALONE,
+    LINEAGE_ASSERTER,
     LINK_WRITE_MIGRATION,
     SERVED_TEXT_MIGRATION,
     STATEMENT_BYTES_MAX,
@@ -74,11 +75,13 @@ from server.knowledge.domain.item_links import (
     AliasReason,
     AsserterClass,
     Authority,
+    Basis,
     Contribution,
     Contributor,
     DeriveInput,
     ExtractorCount,
     ItemRef,
+    LineageLink,
     LinkAssertion,
     LinkDiff,
     LinkTally,
@@ -90,6 +93,7 @@ from server.knowledge.domain.item_links import (
     alias_diff,
     asserter_kind,
     cap,
+    check_lineage,
     diff,
     owned_key,
     owns,
@@ -151,7 +155,9 @@ log = logging.getLogger("loom.knowledge.item_links_write")
 # what an item no source wrote loses. Explicit declarers write `board:`, `person:` and
 # `agent:` rows, which only they and the owner's deletion remove.
 SOURCE_ASSERTERS: Final = ("field:", "stated:", "extractor:", "block:")
-# The prefix of every asserter `asserter_kind` accepts: what an owner's deletion retracts.
+# What an owner's deletion retracts: the prefix of every asserter `asserter_kind` accepts
+# but decision lineage, whose rows the decision owns and only `assert_lineage_links`
+# retracts.
 EVERY_ASSERTER: Final = (*SOURCE_ASSERTERS, "board:", "person:", "agent:")
 
 
@@ -325,7 +331,8 @@ class Owned:
     """What one owner's write does: its link, alias and facet diffs, its counts, its
     record as read (None: none, or not read), how many of its wanted links it keeps, the
     keys of its link inserts that rewrite a live link (a new payload) rather than add one,
-    and the wanted facet keys it held live already."""
+    the wanted facet keys it held live already, and for a lineage plan the keys of the
+    write's asserters it holds, live or tombstoned, that the write does not keep."""
 
     entry: Entry
     links: LinkDiff
@@ -336,6 +343,7 @@ class Owned:
     rewrites: frozenset[OwnedKey] = frozenset()
     facets: FacetDiff = FacetDiff()
     facets_held: frozenset[FacetKey] = frozenset()
+    dropped: frozenset[OwnedKey] = frozenset()
 
     @property
     def writes(self) -> bool:
@@ -362,15 +370,36 @@ class Plan:
     def counts(self) -> dict[str, WriteCounts]:
         return {o.entry.item.owner_uri: o.counts for o in self.owners}
 
+    def dropped_keys(self, owner_uri: str) -> frozenset[OwnedKey]:
+        """For a lineage plan, the owner's keys of the plan's asserters, live or
+        tombstoned, that the write does not keep: those it tombstones and those an earlier
+        write left tombstoned. Empty for any other plan."""
+        return next(
+            (o.dropped for o in self.owners if o.entry.item.owner_uri == owner_uri), frozenset()
+        )
+
 
 def normalised(
-    index: RelationIndex, relation: str, from_address: str, to_address: str
+    index: RelationIndex,
+    relation: str,
+    from_address: str,
+    to_address: str,
+    *,
+    lineage: bool = False,
 ) -> relations.Normalised | relations.Refusal:
     """A link between two addresses in their stored form, as the write path stores it:
     the relation under its registered name, the ends swapped for an inverse spelling or
-    for a direction they fit only reversed (`relations.normalise` over their end kinds)."""
+    for a direction they fit only reversed (`relations.normalise` over their endpoint
+    tokens). A decision relation is refused unless decision lineage writes it
+    (`lineage`)."""
     return relations.normalise(
-        index, relation, end_kind(from_address), end_kind(to_address), from_address, to_address
+        index,
+        relation,
+        endpoint_token(from_address),
+        endpoint_token(to_address),
+        from_address,
+        to_address,
+        lineage=lineage,
     )
 
 
@@ -393,13 +422,16 @@ def _checked(
     index: RelationIndex,
     asserters: AsserterClass,
     counts: Counter[str],
+    *,
+    lineage: bool = False,
 ) -> dict[OwnedKey, LinkAssertion]:
     """`links` in their stored form by their owned key, keyed once here, each first of its
     key: addresses without signature parameters and canonical, the relation under its
     registered name (ends swapped for an inverse spelling), attributes in their typed
     text, and the authority settled against the relation's class. A refused or invalid
     one is counted, never stored; so is one whose asserter has no known kind, which no
-    owner's deletion would retract."""
+    owner's deletion would retract. A decision relation passes only for decision
+    lineage (`lineage`)."""
     kept: dict[OwnedKey, LinkAssertion] = {}
     for a in links:
         if not owns(a.asserter, asserters) or not _known_kind(a.asserter):
@@ -410,7 +442,7 @@ def _checked(
         except ValueError:
             counts["address_invalid"] += 1
             continue
-        n = normalised(index, a.relation, f, t)
+        n = normalised(index, a.relation, f, t, lineage=lineage)
         if isinstance(n, relations.Refusal):
             counts[n.reason] += 1
             continue
@@ -495,14 +527,16 @@ async def plan(
     records: bool,
     retract: bool = False,
     facets: bool = False,
+    lineage: bool = False,
 ) -> Plan:
     """What replaces the live rows of `entries` (owners of `namespace`) that `asserters`
     and `aliases` own, and with `facets` their facet values: one keyed read of the
     owners' links, and of their aliases, facets and records when asked; no read of links
     for a write that states none and owns none. A pending record (`records`) rewrites
     every wanted row and sends every owned link tombstone again. With `retract` a live
-    row of a retired relation is tombstoned too. It writes nothing: a preview runs it
-    alone."""
+    row of a retired relation is tombstoned too. Only decision lineage passes `lineage`,
+    which lets its assertions state the decision relations. It writes nothing: a preview
+    runs it alone."""
     now, now_ns = naive_utc_now_ms(), time.time_ns()
     owners = [e.item.owner_uri for e in entries]
     reads_links = bool(asserters) or any(e.links for e in entries)
@@ -519,7 +553,11 @@ async def plan(
         registry = e.item.registry_namespace or e.item.namespace
         index = indexes.get(registry)
         counts: Counter[str] = Counter(e.counts)
-        kept = _checked(org, e.links, index, asserters, counts) if index is not None else {}
+        kept = (
+            _checked(org, e.links, index, asserters, counts, lineage=lineage)
+            if index is not None
+            else {}
+        )
         owned = live.get(uri, {})
         # a held asserter's live links it did not state again stay as stored: neither
         # diffed nor tombstoned, and counted against the item's cap as the others are
@@ -587,8 +625,25 @@ async def plan(
             w.key for w in links.inserts if (r := owned.get(w.key)) is not None and not r.removed
         )
         facets_held = frozenset(k for k, r in held_facets.items() if not r.removed)
+        # what a lineage erase deletes (`Plan.dropped_keys`): no other writer reads it
+        dropped = (
+            frozenset(k for k, r in owned.items() if owns(r.asserter, asserters)) - kept.keys()
+            if lineage
+            else frozenset()
+        )
         planned.append(
-            Owned(e, links, alias, written, record, len(kept), rewrites, facet, facets_held)
+            Owned(
+                e,
+                links,
+                alias,
+                written,
+                record,
+                kept=len(kept),
+                rewrites=rewrites,
+                facets=facet,
+                facets_held=facets_held,
+                dropped=dropped,
+            )
         )
     return Plan(org, namespace, tuple(planned), now, now_ns)
 
@@ -868,6 +923,59 @@ async def assert_exact(
         owner = Owned(entry, links, AliasDiff(), written, None)
         await _write(Plan(item.org, item.namespace, (owner,), now, now_ns), records=None)
     return written
+
+
+async def assert_lineage_links(
+    owner: ItemRef, links: Sequence[LineageLink], *, writer: Writer, erase: bool = False
+) -> WriteCounts:
+    """Replace the live lineage links of the decision `owner` with `links`, its whole
+    set: what is new is written and what is gone tombstoned, each row `declared`, settled
+    strong by the decision relations' class and asserted by LINEAGE_ASSERTER. Only
+    decision lineage calls it, holding the decision's own lease. With `erase`, every
+    version of each lineage key the decision holds outside the set is deleted, live or
+    tombstoned by this call or an earlier one, so no row names a removed item. Links past
+    `knowledge_links_per_item_max` are not written: counted in `capped` and logged. A
+    `links` that does not fit its owner raises ValueError (`check_lineage`); before the
+    gate it raises as `assert_links` does."""
+    check_lineage(owner.owner_uri, links)
+    if not await links_open():
+        raise not_ready()
+    # A lead here means no trust policy matched: the class settles each row strong.
+    wanted = tuple(
+        LinkAssertion(
+            link.relation,
+            link.from_address,
+            link.to_address,
+            Basis.DECLARED,
+            Authority.LEAD,
+            LINEAGE_ASSERTER,
+        )
+        for link in links
+    )
+    with query_tag("knowledge.links.lineage"):
+        # Its reads choose what is tombstoned and, with `erase`, deleted.
+        with decision_reads():
+            p = await plan(
+                owner.org,
+                owner.namespace,
+                [Entry(owner, writer, links=wanted)],
+                asserters=LINEAGE_ASSERTER,
+                aliases=frozenset(),
+                records=False,
+                lineage=True,
+            )
+        await _write(p, records=None)
+    if erase and (gone := p.dropped_keys(owner.owner_uri)):
+        with query_tag("knowledge.links.lineage_erase"):
+            await store.delete_owned_keys(owner.org, owner.namespace, owner.owner_uri, list(gone))
+    counts = p.counts[owner.owner_uri]
+    if counts.capped:
+        log.warning(
+            "decision %s: %d lineage links past knowledge_links_per_item_max were not written",
+            owner.owner_uri,
+            counts.capped,
+        )
+    return counts
 
 
 async def assert_aliases(

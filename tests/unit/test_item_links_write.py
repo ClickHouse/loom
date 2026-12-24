@@ -544,6 +544,32 @@ async def test_unregistered_relation_is_refused_and_counted(links: Store) -> Non
     assert links.links == []
 
 
+async def test_a_decision_relation_is_refused_to_a_declaration_and_a_derive(
+    links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counts = await declare(A, assertion("kb://docs/b.md", relation="Superseded by"))
+    assert (counts.refused, counts.written) == ({"relation_reserved": 1}, 0)
+
+    def supersedes(i: DeriveInput) -> Contribution:
+        return Contribution(
+            links=tuple(
+                LinkAssertion(
+                    "supersedes", i.owner_address, to, Basis.DECLARED, Authority.LEAD, "field:refs"
+                )
+                for to in i.metadata.get("refs", [])
+            )
+        )
+
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), supersedes),)
+    )
+    await on_wave([stored(doc("kb://docs/d.md", refs=["kb://docs/b.md"]))])
+    assert links.links == []
+    record = links.record("kb://docs/d.md")
+    assert record is not None
+    assert (record["links_refused"], record["counts"]) == (1, {"relation_reserved": 1})
+
+
 async def test_upstream_spelling_is_stored_under_its_name(links: Store) -> None:
     await declare(A, assertion("kb://docs/b.md", relation="Blocked by"))
     [row] = links.live(A.owner_uri).values()

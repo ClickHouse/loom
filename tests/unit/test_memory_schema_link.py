@@ -157,6 +157,29 @@ def test_a_relation_that_requires_an_attribute_is_refused(
     assert ch.calls == [] and fleet["reads"] == 0
 
 
+def test_a_link_by_a_decision_relation_is_refused_on_any_schema(
+    monkeypatch: pytest.MonkeyPatch, fleet: dict[str, Any]
+) -> None:
+    ch = RecordingCH(strict=False).install(monkeypatch)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(
+            h.handle_memory_schema_register(schema(relation="decided_in", address_field="item"))
+        )
+
+    assert refused.value.extra == {"reason": "relation_reserved", "field": "link.relation"}
+    assert refused.value.message.rstrip(".").endswith(
+        "use another relation, registered under a name of your own"
+    )
+    with pytest.raises(ValidationError) as decision:
+        asyncio.run(
+            h.handle_memory_schema_register(
+                schema("decision", relation="decided_in", address_field="item")
+            )
+        )
+    assert decision.value.extra == {"reason": "invalid_link", "field": "link"}
+    assert ch.calls == [] and fleet["reads"] == 0
+
+
 def test_before_every_replica_stores_links_a_link_is_refused_and_nothing_written(
     monkeypatch: pytest.MonkeyPatch, fleet: dict[str, Any]
 ) -> None:

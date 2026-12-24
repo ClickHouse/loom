@@ -73,6 +73,7 @@ from server.knowledge.domain.document_access import source_id
 from server.knowledge.domain.item_links import (
     CHECKS,
     CURSOR_CHARS_MAX,
+    LINEAGE_ASSERTER,
     LINK_STORE_MIGRATION,
     SEED_ORDER_MAX,
     WALK_START,
@@ -230,12 +231,25 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
 _EXTRACTOR: Final = "startsWith(asserter, 'extractor:')"
 
 
+# A row under a decision relation's name or inverse is served only as decision lineage
+# asserted it, and lineage stores the names alone: a row another writer stored under one,
+# such as an older replica's or a namespace relation's that an earlier build registered
+# under one, never is.
+_RESERVED: Final = (
+    "(relation NOT IN {reserved_relations:Array(String)} OR asserter = {lineage_asserter:String})"
+)
+
+
 def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> AuthorityTerms:
     """The one authority rule of every link read: with `strong` only rows stored strong
     and not downgraded, with `all` every row, a downgraded one served as a lead. A row is
     downgraded when its asserter is an extractor version the scope does not let serve
-    strong links. One of two fixed texts, every value bound."""
-    params: dict[str, Any] = {}
+    strong links. Under both, a row under a decision relation's name or inverse is kept
+    only when decision lineage asserted it. One of two fixed texts, every value bound."""
+    params: dict[str, Any] = {
+        "reserved_relations": sorted(relations.reserved_spellings()),
+        "lineage_asserter": LINEAGE_ASSERTER,
+    }
     if isinstance(scope.downgraded, StrongOnly):
         down = (
             f"({_EXTRACTOR} AND NOT ((namespace, asserter) IN "
@@ -245,7 +259,9 @@ def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> Au
     else:
         down = _EXTRACTOR
     served = f"if({down}, 'lead', toString(authority))"
-    where = "" if authority == "all" else f"authority = 'strong' AND NOT ({down})"
+    where = _RESERVED
+    if authority == "strong":
+        where += f" AND authority = 'strong' AND NOT ({down})"
     return AuthorityTerms(where, served, params)
 
 

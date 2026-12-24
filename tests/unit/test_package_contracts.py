@@ -14,8 +14,9 @@ included), classifies both ends of each server import by path, and checks the
 rules below. Imports that break a rule today are listed in
 package_contract_allowlist.txt; the test fails on a new violation and on an
 allow-list line that no longer occurs, so the list only shrinks. It also
-imports the memory read paths first in a fresh process, where an import cycle
-shows that a test session, which imports them after other modules, hides.
+imports the memory read paths and the source profile modules first in a fresh
+process, where an import cycle shows that a test session, which imports them
+after other modules, hides.
 """
 
 from __future__ import annotations
@@ -337,3 +338,21 @@ def test_the_memory_read_paths_import_first_in_a_fresh_process() -> None:
         check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+def test_the_source_profile_modules_import_first_in_a_fresh_process() -> None:
+    # `source_profile` imports `item_links_read` where it reads it: at module load it
+    # would close a cycle through `findings` and `item_links_write`, which reads
+    # `source_profile` as it loads, and either module imported first would fail on a
+    # partially initialized module.
+    for module in ("server.knowledge.app.source_profile", "server.knowledge.app.boilerplate"):
+        done = subprocess.run(
+            [sys.executable, "-c", f"import {module}"],
+            cwd=ROOT,
+            env={**os.environ, "LOOM_ENV_FILE": ""},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 0, (module, done.stderr[-2000:])

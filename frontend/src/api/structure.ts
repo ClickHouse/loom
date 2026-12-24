@@ -208,7 +208,8 @@ export const RELATION_DEFAULTS: RelationFields = {
 };
 
 /** The seed relations' names (server/identity/domain/relation_seed.py; tests/unit/test_relation_seed.py
- *  holds the two equal). A namespace entry of one of them can follow the seed again. */
+ *  holds the two equal). A namespace entry of one of them can follow the seed again; the last
+ *  four are the decision relations, which only decision lineage writes. */
 export const SEED_RELATIONS: readonly string[] = [
   "references",
   "duplicate_of",
@@ -221,6 +222,10 @@ export const SEED_RELATIONS: readonly string[] = [
   "mentions",
   "member_of",
   "moved_to",
+  "decided_in",
+  "supersedes",
+  "restates",
+  "revises",
 ];
 
 export type OntologyStatus = "accepted" | "pending" | "tombstoned";
@@ -344,6 +349,21 @@ export interface OntologyEntry extends Partial<RelationFields> {
   /** A derived rule's path and facet; null for a stored relation, or a rule this server
    *  cannot read, and unset from a server a release behind. */
   derived?: DerivedRule | null;
+  /** A decision relation: links under it are written only by Loom, from decision lineage. */
+  reserved: boolean;
+  /** A relation of the namespace's own that shares a spelling with a decision relation, which
+   *  links read as the decision relation's: on a reserved entry, the namespace's row of its
+   *  name; on a namespace entry, the entry itself, named as a decision relation's inverse or
+   *  listing one of their spellings as its inverse or an alias. */
+  shadowed: boolean;
+}
+
+/** The spellings Loom's decision relations hold, their names and inverses, read off a listing's
+ *  reserved seed entries: links read each one as the decision relation's, whatever namespace
+ *  relation lists it. */
+export function decisionSpellings(entries: readonly OntologyEntry[]): ReadonlySet<string> {
+  const held = entries.filter((e) => e.reserved && e.origin === "seed").flatMap((e) => [e.name, e.inverse]);
+  return new Set(held.filter((s): s is string => !!s));
 }
 
 /** Whether agents are told the namespace's terms, from a list of every accepted term
@@ -380,6 +400,8 @@ function served(e: Partial<OntologyEntry> & Pick<OntologyEntry, "kind" | "name" 
     code_refs_unread: false,
     transitive: false,
     rejected: false,
+    reserved: false,
+    shadowed: false,
     ...e,
   };
 }

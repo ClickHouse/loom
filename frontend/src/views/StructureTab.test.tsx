@@ -9,6 +9,7 @@ import { arriveAt } from "../lib/place";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { NO_STATED_DATE, RECORDED } from "../lib/pastTimeWords";
 import { must } from "../test/must";
+import { axeViolations } from "../test/axe";
 import { StructureTab } from "./StructureTab";
 
 const listMine = vi.hoisted(() => vi.fn());
@@ -33,6 +34,8 @@ const term = vi.hoisted(
       code_refs_unread: false,
       transitive: false,
       rejected: false,
+      reserved: false,
+      shadowed: false,
       ...extra,
     }),
 );
@@ -1331,7 +1334,7 @@ describe("StructureTab team vocabulary", () => {
         created_by: "",
         updated_at: "1970-01-01T00:00:00Z",
       }),
-      term("relation_verb", "supersedes", { ...relation, origin: "namespace" }),
+      term("relation_verb", "replaces", { ...relation, origin: "namespace" }),
     );
     signIn("admin");
     render(<StructureTab />);
@@ -1341,7 +1344,7 @@ describe("StructureTab team vocabulary", () => {
     // A seed relation was never changed here: no 1970 date, no author.
     expect(within(seed).getByText("—")).toBeInTheDocument();
     expect(seed).not.toHaveTextContent("1970");
-    const own = await rowOf("supersedes");
+    const own = await rowOf("replaces");
     expect(within(own).getByText("Namespace")).toBeInTheDocument();
     expect(own).toHaveTextContent("by ana@acme.com");
     await userEvent.click(screen.getByRole("button", { name: "Edit fixes" }));
@@ -1798,6 +1801,183 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await waitFor(() => expect(screen.getByRole("button", { name: "Still accurate: Customer" })).toHaveFocus());
       expect(whatChanged("Customer")).toHaveAttribute("aria-expanded", "true");
+    });
+  });
+
+  describe("a decision relation", () => {
+    const RESERVED = "Links under this name are written only by Loom, from decision lineage.";
+    const SHADOWED =
+      "This namespace's own supersedes relation is no longer used for links. Register it under another name, point source profiles and schemas at that name, then retire this one from the row's menu.";
+    const decision = (name: string, inverse: string, extra: Partial<OntologyEntry> = {}) =>
+      term("relation_verb", name, {
+        ...api.RELATION_DEFAULTS,
+        origin: "seed",
+        inverse,
+        created_by: "",
+        updated_at: "1970-01-01T00:00:00Z",
+        reserved: true,
+        ...extra,
+      });
+    const rowWith = async (text: string) => must((await screen.findByText(text)).closest("li"), `the row of ${text}`);
+
+    it("is Loom's: the Seed badge and its inverse, no edit, no status change and no menu", async () => {
+      listed(decision("revises", "revised_by"));
+      signIn("admin");
+      const { container } = render(<StructureTab />);
+      const row = await rowWith(RESERVED);
+      expect(within(row).getByText("Seed")).toBeInTheDocument();
+      expect(within(row).getByText("inverse revised_by")).toBeInTheDocument();
+      expect(within(row).getByText("—")).toBeInTheDocument();
+      expect(within(row).queryAllByRole("button")).toEqual([]);
+      expect(screen.queryByRole("button", { name: "Edit revises" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retire revises" })).toBeNull();
+      expect(await axeViolations(container)).toEqual([]);
+    });
+
+    it("over the namespace's own row of its name says so, with a menu that retires that row", async () => {
+      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowWith(SHADOWED);
+      expect(within(row).getByText(RESERVED)).toBeInTheDocument();
+      expect(
+        within(row)
+          .getAllByRole("button")
+          .map((b) => b.getAttribute("aria-label")),
+      ).toEqual(["Actions for supersedes"]);
+      await userEvent.click(within(row).getByRole("button", { name: "Actions for supersedes" }));
+      const retire = await screen.findByRole("menuitem", { name: "Retire this namespace's relation" });
+      expect(retire.className).toMatch(/danger/);
+    });
+
+    it("keeps the Retire listed for a writer, unavailable with the role it needs, and sends nothing", async () => {
+      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      signIn("writer");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      const retire = await screen.findByRole("menuitem", { name: "Retire this namespace's relation" });
+      expect(retire).toHaveAttribute("aria-disabled", "true");
+      expect(retire).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+      await userEvent.click(retire);
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing when the confirm is cancelled", async () => {
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Retire this namespace's relation" }));
+      await waitFor(() =>
+        expect(confirmAction).toHaveBeenCalledWith({
+          title: "Retire this namespace's supersedes relation?",
+          message:
+            "Links already ignore it. Memory extraction in this namespace also stops using supersedes as a verb.",
+          confirmLabel: "Retire",
+          danger: true,
+        }),
+      );
+      expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    it("retires the namespace's row once confirmed, reads the list again and then shows a plain reserved row", async () => {
+      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      listed(decision("supersedes", "superseded_by"));
+      const reads = vi.mocked(api.listOntology).mock.calls.length;
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Retire this namespace's relation" }));
+      await waitFor(() =>
+        expect(api.registerOntologyTerm).toHaveBeenCalledWith(expect.objectContaining(scope), {
+          kind: "relation_verb",
+          name: "supersedes",
+          description: "",
+          cardinality: "",
+          status: "tombstoned",
+        }),
+      );
+      expect(toast).toHaveBeenCalledWith("Retired this namespace's supersedes relation", "ok");
+      await waitFor(() => expect(screen.queryByText(SHADOWED)).toBeNull());
+      expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads);
+      const row = await rowWith(RESERVED);
+      expect(within(row).queryAllByRole("button")).toEqual([]);
+    });
+
+    // Fails if Open in the name check opens the edit dialog for a decision relation, whose
+    // save would store a memory verb the list never shows.
+    it("brings a new name that is a decision relation to its row and opens no dialog for it", async () => {
+      listed(decision("supersedes", "superseded_by"));
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowWith(RESERVED);
+      await userEvent.click(screen.getByRole("button", { name: "Add term" }));
+      const dialog = await screen.findByRole("dialog", { name: "Add term" });
+      await userEvent.click(within(dialog).getByLabelText("Kind"));
+      const kinds = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+      await userEvent.click(within(kinds).getByText("Relation"));
+      await userEvent.type(within(dialog).getByLabelText("Name"), "supersedes");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Open supersedes" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(within(row).getByText("supersedes")).toHaveFocus());
+      expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    it("says that links no longer use a namespace relation named as a decision relation's inverse", async () => {
+      listed(
+        decision("revises", "revised_by"),
+        term("relation_verb", "revised_by", {
+          ...api.RELATION_DEFAULTS,
+          origin: "namespace",
+          inverse: "amended_by",
+          shadowed: true,
+        }),
+      );
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowOf("revised_by");
+      expect(row).toHaveTextContent(
+        "Links no longer use this relation: revised_by now spells one of Loom's decision relations. Register it under another name, point source profiles and schemas at that name, then retire this one.",
+      );
+      expect(within(row).queryByText(RESERVED)).toBeNull();
+      expect(within(row).getByRole("button", { name: "Retire revised_by" })).toBeInTheDocument();
+    });
+
+    // Fails if a relation that lost only its inverse is told that links no longer use it,
+    // and so to give up a name links still read.
+    it("names the spelling a namespace relation lost to a decision relation, and keeps its edit", async () => {
+      listed(
+        decision("revises", "revised_by"),
+        term("relation_verb", "amends", {
+          ...api.RELATION_DEFAULTS,
+          origin: "namespace",
+          inverse: "revised_by",
+          aliases: ["changes"],
+          shadowed: true,
+        }),
+      );
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowOf("amends");
+      expect(row).toHaveTextContent(
+        "Links read revised_by as one of Loom's decision relations, not as this one. Edit this relation to give it another inverse or alias.",
+      );
+      expect(row).not.toHaveTextContent("Links no longer use this relation");
+      expect(within(row).getByRole("button", { name: "Retire amends" })).toBeInTheDocument();
+    });
+
+    it("says why the retire failed", async () => {
+      const refused = new Error("refused");
+      vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(refused);
+      listed(decision("supersedes", "superseded_by", { shadowed: true }));
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Retire this namespace's relation" }));
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't change supersedes", refused));
+      expect(toast).not.toHaveBeenCalled();
     });
   });
 });

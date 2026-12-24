@@ -31,6 +31,10 @@ _SEED = {
     "mentions",
     "member_of",
     "moved_to",
+    "decided_in",
+    "supersedes",
+    "restates",
+    "revises",
 }
 
 

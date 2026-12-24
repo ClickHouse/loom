@@ -76,7 +76,9 @@ class ValidationError(LoomServerError):
     `namespace.register_ontology` answers it with `reason` `relation_fields_on_kind`,
     `relation_name`, `relation_endpoint`, `relation_direction`, `relation_attribute`,
     `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
-    `relation_unreadable`, with the `field` at fault for a relation field;
+    `relation_unreadable`, with the `field` at fault for a relation field, or
+    `relation_reserved` for relation fields or a derived rule on a decision relation's
+    name, which only decision lineage writes;
     `transitive_on_kind`, `aliases_on_attribute`, `description_too_long`, `code_refs_max`,
     `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
     `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
@@ -122,8 +124,8 @@ class ValidationError(LoomServerError):
     `field` at fault for a `link` whose address field is no string identity field, whose
     title field is no other string field, or that a built-in record kind's schema
     declares, or with the relation's refusal (`relation_unknown`, `relation_retired`,
-    `endpoint_type`, `derived_relation`, `attribute_missing` for a relation that requires
-    an attribute) at `link.relation`; nothing was written.
+    `endpoint_type`, `derived_relation`, `relation_reserved`, `attribute_missing` for a
+    relation that requires an attribute) at `link.relation`; nothing was written.
     `memory.record.write` answers it with `reason` `invalid_address` for a record of a
     schema that declares a `link` whose address field holds no item address or whose key
     makes an address over 2,048 characters, or with the relation's refusal, and nothing
@@ -154,9 +156,10 @@ class ValidationError(LoomServerError):
     was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
     with the `field` at fault, such as `profile.links[0].relation`, and `reason`
     `relation_unknown`, `relation_retired`, `derived_relation` (a derived rule, computed at
-    read and never stored), `profile_endpoint_type`, `profile_attribute`,
-    `profile_template`, `person_edges_off` or `rule_id_reserved`, and for its reference
-    extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
+    read and never stored), `relation_reserved` (a decision relation, which only decision
+    lineage writes), `profile_endpoint_type`, `profile_attribute`, `profile_template`,
+    `person_edges_off` or `rule_id_reserved`, and for its reference extractors with the
+    `extractor` too: `extractor_duplicate` for an id two entries take,
     `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
     `limit`) for more than the deployment runs, `rule_id_shared` for an id a field rule
     has, `profile_key_kind` for a key output's kind longer than 32 characters and

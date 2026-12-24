@@ -312,12 +312,45 @@ def _refusal(p: SourceProfile) -> ValidationError:
             "profile.links[0].template",
         ),
         ({"links": [{**FIXED_BY, "id": "text"}]}, "rule_id_reserved", "profile.links[0].id"),
+        (
+            {"links": [{**FIXED_BY, "relation": "supersedes"}]},
+            "relation_reserved",
+            "profile.links[0].relation",
+        ),
     ],
 )
 def test_each_validate_reason(keys: dict[str, Any], reason: str, field: str) -> None:
     e = _refusal(_profile(**keys))
     assert (e.code, e.extra["reason"], e.extra["field"]) == ("VALIDATION_FAILED", reason, field)
     assert e.message.startswith(field + ": ")
+
+
+def test_a_rule_naming_a_decision_relation_says_who_writes_it() -> None:
+    e = _refusal(_profile(links=[{**FIXED_BY, "relation": "Restated by"}]))
+    assert (e.extra["reason"], e.extra["field"]) == (
+        "relation_reserved",
+        "profile.links[0].relation",
+    )
+    assert e.message == (
+        "profile.links[0].relation: relation restates is written only by Loom, from decision "
+        "lineage; use another relation, registered under a name of your own"
+    )
+
+
+def test_a_rule_under_a_spelling_of_a_relation_named_as_a_decision_inverse_is_refused() -> None:
+    """Fails when a namespace relation an earlier build stored under a decision relation's
+    inverse still resolves its inverse or aliases: a rule would store links under the
+    decision relation's spelling."""
+    ix = relations.index(
+        [relations.RelationDef("revised_by", inverse="amended_by", aliases=("amends",))]
+    )
+    for spelling in ("amends", "amended_by"):
+        with pytest.raises(ValidationError) as e:
+            source_profile.validate(_profile(links=[{**FIXED_BY, "relation": spelling}]), ix)
+        assert (e.value.extra["reason"], e.value.extra["field"]) == (
+            "relation_unknown",
+            "profile.links[0].relation",
+        )
 
 
 def test_a_valid_profile_passes() -> None:
@@ -349,7 +382,9 @@ def test_a_valid_profile_passes() -> None:
 def test_unknown_relation_text_is_the_helpers() -> None:
     index = relation_world(retired=("blocks",))
     e = _refusal(_profile(links=[{**FIXED_BY, "relation": "fixxes"}]))
-    assert e.message == "profile.links[0].relation: " + relations.unknown_text("fixxes", index)
+    assert e.message == "profile.links[0].relation: " + relations.unknown_text(
+        "fixxes", index, writable=True
+    )
 
 
 def _update(**fields: Any) -> KnowledgeSourceUpdateInput:

@@ -67,6 +67,8 @@ function term(kind: OntologyEntry["kind"], name: string, extra: Partial<Ontology
     code_refs_unread: false,
     transitive: false,
     rejected: false,
+    reserved: false,
+    shadowed: false,
     ...extra,
   };
 }
@@ -1073,7 +1075,7 @@ describe("TermDialog", () => {
     });
 
     it("offers no follow-the-seed for a namespace relation of its own name", () => {
-      open({ ...seedFixes, name: "supersedes", origin: "namespace" });
+      open({ ...seedFixes, name: "replaces", origin: "namespace" });
       expect(screen.queryByRole("button", { name: "Follow the seed" })).toBeNull();
     });
   });

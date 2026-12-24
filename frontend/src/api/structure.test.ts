@@ -6,6 +6,7 @@ vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof i
 import {
   RELATION_DEFAULTS,
   confirmOntology,
+  decisionSpellings,
   listOntology,
   listOntologyNames,
   listRecordSchemas,
@@ -63,7 +64,41 @@ describe("structure client", () => {
       code_refs_unread: false,
       transitive: false,
       rejected: false,
+      reserved: false,
+      shadowed: false,
     });
+  });
+
+  it("reads a decision relation's reserved and shadowed flags as served, and false when left out", async () => {
+    const seed = { kind: "relation_verb", status: "accepted", description: "", cardinality: "", origin: "seed" };
+    post.mockResolvedValueOnce({
+      entries: [
+        { ...seed, name: "fixes" },
+        { ...seed, name: "supersedes", reserved: true, shadowed: true },
+        { ...seed, name: "revises", reserved: true, shadowed: false },
+      ],
+    });
+    const entries = await listOntology(id);
+    expect(entries.map((e) => [e.name, e.reserved, e.shadowed])).toEqual([
+      ["fixes", false, false],
+      ["supersedes", true, true],
+      ["revises", true, false],
+    ]);
+  });
+
+  // Fails if a namespace relation's spelling or a reserved entry without an inverse counts
+  // as a decision relation's: a row would then name a spelling it did not lose.
+  it("reads the decision relations' names and inverses off the reserved seed entries alone", async () => {
+    const seed = { kind: "relation_verb", status: "accepted", description: "", cardinality: "", origin: "seed" };
+    post.mockResolvedValueOnce({
+      entries: [
+        { ...seed, name: "fixes", inverse: "fixed_by" },
+        { ...seed, name: "revises", inverse: "revised_by", reserved: true },
+        { ...seed, name: "restates", reserved: true },
+        { ...seed, name: "supersedes", inverse: "replaced_by", origin: "namespace", reserved: true },
+      ],
+    });
+    expect([...decisionSpellings(await listOntology(id))].sort()).toEqual(["restates", "revised_by", "revises"]);
   });
 
   // Fails if a degraded listing reads as whole: a ref edit would then drop the refs it hid.
@@ -141,6 +176,8 @@ describe("structure client", () => {
     code_refs_unread: false,
     transitive: false,
     rejected: false,
+    reserved: false,
+    shadowed: false,
   };
 
   // Fails if a save sends no status (the server stores that as accepted) or sends the

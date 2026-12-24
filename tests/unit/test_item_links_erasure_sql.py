@@ -19,8 +19,14 @@ from server.erasure.store import steps_item_links as steps
 from server.erasure.store.mutations import doc_filter_scope
 from server.erasure.store.predicates import NS_EQ, person_ends
 from server.knowledge.domain import link_checks
-from server.knowledge.domain.addresses import ENTITY_KEY_CHARS_MAX, key, person_address
+from server.knowledge.domain.addresses import (
+    ENTITY_KEY_CHARS_MAX,
+    decision_address,
+    key,
+    person_address,
+)
 from server.knowledge.domain.item_links import (
+    LINEAGE_ASSERTER,
     Authority,
     Basis,
     ItemRef,
@@ -251,6 +257,50 @@ async def test_a_namespace_erasure_leaves_other_namespaces(tmp_path: Path) -> No
                 {"org": ORG, "ns": "pub"},
             )
             assert int(row["n"]) == 0, s.table
+
+
+async def test_a_decisions_lineage_rows_leave_no_residue(tmp_path: Path) -> None:
+    """A decision owns its lineage rows in its collection or in the collection's mirror:
+    the namespace step of each and bo's user step leave none, by the census too."""
+    mirror = "acl-0123456789abcdef01234567"
+    rows = [
+        link(
+            decision_address(ns, "db-choice"),
+            "kb://a.md",
+            ns=ns,
+            user="bo",
+            asserter=LINEAGE_ASSERTER,
+            relation="decided_in",
+        )
+        for ns in ("pub", mirror)
+    ]
+    subs = [s for s in census._CENSUS if s.table in ("loom.item_links", "loom.item_link_ends")]
+    user = {"spellings": SPELLINGS, **person_ends(ORG, SPELLINGS)}
+
+    async def residue(ch: Any, step: str) -> list[int]:
+        out = []
+        for s in subs:
+            for ns in ("pub", mirror) if step == "namespace" else ("",):
+                pred = s.user_pred if step == "user" else s.ns_pred or NS_EQ
+                [row] = await ch.query_all(
+                    f"SELECT count() AS n FROM {s.table} WHERE org = {{org:String}} AND {pred}",
+                    {"org": ORG, "ns": ns, **user},
+                )
+                out.append(int(row["n"]))
+        return out
+
+    for step in ("namespace", "user"):
+        (tmp_path / step).mkdir()
+        ch = kept(tmp_path / step)
+        await insert(ch, "loom.item_links", rows)
+        assert all(await residue(ch, step))
+        if step == "user":
+            await _erase_user(ch)
+        else:
+            for ns in ("pub", mirror):
+                await steps.delete_links_by_namespace(ORG, ns, ch=ch)
+        assert set(await residue(ch, step)) == {0}
+        assert await count(ch, "loom.item_links") + await count(ch, "loom.item_link_ends") == 0
 
 
 async def test_a_run_stopped_between_two_deletes_finds_the_rest(tmp_path: Path) -> None:

@@ -22475,6 +22475,8 @@ export interface OntologyEntry {
   entity?: EntitySpec | null;
   derived?: OntologyDerivedRule | null;
   sha256?: string;
+  reserved?: boolean;
+  shadowed?: boolean;
 }
 
 export interface RelationAttribute {

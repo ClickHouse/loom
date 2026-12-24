@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -547,3 +548,190 @@ def test_unknown_text_names_the_registered_relations() -> None:
     assert many.endswith("r13, r14, r15 and 4 more (namespace.list_ontology).")
     assert "r16" not in many and "gone" not in many
     assert text([]).endswith("Registered: none (namespace.list_ontology).")
+    # A writer is not offered a decision relation, which it is refused; a read, which
+    # reads them, is.
+    reserved = [d.name for d in relations.seed() if d.reserved]
+    written = unknown_text("shuts", SEED, writable=True)
+    assert "fixes" in written and not any(n in written for n in reserved)
+    read = unknown_text("shuts", SEED)
+    assert all(n in read for n in ("decided_in", "fixes", "restates"))
+
+
+# --- the decision relations -------------------------------------------------------------
+
+_D = "decision:eng/decision%3Aab12"
+
+
+@pytest.mark.parametrize(
+    ("spelling", "start", "end", "relation"),
+    [
+        ("decided_in", ("item", "kb://docs/a.md"), ("item:decision", _D), "decided_in"),
+        ("supersedes", ("item:decision", f"{_D}/2"), ("item:decision", f"{_D}/1"), "supersedes"),
+        ("restates", ("item:decision", _D), ("item:decision", "decision:ops/k"), "restates"),
+        ("Revised by", ("item:decision", "decision:ops/k"), ("item:decision", _D), "revises"),
+    ],
+)
+def test_a_decision_relation_is_written_only_by_decision_lineage(
+    spelling: str, start: tuple[str, str], end: tuple[str, str], relation: str
+) -> None:
+    (from_end, from_address), (to_end, to_address) = start, end
+    assert normalise(SEED, spelling, from_end, to_end, from_address, to_address) == Refusal(
+        "relation_reserved", "relation", relation
+    )
+    n = normalise(SEED, spelling, from_end, to_end, from_address, to_address, lineage=True)
+    assert isinstance(n, Normalised) and n.relation == relation and n.definition.reserved
+
+
+def test_decided_from_a_decision_to_an_item_is_stored_as_decided_in() -> None:
+    n = normalise(SEED, "decided_from", "item:decision", "item", _D, "kb://a.md", lineage=True)
+    assert isinstance(n, Normalised)
+    assert (n.relation, n.from_address, n.to_address, n.swapped) == (
+        "decided_in",
+        "kb://a.md",
+        _D,
+        True,
+    )
+    assert relations.reserved_text("supersedes") == (
+        "relation supersedes is written only by Loom, from decision lineage; use another "
+        "relation, registered under a name of your own"
+    )
+
+
+def test_a_namespace_entry_may_not_give_a_decision_relation_relation_fields() -> None:
+    reserved = Refusal("relation_reserved", "name", "revises")
+    assert _check(RelationDef("revises", inverse="revised_by")) == reserved
+    assert _check(RelationDef("revises", derived=_RULE)) == reserved
+    assert _check(RelationDef("revises", status="pending", aliases=("changes",))) == reserved
+    # A memory verb of the name passes: judged as sent, never with the seed's fields.
+    assert _check(RelationDef("supersedes", description="A newer memory replaces it.")) is None
+    # Another relation may not take a decision relation's spelling.
+    assert _check(RelationDef("replaces", aliases=("superseded_by",))) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "superseded_by", "supersedes"
+    )
+
+
+def test_a_namespace_row_of_a_decision_relation_can_be_retired_or_cleared_not_restored() -> None:
+    stored = RelationDef(
+        "supersedes", inverse="superseded_by", to_types=("item",), status="tombstoned"
+    )
+    assert _check(stored) is None  # a Retire carries the stored fields
+    assert _check(RelationDef("supersedes")) is None  # every relation field cleared
+    assert _check(replace(stored, status="accepted")) == Refusal(
+        "relation_reserved", "name", "supersedes"
+    )
+
+
+def test_a_namespace_relation_named_as_a_decision_relations_inverse_can_be_retired() -> None:
+    """Fails when a relation an earlier build stored under an inverse the seed now holds
+    can be neither edited away nor retired: the retire is its way out."""
+    stored = RelationDef("revised_by", inverse="amended_by", status="tombstoned")
+    assert relations.spells_reserved("Revised by") and not relations.is_reserved("revised_by")
+    assert _check(stored) is None
+    assert _check(replace(stored, status="accepted")) == Refusal(
+        "relation_alias_conflict", "name", "revised_by", "revises"
+    )
+
+
+def test_a_relation_listing_a_decision_relations_spelling_can_be_retired_not_kept_live() -> None:
+    """Fails when a relation an earlier build stored with a decision relation's inverse as
+    its own inverse or an alias cannot be retired with its stored fields, as Structure's
+    Retire sends it, or when an edit that keeps the spelling passes."""
+    stored = RelationDef("amends", inverse="revised_by")
+    assert _check(replace(stored, status="tombstoned")) is None
+    assert _check(stored) == Refusal("relation_alias_conflict", "inverse", "revised_by", "revises")
+    assert _check(replace(stored, inverse="amended_by")) is None
+    # A retire is still refused a spelling another namespace relation holds.
+    others = index([RelationDef("changes", inverse="changed_by")])
+    retired = RelationDef("amends", aliases=("changed_by",), status="tombstoned")
+    assert _check(retired, others) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "changed_by", "changes"
+    )
+
+
+@pytest.mark.parametrize(
+    ("rel", "shadowed"),
+    [
+        (RelationDef("supersedes", inverse="replaced_by"), True),
+        (RelationDef("revised_by", to_types=("item",)), True),
+        (RelationDef("amends", inverse="revised_by"), True),
+        (RelationDef("amends", aliases=("Superseded by",)), True),
+        (RelationDef("supersedes", derived=_RULE), True),
+        (RelationDef("supersedes", description="A memory verb."), False),
+        (RelationDef("restated_by"), False),
+        (RelationDef("amends", inverse="amended_by"), False),
+    ],
+)
+def test_a_relation_is_shadowed_when_it_shares_a_decision_relations_spelling(
+    rel: RelationDef, shadowed: bool
+) -> None:
+    assert relations.shadowed(rel) is shadowed
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [RelationDef("supersedes", inverse="replaced_by", to_types=("item",))],
+        [RelationDef("supersedes")],
+        [RelationDef("supersedes", inverse="replaced_by", status="tombstoned")],
+        [],
+    ],
+    ids=["relation_fields", "empty", "tombstoned", "unreadable"],
+)
+def test_the_index_keeps_the_seed_decision_relation_over_any_namespace_row(
+    rows: list[RelationDef],
+) -> None:
+    ix = index(rows, unreadable=() if rows else ("supersedes",))
+    assert ix.relations["supersedes"] == relations.seed_entry("supersedes")
+    assert ix.spellings["supersedes"] == ("supersedes", False)
+    assert ix.spellings["superseded_by"] == ("supersedes", True)
+    assert "replaced_by" not in ix.spellings
+
+
+def test_a_namespace_relation_named_as_a_decision_relation_is_left_out_with_its_spellings(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a relation an earlier build stored under a decision relation's inverse
+    keeps its inverse or aliases: a writer naming one would store rows under the decision
+    relation's spelling."""
+    rows = [
+        RelationDef("revised_by", inverse="amended_by", aliases=("amends",)),
+        RelationDef("revises", inverse="x"),
+        RelationDef("superseded_by"),
+    ]
+    with caplog.at_level(logging.WARNING):
+        ix = index(rows, unreadable=("restated_by",))
+    assert "revised_by" not in ix.relations and "superseded_by" not in ix.relations
+    assert ix.spellings["revised_by"] == ("revises", True)
+    assert ix.spellings["superseded_by"] == ("supersedes", True)
+    assert ix.spellings["restated_by"] == ("restates", True)
+    assert not {"amends", "amended_by", "x"} & ix.spellings.keys()
+    assert normalise(ix, "amends", "item", "item", "kb://a.md", "kb://b.md") == Refusal(
+        "relation_unknown", "relation", "amends"
+    )
+    assert [r.message for r in caplog.records] == [
+        "relation revised_by spells a decision relation; the link registry ignores the "
+        "namespace row",
+    ]
+
+
+def test_a_decision_relations_spelling_wins_over_a_namespace_inverse_or_alias(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a namespace relation that lists a decision relation's spelling keeps
+    it, as a spelling or as the inverse a link to it reads under, or when the override is
+    logged as two claims that refuse links under it."""
+    rows = [
+        RelationDef("amends", inverse="revised_by", aliases=("changes",)),
+        RelationDef("replaces", aliases=("revised_by",)),
+    ]
+    with caplog.at_level(logging.WARNING):
+        ix = index(rows)
+    assert ix.spellings["revised_by"] == ("revises", True)
+    assert ix.spellings["amends"] == ix.spellings["changes"] == ("amends", False)
+    assert ix.spellings["replaces"] == ("replaces", False)
+    assert (ix.relations["amends"].inverse, ix.relations["amends"].aliases) == ("", ("changes",))
+    assert ix.inverse_of("amends") == "" and ix.relations["replaces"].aliases == ()
+    assert [r.message for r in caplog.records] == [
+        "relation amends lists a decision relation's spelling as its inverse or an alias; "
+        "links under that spelling read the decision relation",
+    ]
