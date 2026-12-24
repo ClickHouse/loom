@@ -1123,10 +1123,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     from server.knowledge.app import catalog_fetch, source_access
 
     _check_call(input)
-    # Before any read: an unknown field name is refused alike for every address. The names
-    # are an item's, a read of one document's and `deferred`, which every item keeps: a
-    # call of several reads each item as a call of one with the same `fields`.
-    keep = _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
+    keep = fetch_projection(input)
     if input.items is not None:
         return await _items_answer(input, keep)
     address = catalog_fetch.card_of(input)
@@ -1138,7 +1135,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
-    _check_document(input, past=past)
+    check_document(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
@@ -1513,6 +1510,14 @@ async def _items_answer(
     return await fetch_items.handle_items(input, handle_knowledge_get, keep)
 
 
+def fetch_projection(input: KnowledgeGetInput) -> frozenset[str] | None:
+    """The fields a `knowledge.get` answer keeps (`read_projection.resolve`), refusing an
+    unknown name before any read, alike for every address. The names are an item's, a
+    read of one document's and `deferred`, which every item keeps: a call of several reads
+    each item as a call of one with the same `fields`."""
+    return _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
+
+
 def _check_call(input: KnowledgeGetInput) -> None:
     """Refuse, before any read, the documents a call names (`check_items`) and `fresh`
     where no read serves it (`check_fresh`); price a read with `fresh`, which waits on its
@@ -1592,9 +1597,10 @@ def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool],
     )
 
 
-def _check_document(input: KnowledgeGetInput, *, past: bool) -> None:
+def check_document(input: KnowledgeGetInput, *, past: bool) -> None:
     """Refuse, before any read, what a read of one document cannot serve of the turns,
-    `lines`, `chars` and `machine_authored` it names."""
+    `lines`, `chars` and `machine_authored` it names; `past` when it names `known_as_of`
+    or `revision`."""
     _check_turns(input, past=past)
     _check_lines(input)
     _check_chars(input)

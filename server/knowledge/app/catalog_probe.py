@@ -70,7 +70,6 @@ from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import AuthInsufficientError, LoomServerError, ValidationError, error_kind
 from server.knowledge.api.models_catalog import ExampleResult
 from server.knowledge.api.models_knowledge import (
-    FetchItemOut,
     KnowledgeGetInput,
     KnowledgeListInput,
     KnowledgeSearchInput,
@@ -112,8 +111,6 @@ from server.llm import customer
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.observability import degradations
 from server.operations.base import Role
-from server.operations.read_projection import FETCH_ALWAYS
-from server.operations.read_projection import resolve as resolve_projection
 
 log = logging.getLogger(__name__)
 
@@ -332,27 +329,26 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
 
 
 def check_before_read(payload: BaseModel) -> None:
-    """Raise ValidationError for an expected call's input that its model takes and its
-    op's handler refuses before any read. Only `knowledge.get` is checked, in its
-    handler's order: no document named, `items` beside a field of a read of one document,
-    more `items` than `knowledge_fetch_max_items` (with `links`,
-    `knowledge_links_traverse_max_seeds`) or an item's range a read of one document
-    refuses (`document_reads.check_items`); `fresh` with `known_as_of` or `revision`, or
-    over more documents than `knowledge_fetch_fresh_max_items`
-    (`document_reads.check_fresh`); and a name in `fields` its answer does not have
-    (`read_projection.resolve`). Each message names the field, not a value sent, and the
-    check records no budget shape. The card write refuses such a call
-    (`catalog_admin._check_calls`); the probe sends it, and the handler's 422 flags the
-    card."""
+    """Raise ValidationError for a `knowledge.get` input its handler refuses before any
+    read, recording no budget shape: `document_reads.check_items`, `check_fresh`,
+    `fetch_projection` and, for an address that is no card of the namespace,
+    `check_document`."""
+    from server.knowledge.app import catalog_fetch  # catalog_fetch imports this module
+
     if not isinstance(payload, KnowledgeGetInput):
         return
     document_reads.check_items(payload)
     document_reads.check_fresh(payload)
     try:
-        resolve_projection(FetchItemOut, payload.fields, always=FETCH_ALWAYS)
+        document_reads.fetch_projection(payload)
     except ValidationError as e:
-        # The projection's message lists the names sent; this one names the field alone.
-        raise ValidationError(_UNKNOWN_FIELD, reason="unknown_field", field="fields") from e
+        # The projection's message lists the names sent; this one names the argument alone.
+        raise ValidationError(_UNKNOWN_FIELD) from e
+    # The handler reads a card of the namespace the reader is shown without this check, so
+    # a card's address is left to it.
+    if payload.items is None and catalog_fetch.card_of(payload) is None:
+        past = payload.known_as_of is not None or payload.revision is not None
+        document_reads.check_document(payload, past=past)
 
 
 def _refusal(e: Exception) -> str | None:
