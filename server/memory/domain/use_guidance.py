@@ -145,7 +145,7 @@ class OtherClaim(BaseModel):
     # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
     # when the comparison that lists it already carries `RESPONSE_BODIES` bodies, when
     # the search keeps reviewed rows only and no person other than the writer attested
-    # the text, or when a stack that withholds `medium` rows lists a `medium` claim.
+    # the text.
     body: str | None
     # How the head's content entered memory, as the row stores it: a reader fences the
     # body of an `imported` or `external` claim as data.

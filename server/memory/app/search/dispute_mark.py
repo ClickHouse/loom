@@ -14,8 +14,8 @@ compared and the namespace's definitions were all located. Every other outcome i
 A search that keeps reviewed rows only serves another claim's body only when a person
 other than its writer attested the claim's current content; any other claim is listed
 without its body and the object reads `incomplete`. A stack whose recent section
-withholds `medium` rows lists no other claim labelled `medium`, as it lists no such row,
-and the object reads `incomplete` (`without_medium_claims`).
+withholds `medium` rows lists no other claim labelled `medium`, as its recent entries
+list no such row, and the object reads `incomplete` (`without_medium_claims`).
 """
 
 from __future__ import annotations
@@ -228,9 +228,12 @@ def marked(guidance: UseGuidance, mark: Mark | None) -> UseGuidance:
 
 def without_medium_claims(mark: Mark | None) -> Mark | None:
     """`mark` as a listing that withholds `medium` rows serves it: another claim whose
-    head is labelled `medium` is left out whole, as the row itself is (the label is read
-    over the whole value, so its term and its note are withheld with its body), and the
-    object then reads `incomplete`. `mark` as it is when it lists no such claim."""
+    head is labelled `medium` is left out whole, as a recent entry of that label is (the
+    label is read over the whole value, so its term and its note are withheld with its
+    body), and the object then reads `incomplete`. The claim was counted before it was
+    left out: it holds one of the places and one of the bodies of its comparison, so the
+    object may list fewer claims than it has places for. `mark` as it is when it lists no
+    such claim."""
     if mark is None or mark.detail is None:
         return mark
     listed = [

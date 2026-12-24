@@ -1174,9 +1174,9 @@ def dispute_fields(guidance: UseGuidance | None) -> tuple[Any, ...]:
     )
 
 
-async def _listed(*rows: dict[str, Any], addressed: str = "n", **kwargs: Any) -> list[UseGuidance]:
+async def _listed(*rows: dict[str, Any], addressed: str = "n") -> list[UseGuidance]:
     """Each row's guidance decided again with its mark, as a path that lists rows does."""
-    marks = await dispute_mark.row_marks("o", addressed, list(rows), **kwargs)
+    marks = await dispute_mark.row_marks("o", addressed, list(rows))
     return [
         dispute_mark.marked(guidance_for_row(row), mark)
         for row, mark in zip(rows, marks, strict=True)
@@ -1285,8 +1285,7 @@ async def test_a_slow_row_mark_reads_unknown_within_the_deadline(
     namespace["hold"] = asyncio.Event()  # never set: the locate does not answer
     loop = asyncio.get_running_loop()
     started = loop.time()
-    with cut_deadline.cut_at(started + 0.1):
-        [listed] = await _listed(_served(namespace, A))
+    [listed] = await _listed(_served(namespace, A))
     assert loop.time() - started < 2
     assert listed.dispute == "unknown" and listed.definition_dispute is None
     assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]
