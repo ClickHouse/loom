@@ -63,7 +63,7 @@ its own rule for who removes it and what the answer counts.
 `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, and so does `update`
 for a change the source does not take, where the field's own refusal does not answer
 first; `paused`, which pauses or resumes it, is one of
-[the changes it takes](../features/knowledge.md#a-source-assigned-to-a-worker-subject).
+[the changes it takes](../features/knowledge.md#what-update-changes-on-a-worker-source).
 `sync_now` records a refresh
 request for a registration that keeps copies
 ([pause, resume and refresh on request](mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request))

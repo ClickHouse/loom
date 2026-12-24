@@ -1710,10 +1710,10 @@ owner with the writer role or a namespace administrator, in a request that decla
 session protection: the rule its removal has. A person who is neither is answered
 `CONNECTION_UNAVAILABLE`, a caller with no personal sign-in (a service account)
 `AUTH_INSUFFICIENT` (403), and `paused` beside another change is refused: with that
-change's own refusal where one answers first (`BAD_CONFIG` `card_alone` beside a card
-field and `reads_as_alone` beside `reads_as`, `VALIDATION_FAILED` `screening_alone`
-beside `secret_policy`), and otherwise with `SOURCE_WORKER_OWNED`. Under the
-namespace's source lease the handler reads the
+change's own refusal where one answers first (for example `BAD_CONFIG` `card_alone`
+beside a card field and `reads_as_alone` beside `reads_as`, `VALIDATION_FAILED`
+`screening_alone` beside `secret_policy`), and otherwise with `SOURCE_WORKER_OWNED`.
+Under the namespace's source lease the handler reads the
 registration again and writes one new version of its row with the flag changed and its
 id, owner, selection and creation kept (`sources.insert_worker_registration`); a value
 the registration already holds writes nothing. The write takes no account fence: it
