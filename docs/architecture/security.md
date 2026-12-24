@@ -3794,9 +3794,11 @@ replica sees a change and which failures delay it.
 
 ## Result labels
 
-Every document hit (`knowledge.search` and the `knowledge` section of `search.query`) and
-every `knowledge.get` answer that found a document carries an information-flow label, so a
-client that repeats what it read to other people can check each item first:
+Every search hit (each section of `search.query`, `memory.search` and `knowledge.search`,
+and each memory a `memory.ask` answer lists in `results`) and every `knowledge.get` answer
+that found a document carries an `audience_label`, so a client that repeats what it read
+to other people can check each item first. A document hit and fetch carry the rest of an
+information-flow label:
 
 - `audience_label`: the audience the namespace that stores the item declares;
 - `machine_authored`: true when the stored author kind of the passage or document is `bot`
@@ -3823,10 +3825,50 @@ namespace already holds, the narrowest rule first:
 The label comes from where the row is stored, never from the name the reply shows: a
 mirrored copy served under its original namespace reads `item_access`, and a shadow row
 served under its target reads `labelled`, since only readers of every namespace of its
-label are served it. It is the namespace's, not the reader's: two callers who read one
-namespace see the same label, and namespaces a caller cannot read never change it. A label
-never refuses a read, and a lookup that fails labels every namespace of the reply
-`unknown`, never a wider audience; `degraded` names `audience_label: labels_unknown`.
+label are served it. Read with no audience, it is the namespace's, not the reader's: two
+callers who read one namespace see the same label, and namespaces a caller cannot read
+never change it. A label never refuses a read, and a lookup that fails labels every
+namespace of the reply `unknown`, never a wider audience; `degraded` names
+`audience_label: labels_unknown`.
+
+One lookup labels the memory hits an answer serves, one a `search.query` answer's
+conversation and profile hits together, one its tracker issues, and one its catalogue
+cards; each asks whether the public and everyone read only the namespaces it labels. A
+search run inside another read (a fallback pass, a `memory.ask` pool, a write path's
+duplicate check) serves no hit and makes no lookup. Besides the document hits:
+
+- a memory hit is labelled by the namespace that stores its row. A memory search does not
+  keep which of a target and its shadow stored a row, so a hit reads its shadow's label
+  (`labelled`) whenever the request's label scope reads that shadow
+  ([reading a shadow](labels.md#reading-a-shadow)), on a `memory.search` page served
+  from parked hits too. A hit whose search read no user of its row (a summary, a record,
+  an observation) reads `unknown`, since the row may be one user's. The caller's private
+  notes are stored in their own collection, so they read `personal`;
+- a conversation hit by its namespace, or the namespace the search addressed, when that
+  namespace records conversations. Elsewhere only the session's writers may read the
+  turn ([session reach](#session-reach)), so it reads `personal`;
+- a profile hit by its namespace;
+- a tracker hit by the namespace that holds the issue, in the org whose trackers the
+  search read, which under a code scope is the scope's org, not the search's. A
+  namespace of that other org which all its members read reads `members`, not
+  `internal`: a client posts `internal` to any audience of the request's org, whose
+  members need not be the other org's. An issue whose namespace is not known reads
+  `unknown`;
+- a catalogue card by its namespace. A live source's operation reads `item_access`: its
+  card lists the operation only to the roles and subjects it admits, not to every reader
+  of the namespace;
+- a row stored for one user (`user_id` other than `-`), a profile section among them,
+  reads `personal`;
+- a live hit, of `search.query` or `knowledge.search`, reads `personal`: it is read
+  through the asker's own connected account. A row of a live source's operation carries
+  no label.
+
+A `search.query` page served from the refs a reply budget cut parked labels each hit as
+the first page did, from lookups of the request that reads the page: a parked memory row
+of a named set's first name, which the memory search was addressed to, names that
+namespace, so it never reads the label of the namespace the page is addressed to; a
+tracker record is labelled in the org it was read in; and a turn read again in a
+namespace that records no conversations reads `personal`.
 
 Each part is read from stored fields: the namespace's settings, the row's `source_class`,
 the author kind a passage and a document store ([provenance](../features/provenance.md))
@@ -3852,12 +3894,33 @@ labels it, after one lookup of every namespace the items name, made before they 
 an item stored in another namespace, a mirror or a shadow, adds a lookup of that namespace
 when it is read. A missing or deferred item carries none.
 
-Over MCP the per-item `_meta` is left out of `structuredContent` and the text, and the tool
-result's own `_meta.ifc` lists the label of every item the reply serves
-([MCP results](../reference/mcp.md#result-_meta)). A client that posts a reply checks
-each item against the audience it posts to: `public` may reach anyone, `internal` any
-member of the org, and any other label only the readers it names. It treats a missing
-label, as from a server that does not label, as unknown and never as `members`.
+Over MCP the per-item `_meta` is left out of `structuredContent` and the text, a hit
+leaves out `members`, a label every hit of a section carries is stated once on the
+section, and the tool result's own `_meta.ifc` lists the label of every item the reply
+serves ([MCP results](../reference/mcp.md#result-_meta)). A client that posts a reply
+checks each item against the audience it posts to: `public` may reach anyone, `internal`
+any member of the org, and any other label only the readers it names. It treats a missing
+label, as from a server that does not label a section, as unknown and never as
+`members`, and posts it to no audience.
+
+### Under an audience
+
+A read under an [audience](sharing.md#reading-for-an-audience) serves only what both the
+caller and the audience may read, so a label the namespace's grants decide (`members`,
+`labelled`, `restricted:<namespace>`) reads as the audience the read was served for:
+`group:<id>` or `user:<person>` as the request spelled it (the echo, never the resolved
+login handle), `internal` for `everyone` and `public` for `public`. Under an audience
+that narrows nothing, `user:<the person>` for a caller that reads as that person (by the
+person's own token, a delegation, or a trusted caller registered `acting_for: strict`,
+never one acting by attribution), every namespace of the request's org is refined, since
+everything served is one that person reads. Under an audience that
+narrows, only a namespace of the request's org in the set the gate read for the audience
+is refined (a derived shadow by its target). A namespace of another org, such as a
+tracker a code scope names, is never refined, since the audience was resolved in the
+request's org, and its `internal` reads `members` with an audience or without one.
+`personal`, `item_access` and `unknown` are never refined, and a client posts them to no
+audience. A row stored for one user reads `personal` after the refinement, so a person's
+own row never reads as a group.
 
 ## Prompt safety
 

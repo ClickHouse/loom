@@ -269,12 +269,15 @@ def seed_recording(ch: Any, org: str, ns: str, source_id: str = "", **config: An
     return source_id
 
 
-def seed_drive(ch: Any, org: str, ns: str, include: list[str]) -> str:
-    """A Drive source of the folder through a shared service account, reading `include`;
-    its id."""
+def seed_drive(
+    ch: Any, org: str, ns: str, include: list[str], *, kind_options: dict[str, Any] | None = None
+) -> str:
+    """A Drive source of the folder through a shared service account, reading `include`,
+    with `kind_options` as an add stores them; its id."""
     from server.core.secrets_at_rest import seal
 
     source_id = str(uuid.uuid4())
+    options = {"options_json": json.dumps({"kind_options": kind_options})} if kind_options else {}
     put_source(
         ch,
         {
@@ -287,6 +290,7 @@ def seed_drive(ch: Any, org: str, ns: str, include: list[str]) -> str:
             "credential_enc": seal("knowledge_sources.credential", _KEY),
             "created_by": "ana",
             "active": True,
+            **options,
         },
     )
     return source_id

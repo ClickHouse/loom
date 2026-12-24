@@ -16,6 +16,7 @@ from server.core.past_time import merged_coverage
 from server.core.read_envelope import (
     SERVED_STATES,
     UNREAD_REASONS,
+    Applied,
     Coverage,
     CoverageView,
     NextCall,
@@ -151,13 +152,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             coverage_add_leg(cov, expanded)
         coverage, counted = _answer_coverage(plan, cov, pasts, payload)
         metrics.record_coverage("search.query", coverage)
-        applied = [
-            a
-            for a in (plan.order_applied, plan.live_applied, plan.recheck_applied)
-            if a is not None
-        ]
-        applied += payload.pop(SERVED_APPLIED, [])
-        applied += expanding.applied if expanding is not None else ()
+        applied = _applied(plan, payload, expanding)
         out = SearchOutput.model_validate(
             {
                 **payload,
@@ -171,9 +166,23 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         out._live_legs = live_legs
         out._repo_namespace = plan.repo_namespace
         out._named = plan.named
+        out._memory_home = memory_home(plan)
         out._recent = recent
         out._private_hits = private_hits
         return _with_team_part(out, input, await _where(plan, cov, looked, out), team_block)
+
+
+def _applied(
+    plan: SearchPlan, payload: dict[str, Any], expanding: links_expand.Expanding | None
+) -> list[Applied]:
+    """What the answer served in place of what was asked: the plan's order, live and
+    recheck clamps, the sections' (taken off `payload`) and `expand`'s."""
+    applied = [
+        a for a in (plan.order_applied, plan.live_applied, plan.recheck_applied) if a is not None
+    ]
+    applied += payload.pop(SERVED_APPLIED, [])
+    applied += expanding.applied if expanding is not None else ()
+    return applied
 
 
 def _with_team_part(

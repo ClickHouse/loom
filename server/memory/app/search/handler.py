@@ -20,6 +20,7 @@ from server.memory.app import private_notes, scan_ceiling, searched, serve_line
 from server.memory.app.search import (
     audience_count,
     date_window,
+    hit_labels,
     overlay,
     past_time,
     pg_validation,
@@ -212,7 +213,8 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     `-` or empty user or session names none. A session or branch hit off the request's
     line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too.
     The caller's own private notes about the namespace come beside its hits (`private`), and
-    an answer that found nothing says where it looked (`_where`)."""
+    an answer that found nothing says where it looked (`_where`). Each hit names its
+    audience label (`hit_labels`), a parked page's too."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
@@ -224,6 +226,7 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     with coverage_tally.collect() as tally:
         out = await handle_memory_search(input)
     hits = served_hits(out)
+    await hit_labels.label_memory_hits(input.org, input.namespace, hits)
     if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
         render_reader_block_again(out)
     if out.coverage is None:  # an answer for another time carries its own

@@ -860,6 +860,14 @@ class BestEffortSlots:
     in_use: int = 0
 
 
+def best_effort_limit() -> int:
+    """The slots each kind of best-effort work holds: an eighth of the pool (8 of the
+    default 64), at least one, so the requests' own reads keep the rest; 8 when the pool
+    is unbounded. The pool's size is read at startup, so a kind sizes its slots once."""
+    size = int(settings.ch_pool_maxsize)
+    return max(1, size // 8) if size > 0 else 8
+
+
 @dataclass
 class BestEffortClaim:
     """One best-effort task's claim on its kind's slots.

@@ -5723,7 +5723,7 @@
         "max_request_bytes": {
           "default": 33554432,
           "type": "integer",
-          "description": "Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain."
+          "description": "Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. Keep it at 16 MiB or more when the MCP source worker runs the org identity source."
         },
         "mcp_always_load_tools": {
           "default": "auto",

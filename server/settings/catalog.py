@@ -1022,6 +1022,7 @@ class AuthSettings(BaseModel):
     cors_origins: str = ""
     # Global request-body cap, bytes, enforced by ASGI middleware before parsing
     # (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain.
+    # Keep it at 16 MiB or more when the MCP source worker runs the org identity source.
     max_request_bytes: int = 32 * 1024 * 1024
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
@@ -10109,12 +10110,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query": 1500,
     "knowledge.reads": 500,
     "knowledge.search": 250,
-    # add: a short-id resolve and a probe, each under knowledge_source_probe_timeout_s;
-    # update: at most two such bounds (the added items and, on an `include` change, the
-    # kept file items, or a short-id resolve and a probe); rotate: one probe; each op
-    # then waits up to 5 s once for the namespace's lease and makes a few reads and
-    # inserts; check: the probe alone, writing nothing. parse_links reads no store,
-    # only the links it is sent.
+    # add: a short-id resolve and a probe, each under knowledge_source_probe_timeout_s; a
+    # dry run's transcription projection runs inside the probe's bound; update: at most
+    # two such bounds (the added items and, on an `include` change, the kept file items,
+    # or a short-id resolve and a probe); rotate: one probe; each op then waits up to 5 s
+    # once for the namespace's lease and makes a few reads and inserts; check: the probe
+    # and its transcription projection, both inside one knowledge_source_probe_timeout_s,
+    # writing nothing. parse_links reads no store, only the links it is sent.
     "knowledge.source.add": 60000,
     "knowledge.source.check": 30000,
     # One read of the named copies, the list's row and one knowledge.bulk_delete of

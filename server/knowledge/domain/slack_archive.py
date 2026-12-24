@@ -101,6 +101,7 @@ SkipReason = Literal[
     "too_large",
     "root_not_in_archive",
     "source_full",
+    "org_full",
     "write_refused",
     # The messages of a person with an active keep-out entry in the namespace, which the
     # write stores as the placeholder; the key names no person.
@@ -648,10 +649,13 @@ class ArchivePaused(Exception):
         self.reason = reason
 
 
+# The limit that takes no more of an import's documents: the source's document bound, or
+# the org's documents limit (its own, else `org_default_max_documents`).
+Full = Literal["source_full", "org_full"]
 # What an import's write of one planned document did: written (or found written by the
 # same job), else why nothing was written.
 WriteOutcome = Literal[
-    "written", "exists_live", "already_imported", "secret_refused", "write_refused", "source_full"
+    "written", "exists_live", "already_imported", "secret_refused", "write_refused", "org_full"
 ]
 
 
