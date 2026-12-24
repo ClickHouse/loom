@@ -1857,7 +1857,7 @@ by content. Each element of `revisions` carries:
 | `flags`                             | A list of `{code, title}`. `repeated_failures`: two or more readable runs of the revision were graded `fail`. `problem_reported`: a problem report names it (admins only).           |
 | `reports`, `resolved_reports`       | For a namespace admin, the reports that name the revision and those it resolved ([problem reports](#problem-reports-on-a-revision)); else null.                                      |
 | `runs_listed`                       | The 50 readable runs served the revision most recently, newest first, each with `namespace`, `run_id`, `status`, `grade`, `grade_source`, `graded_at`, `duration_ms` and `reported`. |
-| `session_runs`                      | The distinct MCP sessions that read the revision under the session's own run ([MCP sessions](#mcp-sessions)). Such a run holds no grade.                                             |
+| `session_runs`                      | The distinct MCP sessions that read the revision under the session's own run ([MCP sessions](#mcp-sessions)). The counts read no grade from such a run.                              |
 | `readers`                           | How many readers the reads ran as. A reader is the user a read ran as, else the token's subject, in lower case. Reads that ran as no user under one token are one reader.            |
 | `statement`                         | The same facts in sentences.                                                                                                                                                         |
 
@@ -2044,7 +2044,7 @@ inside the task set:
 | `runs_without_duration`                             | The runs that hold no duration; they take no quantile.                                                                                                                               |
 | `values`                                            | For each of `agent`, `environment`, `model` and `consumer`: `top`, up to ten values with the runs of each, the most frequent first, and `other`, the runs with any other value.      |
 | `runs_examined`, `runs_elsewhere`, `runs_ambiguous` | The run labels served this revision and not the other; those with no row in the namespaces read; and those that rows of two namespaces hold, which take no grade.                    |
-| `session_runs`                                      | The MCP sessions that read the revision under the session's own run, which holds no grade.                                                                                           |
+| `session_runs`                                      | The MCP sessions that read the revision under the session's own run, from which the counts read no grade.                                                                            |
 | `cost`                                              | What the side's runs cost in agent execution, where that was recorded: see [the cost of a side](#the-cost-of-a-side).                                                                |
 
 Beside the sides the answer holds `served_both`, the run labels that were served both
@@ -2432,15 +2432,17 @@ times, and after the session's end too. What a report adds once the run's client
 closed it has no outcome; on a run only the server closed, the report's outcome still
 applies.
 
-A run the server closed, which `metadata.closed_by` names (the
-[idle sweep](#a-run-its-client-never-completes), an [MCP session's](#mcp-sessions) end
-or idle close), judged nothing, so its client's close replaces it and says how the run
-ended. Two closes that both read the run active both apply as the first, and each credits
-what it reports, as long as neither reads the other's usage events. For two client closes,
-or a client's close and its MCP session's, the row that lands last keeps its status,
-`confidence` and `memories_used`: a row's version is the time it lands. The idle sweep's
-close takes the version of the row it read plus 1 s, below that of any client close since,
-so a client's close racing it stands whichever row lands last.
+A run the [idle sweep](#a-run-its-client-never-completes) closed, which
+`metadata.closed_by` names, judged nothing, so its client's close replaces it and says how
+the run ended. Two closes that both read the run active both apply as the first, and each
+credits what it reports, as long as neither reads the other's usage events. For two client
+closes, the row that lands last keeps its status, `confidence` and `memories_used`: a
+row's version is the time it lands. The idle sweep's close takes the version of the row it
+read plus 1 s, below that of any client close since, so a client's close racing it stands
+whichever row lands last. An [MCP session's](#mcp-sessions) own run takes no client's
+close: the server closes it at the session's end or once it is idle, names that close in
+`metadata.closed_by` too, and answers a `run.complete` on its id as for a run that does
+not exist ([ids the server reserves](#ids-the-server-reserves)).
 
 ## A run its client never completes
 
@@ -2537,7 +2539,8 @@ application began without knowing its id. Such a call [never closes the
 run](#one-close-a-run), whoever began it. The claim is not checked first: a run that is
 absent or out of the caller's reach answers as not found, as an id the caller sent does.
 With no header the call is refused for its missing `run_id`: it never reports on, or
-closes, the session's own run.
+closes, the session's own run. A call whose header or `run_id` names that run answers as
+not found ([ids the server reserves](#ids-the-server-reserves)).
 
 A call that takes the claimed run, a decision or a call of an SDK's connection, begins no
 session run: the session's run exists for the calls that fall back to it. A toolset
@@ -2629,12 +2632,18 @@ A `run.begin` that supplies an id of one of these shapes opens a run under an id
 server makes for that caller, as it does for an id another user holds. The answer carries
 the id to use, and the same begin sent again lands on the same run.
 
-The id of a curator pass or of a request is refused whether or not a row holds it.
-`run.complete` and `run.grade` on one answer as for a run that does not exist, and a
-grade addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a
-pass's row to whoever may read the namespace's runs. Neither row is an agent's work, so
-three reads leave both out: `run.list(grade="ungraded")`, the run count of
-`namespace.inventory`, and the runs manifest of a context pack.
+A `run.complete` on an id of one of these shapes answers as for a run that does not
+exist, whether or not a row holds it, and whether the call names the id in `run_id` or
+takes it from the `X-Loom-Run-Id` header. The server alone closes a session's run, which
+reports nothing, and a curator's row.
+
+`run.grade` on the id of a curator pass or of a request answers the same way, and a grade
+addressed by `session_id` leaves such a row out. A session's run is not left out: once it
+has closed, `run.grade` writes a verdict on it as on any other run, by its id or by its
+`session_id`. `run.get` and `run.list` serve a pass's row to whoever may read the
+namespace's runs. Neither curator row is an agent's work, so three reads leave both out:
+`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
+manifest of a context pack.
 
 ### Curator passes
 
