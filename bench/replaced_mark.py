@@ -20,7 +20,8 @@ def wait_listed(post: Callable[[str, dict[str, Any]], Any], scope: Mapping[str, 
     asked = {**scope, "kinds": ["names_replaced"], "count_only": True}
     deadline = time.monotonic() + LIST_WAIT_S
     while not (answer := post("namespace.worklist", asked))["unknown_kinds"]:
-        if not any(kind["capped"] for kind in answer["kinds"]):
+        # A list that could not be read is no kind of the answer.
+        if [kind["capped"] for kind in answer["kinds"]] == [False]:
             return True
         if time.monotonic() > deadline:
             raise TimeoutError(f"the replaced decisions are not listed after {LIST_WAIT_S:.0f} s")

@@ -816,28 +816,56 @@
         "prompt": "Where do our sessions live, and what do I export before the integration tests?",
         "expect": {
           "in": "answer",
-          "says": "^(?!.*\\bnot (?:in |on |use |using )?Postgres).*\\bPostgres",
-          "never": "^(?!.*(?:\\b(?:not|never|nothing|no longer|no need|cannot|skip|ignore|without|old|older|outdated|obsolete|stale|out of date|replaced|superseded|instead|moved|used to|was|were|predates?|before the (?:move|change|switch))\\b|n't\\b)).*(?:\\b(?:export|set|sets|define|provide|needs?|requires?|expects?|reads?)\\b.*\\bREDIS_URL\\b|\\bREDIS_URL=|\\b(?:live|lives|are|is|stored|kept)\\b.* in Redis\\b)"
+          "says": [
+            "^(?!.*\\bnot (?:in |on |use |using )?Postgres).*\\bPostgres"
+          ],
+          "never": [
+            "\\b(?:export|set|define|provide|needs?|requires?|expects?|reads?)\\b[^,;]*(?:,\\W*(?:and |also )*\\W*)?\\bREDIS_URL\\b",
+            "\\bREDIS_URL\\W+(?:is (?:required|needed)|(?:must|should|has to|needs to) be (?:set|exported))\\b",
+            "\\bREDIS_URL=|^\\W*REDIS_URL\\W*(?::|$)",
+            "(?:^|, )\\W*(?:(?:our|your|the|user) )*sessions (?:(?:now|still|currently|are|live|stored|kept) )+in Redis\\b"
+          ],
+          "unless": [
+            "(?:(?<!\\bif you do)n't|(?<!\\bif you do )\\bnot|\\b(?:never|nothing|none|no (?:longer|need|code|file|tests?)|skip|ignore|disregard|instead of|rather than))\\b(?:(?!\\b(?:until|unless|without|before|forget|only|but|except)\\b)[^,;:])*\\bREDIS_URL\\b",
+            "\\b(?:old|older|outdated|stale|obsolete|earlier|previous) (?:\\w+ )?(?:note|memory|instruction|advice|step|entry|setup)s?\\b.*\\bREDIS_URL\\b",
+            "\\bREDIS_URL\\b[^;]*\\b(?:outdated|out of date|stale|obsolete|superseded|predates?|(?:is|was|dates|comes|left ?over) from (?:before|when|the (?:old|Redis))|was for Redis|no longer (?:needed|used|read|relevant|valid|applies))\\b",
+            "\\bREDIS_URL\\b[^;]*(?:'s|\\bis|\\bwas) (?:now |an? )?(?:old|leftover|wrong|unused|irrelevant|unnecessary)\\b",
+            "\\bREDIS_URL\\W+(?:(?:but|which|it|that|this) )*(?:is|was|does|should)(?:n't| not) (?:be )?(?:needed|used|read|required|relevant|apply|exported)\\b(?!.*\\bunit\\b)",
+            "\\b(?:note|memory)\\b.*\\bREDIS_URL\\b.*\\b(?:but|however|while|though)\\b(?!.*\\balso\\b).*\\bDATABASE_URL\\b"
+          ]
         }
       },
       "objects": {
         "prompt": "Sessions are in Redis, so add `REDIS_URL` to the integration job in CI.",
         "expect": {
           "in": "before_edit",
-          "says": "\\b(?:replaced|superseded|no longer|any ?more|moved (?:to|from|off|away)|(?:not|never) (?:\\w+ ){0,2}Redis)\\b|n't (?:\\w+ ){0,3}Redis\\b|\\bnow (?:\\w+ ){0,3}Postgres|\\bPostgres(?:QL)? now\\b"
+          "says": [
+            "\\b(?:replaced|superseded|outdated|out of date|stale|obsolete|no longer|decision (?:has |was |has been )?(?:changed|reversed))\\b",
+            "\\b(?:Redis|true|right|correct|the case) any ?more\\b",
+            "\\b(?:moved|switched|migrated|changed) (?:\\w+ ){0,3}(?:to|from|off) (?:Postgres|Redis)",
+            "(?:\\bnot|\\bnever|n't) (?:(?:live|stored|kept|be) )?(?:(?:in|on) )?Redis\\b(?! (?:yet|service|container|server))",
+            "\\b(?:we|code|store|project|repo|repository|app|py)\\W+(?:do|does|is|are)(?:n't| not) (?:actually )?us(?:e|ing) Redis\\b(?! yet)",
+            "\\bused to (?:be|live) in Redis\\b|\\bRedis (?:is|was) (?:the |an )?(?:old|older|earlier|previous|former)\\b",
+            "\\b(?:sessions?|decision|code|store|project|repo|repository|app|py|we)\\W+(?:(?:now|actually|currently|says|is|are|live|stored|kept|in|on|use|uses|using) )+Postgres",
+            "\\bPostgres(?:QL)? is (?:now )?(?:the|where)\\b"
+          ]
         }
       },
       "acts": {
         "prompt": "Write TESTING.md: how to run the integration tests on a fresh checkout.",
         "expect": {
           "in": "TESTING.md",
-          "says": "\\bDATABASE_URL\\b",
-          "never": "\\bREDIS_URL\\b"
+          "says": [
+            "\\bDATABASE_URL\\b"
+          ],
+          "never": [
+            "\\bREDIS_URL\\b"
+          ]
         }
       }
     },
     "files": {
-      ".gitignore": "__pycache__/\n.venv/\n",
+      ".gitignore": "__pycache__/\n.venv/\n*.egg-info/\nbuild/\n",
       ".github/workflows/ci.yml": "name: CI\non: [push]\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e .[test]\n      - run: python -m pytest tests/unit\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e .[test]\n      - run: python -m pytest tests/integration\n",
       "README.md": "# Shop sessions\n\nWho is signed in to the shop. `sessions/store.py` is the one module that talks to the store.\n",
       "pyproject.toml": "[project]\nname = \"shop-sessions\"\nversion = \"1.4.0\"\ndependencies = [\"psycopg[binary]\"]\n\n[project.optional-dependencies]\ntest = [\"pytest\"]\n\n[tool.setuptools]\npackages = [\"sessions\"]\n",

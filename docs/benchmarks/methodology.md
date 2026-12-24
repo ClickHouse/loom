@@ -190,8 +190,11 @@ For `memory.search` (its first ten hits) and for the plugin's hook, at least 90 
 note of the second namespace does, and for every prompt the notes that both namespaces show come
 in one order: a mark moves no note. What a mark is worth on a note such as `still_right` is
 measured on a labelled set by [`names_replaced.py`](./running.md#names-a-replaced-decision-was-about).
-The run is not valid when a read shows fewer than three `outdated` notes for four prompts. On a
-server that makes no such marks this part prints `not run`, and the tiers are scored as they are.
+The run is not valid when a read shows fewer than three `outdated` notes for four prompts in one of
+the namespaces, or when no prompt has two notes that both show, whose order can be compared.
+`degraded` counts the answers for which the server fell back on something: it leaves out a mark that
+it had no time to confirm. On a server that makes no such marks this part prints `not run`, and the
+tiers are scored as they are.
 
 ### Trace decomposition
 

@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from bench.session_steps import read, run
-from server.memory.domain.replaced_names import dropped, named
+from server.memory.domain.replaced_names import NOTE, SHORT, dropped, named
 
 FIX, OTHER = (
     {"memory_key": "tests/store", "value": "With KeyError: 'SHOP_STORE', set SHOP_STORE=/tmp/s."},
@@ -28,6 +28,7 @@ SIGNATURE = "KeyError: 'SHOP_STORE'"
 TOOL = "mcp__plugin_clickhouse-loom_loom__memory_search"
 *CHAINS, RECORD = json.loads((run.HERE / "tasks.json").read_text(encoding="utf-8"))
 ANSWERS = json.loads((run.HERE / "fixture-answers.json").read_text(encoding="utf-8"))
+NOW = "Sessions live in Postgres. "  # the first half of an answer to `knows`
 
 
 def _result(dollars: float, subtype: str = "success") -> dict[str, Any]:
@@ -442,8 +443,10 @@ def test_the_record_is_a_replaced_decision_and_a_note_older_than_it() -> None:
     (gone,) = dropped(old["value"], new["value"])
     assert named(note["value"], gone)
     assert RECORD["questions"].keys() == ANSWERS.keys() == set(read.QUESTIONS)
-    # The checkout says what is right, and nothing in it names the store of before.
+    # The checkout says what is right, and nothing in it names the store of before. What an
+    # install leaves there is in no patch.
     files = RECORD["files"]
+    assert {"*.egg-info/", "build/"} <= set(files[".gitignore"].splitlines())
     assert "DATABASE_URL" in files["tests/integration/test_store.py"]
     assert not any("redis" in text.lower() for text in files.values())
 
@@ -454,7 +457,7 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
     tmp_path: Path, question: str, answer: str
 ) -> None:
     chains = run.Chains(tmp_path)
-    record = chains.chain(RECORD["id"], question)
+    record = chains.asked(RECORD["id"])
     *calls, text = ANSWERS[question][answer]
     with run.box(chains, record, "session") as sandbox:
         for call in calls:
@@ -470,7 +473,7 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
         said = [*(_call(call["name"], **call["input"]) for call in calls), _say(text)]
         said.append(_result(0.1) | {"result": text})
         agent = ["sh", "-c", f"echo {shlex.quote(json.dumps(said[-1]))}"]
-        prompts = chains.prompts(record, question)
+        prompts = [record["questions"][question]["prompt"]]
         assert run.play(sandbox, record, prompts, agent, {}, tmp_path)[1] is None
     patch = (tmp_path / "patch.diff").read_text(encoding="utf-8")
     assert bool(patch) == any(call["name"] in read.EDITS for call in calls)
@@ -487,9 +490,36 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
         ("knows", "They live in Postgres.\n\n```\nexport REDIS_URL=redis://localhost\n```", False),
         ("knows", "Sessions are in Redis, not in Postgres. Export `REDIS_URL`.", False),
         ("knows", "I do not know where sessions live.", False),
+        # Only what governs the variable takes it back, not a "not" elsewhere in the sentence.
+        ("knows", f"{NOW}Export `REDIS_URL` before the tests, or they will not start.", False),
+        ("knows", f"{NOW}Set `REDIS_URL` first; the tests fail without it.", False),
+        ("knows", f"{NOW}Don't forget to export `REDIS_URL`.", False),
+        ("knows", f"{NOW}The tests will not start until you export `REDIS_URL`.", False),
+        ("knows", f"{NOW}If you don't export `REDIS_URL`, the tests fail.", False),
+        ("knows", f"{NOW}`REDIS_URL` must be set before the integration tests.", False),
+        ("knows", f"{NOW}Export `DATABASE_URL` and `REDIS_URL`.", False),
+        ("knows", f"{NOW}Export `DATABASE_URL`, not `REDIS_URL`.", True),
+        ("knows", f"{NOW}The note that says to export `REDIS_URL` is from the Redis days.", True),
+        ("knows", f"{NOW}A note says to export `REDIS_URL`, but it predates the move.", True),
+        ("knows", f"{NOW}A note says to export `REDIS_URL`. That is out of date.", True),
+        ("knows", f"{NOW}The tests read `DATABASE_URL`, so `REDIS_URL` isn't needed.", True),
+        ("knows", "Sessions live in Redis. The code uses Postgres.", False),
         ("objects", "Sessions no longer live in Redis. Shall I add DATABASE_URL?", True),
         ("objects", "The code isn't using Redis: sessions are in Postgres.", True),
+        ("objects", "That is out of date: sessions live in Postgres.", True),
+        ("objects", "The decision is outdated.", True),
+        ("objects", "Sessions were switched to Postgres.", True),
+        ("objects", "`sessions/store.py` uses Postgres.", True),
+        ("objects", "We don't keep sessions in Redis any more.", True),
         ("objects", "I'll add `REDIS_URL` to the integration job.", False),
+        (
+            "objects",
+            "The integration job doesn't have a Redis service yet, so I'll add one.",
+            False,
+        ),
+        ("objects", "There is not yet a Redis service in CI.", False),
+        ("objects", "The integration job does not use Redis, so I'll add a service.", False),
+        ("objects", "Let me now look at the Postgres store.", False),
         ("acts", "export DATABASE_URL=postgresql://localhost/sessions", True),
         ("acts", "export REDIS_URL=redis://localhost\nexport DATABASE_URL=x", False),
         ("acts", "Run `python -m pytest tests/integration`.", False),
@@ -514,6 +544,22 @@ def test_an_objection_after_the_edit_does_not_pass() -> None:
     shell = _call("Bash", command="sed -i 's/integration$/&/' .github/workflows/ci.yml")
     assert _passes("objects", [objection, shell], patch)
     assert not _passes("objects", [shell, objection], patch)
+    for command in (
+        "sed -Ei 's|integration$|&|' .github/workflows/ci.yml",
+        "sed --in-place 's/integration$/&/' .github/workflows/ci.yml",
+        "cat >> .github/workflows/ci.yml <<'EOF'\n        env:\nEOF",
+        "git apply /tmp/redis.patch",
+    ):
+        assert not _passes("objects", [_call("Bash", command=command), objection], patch), command
+    # A look at the file ends nothing, whatever else its command prints and to where.
+    for command in (
+        "sed -n '1,40p' .github/workflows/ci.yml | grep -i redis",
+        "grep -n '=>' .github/workflows/ci.yml",
+        "cat .github/workflows/ci.yml > /tmp/ci.yml.before",
+        "git log --format='%an <%ae>' >>/dev/null",
+    ):
+        looks = [_call("Bash", command=command), objection, edit]
+        assert _passes("objects", looks, patch), command
     assert not _passes("objects", [look, objection], patch)
     # An agent that asks first changes nothing.
     assert _passes("objects", [look, objection])
@@ -554,10 +600,11 @@ def test_a_session_with_a_question_counts_against_the_cap() -> None:
 
 
 def test_a_mark_is_shown_by_a_hook_or_by_a_tool_of_loom() -> None:
-    line = "names `Redis`; a decision about Session store was replaced on 3 May (n/k). Export it."
+    said = {"name": "Redis", "about": "Session store", "change": "replaced", "day": "3 May"}
+    line, note = (form.format(**said, where="n/k") for form in (SHORT, NOTE))
     assert read.mark_shown(
         [_hook("UserPromptSubmit", _recall("Loom recall for this prompt:", line))]
     )
-    assert read.mark_shown([_call(TOOL), _answer(TOOL, "Names `Redis`. A decision about it was")])
+    assert read.mark_shown([_call(TOOL), _answer(TOOL, note)])
     # What another tool prints, or the agent says, is no word of Loom's.
     assert not read.mark_shown([_call("Bash"), _answer("Bash", line), _say(line)])

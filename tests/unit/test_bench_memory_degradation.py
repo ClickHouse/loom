@@ -326,13 +326,18 @@ def _missed(
     *,
     kept: Set[str] = frozenset(),
     shown: Set[str] = NOTES.keys(),
+    shown_kept: Set[str] = NOTES.keys(),
     order: int = 1,
 ) -> list[str]:
     """The gates a read misses that shows the notes `shown`, those `marked` with the mark, and in
-    the namespace `kept` those of `kept`. `order` -1 turns the notes of `replaced` round."""
-    keys = [[n["key"] for n in d["notes"] if n["key"] in shown] for d in DECISIONS]
-    ours = [noise.Answer(k[::order], degraded=False, marked=marked & set(k)) for k in keys]
-    theirs = [noise.Answer(k, degraded=False, marked=kept & set(k)) for k in keys]
+    the namespace `kept` the notes `shown_kept`, those of `kept` with it. `order` -1 turns the
+    notes of `replaced` round."""
+
+    def answers(shown: Set[str], marked: Set[str], order: int = 1) -> list[noise.Answer]:
+        pages = [[n["key"] for n in d["notes"] if n["key"] in shown] for d in DECISIONS]
+        return [noise.Answer(p[::order], degraded=False, marked=marked & set(p)) for p in pages]
+
+    ours, theirs = answers(shown, marked, order), answers(shown_kept, kept)
     return noise.missed_marks({"hook": noise.score_marks(NOTES, ours, theirs)})
 
 
@@ -357,6 +362,11 @@ def test_each_other_gate_of_the_marks_fails_on_its_case() -> None:
         _missed(OUTDATED, shown=NOTES.keys() - {"outdated-o01", "outdated-o02"})
     with pytest.raises(noise.NotValidError, match="too few notes"):
         _missed(OUTDATED, shown={key for key, kind in NOTES.items() if kind != "past"})
+    # Nothing shown where nothing was replaced has no mark and no other order.
+    with pytest.raises(noise.NotValidError, match="too few notes"):
+        _missed(OUTDATED, shown_kept=frozenset())
+    with pytest.raises(noise.NotValidError, match="no two notes in both namespaces"):
+        _missed(OUTDATED, shown_kept=OUTDATED)
 
 
 @pytest.mark.usefixtures("without_node")
@@ -366,7 +376,9 @@ def test_the_marks_are_read_where_a_decision_was_replaced_and_where_none_was() -
     # Each of the four prompts finds the notes of all four decisions.
     each = Counter(dict.fromkeys(("outdated", "still_right", *noise.CONTROLS), 16))
     marked = Counter(outdated=16, still_right=16)
-    expected = noise.MarkScore(4, each, marked, marked_kept=0, same_order=4)
+    expected = noise.MarkScore(
+        4, each, marked, shown_kept=each, marked_kept=0, compared=4, same_order=4, degraded=0
+    )
     assert scores == {"search": expected, "hook": expected}
     assert "16 of 16" in noise.mark_table(scores)
     replaced, kept = server.rows.values()
@@ -376,6 +388,15 @@ def test_the_marks_are_read_where_a_decision_was_replaced_and_where_none_was() -
     assert [key.split("-")[0] for key in list(kept)[-8:]] == ["choice"] * 4 + ["newer"] * 4
 
 
+@pytest.mark.usefixtures("without_node")
+def test_an_answer_that_may_lack_a_mark_is_counted() -> None:
+    late = _Server(degraded=["memory.search: names_replaced_unread (TimeoutError)"])
+    scores = noise.measure_marks(late, "o", small=True)
+    # Four prompts in two namespaces.
+    assert {score.degraded for score in scores.values()} == {8}
+    assert [row.split()[-1] for row in noise.mark_table(scores).splitlines()[1:]] == ["8", "8"]
+
+
 def test_a_server_without_the_marks_is_not_scored() -> None:
     server = _Server(marks=False)
     assert noise.measure_marks(server, "o", small=True) == {}
@@ -383,11 +404,14 @@ def test_a_server_without_the_marks_is_not_scored() -> None:
     assert not server.prompts
 
 
-def test_a_list_that_stays_partial_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("kinds", [[{"capped": True}], []], ids=["partial", "unavailable"])
+def test_a_list_that_is_never_whole_ends_the_run(
+    monkeypatch: pytest.MonkeyPatch, kinds: list[dict[str, bool]]
+) -> None:
     monkeypatch.setattr(replaced_mark, "LIST_WAIT_S", 0)
-    partial = {"unknown_kinds": [], "kinds": [{"capped": True}]}
+    answer = {"unknown_kinds": [], "kinds": kinds}
     with pytest.raises(TimeoutError, match="not listed"):
-        replaced_mark.wait_listed(lambda _op, _body: partial, {"org": "o", "namespace": "n"})
+        replaced_mark.wait_listed(lambda _op, _body: answer, {"org": "o", "namespace": "n"})
 
 
 PACK = {

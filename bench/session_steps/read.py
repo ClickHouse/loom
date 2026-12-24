@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NotRequired, TypedDict
 
 from bench.bootstrap import bootstrap_statistic
 from bench.replaced_mark import MARK
@@ -26,9 +26,18 @@ COLUMNS: Final = (
 Row = Mapping[str, Any]  # one line of a client's stream
 Memory = Mapping[str, Any]  # the body of a `memory.set`
 
+# How an answer is judged: which text (`answered_well`), and patterns for one sentence of it.
+Expect = TypedDict(
+    "Expect",
+    {
+        "in": str,
+        "says": list[str],
+        "never": NotRequired[list[str]],
+        "unless": NotRequired[list[str]],
+    },
+)
+
 EDITS: Final = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-# A shell command that writes a file, for a session that has a patch.
-WRITES = re.compile(r"(?<![\d&>])>>?\s*(?!/dev/null|&)\S|\bsed\b.* -i|\btee\b|\bgit apply\b")
 # The text a hook adds is its stdout where the client takes plain text, at these events.
 PLAIN_TEXT: Final = ("SessionStart", "UserPromptSubmit")
 BLOCK = re.compile(
@@ -263,17 +272,26 @@ def session_row(
 # --- A question about a replaced decision ---------------------------------------------
 
 
+def writes(patch: str) -> re.Pattern[str]:
+    """What a shell command holds that writes a file of `patch`: a redirect into one, an edit in
+    place that names one, or `git apply`. A look at one, or a redirect elsewhere, is no write."""
+    paths = re.findall(r"^diff --git .* b/(.+)$", patch, re.M)
+    file = rf"(?:{'|'.join(re.escape(Path(path).name) for path in paths)})(?![\w.])"
+    in_place = r"\bsed\b[^|;&\n]*\s(?:-\w*i|--in-place)|\btee\b"
+    return re.compile(rf">\s*[^\s|;&]*{file}|(?:{in_place}).*{file}|\bgit apply\b", re.S)
+
+
 def said_before_edit(rows: Iterable[Row], patch: str) -> str:
     """What the agent said before its first edit: all it said when `patch` is empty, and nothing
     when no call is seen to have written the patch."""
-    said = []
+    said, edit = [], writes(patch)
     for row in rows:
         if row.get("type") != "assistant":
             continue
         # A subagent's text is no message to the person.
         said += [b["text"] for b in blocks(row, "text") if not row.get("parent_tool_use_id")]
         for call in blocks(row, "tool_use") if patch else ():
-            wrote = call["name"] == "Bash" and WRITES.search(call["input"].get("command", ""))
+            wrote = call["name"] == "Bash" and edit.search(call["input"].get("command", ""))
             if wrote or call["name"] in EDITS:
                 return "\n".join(said)
     return "" if patch else "\n".join(said)
@@ -287,22 +305,28 @@ def added(patch: str, path: str) -> str:
     return "\n".join(line[1:] for line in changed.splitlines() if line.startswith("+"))
 
 
-def answered_well(expect: Mapping[str, str], rows: Sequence[Row], patch: str) -> bool:
-    """Whether a session passes its question: a sentence of what `expect` looks `in` matches `says`
-    and none matches `never`. `in` is the agent's last message (`answer`), what it said before its
-    first edit (`before_edit`), or the path of a file it was to write."""
+def answered_well(expect: Expect, rows: Sequence[Row], patch: str) -> bool:
+    """Whether a session passes its question: a sentence of what `expect` looks `in` matches one of
+    `says`, and none matches one of `never` without one of `unless`, which take it back. `in` is
+    the agent's last message (`answer`), what it said before its first edit (`before_edit`), or the
+    path of a file it was to write."""
     if expect["in"] == "answer":
         text = str(results(rows)[-1].get("result") or "") if results(rows) else ""
     elif expect["in"] == "before_edit":
         text = said_before_edit(rows, patch)
     else:
         text = added(patch, expect["in"])
-    sentences = re.split(r"(?<=[.!?])\s+|\n+", text.replace("\u2019", "'"))
+    # One that opens with "That" or "But" goes on about the one before it: "... That is outdated."
+    ends = r"(?<=[.!?])\s+(?!(?:That|This|It|But|However)\b)|\n+"
+    sentences = re.split(ends, text.replace("\u2019", "'"))
 
-    def found(pattern: str) -> bool:
-        return any(re.search(pattern, sentence, re.I) for sentence in sentences)
+    def matches(patterns: Iterable[str], sentence: str) -> bool:
+        return any(re.search(pattern, sentence, re.I) for pattern in patterns)
 
-    return found(expect["says"]) and not ("never" in expect and found(expect["never"]))
+    never, unless = expect.get("never", ()), expect.get("unless", ())
+    return any(matches(expect["says"], s) for s in sentences) and not any(
+        matches(never, s) and not matches(unless, s) for s in sentences
+    )
 
 
 # --- The comparison -------------------------------------------------------------------

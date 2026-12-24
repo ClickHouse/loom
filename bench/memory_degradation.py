@@ -58,9 +58,11 @@ then the set or the embedder is wrong, not the noise. Two things are counted and
 a fact that a distractor disputes (`disputed_facts`; it is `conflicted`, so it is served and
 ranks lower, which the noise did), and an answer for which the server fell back on something,
 such as its words without the vectors (`degraded`).
-The replaced decisions are not scored either when one of their rows is not served, when a read
-shows fewer than three `outdated` notes for four prompts or no note of a kind that takes no
-mark, or when the server has not listed the replacements within 90 s.
+Nor is the run valid when a row of the replaced decisions is not served; when a read shows
+fewer than three `outdated` notes for four prompts in either namespace, no note of a kind that
+takes no mark, or no prompt with two notes whose order can be compared; or when the server has
+not listed the replacements within 90 s. The answers it fell back on count as `degraded` here
+too: a mark it had no time to confirm is left out of one.
 
 The daily recalls go straight into `loom.memory_usage_events`, on the ClickHouse the
 `LOOM_CH_*` variables name, which has to be the server's. `memory.get` counts them from the
@@ -193,13 +195,16 @@ class TierScore(NamedTuple):
 
 class MarkScore(NamedTuple):
     """What one read showed for the prompts of the replaced decisions: notes by kind, of the
-    namespace `replaced` but for `marked_kept`."""
+    namespace `replaced` but for those of `kept`."""
 
     prompts: int
     shown: Counter[str]
     marked: Counter[str]
+    shown_kept: Counter[str]
     marked_kept: int
-    same_order: int  # prompts
+    compared: int  # prompts for which both namespaces show two notes or more of the same
+    same_order: int  # of those
+    degraded: int  # answers, of both namespaces
 
 
 # --- The corpus --------------------------------------------------------------------
@@ -286,11 +291,9 @@ def seed_decisions(
     old = [decided(d["key"], d["old"]) for d in decisions]
     new = [decided(d["key"] + ("" if replaced else "-new"), d["new"]) for d in decisions]
     notes = [note for d in decisions for note in d["notes"]]
-    older, newer = (
-        # A `fact` has to be served, as each of these has.
-        [Row(n["key"], "fact", n["text"]) for n in notes if (n["kind"] == "newer") is late]
-        for late in (False, True)
-    )
+    # Each is a `fact`: one that is not served makes the run not valid.
+    older = [Row(n["key"], "fact", n["text"]) for n in notes if n["kind"] != "newer"]
+    newer = [Row(n["key"], "fact", n["text"]) for n in notes if n["kind"] == "newer"]
     ids = seed(post, scope, old + older)
     seed(post, scope, new)
     seed(post, scope, newer)
@@ -500,16 +503,26 @@ def score_marks(
 ) -> MarkScore:
     """The score of one read, from its answers to each prompt in both namespaces. `kinds`: the
     kind of each note by its key, which no decision has."""
-    shown: Counter[str] = Counter()
-    marked: Counter[str] = Counter()
-    same_order = 0
+
+    def by_kind(shown: Iterable[Iterable[str]]) -> Counter[str]:
+        return Counter(kinds[key] for keys in shown for key in kinds.keys() & keys)
+
+    in_order = []  # by prompt, where two notes or more can be compared
     for ours, theirs in zip(replaced, kept, strict=True):
-        shown.update(kinds[key] for key in kinds.keys() & ours.keys)
-        marked.update(kinds[key] for key in kinds.keys() & ours.marked)
         both = kinds.keys() & ours.keys & set(theirs.keys)
-        same_order += [k for k in ours.keys if k in both] == [k for k in theirs.keys if k in both]
-    in_kept = sum(len(answer.marked) for answer in kept)
-    return MarkScore(len(replaced), shown, marked, in_kept, same_order)
+        if len(both) > 1:
+            first, second = ([k for k in answer.keys if k in both] for answer in (ours, theirs))
+            in_order.append(first == second)
+    return MarkScore(
+        prompts=len(replaced),
+        shown=by_kind(answer.keys for answer in replaced),
+        marked=by_kind(answer.marked for answer in replaced),
+        shown_kept=by_kind(answer.keys for answer in kept),
+        marked_kept=sum(len(answer.marked) for answer in kept),
+        compared=len(in_order),
+        same_order=sum(in_order),
+        degraded=sum(answer.degraded for answer in (*replaced, *kept)),
+    )
 
 
 def missed_marks(scores: Mapping[str, MarkScore]) -> list[str]:
@@ -517,8 +530,14 @@ def missed_marks(scores: Mapping[str, MarkScore]) -> list[str]:
     failed = []
     for read, s in scores.items():
         outdated = s.shown["outdated"]
-        if outdated < SHOWN_MIN * s.prompts or not all(s.shown[kind] for kind in CONTROLS):
-            raise NotValidError(f"{read} shows too few notes for {s.prompts} prompts: {s.shown}")
+        fewest = min(outdated, s.shown_kept["outdated"])
+        if fewest < SHOWN_MIN * s.prompts or not all(s.shown[kind] for kind in CONTROLS):
+            raise NotValidError(
+                f"{read} shows too few notes for {s.prompts} prompts: {s.shown}, and where nothing "
+                f"was replaced {s.shown_kept}"
+            )
+        if not s.compared:
+            raise NotValidError(f"{read} shows no two notes in both namespaces for any prompt")
         if s.marked["outdated"] < MARKED_MIN * outdated:
             failed.append(f"{read}: {s.marked['outdated']} of {outdated} outdated notes are marked")
         failed += [
@@ -528,21 +547,22 @@ def missed_marks(scores: Mapping[str, MarkScore]) -> list[str]:
         ]
         if s.marked_kept:
             failed.append(f"{read}: {s.marked_kept} marks where no decision was replaced")
-        if s.same_order < s.prompts:
-            failed.append(f"{read}: {s.prompts - s.same_order} prompts have their notes reordered")
+        if s.same_order < s.compared:
+            failed.append(f"{read}: {s.compared - s.same_order} prompts have their notes reordered")
     return failed
 
 
 def mark_table(scores: Mapping[str, MarkScore]) -> str:
-    line = "{:<8} {:>15} {:>14} {:>18} {:>11} {:>10}".format
-    columns = "marked_outdated", "marked_control", "marked_still_right", "marked_kept", "same_order"
-    lines = [line("read", *columns)]
+    line = "{:<8} {:>15} {:>14} {:>18} {:>11} {:>10} {:>9}".format
+    marked = "marked_outdated", "marked_control", "marked_still_right", "marked_kept"
+    lines = [line("read", *marked, "same_order", "degraded")]
     for read, s in scores.items():
         shares = [
             f"{sum(s.marked[k] for k in kinds)} of {sum(s.shown[k] for k in kinds)}"
             for kinds in (("outdated",), CONTROLS, ("still_right",))
         ]
-        lines.append(line(read, *shares, s.marked_kept, f"{s.same_order} of {s.prompts}"))
+        order = f"{s.same_order} of {s.compared}"
+        lines.append(line(read, *shares, s.marked_kept, order, s.degraded))
     return "\n".join(lines)
 
 

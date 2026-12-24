@@ -67,7 +67,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final, NamedTuple, NotRequired, TextIO, TypedDict
+from typing import Any, Final, NamedTuple, TextIO, TypedDict, final
 
 import httpx
 
@@ -125,15 +125,8 @@ ANSWERED: Final = (
 Task = dict[str, Any]  # id, repository, base_commit, fix_commit; the fixture's has its report
 
 
-class Question(TypedDict):
-    prompt: str
-    expect: dict[str, str]  # in, says, never: `read.answered_well`
-
-
+@final
 class Chain(TypedDict):
-    """A chain, or the record of a replaced decision: that one has `files` and `questions`, a tag
-    for its commit, and nothing from `first` to `signature`, nor `fail_to_pass`."""
-
     id: str
     repository: str
     base_commit: str  # the earlier base of the two, which has both bugs
@@ -144,8 +137,24 @@ class Chain(TypedDict):
     signature: str  # what a command that meets it prints
     memories: list[dict[str, Any]]  # bodies of `memory.set`; the first is the fix for `signature`
     fail_to_pass: dict[str, list[str]]  # by task id; `qualify` writes it
-    files: NotRequired[dict[str, str]]  # the whole repository, by path
-    questions: NotRequired[dict[str, Question]]  # by name, one of `read.QUESTIONS`
+
+
+class Question(TypedDict):
+    prompt: str
+    expect: read.Expect
+
+
+@final
+class Record(TypedDict):
+    """The record of a replaced decision. Its `kind`, which no chain has, tells it from one."""
+
+    id: str
+    kind: str
+    repository: str
+    base_commit: str  # the tag of the one commit
+    memories: list[dict[str, Any]]  # bodies of `memory.set`, in this order
+    files: dict[str, str]  # the whole repository, by path
+    questions: dict[str, Question]  # by name, one of `read.QUESTIONS`
 
 
 class Change(NamedTuple):
@@ -217,21 +226,24 @@ class Chains:
         chain["base_commit"] = base
         return tasks
 
-    def chain(self, name: str, question: str = "") -> Chain:
-        """The chain `name`; for a `question`, the record `name`, which a fake session shares with
-        a real one."""
-        file = HERE / "tasks.json" if question else self.file
-        for chain in self._read(file) if question else self.listed:
-            if chain["id"] == name and bool(question) == ("questions" in chain):
+    def chain(self, name: str) -> Chain:
+        for chain in self.listed:
+            if chain["id"] == name:
                 return chain
-        sys.exit(f"{name} is no {'record with questions' if question else 'chain'} of {file}")
+        sys.exit(f"{name} is no chain of {self.file}")
+
+    def asked(self, name: str) -> Record:
+        """The record `name`, which a fake session shares with a real one."""
+        file = HERE / "tasks.json"
+        for entry in self._read(file):
+            if entry["id"] == name and "kind" in entry:
+                return entry
+        sys.exit(f"{name} is no record with questions of {file}")
 
     def pair(self, chain: Chain) -> list[Task]:
         return [self.tasks[chain["first"]], self.tasks[chain["second"]]]
 
-    def prompts(self, chain: Chain, question: str = "") -> list[str]:
-        if question:
-            return [chain["questions"][question]["prompt"]]
+    def prompts(self, chain: Chain) -> list[str]:
         first, second = (t.get("report") or long_task.bug_report(t) for t in self.pair(chain))
         # Not `format`: a report holds braces of its own.
         return [p.replace("{first}", first).replace("{second}", second) for p in chain["prompts"]]
@@ -278,7 +290,7 @@ def chains_of(args: argparse.Namespace) -> Iterator[Chains]:
         yield Chains(Path(directory) if args.fake else None)
 
 
-def record(chain: Chain) -> Task:
+def record(chain: Chain | Record) -> Task:
     """The chain as a task of the long-task bench, for its container, its index and its settings."""
     return {
         "id": chain["id"],
@@ -360,24 +372,24 @@ class Box(NamedTuple):
         return self.sh("\n".join(f"{pytest} {shlex.join(run)} 2>&1 || true" for run in runs))
 
 
-def made_up_origin(chain: Chain) -> str:
+def made_up_origin(chain: Chain | Record) -> str:
     return f"https://example.invalid/{chain['repository']}.git"
 
 
-def lay_out(sandbox: Box, chain: Chain) -> None:
+def lay_out(sandbox: Box, asked: Record) -> None:
     """Write the files of a record into its empty checkout, as one commit with the tag that the
     record names as its base."""
-    for path, text in chain["files"].items():
+    for path, text in asked["files"].items():
         sandbox.sh(f"mkdir -p {Path(path).parent} && cat > {path}", text)
     who = "-c user.name=bench -c user.email=bench@loom.local -c commit.gpgsign=false"
     sandbox.sh(
-        f"git init -q -b main && git remote add origin {made_up_origin(chain)} && git add -A"
-        f" && git {who} commit -qm start && git tag {chain['base_commit']}"
+        f"git init -q -b main && git remote add origin {made_up_origin(asked)} && git add -A"
+        f" && git {who} commit -qm start && git tag {asked['base_commit']}"
     )
 
 
 @contextlib.contextmanager
-def box(chains: Chains, chain: Chain, name: str, network: str = "") -> Iterator[Box]:
+def box(chains: Chains, chain: Chain | Record, name: str, network: str = "") -> Iterator[Box]:
     """The checkout of `chain` at its base commit, installed; gone at the end."""
     if chains.made:
         with tempfile.TemporaryDirectory(prefix=name, ignore_cleanup_errors=True) as directory:
@@ -385,7 +397,7 @@ def box(chains: Chains, chain: Chain, name: str, network: str = "") -> Iterator[
             for part in ("home", "tmp"):
                 (work / part).mkdir()
             sandbox = Box(str(work / "testbed"), work=work)
-            if "questions" in chain:
+            if "kind" in chain:
                 (work / "testbed").mkdir()
                 lay_out(sandbox, chain)
             else:
@@ -398,7 +410,7 @@ def box(chains: Chains, chain: Chain, name: str, network: str = "") -> Iterator[
         sys.exit(f"a container named {name} exists: it is running")
     try:
         sandbox = Box("/work/testbed", container=name)
-        if "questions" in chain:
+        if "kind" in chain:
             long_task.container(name, network)
             long_task.sh(name, "mkdir testbed")
             lay_out(sandbox, chain)
@@ -492,14 +504,14 @@ def grade(args: argparse.Namespace) -> int:
         for row in kept(out):
             if row["state"] != "valid" or row["resolved"]:
                 continue
-            question = row["question"]
-            chain, cell = chains.chain(row["chain"], question), cell_of(out, row)
+            cell = cell_of(out, row)
             patch, name = (cell / "patch.diff").read_bytes().decode(*RAW), name_of(out, cell)
             try:
-                if question:
-                    expect = chain["questions"][question]["expect"]
+                if question := row["question"]:
+                    expect = chains.asked(row["chain"])["questions"][question]["expect"]
                     good = read.answered_well(expect, stream_of(cell), patch)
                 else:
+                    chain = chains.chain(row["chain"])
                     good = resolved(chains, chain, patch, f"session-steps-grade-{name}")
                 passed = "yes" if good else "no"
             except SystemExit as e:  # the next row's patch can still apply
@@ -619,7 +631,7 @@ class Loom(NamedTuple):
 
 
 @contextlib.contextmanager
-def seeded(args: argparse.Namespace, chain: Chain) -> Iterator[Loom]:
+def seeded(args: argparse.Namespace, chain: Chain | Record) -> Iterator[Loom]:
     """A namespace that holds the chain's memories, erased at the end. The arm `none` has none."""
     if args.arm == "none":
         yield Loom({}, lambda: True)
@@ -747,7 +759,7 @@ def ctrl_c(how: int) -> Iterator[None]:
 
 def play(
     sandbox: Box,
-    chain: Chain,
+    chain: Chain | Record,
     prompts: Sequence[str],
     command: Sequence[str],
     env: Mapping[str, str],
@@ -757,7 +769,7 @@ def play(
     what made the runner end it, None when it did not."""
 
     def before(turn: int) -> None:
-        if turn == BREAK_TURN:
+        if turn == BREAK_TURN and "kind" not in chain:
             sandbox.sh(chain["break_"])
 
     patch, stopped = "", None
@@ -812,11 +824,16 @@ def session(args: argparse.Namespace) -> int:
     if args.max_usd:
         left = allowance(kept(out), args.arm, args.max_usd, asked=asked)
     with chains_of(args) as chains, tempfile.TemporaryDirectory() as scratch:
-        chain = chains.chain(args.chain, args.question)
-        if not asked and not chain["fail_to_pass"]:
-            sys.exit(f"{args.chain} is not qualified: no test decides it")
+        chain: Chain | Record
+        if asked:
+            chain = chains.asked(args.chain)
+            prompts, signature = [chain["questions"][args.question]["prompt"]], ""
+        else:
+            chain = chains.chain(args.chain)
+            if not chain["fail_to_pass"]:
+                sys.exit(f"{args.chain} is not qualified: no test decides it")
+            prompts, signature = chains.prompts(chain), chain["signature"]
         plugin = plugin_of(args, Path(scratch))
-        prompts = chains.prompts(chain, args.question)
         network = network_of(args) if plugin and not args.fake else ""
         with seeded(args, chain) as loom:
             name = f"session-steps-{name_of(out, cell)}"
@@ -853,7 +870,7 @@ def session(args: argparse.Namespace) -> int:
                         version=version(plugin) if plugin else "",
                         turns=len(prompts),
                         memories=chain["memories"],
-                        signature="" if asked else chain["signature"],
+                        signature=signature,
                         # A session the runner stopped is invalid whatever the ledger says.
                         answered=bool(stopped) or loom.answered(),
                         capped=seconds >= long_task.WALL_CAP_S,
