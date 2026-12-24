@@ -7325,7 +7325,7 @@ class Scenario:
                         f"FROM loom.{table.name} WHERE {where}",
                     },
                 )
-                # A write returns no items and a served call has no error class.
+                # A write returns no items and a successful call has no error class.
                 self.check(
                     result["rows"] == [["1", ""]],
                     f"{reader} answers no returned items and no error class "
