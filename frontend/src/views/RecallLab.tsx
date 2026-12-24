@@ -1011,7 +1011,9 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
             Why did a memory land where it did on the Memories list? These are the rows it shows for a query with no
             filters set, in its order: memories whose text holds the query come first, newest first; then the ranked
             search, each hit with its similarity, final score and the terms that moved it (key match, entity, recency,
-            …).{own.length > 0 && " Your own private notes are among them; nobody else sees them."}
+            …).
+            {own.length > 0 &&
+              " Your own private notes are among them: your team cannot read them, your organisation's admins can."}
           </p>
         )}
         {tab === "score" && atTime && (

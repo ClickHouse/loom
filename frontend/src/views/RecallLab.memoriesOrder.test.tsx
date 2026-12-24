@@ -352,7 +352,7 @@ describe("Recall Lab and the Memories list", () => {
 
   describe("the caller's private notes", () => {
     const HOME = "personal-a";
-    const NOTE = /Your own private notes are among them; nobody else sees them\./;
+    const NOTE = /Your own private notes are among them: your team cannot read them, your organisation's admins can\./;
     // Saved with no agent, user or session: a team row like it would need a writer lookup.
     const own = { agent: "-", user_id: "-", session_id: "-", private: true };
     const ownHit = (key: string, similarity: number): SearchHit => ({
