@@ -291,6 +291,26 @@ def test_part_two_outside_the_container_writes_nothing(
     assert not fake.posts
 
 
+def test_part_two_under_chdb_names_why_the_stores_did_not_open(
+    fake: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Loom Lite has no container to run part two in: the line is the connect's own."""
+
+    def held(run: object, **_: Any) -> None:
+        raise ClickHouseUnreachable(
+            "  ✗ could not start chDB: another process (such as Loom Lite) has /d open"
+        )
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(evaluate, "run_control_connected", held)
+    assert _run("--part-two") == 2
+    assert capsys.readouterr().err == (
+        "Part two cannot open the stores: could not start chDB: another process (such as "
+        "Loom Lite) has /d open\n"
+    )
+    assert not fake.posts
+
+
 @pytest.mark.parametrize(
     "off", ["code_ingest_enabled", "code_self_service_enabled", "memory_code_links_enabled"]
 )

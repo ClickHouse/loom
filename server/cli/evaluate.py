@@ -355,7 +355,10 @@ def _not_beside_the_server(run: Run, health: dict[str, Any]) -> str:
     try:
         # Not `run_connected`, which admits a process to the stores once: the step needs it.
         run_control_connected(answers, org_free=reads("checks that the stores answer"))
-    except ClickHouseUnreachable:
+    except ClickHouseUnreachable as e:
+        if settings.storage == "chdb":
+            # Loom Lite runs in no container: the exit's own reason says what to change.
+            return f"Part two cannot open the stores: {str(e.code).strip().removeprefix('✗ ')}"
         return NOT_BESIDE_THE_SERVER
     return ""
 
