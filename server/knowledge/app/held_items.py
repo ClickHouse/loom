@@ -16,7 +16,7 @@ A decision is stored only once every live replica's purge of older versions keep
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Final
 
 from server.auth import machines
@@ -51,7 +51,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import Proofs
 from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain import sources as domain
@@ -99,7 +99,8 @@ async def handle_knowledge_source_held(
             f"Send the item_id of the held item to {input.action}, from a list answer.",
             reason="item_id_missing",
         )
-    row = await _admitted_item(src, input.item_id)
+    # An unconfirmed call is refused naming the document, so it keeps the copy's proof.
+    row = await _admitted_item(src, input.item_id, publish=input.confirm != input.item_id)
     if input.action == "purge":
         # Before the confirm, so a held document is never offered for a purge.
         await legal_holds.assert_not_held(
@@ -161,36 +162,44 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     digest = _digest(src)
     after = _after(cursor, digest) if cursor else ("", "")
     plan = await _plan(src)
-    found: list[tuple[tuple[str, str], HeldItemOut]] = []
+    found: list[_Listed] = []
     for _ in range(_PAGES_MAX):
         rows = await held_items.listed(src.org, home, src.name, after, limit=_PAGE)
         found += await _listable(src, plan, home, rows)
         if len(found) > HELD_LIST_MAX:
-            last, _ = found[HELD_LIST_MAX - 1]
-            return _page(found[:HELD_LIST_MAX], _cursor(last, digest))
+            last, _, _ = found[HELD_LIST_MAX - 1]
+            return _page(plan, found[:HELD_LIST_MAX], _cursor(last, digest))
         if len(rows) < _PAGE:
-            return _page(found, "")
+            return _page(plan, found, "")
         after = (str(rows[-1]["source_uri"]), str(rows[-1]["match_hmac"]))
-    return _page(found, _cursor(after, digest))
+    return _page(plan, found, _cursor(after, digest))
+
+
+# A listed item with its position and, on a mirror, its copy's admission.
+_Listed = tuple[tuple[str, str], HeldItemOut, Admitted | None]
 
 
 def _page(
-    found: Sequence[tuple[tuple[str, str], HeldItemOut]], cursor: str
+    plan: ReadPlan | None, found: Sequence[_Listed], cursor: str
 ) -> KnowledgeSourceHeldOutput:
-    return KnowledgeSourceHeldOutput(items=[item for _, item in found], next_cursor=cursor)
+    """The answer that lists `found`. It retains the proof of the copies it lists once
+    every page was read, so a page whose check could not run has refused before any
+    proof stands, and a copy whose rows the answer leaves out is not proved."""
+    _retain(plan, (copy for _, _, copy in found))
+    return KnowledgeSourceHeldOutput(items=[item for _, item, _ in found], next_cursor=cursor)
 
 
 async def _listable(
     src: KnowledgeSource, plan: ReadPlan | None, home: str, rows: Sequence[dict[str, Any]]
-) -> list[tuple[tuple[str, str], HeldItemOut]]:
+) -> list[_Listed]:
     """The rows of `rows` at their document's live revision that the admin may read, each
-    with its position; one head read per page, and one admission check on a mirror. A
-    copy a read withholds (`copy_freshness`) is left out as a document that holds none,
-    and so is a head the label condition leaves out."""
+    with its position and its copy's admission; one head read per page, and one
+    admission check on a mirror. A copy a read withholds (`copy_freshness`) is left out
+    as a document that holds none, and so is a head the label condition leaves out."""
     uris = await copy_freshness.served(src.org, home, sorted({str(r["source_uri"]) for r in rows}))
     heads = await documents_repo.admitted_heads(src.org, home, uris)
-    readable = await _readable(src, plan, home, sorted(heads), publish=True)
-    out: list[tuple[tuple[str, str], HeldItemOut]] = []
+    readable = await _readable(src, plan, home, sorted(heads))
+    out: list[_Listed] = []
     for r in rows:
         uri = str(r["source_uri"])
         head = heads.get(uri)
@@ -206,7 +215,7 @@ async def _listable(
             preview=str(r["preview"]),
             held_at=r["held_at"],
         )
-        out.append(((uri, str(r["match_hmac"])), item))
+        out.append(((uri, str(r["match_hmac"])), item, readable[uri]))
     return out
 
 
@@ -250,21 +259,16 @@ async def _plan(src: KnowledgeSource) -> ReadPlan | None:
 
 
 async def _readable(
-    src: KnowledgeSource,
-    plan: ReadPlan | None,
-    home: str,
-    uris: Sequence[str],
-    *,
-    publish: bool = False,
-) -> set[str]:
-    """The addresses among `uris` the caller may read now. On a mirror, a check that
-    could not run refuses: nothing is listed or changed on an unverified read. `publish`
-    is set by a read whose answer serves the copies: their proof is retained for the
-    check before the answer is sent. A write's read retains none."""
+    src: KnowledgeSource, plan: ReadPlan | None, home: str, uris: Sequence[str]
+) -> dict[str, Admitted | None]:
+    """The addresses among `uris` the caller may read now, each with its copy's admission
+    on a mirror and None on a namespace source. On a mirror, a check that could not run
+    refuses: nothing is listed or changed on an unverified read. It retains no proof: an
+    answer that names a copy retains the proof of that copy (`_retain`)."""
     if plan is None:
-        return set(uris)
+        return dict.fromkeys(uris)
     if not uris:
-        return set()
+        return {}
     admitted = await source_documents.admitted_copies(
         plan, src.namespace, [(home, uri) for uri in uris]
     )
@@ -274,23 +278,35 @@ async def _readable(
             "listed or changed. Send the call again.",
             retry_after_s=30,
         )
-    if publish:
-        source_publication.retain(Proofs(plan, tuple(admitted)))
-    return {str(a.candidate["source_uri"]) for a in admitted}
+    return {str(a.candidate["source_uri"]): a for a in admitted}
 
 
-async def _admitted_item(src: KnowledgeSource, item_id: str) -> dict[str, Any]:
+def _retain(plan: ReadPlan | None, copies: Iterable[Admitted | None]) -> None:
+    """Keep the proof of the mirrored copies an answer names, for the check before it is
+    sent; a namespace source has none."""
+    if plan is not None:
+        source_publication.retain(Proofs(plan, tuple(c for c in copies if c is not None)))
+
+
+async def _admitted_item(
+    src: KnowledgeSource, item_id: str, *, publish: bool = False
+) -> dict[str, Any]:
     """The source's held row `item_id` names, with its `version`, once the caller may
     read its document; an unknown id, one of a copy a read withholds and one of a
-    document the caller may not read answer alike."""
+    document the caller may not read answer alike. `publish` is set by a call whose
+    answer names the document: the copy's proof is retained. A call that goes on to
+    write retains none and keeps its stored answer."""
     home = _home(src)
     row = await held_items.item(src.org, home, src.name, item_id) if home else None
-    if (
-        row is None
-        or await copy_freshness.hidden(src.org, home, str(row["source_uri"]))
-        or not await _readable(src, await _plan(src), home, [row["source_uri"]])
-    ):
-        raise NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
+    missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
+    if row is None or await copy_freshness.hidden(src.org, home, str(row["source_uri"])):
+        raise missing
+    plan = await _plan(src)
+    readable = await _readable(src, plan, home, [row["source_uri"]])
+    if not readable:
+        raise missing
+    if publish:
+        _retain(plan, readable.values())
     return row
 
 
@@ -298,7 +314,8 @@ async def _confirm_required(
     src: KnowledgeSource, row: dict[str, Any], action: str
 ) -> ValidationError:
     """The refusal of an unconfirmed release or purge: what the call would act on, never
-    the value."""
+    the value. It names the document's title and address, whose proof the call retained
+    on a mirror (`_admitted_item`), so the refusal is checked before it is sent."""
     uri = str(row["source_uri"])
     head = (await documents_repo.admitted_heads(src.org, _home(src), [uri])).get(uri) or {}
     after = " Earlier versions of this document are deleted for good." if action == "purge" else ""

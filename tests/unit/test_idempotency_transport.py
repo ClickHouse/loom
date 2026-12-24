@@ -470,6 +470,15 @@ class _Ran(BaseModel):
     runs: int
 
 
+def _copy_proof() -> SimpleNamespace:
+    """A stand-in proof of one mirrored copy, whose check passes."""
+
+    async def check() -> None:
+        return None
+
+    return SimpleNamespace(mirrored=True, check=check, fresh=lambda: True)
+
+
 @pytest.mark.parametrize("keeps_proof", [True, False])
 def test_a_call_that_kept_a_proof_runs_again_when_sent_again_on_both_transports(
     monkeypatch: pytest.MonkeyPatch, keeps_proof: bool
@@ -479,14 +488,10 @@ def test_a_call_that_kept_a_proof_runs_again_when_sent_again_on_both_transports(
     by it. A handler that kept no proof stores its answer, and the repeat is served it."""
     runs: list[int] = []
 
-    async def check() -> None:
-        return None
-
     async def handler(_inp: Any) -> _Ran:
         runs.append(1)
         if keeps_proof:
-            proof = SimpleNamespace(mirrored=True, check=check, fresh=lambda: True)
-            source_publication.retain(proof)
+            source_publication.retain(_copy_proof())
         return _Ran(runs=len(runs))
 
     op = probe("test.kept_proof", _Scoped, _Ran, handler)
@@ -509,3 +514,41 @@ def test_a_call_that_kept_a_proof_runs_again_when_sent_again_on_both_transports(
         assert again.json() == {"runs": 1} and again.headers["X-Idempotent-Replay"] == "true"
         assert over_mcp == [{"runs": 2}, {"runs": 2}]
         assert results[1]["_meta"]["idempotentReplay"] is True
+
+
+def test_a_batch_entry_that_kept_a_proof_stores_no_answer_and_the_next_entry_stores_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each entry of an MCP batch is judged by the proofs of that entry. Of two keyed tool
+    calls sent as one batch, the first, whose handler kept the proof of a mirrored copy,
+    stores no answer, and the second, whose handler kept none, stores its own. The same
+    batch sent again runs the first handler and serves the second its stored answer."""
+    runs = {"kept": 0, "none": 0}
+
+    async def keeping(_inp: Any) -> _Ran:
+        runs["kept"] += 1
+        source_publication.retain(_copy_proof())
+        return _Ran(runs=runs["kept"])
+
+    async def plain(_inp: Any) -> _Ran:
+        runs["none"] += 1
+        return _Ran(runs=runs["none"])
+
+    kept = probe("test.kept_proof", _Scoped, _Ran, keeping)
+    none = probe("test.kept_none", _Scoped, _Ran, plain)
+    wired = wire(monkeypatch, [kept, none], tail=True)
+    first = {**IDENT, "_idempotency_key": "k-proof"}
+    second = (none, {**IDENT, "_idempotency_key": "k-none"})
+
+    sent = [wired.frames(kept, first, batch=True, beside=second).json() for _ in range(2)]
+    answers = [
+        [entry["result"] for entry in sorted(batch, key=lambda e: e["id"])] for batch in sent
+    ]
+
+    assert [[r["structuredContent"] for r in batch] for batch in answers] == [
+        [{"runs": 1}, {"runs": 1}],
+        [{"runs": 2}, {"runs": 1}],
+    ]
+    assert list(wired.stored.values()) == [{"runs": 1}] and runs == {"kept": 2, "none": 1}
+    assert not answers[1][0].get("_meta", {}).get("idempotentReplay")
+    assert answers[1][1]["_meta"]["idempotentReplay"] is True

@@ -226,7 +226,8 @@ def discard_publication(owner: object) -> None:
 
 def retains_publication() -> bool:
     """Whether the call in progress retained strict final-response evidence: in its open
-    publication group, else on the request's tail."""
+    publication group, else on the request's tail. A proof retained under
+    `streaming_scope`, which keeps it on the tail, is not read while a group is open."""
     held = _publication_group.get()
     if held is None:
         tail = _tail.get()

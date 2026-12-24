@@ -287,6 +287,22 @@ def test_a_call_that_kept_a_publication_proof_stores_no_answer(
     in its open publication group or, with none open, on the request's tail; or when a
     proof of a group left without a commit, a discarded proof or an earlier batch entry's
     committed proof stops the store. The audit row is written in every shape."""
+    _keyed_rows(shape, elapsed_ms=1)
+    assert sorted(writes.rows) == (["audit", "idem"] if stored else ["audit"])
+
+
+def test_a_call_over_its_budget_that_kept_a_proof_writes_its_budget_row(
+    writes: SimpleNamespace,
+) -> None:
+    """Fails when the proof that stops the store of a keyed call's answer also stops the
+    budget row or the audit row of a call that ran past its budget."""
+    _keyed_rows(_on_the_tail, elapsed_ms=500)
+    assert sorted(writes.rows) == ["audit", "budget"]
+
+
+def _keyed_rows(shape: Any, *, elapsed_ms: int) -> None:
+    """The rows after the handler of one keyed call that took `elapsed_ms` against a
+    budget of 10 ms, written inside `shape` under a request tail."""
 
     async def rows() -> None:
         await post_rows.post_handler_rows(
@@ -298,7 +314,7 @@ def test_a_call_that_kept_a_publication_proof_stores_no_answer(
             agent="a",
             actor="human:x",
             input_obj=SimpleNamespace(model_dump=lambda mode: {"org": "o"}),
-            elapsed_ms=1,
+            elapsed_ms=elapsed_ms,
             response_body={"ok": True},
             idem=(idempotency.Scope(key="k", org="o", subject="x"), "h"),
             replay_headers={},
@@ -311,4 +327,3 @@ def test_a_call_that_kept_a_publication_proof_stores_no_answer(
         return None
 
     asyncio.run(request_tail.RequestTailMiddleware(app)({"type": "http"}, None, send))
-    assert sorted(writes.rows) == (["audit", "idem"] if stored else ["audit"])

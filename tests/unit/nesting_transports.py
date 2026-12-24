@@ -128,15 +128,25 @@ class Transports:
         return answer["result"]  # type: ignore[no-any-return]
 
     def frames(
-        self, op: Operation, arguments: dict[str, Any], *, batch: bool, loom_op: bool = False
+        self,
+        op: Operation,
+        arguments: dict[str, Any],
+        *,
+        batch: bool,
+        loom_op: bool = False,
+        beside: tuple[Operation, dict[str, Any]] | None = None,
     ) -> Any:
         """`POST /mcp` with the tool call, alone or in a batch beside a ping, by the op's
-        listed tool or through `loom_op`: the HTTP response."""
+        listed tool or through `loom_op`: the HTTP response. With `beside`, an op and its
+        arguments, the batch's second entry is that tool call in place of the ping."""
         params = {"name": tool(op), "arguments": arguments}
         if loom_op:
             params = {"name": "loom_op", "arguments": {"op": op.name, "arguments": arguments}}
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-        ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        ping: dict[str, Any] = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        if beside is not None:
+            second = {"name": tool(beside[0]), "arguments": beside[1]}
+            ping = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": second}
 
         async def _post() -> httpx.Response:
             transport = httpx.ASGITransport(app=self.app)

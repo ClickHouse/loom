@@ -3,11 +3,14 @@ mirror, which the registry row does not name and the handler looks up, and the l
 release and a purge admit only the documents the caller may read now. An item of a
 document it may not read is left out with no count, and named by id it answers as an
 unknown id does; a check that cannot run refuses and writes nothing. The list retains
-the proof of the copies it lists, so they are checked again before the list is sent; a
-release, a purge and a list that admitted no copy retain none."""
+one proof of the copies it lists, once every page was read, and the refusal of an
+unconfirmed release retains the proof of the copy it names, so each is checked again
+before it is sent; a confirmed release, a purge and a list that lists no copy retain
+none."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
@@ -15,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.core import request_tail
-from server.core.errors import NotFoundError, OverloadedError
+from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.knowledge.api.models_held import KnowledgeSourceHeldInput
 from server.knowledge.app import held_items as app
 from server.knowledge.app.source_access import Admitted, ReadPlan
@@ -32,6 +35,10 @@ from tests.unit.held_items_world import (
 )
 
 OTHER = "kb://acme/board.md"
+# A copy whose held row a second page of rows holds, and a copy the caller may read whose
+# held row is of an older revision.
+LATER = "kb://acme/later.md"
+STALE = "kb://acme/stale.md"
 
 
 def _copy(mirror: str, uri: str) -> Admitted:
@@ -190,6 +197,29 @@ async def test_a_release_a_purge_and_an_empty_list_keep_no_proof(world: World, s
     assert not await _kept_a_proof(called)
 
 
+def _proving(world: World) -> Any:
+    """A read plan whose check answers the copies the caller may read now, as the request
+    tail asks it before each frame; `proved` holds the addresses each check was asked."""
+    proved: list[list[str]] = []
+
+    async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
+        proved.append([c["source_uri"] for c in candidates])
+        return [
+            _copy(c["namespace"], c["source_uri"])
+            for c in candidates
+            if c["source_uri"] in world.readable
+        ]
+
+    return SimpleNamespace(
+        check=check,
+        failed=False,
+        unread=False,
+        current=lambda _item: True,
+        current_evidence=lambda _evidence: True,
+        proved=proved,
+    )
+
+
 @pytest.mark.parametrize("ended", [False, True])
 async def test_a_listed_copy_is_proved_again_before_the_list_is_sent(
     world: World, ended: bool
@@ -198,20 +228,7 @@ async def test_a_listed_copy_is_proved_again_before_the_list_is_sent(
     caller may still read the copy is sent, and one whose caller's access to the copy
     ended after the handler's check is refused with nothing sent."""
 
-    async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
-        return [
-            _copy(c["namespace"], c["source_uri"])
-            for c in candidates
-            if c["source_uri"] in world.readable
-        ]
-
-    world.plan = SimpleNamespace(  # type: ignore[assignment]
-        check=check,
-        failed=False,
-        unread=False,
-        current=lambda _item: True,
-        current_evidence=lambda _evidence: True,
-    )
+    world.plan = _proving(world)
     world.pages = [[row(1, namespace=MIRROR)]]
     world.labels = {URI: {"revision": 2, "title": "Runbook"}}
     sent: list[dict[str, Any]] = []
@@ -236,3 +253,104 @@ async def test_a_listed_copy_is_proved_again_before_the_list_is_sent(
     with pytest.raises(request_tail.RequiredTailError):
         await answer
     assert sent == []
+
+
+@pytest.mark.parametrize("second_page_read", [True, False])
+async def test_a_list_of_two_pages_keeps_one_proof_of_the_copies_it_lists(
+    world: World, monkeypatch: pytest.MonkeyPatch, second_page_read: bool
+) -> None:
+    """A list that reads two pages retains one proof once both were read, of the copies
+    whose values it lists: a copy the caller may read whose row is of an older revision
+    is not proved. When the second page's check cannot run the call raises its 503 with
+    a retry time and no proof stands, so the request tail sends that answer."""
+    plan = world.plan = _proving(world)
+    world.readable = {URI, STALE, LATER}
+    first = [
+        row(1, namespace=MIRROR),
+        row(2, uri=STALE, revision=1, namespace=MIRROR),
+        *(row(n, uri=OTHER, namespace=MIRROR) for n in range(3, app._PAGE + 1)),
+    ]
+    world.pages = [first, [row(app._PAGE + 1, uri=LATER, namespace=MIRROR)]]
+    world.labels = {u: {"revision": 2, "title": "Runbook"} for u in (URI, STALE, OTHER, LATER)}
+    admitted = app.source_documents.admitted_copies
+
+    async def second_cannot_run(plan: Any, namespace: str, copies: Any) -> Any:
+        if world.events("admitted"):
+            plan.failed = True
+            return []
+        return await admitted(plan, namespace, copies)
+
+    if not second_page_read:
+        monkeypatch.setattr(app.source_documents, "admitted_copies", second_cannot_run)
+    sent: list[dict[str, Any]] = []
+
+    async def serve(scope: Any, receive: Any, send: Any) -> None:
+        try:
+            status, body = 200, (await call()).model_dump_json()
+        except OverloadedError as retry:
+            status, body = 503, json.dumps(retry.to_detail())
+        await send({"type": "http.response.start", "status": status, "headers": []})
+        await send({"type": "http.response.body", "body": body.encode()})
+
+    async def deliver(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    await request_tail.RequestTailMiddleware(serve)({"type": "http"}, None, deliver)
+    assert len(world.events("listed")) == 2
+    answer = json.loads(sent[-1]["body"])
+    if second_page_read:
+        assert sent[0]["status"] == 200
+        assert [i["source_uri"] for i in answer["items"]] == [URI, LATER]
+        # One proof of the two copies listed, checked before each of the two frames.
+        assert plan.proved == [[URI, LATER]] * 2
+    else:
+        assert (sent[0]["status"], answer["retry_after_s"]) == (503, 30)
+        assert plan.proved == []
+
+
+@pytest.mark.parametrize(("confirmed", "ended"), [(False, False), (False, True), (True, True)])
+async def test_an_unconfirmed_release_keeps_the_proof_of_the_copy_its_refusal_names(
+    world: World, confirmed: bool, ended: bool
+) -> None:
+    """The refusal of an unconfirmed release names the copy's title and address, so the
+    call retains the copy's proof and the request tail checks it before the refusal is
+    sent: it is sent while the caller may read the copy, and refused with nothing sent
+    once the copy's access list no longer admits the caller. A confirmed release answers
+    nothing of the copy, retains no proof and is sent."""
+    world.plan = _proving(world)
+    held = row(1, namespace=MIRROR)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    world.labels = {URI: {"revision": 2, "title": "Runbook"}}
+    sent: list[dict[str, Any]] = []
+
+    async def serve(scope: Any, receive: Any, send: Any) -> None:
+        confirm = held["item_id"] if confirmed else ""
+        try:
+            out = await call(action="release", item_id=held["item_id"], confirm=confirm)
+            status, body = 200, out.model_dump_json()
+        except ValidationError as refused:
+            status, body = 422, json.dumps(refused.to_detail())
+        assert (status == 200) is confirmed
+        assert request_tail.retains_publication() is not confirmed
+        if ended:
+            world.readable.clear()
+        await send({"type": "http.response.start", "status": status, "headers": []})
+        await send({"type": "http.response.body", "body": body.encode()})
+
+    async def deliver(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    answer = request_tail.RequestTailMiddleware(serve)({"type": "http"}, None, deliver)
+    if not confirmed and ended:
+        with pytest.raises(request_tail.RequiredTailError):
+            await answer
+        assert sent == []
+        return
+    await answer
+    detail = json.loads(sent[-1]["body"])
+    if confirmed:
+        assert sent[0]["status"] == 200 and URI not in str(detail)
+    else:
+        assert (sent[0]["status"], detail["code"]) == (422, "CONFIRM_REQUIRED")
+        assert (detail["document"], detail["source_uri"]) == ("Runbook", URI)
