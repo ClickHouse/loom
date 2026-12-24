@@ -2,8 +2,9 @@
 hold the person's stored session.
 
 A defect these fail on: a protection change, a draft decision or a confirm of a protected
-document or one under Agent drafts sent from a shell without a terminal, by op name or by
-its /v1 path, an ordinary call asked about, a decline that sends the call anyway, or a
+document or one under Agent drafts, a decision on a change an agent asked for or a change
+of who may change protected memories sent from a shell without a terminal, by op name or
+by its /v1 path, an ordinary call asked about, a decline that sends the call anyway, or a
 decision that does not record the CLI as its channel."""
 
 from __future__ import annotations
@@ -40,6 +41,13 @@ def test_person_only_fields_name_what_the_call_does() -> None:
     assert reason("namespace.register", {"classification": "restricted"}) == (
         "it sets classification"
     )
+    assert reason("namespace.register", {"memory_protection": "off"}) == (
+        "it sets memory_protection"
+    )
+    assert reason("memory.change_request_decide", {"decision": "accept"}) == (
+        "it accepts or rejects an agent's change to a memory"
+    )
+    assert reason("memory.suggest_change", {"action": "text", "value": "x"}) == ""
     assert reason("knowledge.draft_decide", {}) == (
         "it publishes or rejects an agent's document draft"
     )
@@ -164,3 +172,37 @@ def test_loom_call_sends_a_protection_change_only_from_a_terminal(
     [(method, path, sent)] = wire.seen
     assert (method, path) == ("POST", "/v1/knowledge.update_metadata")
     assert (sent["protected"], sent["client_channel"]) == (False, "cli")
+
+
+_ROW = {
+    "found": True,
+    "namespace": "docs",
+    "owner_email": "ann@example.com",
+    "tags": [],
+    "memory_protection": "people",
+}
+
+
+@pytest.mark.parametrize(
+    ("argv", "read"),
+    [
+        (["call", "memory.change_request_decide", "memory_id=m-1", "decision=accept"], []),
+        (["call", "/v1/memory.change_request_decide", "decision=accept"], []),
+        (["call", "namespace.register", "memory_protection=off"], []),
+        (["namespace", "set", "docs", "memory_protection=off", "--apply"], ["/v1/namespace.get"]),
+    ],
+)
+def test_an_agents_shell_decides_no_change_request_and_turns_no_protection_off(
+    wire: _Wire, monkeypatch: pytest.MonkeyPatch, argv: list[str], read: list[str]
+) -> None:
+    """An agent refused on a protected memory accepts its own request, or lifts the rule,
+    in no shell without a terminal; asking a person for the change needs none."""
+    wire.body = _ROW
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*argv, "--org", "acme"])
+    assert stopped.value.code == 2 and [path for _, path, _ in wire.seen] == read
+    wire.body = {"recorded": True}
+    ask = ["call", "memory.suggest_change", "memory_id=m-1", "action=delete"]
+    assert cli.main([*ask, "--org", "acme", "--namespace", "docs"]) == 0
+    assert wire.seen[-1][1] == "/v1/memory.suggest_change"

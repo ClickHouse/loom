@@ -170,6 +170,10 @@ def test_an_argument_that_is_no_credential_stays_in_the_map(
         ("explain", None),
     ):
         assert stored("live.source.add", {**rest, key: value})["_sha256"] != plain
+    # The op of the check below takes no credential and hides no field, either of which
+    # drops every argument it does not declare.
+    sync_now = OPERATIONS_BY_NAME["knowledge.source.sync_now"].input_model
+    assert not carries_credential(sync_now) and not event_args._ledger_hidden(sync_now)
     red, blue = (
         stored("knowledge.source.sync_now", {**rest, "colour": c}) for c in ("red", "blue")
     )

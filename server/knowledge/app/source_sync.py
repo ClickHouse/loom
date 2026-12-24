@@ -602,7 +602,7 @@ class TurnResult:
     # The links the turn's writes stored, tombstoned, refused and cut at the per-item cap.
     links: LinkTally = field(default_factory=LinkTally)
     # The unchanged copies whose links are behind their text: derived again from the
-    # stored text once the listing ends (`item_links_write.catch_up`), with no fetch.
+    # stored rows once the listing ends (`item_links_write.catch_up`), with no fetch.
     links_behind: list[str] = field(default_factory=list)
     # A rolling source's clock, once every replica keeps the window (`rolling_turn`);
     # None for any other source. The addresses the turn wrote, whose older versions
@@ -1594,7 +1594,7 @@ async def _kind_turn(
         ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
-            # The unchanged copies whose links are behind, from their stored text, then
+            # The unchanged copies whose links are behind, from their stored rows, then
             # the source's items whose record reads pending, every turn: after the
             # revalidation pass, so this source's freshness never waits on derived
             # records, and at most a turn's waves on what the pass bound leaves.
@@ -2583,7 +2583,8 @@ async def retire_absent(
     *,
     copies: Sequence[dict[str, str]] | None = None,
     mechanism_of: Callable[[str], Mechanism] | None = None,
-) -> bool:
+    mark_cut: bool = True,
+) -> set[str]:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
     item's id to its address; `copies` are the documents judged, those of the part of
@@ -2605,17 +2606,20 @@ async def retire_absent(
     are its own candidates; one listed at another address by that lookup. The confirmed
     ones are retired a page at a time once the lookups end, even when the lookups spent
     the pass's time: each already counted in the pass's document bound, which bounds them
-    as it bounds the lookups. A stop asked for ends them (`PassStopped`). The addresses
-    retired join `turn.addresses_touched`. Answers whether every document judged was
-    decided: False when unread holds decided none, or when the pass bound or a stop `gone`
-    answered ended the lookups early."""
+    as it bounds the lookups. The pass's bound reached ends the lookups and marks the turn
+    cut, unless `mark_cut` is False: a caller that keeps its own place among its candidates
+    resumes there, and the turn keeps its stamp. A stop asked for ends them
+    (`PassStopped`). The addresses retired join `turn.addresses_touched`. Answers the file
+    ids of the documents it left undecided: every one when unread holds decided none, else
+    each from where the pass bound or a stop `gone` answered ended the lookups; one already
+    deferred under a hold that still keeps it is decided, unasked."""
     docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
     held = await turn_holds(src, turn)
     if held is None:
-        return False
+        return {doc["file_id"] for doc in docs}
     namespace = home(src)[0]
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     relisted = {
@@ -2637,26 +2641,28 @@ async def retire_absent(
         )
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
-        return False
+        return {doc["file_id"] for doc in docs}
+    # One whose retirement waits on a hold that still keeps it is decided, unasked.
+    waits = kept.keys() & waiting
+    pending = [doc for doc in absent if doc["source_uri"] not in waits]
     decisions: dict[Mechanism, Decided] = {}  # one per mechanism, the listing's digest once
     moved = document_removals.decided_for(src, "lookup")
     doomed: dict[Decided, list[str]] = {}
-    whole = True  # no bound or stop ended the lookups before the last document
-    for doc in absent:
+    stop = len(pending)  # where a bound or a stop ended the lookups
+    for n, doc in enumerate(pending):
         uri = doc["source_uri"]
-        if uri in kept and uri in waiting:
-            continue  # its retirement waits on the hold already
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
-            turn.mark(TurnMark.PASS_BOUND, bound=bound)
-            whole = False
+            if mark_cut:
+                turn.mark(TurnMark.PASS_BOUND, bound=bound)
+            stop = n
             break
         run.left -= 1
         decided = moved
         if address is None:
             found_gone = await gone(doc["file_id"])
             if found_gone is None:
-                whole = False
+                stop = n
                 break
             if not found_gone:
                 continue
@@ -2670,6 +2676,15 @@ async def retire_absent(
             turn.deferred += await _defer_retired(src, {uri: kept[uri]}, decided, run.pass_id)
             continue
         doomed.setdefault(decided, []).append(uri)
+    await _retire_doomed(src, doomed, run, turn)
+    return {doc["file_id"] for doc in pending[stop:]}
+
+
+async def _retire_doomed(
+    src: KnowledgeSource, doomed: Mapping[Decided, list[str]], run: Pass, turn: TurnResult
+) -> None:
+    """Retire `retire_absent`'s confirmed addresses a page at a time, each recorded with how
+    it was decided; those retired join `turn.addresses_touched`."""
     for decided, uris in doomed.items():
         for page in itertools.batched(uris, document_removals.MAX_ADDRESSES):
             pass_context.check_stop()
@@ -2679,7 +2694,6 @@ async def retire_absent(
             )
             turn.removed += len(done)
             turn.addresses_touched.update(done)
-    return whole
 
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
@@ -2955,7 +2969,7 @@ async def sync_item(
         turn.waits.pop(file_id, None)
         _forget_held(turn, file_id)
         if prior and prior.get("links_behind"):
-            turn.links_behind.append(uri)  # derived from its stored text after the listing
+            turn.links_behind.append(uri)  # derived from its stored row after the listing
         return True  # unchanged: no fetch, no embedding
     if (record := turn.checks_held.get(file_id)) is not None:
         if record.get("revision") != revision:

@@ -619,12 +619,14 @@ cx-99887766  ~/wt/api-2  Working: last activity just now                    code
 `loom runs show <run>` prints one run: its goal, its state with whose run it is, its
 client, branch and worktree and, on your own run, who sees it; then its summary, checks,
 requirements, commits and pull requests, intents, decisions and questions, its grade and
-its figures. `<run>` is a run id; the start of one, four characters or more, matched
-against the runs active or closed in the last day, which exits 2 listing the runs when
-it matches several and names the run it opened on standard error when its id is longer;
-or `.` or a directory, for your active run whose worktree holds it, the deepest of
-several. An id no run of the fleet starts with is read in `--namespace`, else in your
-token's namespace first, then in the rest of the fleet.
+its figures. The figures name the memories the run `used` and, when there are any, those
+that `misled` it and those it `likely used`; your own private notes among them, which
+only you see, are marked `(private)`. `<run>` is a run id; the start of one, four
+characters or more, matched against the runs active or closed in the last day, which
+exits 2 listing the runs when it matches several and names the run it opened on standard
+error when its id is longer; or `.` or a directory, for your active run whose worktree
+holds it, the deepest of several. An id no run of the fleet starts with is read in
+`--namespace`, else in your token's namespace first, then in the rest of the fleet.
 
 ### Runs of a pull request
 

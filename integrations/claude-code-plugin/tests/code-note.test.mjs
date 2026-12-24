@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { answerBody, codeOp, codeResponsePaths } from "../lib/code-answer.mjs";
+import { answerBody, codeCall, codeResponsePaths } from "../lib/code-answer.mjs";
 import { CANNOT_COMPARE, askedName, changedFiles, driftNote, givesList } from "../lib/code-note.mjs";
 
 const FRESH = { seen: {}, told: false };
@@ -186,6 +186,7 @@ test("codeResponsePaths covers every code op response shape", () => {
   assert.deepEqual(codeResponsePaths({ matches: [], related }), ["m", "d", "dependency"]);
   assert.deepEqual(codeResponsePaths({ evidence: [{ path: "v" }, { from: "x" }] }), ["v"]);
   assert.deepEqual(codeResponsePaths({ frames: [{ path: "f", resolved: true }, { frame: "u" }] }), ["f"]);
+  assert.deepEqual(codeResponsePaths({ edges: 1, node_index: [{ path: "n", line: 3 }, { path: "" }] }), ["n"]);
   assert.deepEqual(codeResponsePaths({ paths: ["h1", "h2"] }), ["h1", "h2"]);
   assert.deepEqual(codeResponsePaths({ examples: [{ caller: "f", path: "x", line: 3, body: "f()" }] }), ["x"]);
   assert.deepEqual(codeResponsePaths({ results: [], bundle: { files: at("b"), left_out: at("l") } }), ["b"]);
@@ -226,12 +227,31 @@ test("a file the index does not hold is not among an answer's files", () => {
   assert.deepEqual(codeResponsePaths({ path: "a", causes: ["ledger_failed"] }), ["a"]);
 });
 
-test("codeOp and answerBody read a call as each host hands it over", () => {
-  assert.equal(codeOp("mcp__plugin_clickhouse-loom_loom__loom_code_symbol"), "code.symbol");
-  assert.equal(codeOp("mcp__loom__loom_code_verify_citations"), "code.verify_citations");
-  for (const other of ["mcp__loom__loom_search", "mcp__github__loom_code_symbol", "Read", undefined]) {
-    assert.equal(codeOp(other), "", String(other));
+test("codeCall reads a code tool's call, and the one a loom_op call names", () => {
+  const input = { name: "f" };
+  const call = (tool_name, tool_input) => codeCall({ tool_name, tool_input });
+  assert.deepEqual(call("mcp__plugin_clickhouse-loom_loom__loom_code_symbol", input), { op: "code.symbol", input });
+  assert.deepEqual(call("mcp__loom__loom_code_verify_citations"), { op: "code.verify_citations", input: {} });
+  for (const other of ["mcp__loom__loom_search", "mcp__github__loom_code_symbol", "mcp__github__loom_op", "Read"]) {
+    assert.equal(call(other, { op: "code.symbol", arguments: input }), null, other);
   }
+  assert.equal(codeCall({}), null, "a payload that names no tool");
+  const routed = (tool_input) => call("mcp__plugin_clickhouse-loom_loom__loom_op", tool_input);
+  assert.deepEqual(routed({ op: "code.callees", arguments: input }), { op: "code.callees", input });
+  assert.deepEqual(routed({ op: " code_verify_citations ", arguments: input }), { op: "code.verify_citations", input });
+  assert.deepEqual(routed({ op: "code.repo.set_documents" }), { op: "code.repo.set_documents", input: {} });
+  // The server runs an op whose `arguments` are empty, and refuses other text and a list.
+  for (const empty of [null, ""]) assert.deepEqual(routed({ op: "code.map", arguments: empty })?.input, {});
+  for (const refused of [JSON.stringify(input), [input]]) {
+    assert.equal(routed({ op: "code.callees", arguments: refused }), null, JSON.stringify(refused));
+  }
+  for (const op of ["memory.search", "memory_set", "code", "help", "", 7, undefined]) {
+    assert.equal(routed({ op, arguments: input }), null, String(op));
+  }
+  assert.equal(routed(undefined), null);
+});
+
+test("answerBody reads an answer as each host hands it over", () => {
   const body = { edges: [] };
   const block = { type: "text", text: JSON.stringify(body) };
   for (const response of [{ content: [], structuredContent: body }, { content: [block] }, [block], body, block.text]) {

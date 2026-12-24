@@ -3,8 +3,8 @@ normalised, which section or fence it reads, and the values a block facet takes 
 item's counted block. A defect these fail on: two traces that differ only in addresses,
 line numbers or template arguments signed apart, a frame index or `at` read as part of
 the frame, a fence of another info string read, a frame filter ignored, a frame read
-from a passage the text hides, a normaliser that is not linear in its input, and a block
-by an unlisted author setting a facet."""
+from a passage the text hides, a section a passage was cut out of signed, a normaliser
+that is not linear in its input, and a block by an unlisted author setting a facet."""
 
 from __future__ import annotations
 
@@ -117,6 +117,21 @@ def test_a_line_the_text_hides_is_no_frame() -> None:
     (read,) = extract(item, [rule], limit=64).values
     assert read.value != shown.value  # its top frame is the load one now
     assert read.value == stack_signature(facets.stack_frames(["#1 0x0a in load(y) l.cc:8"], 1))
+
+
+def test_a_section_a_passage_was_cut_out_of_signs_nothing() -> None:
+    """A defect: the signature's span is its section's, so a section a read cut a
+    passage out of gave a value whose stored span covers the passage, which every read
+    then dropped."""
+    rule = _rule("sig", {"kind": "stack_signature", "fence": "trace", "frames": 1})
+    last = TRACE.index("#1 0x0a")
+    item = FacetInput("t", TRACE, {}, detect_sections(TRACE), (), joins=(last,))
+    res = extract(item, [rule], limit=64)
+    assert res.values == [] and res.unmatched == {"sig": 1}
+    before = FacetInput(
+        "t", TRACE, {}, detect_sections(TRACE), (), joins=(TRACE.index("```trace"),)
+    )
+    assert len(extract(before, [rule], limit=64).values) == 1
 
 
 def test_a_mebibyte_of_nested_brackets_normalises_in_linear_time() -> None:
