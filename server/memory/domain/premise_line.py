@@ -203,6 +203,8 @@ def read_reply(
     if verdict is None or (verdict == "unsupported" and not refusable):
         return answer or sentence, NO_LINE
     if verdict == "outdated":
-        return answer, PremiseLine(verdict, sentence, _cited(sentence, later))
+        # It follows a dash on the model's line and opens the answer here.
+        opening = sentence[:1].upper() + sentence[1:]
+        return answer, PremiseLine(verdict, opening, _cited(sentence, later))
     answer, _ = apply(answer, verdict, sentence)
     return answer, PremiseLine(verdict, sentence)

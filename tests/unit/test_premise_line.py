@@ -176,6 +176,13 @@ def test_an_outdated_premise_opens_the_answer_with_the_later_memory(line: str) -
     assert pl.split_premise(text) == (text, None, "")
 
 
+def test_an_outdated_sentence_opens_the_answer_with_a_capital_letter() -> None:
+    lowered = CHANGED[0].lower() + CHANGED[1:]
+    assert lowered != CHANGED
+    reply = f"Premise: you work from home on Fridays — outdated — {lowered}\n\n{PLAN}"
+    assert pl.read_reply(reply, LATER) == (PLAN, pl.PremiseLine("outdated", CHANGED, "new_job"))
+
+
 @pytest.mark.parametrize(
     ("line", "verdict"),
     [
