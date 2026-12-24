@@ -941,6 +941,38 @@ async def _names_replaced(input: MemoryGetInput, row: MemoryRow) -> names_replac
     return await names_replaced.row_marks(input.org, row, op="memory.get")
 
 
+async def _counted_row(row: MemoryRow, *, followed: bool) -> MemoryRow:
+    """`row` with the usage totals `memory.get` serves; nothing else in its gather reads a
+    counter."""
+    import server.memory.store as memory_repo
+
+    if followed:
+        return row  # a followed canonical carries its totals
+    if not reads_usage_totals():
+        return row  # a Postgres head carries its folded counters
+    [counted] = await memory_repo.overlay_usage_totals_many([row])
+    return counted
+
+
+async def _recall_breakdown_rows(
+    input: MemoryGetInput, row: MemoryRow
+) -> list[dict[str, Any]] | None:
+    """The recall breakdown's rows, keyed on the key's live rows inside the reader's
+    scope: an agent read puts its event on the newest copy of the key in its own scope,
+    which need not be the row this read resolved. A reader narrowed to one user never
+    counts another's copy. None without the breakdown, or when the read failed."""
+    if not input.include_recall_breakdown:
+        return None
+    from server.memory.store.served import served_by_agent
+
+    try:
+        return await served_by_agent(row.org, row.namespace, row.memory_key, scope=request_scope())
+    except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+        degradations.partial("memory.get", "served_unread", e)
+        log.warning("served lookup failed (non-fatal): %s", e)
+        return None
+
+
 async def _handle_memory_get(
     input: MemoryGetInput, *, fallback_at_once: bool = False
 ) -> MemoryGetOutput:
@@ -1029,34 +1061,6 @@ async def _handle_memory_get(
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    async def counted_row() -> MemoryRow:
-        """`row` with the usage totals the answer serves; nothing else in the gather below
-        reads a counter."""
-        if resolved_from is not None:
-            return row  # a followed canonical carries its totals
-        if not reads_usage_totals():
-            return row  # a Postgres head carries its folded counters
-        [counted] = await memory_repo.overlay_usage_totals_many([row])
-        return counted
-
-    async def recall_breakdown_rows() -> list[dict[str, Any]] | None:
-        """The recall breakdown's rows, keyed on the key's live rows inside the reader's
-        scope: an agent read puts its event on the newest copy of the key in its own scope,
-        which need not be the row this read resolved. A reader narrowed to one user never
-        counts another's copy. None without the breakdown, or when the read failed."""
-        if not input.include_recall_breakdown:
-            return None
-        from server.memory.store.served import served_by_agent
-
-        try:
-            return await served_by_agent(
-                row.org, row.namespace, row.memory_key, scope=request_scope()
-            )
-        except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
-            degradations.partial("memory.get", "served_unread", e)
-            log.warning("served lookup failed (non-fatal): %s", e)
-            return None
-
     (
         successors,
         states,
@@ -1073,8 +1077,8 @@ async def _handle_memory_get(
         asyncio.gather(
             upstream(),
             _names_replaced(input, row),
-            counted_row(),
-            recall_breakdown_rows(),
+            _counted_row(row, followed=resolved_from is not None),
+            _recall_breakdown_rows(input, row),
         ),
         row_trust(
             input.org,

@@ -11,7 +11,8 @@ from typing import Any
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.repair_evidence import RetiredRow
-from server.code.store.index.sql import _batched, _gather_batched, _hex
+from server.code.store.index.sql import SYMBOL_KEY, _batched, _gather_batched, _hex
+from server.core.final_reads import keyed_by_index
 
 REPAIR_DONE_TABLE = "loom.code_repair_done"
 # Every column a writer sends.
@@ -832,14 +833,19 @@ class FilesMixin(CodeRepoBase):
         during the read. An outside commit with different bytes at a captured path detects
         writes before the read. Content only (a row rewritten with the
         same text leaves it equal) and a path no live row stands for is absent. Two reads
-        per 500 paths: a range of the chunks key, and the namespace's tree-sitter scan
-        `rows_after_head` already counts.
+        per 500 paths: a range of the chunks key, and the paths' symbol rows, keys first
+        (`keyed_by_index`).
         """
         digests: dict[str, str] = {}
         origins: dict[str, set[str]] = {}
         if not paths:
             return digests, origins
         table = _chunk_table(embedding_model)
+        where = (
+            "org = {org:String} AND namespace = {ns:String} AND tier = {tier:String}"
+            " AND path IN {paths:Array(String)} AND tombstoned_at IS NULL"
+        )
+        keyed = keyed_by_index("loom.code_symbols", SYMBOL_KEY, where)
         for batch in _batched(sorted(set(paths)), 500):
             chunk_rows = await self._ch.query_all(
                 f"""
@@ -859,7 +865,7 @@ class FilesMixin(CodeRepoBase):
                 {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
             )
             symbol_rows = await self._ch.query_all(
-                """
+                f"""
                 SELECT path,
                        toString(count()) AS n,
                        lower(hex(SHA256(arrayStringConcat(arraySort(groupUniqArray(
@@ -868,8 +874,7 @@ class FilesMixin(CodeRepoBase):
                        )), ',')))) AS d,
                        groupUniqArray(toString(indexed_commit)) AS commits
                 FROM loom.code_symbols FINAL
-                WHERE org = {org:String} AND namespace = {ns:String} AND tier = {tier:String}
-                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                WHERE 1{keyed}
                 GROUP BY path
                 """,
                 {"org": org, "ns": ns, "tier": tier, "paths": batch},
