@@ -142,13 +142,15 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
   );
 }
 
-/** What a source's last turn did to the links its items state: the counts, and each
- *  reason the relation registry refused links for, with how many. The title names the
- *  turn, so a refusal that stops once its item stops changing reads as the last turn's.
- *  Nothing for an answer without the counts, or for a source the server shows none of. */
+/** What a source's last turn did to the links its items state: the counts, each reason
+ *  the relation registry refused links for, with how many, and the machine blocks its
+ *  derives ignored, one line each. The title names the turn, so a refusal that stops once
+ *  its item stops changing reads as the last turn's. Nothing for an answer without the
+ *  counts, or for a source the server shows none of. */
 export function LinksLastPass({ detail }: { detail: KnowledgeSourceDetail }) {
   const links = linkCounts(detail);
   if (!links) return null;
+  const issues = detail.sync.block_issues ?? [];
   const when = listTimeTitle(detail.sync.last_synced_at);
   return (
     <section className="space-y-2">
@@ -166,6 +168,16 @@ export function LinksLastPass({ detail }: { detail: KnowledgeSourceDetail }) {
           {links.refused.map(([reason, n]) => (
             <li key={reason}>
               <span className="font-mono">{reason}</span> {fmtInt(n)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {issues.length > 0 && (
+        <ul aria-label="Machine blocks ignored" className="space-y-0.5 text-xs">
+          {issues.map((issue, i) => (
+            <li key={`${i}:${issue.address}`} className="break-all">
+              <span className="font-mono">{issue.block}</span> {issue.reason.replaceAll("_", " ")} in{" "}
+              <span className="font-mono">{issue.address}</span>
             </li>
           ))}
         </ul>

@@ -128,6 +128,30 @@ describe("Coverage: links of the last pass", () => {
     expect(linksBlock()).toBeNull();
   });
 
+  // Fails when an administrator cannot read which items' machine blocks the last pass
+  // ignored and why, or a reader of the place is shown them.
+  it("an administrator sees each ignored machine block and a reader none", async () => {
+    const issues = [
+      { address: "https://tracker.example.com/acme/41", block: "verdict", reason: "block_untrusted" },
+      { address: "https://tracker.example.com/acme/42", block: "verdict", reason: "block_malformed" },
+    ];
+    const withIssues = { ...DETAIL, sync: { ...DETAIL.sync, block_issues: issues } };
+    const { container } = show(withIssues, ADMIN);
+    const list = within(linksBlock() as HTMLElement).getByRole("list", { name: "Machine blocks ignored" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "verdict block untrusted in https://tracker.example.com/acme/41",
+      "verdict block malformed in https://tracker.example.com/acme/42",
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+    show(withIssues, READER);
+    expect(screen.queryByRole("list", { name: "Machine blocks ignored" })).toBeNull();
+  });
+
   // Fails when a pass that refused nothing lists an empty reasons list.
   it("a pass with no refusal lists no reasons", () => {
     show({ ...DETAIL, sync: { ...DETAIL.sync, links_refused: {} } }, ADMIN);
