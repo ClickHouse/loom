@@ -263,6 +263,7 @@ async def test_scip_full_judges_the_head_it_builds_not_the_branch_tip(capsys) ->
         ("checkout/src", "the go tier's checkout of acme/code-web"),
         ("shares-git", "the go tier's checkout of acme/code-web"),
         ("api", "the clang tier's checkout of acme/code-api"),
+        ("idle", "the checkout of acme/code-idle"),
         ("checkout.clang", ""),
         ("mine", ""),
     ],
@@ -272,7 +273,8 @@ def test_scip_full_builds_in_no_checkout_another_tier_moves(
 ) -> None:
     """Go is the primary tier and the tree published with A calls for Go and C++. The Go
     worker moves its checkout without the entry lock scip-full holds, so a --checkout that
-    leads there is refused before the build, as is another entry's."""
+    leads there is refused before the build, as is another entry's, also one that runs no
+    tier."""
     from server.cli import code_scip
     from server.code.app.index import scip_full
     from server.code.app.index.producer_inference import TREE_KEY, tree_scope
@@ -280,7 +282,7 @@ def test_scip_full_builds_in_no_checkout_another_tier_moves(
     from server.settings import settings
 
     go = tmp_path / "checkout"
-    for name in ("checkout/src", "checkout.clang", "shares-git", "api", "mine", "bare.git"):
+    for name in ("checkout/src", "checkout.clang", "shares-git", "api", "idle", "mine", "bare.git"):
         (tmp_path / name).mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(go)], check=True)
     (tmp_path / "link").symlink_to(go, target_is_directory=True)
@@ -288,7 +290,7 @@ def test_scip_full_builds_in_no_checkout_another_tier_moves(
     (tmp_path / "scip-clang").touch()
     monkeypatch.setattr(settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
     monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: "")
-    web, api = (
+    web, api, idle = (
         repo_config(
             org="acme",
             namespace=f"code-{name}",
@@ -296,9 +298,13 @@ def test_scip_full_builds_in_no_checkout_another_tier_moves(
             scip_producer=producer,
             scip_checkout_dir=str(tmp_path / checkout),
         )
-        for name, producer, checkout in (("web", "go", "checkout"), ("api", "clang", "api"))
+        for name, producer, checkout in (
+            ("web", "go", "checkout"),
+            ("api", "clang", "api"),
+            ("idle", "none", "idle"),
+        )
     )
-    monkeypatch.setattr(repos, "configured_repos", lambda: [web, api])
+    monkeypatch.setattr(repos, "configured_repos", lambda: [web, api, idle])
     build = AsyncMock(side_effect=scip_full.FullIndexFailed(1, "the build ran"))
     monkeypatch.setattr(scip_full, "full_index", build)
     head, repo = "a" * 40, AsyncMock()

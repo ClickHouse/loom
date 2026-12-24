@@ -677,8 +677,9 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
 def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
     """Why `producer` must not move `tree`, a checkout the caller names, '' when it may: a
     tier that does not work under the entry lock the caller holds (each of the entry's but
-    clang's, any of another entry's) moves it. A folder inside such a tree counts, and so
-    does one whose `.git` leads to it. Run in a thread, as `shared_tree`."""
+    clang's, any of another entry's) moves it, or another entry names it and runs no tier
+    there. A folder inside such a tree counts, and so does one whose `.git` leads to it. Run
+    in a thread, as `shared_tree`."""
     from server.code.domain.index.repos import local_repos
 
     git_dir = _checkout_git_path(tree, "--absolute-git-dir")
@@ -691,6 +692,8 @@ def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
             # a tier `shared_tree` keeps out of its checkout moves nothing there
             if any(_same_tree(t, checkout_for(c, p)) for t in named) and not shared_tree(c, p):
                 return f"it is the {p} tier's checkout of {c.label}"
+        if not own and any(_same_tree(t, entry_checkout(c)) for t in named):
+            return f"it is the checkout of {c.label}"
     return ""
 
 
