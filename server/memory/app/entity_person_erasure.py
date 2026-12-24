@@ -50,11 +50,15 @@ from server.memory.store import entity_pairs as pairs_store
 from server.memory.store import entity_records as records_store
 from server.settings import settings
 
-# not settings: past each bound the step fails closed rather than erase part of a person
-PLAN_RECORDS_MAX: Final = 10_000  # a person's records, and the records joined to them
-PLAN_PAIRS_MAX: Final = 100_000  # the pair row versions naming the planned records
-PLAN_ADDRESSES_MAX: Final = 200_000  # the addresses the deletes bind
-PLAN_KEPT_MAX: Final = 1_000  # the pair rows the pair deletes leave out, bound as one list
+# Past each bound the step fails closed rather than erase part of a person.
+# not a setting: a person's records, and the records joined to them
+PLAN_RECORDS_MAX: Final = 10_000
+# not a setting: the pair row versions naming the planned records
+PLAN_PAIRS_MAX: Final = 100_000
+# not a setting: the addresses the deletes bind
+PLAN_ADDRESSES_MAX: Final = 200_000
+# not a setting: the pair rows the pair deletes leave out, bound as one list
+PLAN_KEPT_MAX: Final = 1_000
 
 Owner = tuple[str, str]  # (namespace, owner_uri)
 End = tuple[str, str]  # (namespace, address)
