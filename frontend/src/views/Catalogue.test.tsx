@@ -1,6 +1,6 @@
 // The Library's Catalogue tab over a fake `fetch`: what a viewer and a namespace admin see
-// of the same catalogue and what each read asks for, the empty state for each, the reads
-// again on Refresh and after an Edit card dialog closes, a failed read with its request id,
+// of the same catalogue and what each read asks for, the empty state's words and Show
+// Sources for each answer of who adds a source, the reads again on Refresh and after an Edit card dialog closes, a failed read with its request id,
 // a server without the op, every page read through `next.cursor`, and the read again after
 // a move of a card's mode advice is applied, and a composite read's card left to the
 // Composite reads section. The pages are the server-written answers of catalog.fixture.json.
@@ -10,7 +10,7 @@ import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
-import { Catalogue, CATALOGUE_CUT, LINT_ABSENT, type SourceAdding } from "./Catalogue";
+import { Catalogue, CATALOGUE_CUT, LINT_ABSENT, type WhoAdds } from "./Catalogue";
 
 // The dialog has its own tests: here it only has to open and close.
 vi.mock("../flows/SourceCardDialog", () => ({
@@ -55,7 +55,7 @@ const sent = () =>
 const onApplied = vi.fn();
 const onAbsent = vi.fn();
 const onShowSources = vi.fn();
-const show = (admin: boolean, adding: SourceAdding = null) =>
+const show = (admin: boolean, whoAdds: WhoAdds = null) =>
   render(
     <main>
       <Catalogue
@@ -63,7 +63,7 @@ const show = (admin: boolean, adding: SourceAdding = null) =>
         namespace="eng"
         admin={admin}
         noun="namespace"
-        adding={adding}
+        whoAdds={whoAdds}
         onShowSources={onShowSources}
         onApplied={onApplied}
         onAbsent={onAbsent}
@@ -112,16 +112,16 @@ describe("the Catalogue tab", () => {
   });
 
   // Fails when the empty state names the operation instead of the step in words, offers Show
-  // Sources to a reader the Sources tab offers no Add a source, or words an instruction while
-  // adding is turned off.
+  // Sources to a reader the Sources tab offers no Add a source, words an instruction while
+  // adding is turned off, or makes Show Sources a second primary on the Library page.
   it.each([
-    ["offered", "Add a source from the Sources tab.", true],
+    ["reader", "Add a source from the Sources tab.", true],
     ["others", "The namespace's writers and admins add sources.", false],
     [null, null, false],
-  ] as const)("says how a source is added when there is none (adding %s)", async (adding, line, offered) => {
+  ] as const)("says how a source is added when there is none (who adds: %s)", async (whoAdds, line, offered) => {
     answers = [page(EMPTY)];
-    const { baseElement } = show(false, adding);
-    expect(await screen.findByText("No source in this namespace yet", {}, WAIT)).toBeInTheDocument();
+    const { baseElement } = show(false, whoAdds);
+    expect(await screen.findByText("No source in this namespace", {}, WAIT)).toBeInTheDocument();
     if (line) expect(screen.getByText(line)).toBeVisible();
     for (const other of ["Add a source from the Sources tab.", "The namespace's writers and admins add sources."])
       if (other !== line) expect(screen.queryByText(other)).toBeNull();
@@ -129,6 +129,7 @@ describe("the Catalogue tab", () => {
     const button = screen.queryByRole("button", { name: "Show Sources" });
     expect(!!button).toBe(offered);
     if (button) {
+      expect(button.className).toMatch(/secondary/);
       await userEvent.click(button);
       expect(onShowSources).toHaveBeenCalledTimes(1);
     }
@@ -180,7 +181,7 @@ describe("the Catalogue tab", () => {
     answers = [() => Response.json({ detail: "boom" }, { status: 500, headers: { "X-Request-Id": "req-123" } })];
     show(true);
     expect(await screen.findByText(/req-123/, {}, WAIT)).toBeInTheDocument();
-    expect(screen.queryByText("No source in this namespace yet")).toBeNull();
+    expect(screen.queryByText("No source in this namespace")).toBeNull();
     expect(onAbsent).not.toHaveBeenCalled();
   });
 
@@ -225,7 +226,7 @@ describe("the Catalogue tab", () => {
   it("shows the empty line when the only card is a composite read", async () => {
     answers = [page({ ...EMPTY, sources: [COMPOSITE] })];
     show(true);
-    expect(await screen.findByText("No source in this namespace yet", {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText("No source in this namespace", {}, WAIT)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: COMPOSITE.name })).toBeNull();
     expect(screen.getByRole("region", { name: "Composite reads" })).toBeInTheDocument();
   });

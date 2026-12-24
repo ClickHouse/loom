@@ -16,11 +16,11 @@ const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m)
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
 export const LINT_ABSENT = "Lint findings are not available from this server.";
 
-/** What the Sources tab answers about adding a source here: `offered` when it offers this
- *  reader Add a source, `others` when only writers and admins can, and null
- *  when adding is turned off on the deployment, this place takes no new sources, or the
- *  list is not read yet. */
-export type SourceAdding = "offered" | "others" | null;
+/** Who the Sources tab lets add a source here: `reader` when it offers this reader Add a
+ *  source, `others` when only the place's writers and admins can, and null when adding is
+ *  turned off on the deployment, the place takes no new sources, or the list has not been
+ *  read. */
+export type WhoAdds = "reader" | "others" | null;
 
 type Read =
   | { kind: "loading" }
@@ -42,7 +42,7 @@ export function Catalogue({
   namespace,
   admin,
   noun,
-  adding,
+  whoAdds,
   onShowSources,
   onApplied,
   onAbsent,
@@ -51,8 +51,8 @@ export function Catalogue({
   namespace: string;
   admin: boolean;
   noun: PlaceNoun;
-  /** What the empty tab says about adding a source, as the Sources tab answers it. */
-  adding: SourceAdding;
+  /** Who adds a source, as the Sources tab answers it: what the empty tab says. */
+  whoAdds: WhoAdds;
   /** Opens the Sources tab, where Add a source is: the empty tab's action. */
   onShowSources: () => void;
   /** A move of a card's mode advice was applied: the source's mode changed. */
@@ -125,17 +125,19 @@ export function Catalogue({
         <ListState
           kind="empty"
           icon="cards"
-          title={`No source in this ${noun} yet`}
+          // No "yet": a place that takes no new sources gets none.
+          title={`No source in this ${noun}`}
           description={
-            adding === "offered"
+            whoAdds === "reader"
               ? "Add a source from the Sources tab."
-              : adding === "others"
+              : whoAdds === "others"
                 ? `The ${noun}'s writers and admins add sources.`
                 : undefined
           }
-          // Secondary: the Library's header holds the page's primary action.
+          // Secondary: the Library page already shows its primary Add, in the header or in
+          // the empty Library.
           action={
-            adding === "offered" ? { label: "Show Sources", onClick: onShowSources, type: "secondary" } : undefined
+            whoAdds === "reader" ? { label: "Show Sources", onClick: onShowSources, type: "secondary" } : undefined
           }
         />
       ) : (

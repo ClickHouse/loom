@@ -17,7 +17,7 @@ import fixture from "../api/catalog.fixture.json";
 import { updateKnowledgeSource, type KnowledgeSourceUpdateResult } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
-import type { SourceAdding } from "./Catalogue";
+import type { WhoAdds } from "./Catalogue";
 import { SourcesTabs } from "./SourcesTabs";
 
 const live = vi.hoisted(() => ({ list: vi.fn() }));
@@ -38,14 +38,14 @@ const moved = vi.fn();
 const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
 const EMPTY_PAGE = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null, ignored_args: [] };
 const onChanged = vi.fn();
-const tabs = (admin = false, adding: SourceAdding = null) => (
+const tabs = (admin = false, whoAdds: WhoAdds = null) => (
   <SourcesTabs
     list={LIST}
     org="acme"
     namespace="team"
     admin={admin}
     noun="namespace"
-    adding={adding}
+    whoAdds={whoAdds}
     onTabChange={moved}
     onChanged={onChanged}
   />
@@ -85,7 +85,7 @@ describe("the Sources panel's tabs", () => {
   // Fails when the address does not open its tab, or a value this build does not know
   // opens anything but Sources.
   it.each([
-    ["catalogue", "Catalogue", "No source in this namespace yet"],
+    ["catalogue", "Catalogue", "No source in this namespace"],
     ["live", "Live", LIVE_EMPTY],
     ["cards", "Sources", "The namespace's sources"],
   ])("opens the tab the address names: %s", async (value, tab, text) => {
@@ -109,7 +109,7 @@ describe("the Sources panel's tabs", () => {
     expect(readCatalog).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: "Catalogue" }));
     expect(window.location.search).toBe("?namespace=team&sources=open&sources_tab=catalogue");
-    expect(await screen.findByText("No source in this namespace yet")).toBeInTheDocument();
+    expect(await screen.findByText("No source in this namespace")).toBeInTheDocument();
     expect(readCatalog).toHaveBeenCalledTimes(1);
     expect(vi.mocked(readCatalog).mock.calls[0][1]).toMatchObject({ lint: true });
     expect(live.list).not.toHaveBeenCalled();
@@ -121,7 +121,7 @@ describe("the Sources panel's tabs", () => {
     expect(live.list).toHaveBeenCalledTimes(1);
     expect(live.list.mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
     await user.click(screen.getByRole("tab", { name: "Catalogue" }));
-    expect(await screen.findByText("No source in this namespace yet")).toBeInTheDocument();
+    expect(await screen.findByText("No source in this namespace")).toBeInTheDocument();
     expect(readCatalog).toHaveBeenCalledTimes(2);
     await user.click(screen.getByRole("tab", { name: "Sources" }));
     expect(window.location.search).toBe("?namespace=team&sources=open");
@@ -138,7 +138,7 @@ describe("the Sources panel's tabs", () => {
   it("opens the Sources tab from the empty Catalogue's Show Sources, with the focus on its tab", async () => {
     history.replaceState(null, "", "/library?sources=open&sources_tab=catalogue");
     const user = userEvent.setup();
-    render(<main>{tabs(false, "offered")}</main>);
+    render(<main>{tabs(false, "reader")}</main>);
     await user.click(await screen.findByRole("button", { name: "Show Sources" }));
     expect(screen.getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("The namespace's sources")).toBeInTheDocument();

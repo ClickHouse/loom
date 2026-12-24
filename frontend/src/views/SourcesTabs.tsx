@@ -6,7 +6,7 @@ import type { PlaceNoun } from "../lib/knowledgeSources";
 import { oneOf } from "../lib/oneOf";
 import { setViewParam } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
-import type { SourceAdding } from "./Catalogue";
+import type { WhoAdds } from "./Catalogue";
 import { LiveTab } from "./live/LiveTab";
 
 const Catalogue = lazy(() => import("./Catalogue").then((m) => ({ default: m.Catalogue })));
@@ -37,7 +37,7 @@ export function SourcesTabs({
   namespace,
   admin,
   noun,
-  adding,
+  whoAdds,
   onTabChange,
   onChanged,
 }: {
@@ -47,8 +47,8 @@ export function SourcesTabs({
   /** The caller administers the namespace: their cards carry spend, rate and lint. */
   admin: boolean;
   noun: PlaceNoun;
-  /** What the Sources tab answers about adding a source, for the empty Catalogue's words. */
-  adding: SourceAdding;
+  /** Who the Sources tab lets add a source, for the empty Catalogue's words. */
+  whoAdds: WhoAdds;
   onTabChange?: (tab: SourcesTab) => void;
   /** The Catalogue changed a source, by applying a move of its card's mode advice: the
    *  Sources list reads again, so its Mode column shows the new mode. */
@@ -95,7 +95,7 @@ export function SourcesTabs({
               namespace={namespace}
               admin={admin}
               noun={noun}
-              adding={adding}
+              whoAdds={whoAdds}
               onShowSources={showSources}
               onApplied={onChanged}
               onAbsent={() => {

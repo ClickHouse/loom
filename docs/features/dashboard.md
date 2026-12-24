@@ -2268,8 +2268,8 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   sees what the API answers them. When the Catalogue is empty, readers who can add a
   source see **Show Sources**. It opens the Sources tab and moves focus there. Other
   readers see who can add sources to the current namespace or collection. The tab
-  omits these instructions when adding sources is off, or before the Sources list has
-  answered.
+  omits these instructions when adding sources is off, when the namespace or collection
+  takes no new sources, and until the Sources list has been read.
   Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
   read shows the error with its request id, and a server without the catalogue has no
   Catalogue tab. A card with
