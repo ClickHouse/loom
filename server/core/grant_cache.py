@@ -159,9 +159,10 @@ _generation: defaultdict[_Key, int] = defaultdict(int)
 # The share of the TTL after which a served entry is read again in the background.
 _READ_AHEAD_AT = 0.5  # not a setting: the TTL setting bounds what is served
 # The entries a read-ahead began for, keyed (cache name, key): when each was stored. An
-# entry is read ahead once, so after a failed read-ahead the next read is at its TTL.
+# entry is read ahead once, so after a failed read-ahead the next read is at its TTL. Sized
+# for the two caches read ahead, `_entries` and `_org_values`.
 _read_ahead_of: TtlCache[tuple[str, Hashable], float] = TtlCache(
-    lambda: settings.grant_cache_ttl_seconds, name="auth.read_ahead", maxsize=30_000
+    lambda: settings.grant_cache_ttl_seconds, name="auth.read_ahead", maxsize=20_000
 )
 # The read-aheads running: each takes a pool slot of its own.
 _ahead: set[asyncio.Task[Any]] = set()
@@ -232,12 +233,15 @@ def _read_ahead(
     """Under the ClickHouse authority, start the next read of `entries`' served entry `hit`
     once it is `_READ_AHEAD_AT` of its TTL old: once per entry, while no read of `key` is in
     flight and the pool has a slot for it beside the read-aheads running
-    (`ch.pool_has_room`), so optional work never queues ahead of a request's reads. The
-    read replaces the entry before it ages out, as any read does, and the request that
+    (`ch.pool_has_room`), so a read-ahead never starts while the pool is full; a request's
+    next statement may still take the slot first, and the read-ahead then waits its turn.
+    The read replaces the entry before it ages out, as any read does, and the request that
     starts it does not wait for it. Its statements carry the step `grant_cache.read_ahead`
-    after the request's tag, and no request's work bag counts them. Under the Postgres
-    authority the reads are index lookups on the requests' own pool, where an optional one
-    would only compete with them."""
+    after the request's tag, but a loader that sets a tag of its own (the label removals,
+    the field classes) sends that one, and no request's work bag counts them. Under the
+    Postgres authority nothing is read ahead: the grant and group reads are index lookups on
+    the requests' own pool, where an optional one would only compete with them, and the org
+    values read from ClickHouse there are read again once their entry ages out."""
     from server.core import pg, request_work
     from server.core.ch import pool_has_room, query_step_tag
 

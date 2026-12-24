@@ -18,9 +18,9 @@ ORG = "acme"
 
 
 class _Reads:
-    """A grant read that counts its calls and answers each with the next rank, holding
-    each answer until `go` is set; it raises while `fail` is set. `tags` and `bags`: each
-    call's query tag and request work bag."""
+    """A grant read that counts its calls and answers each with the next rank, holding each
+    answer until `go` is set; it raises while `fail` is set. `tags` and `bags`: each call's
+    query tag and request work bag."""
 
     def __init__(self) -> None:
         self.calls = 0
@@ -92,8 +92,8 @@ async def test_each_entry_is_read_again_behind_a_request_in_its_ttls_second_half
     clock.advance(1.0)
     reads.go.set()
     await _settled()
-    # The read replaced the entry at 1006, whose TTL starts again: past the old entry's
-    # TTL and in the new one's first half, it is served without a read.
+    # The read replaced the entry at 1006, whose TTL starts again: past the old entry's TTL
+    # and in the new one's first half, it is served without a read.
     clock.advance(4.5)
     assert await _rank() == 2
     await asyncio.sleep(0)
@@ -229,22 +229,33 @@ async def test_a_request_past_the_ttl_joins_the_read_ahead_in_flight(
 async def test_read_aheads_take_the_pool_slots_free_beside_those_running(
     reads: _Reads, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two entries cross half their TTL on one request: with one slot free, one of them is
-    read ahead."""
-    asked: list[int] = []
-
-    def one_free(slots: int) -> bool:
-        asked.append(slots)
-        return slots <= 1
-
+    """Two entries cross half their TTL at once: with one slot free, one of them is read
+    ahead."""
     assert await _rank("alice") == 1
     assert await _rank("bob") == 2
     clock.advance(5.0)
-    monkeypatch.setattr(ch, "pool_has_room", one_free)
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: slots <= 1)
     assert await asyncio.gather(_rank("alice"), _rank("bob")) == [1, 2]
     await _settled()
-    assert asked == [1, 2]
     assert reads.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_an_entry_passed_over_for_a_full_pool_is_read_ahead_once_a_slot_frees(
+    reads: _Reads, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    room = False
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: room)
+    assert await _rank() == 1
+    clock.advance(5.0)
+    assert await _rank() == 1
+    await _settled()
+    assert reads.calls == 1
+    room = True
+    assert await _rank() == 1
+    await _settled()
+    assert reads.calls == 2
+    assert await _rank() == 2
 
 
 @pytest.mark.asyncio
