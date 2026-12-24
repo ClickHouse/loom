@@ -211,6 +211,30 @@ def test_a_batch_stores_each_entry_as_its_put_would_in_one_write(
     assert not any(u in json.dumps(audit, default=str) for u in uris)
 
 
+def test_each_answered_entry_counts_the_links_and_facets_its_copy_left_out(
+    world: ops._World, lane: ops._Library
+) -> None:
+    """Fails when a batch entry's copy keeps a malformed link or facet value, leaves out
+    a well-formed one, or its result counts other than what it left out."""
+    src = world.assign()
+    claim = ops._claim().claim
+    link = {"relation": "cites", "target": "https://acme.example.com/a"}
+    declared = _entry("page-1", links=[link, {"relation": "cites"}], facets={"team": [3]})
+    answer = _batch(claim, declared, _entry("page-2"))
+    assert [(r.status, r.links_invalid, r.facets_invalid) for r in answer.results] == [
+        ("stored", 1, 1),
+        ("stored", 0, 0),
+    ]
+    metadata = json.loads(lane.docs[assigned_uri(src.source_id, "page-1")]["metadata"])
+    assert metadata["entry_links"] == [{**link, "attributes": {}}]
+    assert "entry_facets" not in metadata
+    # An entry answered without a write counts them as a put would.
+    again = _batch(claim, declared)
+    assert [(r.status, r.links_invalid, r.facets_invalid) for r in again.results] == [
+        ("unchanged", 1, 1)
+    ]
+
+
 def test_a_batch_sent_again_is_unchanged_and_writes_nothing(
     world: ops._World, lane: ops._Library
 ) -> None:

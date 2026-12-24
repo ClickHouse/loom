@@ -163,6 +163,8 @@ class _Lane:
         self.withheld: list[tuple[int, str]] = []
         self.admitted: list[str] = []  # the documents answered as their puts admit them
         self.held_back: list[HeldDocument] = []  # the one a required suite held
+        # Each checked entry's declared links and facet values its copy does not keep.
+        self.invalid: dict[int, tuple[int, int]] = {}
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
         self._private = private
@@ -205,12 +207,19 @@ class _Lane:
         return self._wanted
 
     def output(self) -> KnowledgeSourceWorkerPutBatchOutput:
-        return KnowledgeSourceWorkerPutBatchOutput(
-            results=[
-                r if r is not None and i <= self.stop else Result(status="not_attempted")
-                for i, r in enumerate(self.results)
-            ]
-        )
+        """One result an entry. An answered entry counts its declared links and facet
+        values not kept; one that failed or was not attempted is sent again, and counts
+        them then."""
+        results = []
+        for i, r in enumerate(self.results):
+            if r is None or i > self.stop:
+                results.append(Result(status="not_attempted"))
+                continue
+            if r.status != "failed" and i in self.invalid:
+                links, facets = self.invalid[i]
+                r = r.model_copy(update={"links_invalid": links, "facets_invalid": facets})
+            results.append(r)
+        return KnowledgeSourceWorkerPutBatchOutput(results=results)
 
 
 async def handle_knowledge_source_worker_put_batch(
@@ -305,6 +314,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     if turn.home != lane.home:
         await lane.enter(turn)
     upload = turns.checked_upload(entry)
+    lane.invalid[i] = (upload.links_invalid, upload.facets_invalid)
     address = assigned_uri(src.source_id, entry.document_id)
     hidden: hidden_text.HiddenMarks | None = None
     textual = entry.mime_type in observations.MIME_TYPES

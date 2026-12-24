@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
@@ -126,7 +126,10 @@ class SyncDocument:
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
     states of the document, which the conformance harness judges (`relations`,
-    `facets`); a put carries neither."""
+    `facets`); a put carries neither. `entry_links` are the link objects the upstream
+    declares for it (`relation`, `target`, optional `attributes`) and `entry_facets` its
+    field values by field, which its put carries and the server checks; `links_invalid`
+    and `facets_invalid` count those the reader could not read, which are not sent."""
 
     id: str
     title: str
@@ -142,6 +145,10 @@ class SyncDocument:
     fields_digest: str = ""
     links: tuple[LinkOut, ...] = ()
     facets: tuple[FacetOut, ...] = ()
+    entry_links: tuple[Mapping[str, Any], ...] = ()
+    entry_facets: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    links_invalid: int = 0
+    facets_invalid: int = 0
 
 
 @dataclass(frozen=True)
@@ -271,6 +278,16 @@ class ReportsOptions(Protocol):
     def options(self) -> dict[str, Any]: ...
 
     def counters(self) -> dict[str, int]: ...
+
+
+@runtime_checkable
+class ReportsContract(Protocol):
+    """A reader that declares the table contract it reads under and what the turn's
+    contract checks found: every last commit of the turn reports `contract_summary()`,
+    the commit's `table_contract`, so a refused grant reaches the source's row. A
+    check's text names a column, a type or a grant, never a value."""
+
+    def contract_summary(self) -> dict[str, Any]: ...
 
 
 @runtime_checkable

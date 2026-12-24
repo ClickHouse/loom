@@ -212,15 +212,15 @@ namespace, and the dashboard's source row shows the same
 ([every status](../features/knowledge.md#a-source-assigned-to-a-worker-subject)). For a
 service:
 
-| `status`          | `reason`                                                                  | For a service                                                                                                                          | Remedy                                                                                      |
-| ----------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the next turn.                                                                   | None.                                                                                       |
-| `needs_reconnect` |                                                                           | The profile's credential or password file could not be read, or the upstream refused the credential.                                   | Replace the credential in the secret store, then run `sync_now`.                            |
-| `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it.                                  | Correct the assignment, or mount the changed profile and assign the source with its digest. |
-| `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                                                     | Run a worker build that registers the reader, then run `sync_now`.                          |
-| `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, its access mode is not the assignment's, or its user is not read-only. | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                  |
-| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                                                               | None: the turn is retried by itself, each wait twice the last up to six hours.              |
-| `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                                                       | Assign the source again.                                                                    |
+| `status`          | `reason`                                                                  | For a service                                                                                                                                                                                                         | Remedy                                                                                      |
+| ----------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the next turn.                                                                                                                                                  | None.                                                                                       |
+| `needs_reconnect` |                                                                           | The profile's credential or password file could not be read, or the upstream refused the credential.                                                                                                                  | Replace the credential in the secret store, then run `sync_now`.                            |
+| `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it, or a mapped column is missing or of another type.                                                               | Correct the assignment, or mount the changed profile and assign the source with its digest. |
+| `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                                                                                                                                    | Run a worker build that registers the reader, then run `sync_now`.                          |
+| `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, its access mode is not the assignment's, its user is not read-only or holds more than read grants, or a namespace profile's table has access columns. | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                  |
+| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                                                                                                                                              | None: the turn is retried by itself, each wait twice the last up to six hours.              |
+| `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                                                                                                                                      | Assign the source again.                                                                    |
 
 A document whose text a [required regression suite](../features/regression-suites.md#a-document)
 holds is counted `failed` by the worker, and its turn goes on. The source's status
@@ -825,26 +825,28 @@ it says who reads the copies and how a document leaves the table.
 
 ### The table
 
-| Column                                    | Type                                            | Holds                                                                                                                                                                          |
-| ----------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`                                      | `String`, 1 to 2,048 bytes                      | The document's address within the table, or within its container. A row whose id is empty or longer is not listed and gets no copy.                                            |
-| `title`                                   | `String`                                        | The title. An empty one is replaced by the id.                                                                                                                                 |
-| `body`                                    | `String`                                        | The whole text, in the row's `body_format`.                                                                                                                                    |
-| `link`                                    | `String`                                        | An `https` link to the document, or `''`. Any other link, and one with a user name, a space or a backslash, is left out.                                                       |
-| `updated_at`                              | `DateTime` or `DateTime64`, to the millisecond  | When the row was last written. The reader lists by it.                                                                                                                         |
-| `date`                                    | a time; optional                                | The document's own date. Without it, `updated_at`.                                                                                                                             |
-| `revision`                                | `String`; optional                              | What names everything the copy holds, such as a hash of the title, body, link, date and tags: a row whose revision did not change is not read again. Without it, `updated_at`. |
-| `tags`                                    | `Array(String)`; optional                       | The document's tags.                                                                                                                                                           |
-| `deleted`                                 | a number; required with `deletion_mode: column` | Not 0 for a row whose document is gone.                                                                                                                                        |
-| `private`                                 | a number; optional                              | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                |
-| `fresh_until`                             | a time; optional                                | After the newest of these has passed, the rows are stale.                                                                                                                      |
-| `container`                               | `String`; optional                              | What splits the table into the items of its sources, such as a repository.                                                                                                     |
-| `acl_emails`, `acl_groups`, `acl_domains` | `Array(String)`; with `access: per_document`    | The addresses, upstream groups and mail domains that may read the row's document. A blank entry is left out.                                                                   |
-| `acl_anyone`                              | a number or `Bool`; with `access: per_document` | Not 0 when every signed-in reader may read the row's document.                                                                                                                 |
-| `acl_checked_at`                          | a time, `Nullable`; with `access: per_document` | When the row's access list was last read upstream.                                                                                                                             |
-| `author`                                  | `String`; optional                              | The document's author as a display name.                                                                                                                                       |
-| `created_at`                              | a time; optional                                | When the document was created upstream.                                                                                                                                        |
-| `body_format`                             | `String`; optional                              | The row's own format: `text`, `markdown` or `html`. Without it, or when empty, the profile's `body_format`.                                                                    |
+| Column                                    | Type                                            | Holds                                                                                                                                                                                         |
+| ----------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                      | `String`, 1 to 2,048 bytes                      | The document's address within the table, or within its container. A row whose id is empty or longer is not listed and gets no copy.                                                           |
+| `title`                                   | `String`                                        | The title. An empty one is replaced by the id.                                                                                                                                                |
+| `body`                                    | `String`                                        | The whole text, in the row's `body_format`.                                                                                                                                                   |
+| `link`                                    | `String`                                        | An `https` link to the document, or `''`. Any other link, and one with a user name, a space or a backslash, is left out.                                                                      |
+| `updated_at`                              | `DateTime` or `DateTime64`, to the millisecond  | When the row was last written. The reader lists by it.                                                                                                                                        |
+| `date`                                    | a time; optional                                | The document's own date. Without it, `updated_at`.                                                                                                                                            |
+| `revision`                                | `String`; optional                              | What names everything the copy holds, such as a hash of the title, body, link, date, tags, links and facets: a row whose revision did not change is not read again. Without it, `updated_at`. |
+| `tags`                                    | `Array(String)`; optional                       | The document's tags.                                                                                                                                                                          |
+| `deleted`                                 | a number; required with `deletion_mode: column` | Not 0 for a row whose document is gone.                                                                                                                                                       |
+| `private`                                 | a number; optional                              | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                               |
+| `fresh_until`                             | a time; optional                                | After the newest of these has passed, the rows are stale.                                                                                                                                     |
+| `container`                               | `String`; optional                              | What splits the table into the items of its sources, such as a repository.                                                                                                                    |
+| `acl_emails`, `acl_groups`, `acl_domains` | `Array(String)`; with `access: per_document`    | The addresses, upstream groups and mail domains that may read the row's document. A blank entry is left out.                                                                                  |
+| `acl_anyone`                              | a number or `Bool`; with `access: per_document` | Not 0 when every signed-in reader may read the row's document.                                                                                                                                |
+| `acl_checked_at`                          | a time, `Nullable`; with `access: per_document` | When the row's access list was last read upstream.                                                                                                                                            |
+| `author`                                  | `String`; optional                              | The document's author as a display name.                                                                                                                                                      |
+| `created_at`                              | a time; optional                                | When the document was created upstream.                                                                                                                                                       |
+| `body_format`                             | `String`; optional                              | The row's own format: `text`, `markdown` or `html`. Without it, or when empty, the profile's `body_format`.                                                                                   |
+| `links`                                   | `String`; optional                              | The links the document declares, as a JSON array of objects with a `relation`, a `target` and optional string `attributes` ([links and facets](#links-and-facets)).                           |
+| `facets`                                  | `Map(String, Array(String))`; optional          | The document's facets: each field's name and its values ([links and facets](#links-and-facets)).                                                                                              |
 
 The left column is the profile's name for the column; the table names it as it likes.
 Every write of a row must move `updated_at` forward, or the edit is listed in the past
@@ -857,6 +859,10 @@ both, such as `ORDER BY (container, updated_at, id)` with a projection ordered b
 `(container, id)`. Without one every statement scans the item's rows, and a statement
 that takes 30 seconds ends the turn `failed` with `timeout` or `upstream_unavailable`.
 
+Each column the profile maps must exist with a type the reader admits for it:
+`table-check` names each type ([check the table](#check-the-table)). A
+`LowCardinality` wrapper and a time zone are read past.
+
 Create a ClickHouse user for the reader that can only read, with `SELECT` on the one
 table or view:
 
@@ -866,7 +872,10 @@ GRANT SELECT ON feed.documents TO docs_reader;
 ```
 
 `readonly = 2` is required: the user cannot write, and it can still set the limits the
-reader puts on each statement. A turn through any other session reads nothing.
+reader puts on each statement. A turn through any other session reads nothing. The user
+holds read grants only: `SELECT`, `SHOW` and `dictGet`, none `WITH GRANT OPTION`, and
+any role it holds is a default role that grants no more. A role that is not a default
+role cannot be checked, so it is refused too.
 
 ### The table profile
 
@@ -1011,8 +1020,8 @@ Upgrade the server before you change a per-document profile's `fields`.
   first page and again after its last; when the two counts and the rows it named differ,
   as when a feed writes during the listing, the turn retires nothing by absence and the
   worker's log has the line `table snapshot changed during its listing`. Two rows of one
-  id and one time, as a `ReplacingMergeTree` holds before a merge unless the profile sets
-  `final`, are named once and counted twice, so they make every listing short.
+  id, as a `ReplacingMergeTree` holds before a merge unless the profile sets `final`,
+  end each full listing with `protocol` before it starts (`unique_id`).
 
 A profile that breaks the contract stops the worker at start, `--check` included, with
 `invalid reader profile <file>: <rule> (<code>)`. `loom-source-sync spec-check --profile`
@@ -1040,10 +1049,77 @@ source assign` with the same name and the new `--profile-digest`. The source kee
 id and its copies. Choose `column` for a table that marks its deletions and may drop
 rows, and `snapshot` only for a table that holds every document.
 
+### Check the table
+
+Before an administrator approves a profile, run every check of the contract against its
+table from the worker's host:
+
+```bash
+loom-source-sync table-check --profile /etc/loom-source-sync/profiles/widgets.json
+```
+
+It reads the profile as the worker does, connects with the profile's user and password
+file, and prints one line a check:
+
+```text
+PASS profile: table contract 1, access per_document, deletion_mode snapshot, permission_lag_s 3600
+PASS connect: clickhouse.example.com answers
+PASS readonly: the session's readonly is 2
+PASS grants: the user and its roles hold read grants only
+FAIL columns: acl_checked_at (acl_checked_at) is String; admitted: Nullable(DateTime64(3)), DateTime64(3)
+PASS access_columns: each row carries its own access list
+PASS clock: the newest updated_at 2026-01-05 00:00:00.000 is within 300 s of the table server's clock
+PASS unique_id: 1200 rows, each with an id of its own
+PASS snapshot_count: the listing's count and count() agree: 1200
+INFO access_freshness: 3 rows have no check time and 0 are past 3600 s; they are served to nobody
+table-check: 8 passed, 1 failed
+```
+
+| Check              | Passes when                                                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `profile`          | The profile loads and holds to the contract.                                                                                |
+| `connect`          | The origin answers with the profile's user and password.                                                                    |
+| `readonly`         | The session's `readonly` setting is 2.                                                                                      |
+| `grants`           | `SHOW GRANTS`, `SHOW GRANTS FINAL` and the enabled roles show read grants only.                                             |
+| `columns`          | Each mapped column exists with an admitted type.                                                                            |
+| `access_columns`   | A namespace profile's table has no access column, or the profile sets `acl_columns: ignore`.                                |
+| `clock`            | No row's `updated_at` is more than 300 seconds ahead of the table server's clock, so a listing by time names every row.     |
+| `unique_id`        | No two rows of the item share an id, as the table is read (with `FINAL` when the profile sets it).                          |
+| `snapshot_count`   | With `deletion_mode: snapshot`: the count a listing reads with its first page is the item's `count()`.                      |
+| `access_freshness` | With `access: per_document`: never fails; says how many rows have no `acl_checked_at` or one older than `permission_lag_s`. |
+
+A failed `profile`, `connect`, `readonly` or `grants` check runs no further one. A table
+with a `container` column is checked for one item: `--item`, or the profile's first. No
+line holds a row's value, a user's name or the password. `table-check` exits 0 when no
+check fails, 1 when one does, and 2 when the profile file cannot be read or `--item` is
+not one of the profile's items.
+
+Each turn runs the checks from `connect` to `clock` before its first read, and
+`unique_id` before a full listing. The last commit of each turn reports the profile's
+contract and what the checks found. The source's Contract section shows the contract
+to the namespace's admin, with the failed check and its finding.
+
+### Links and facets
+
+A table may give each row the links its document declares and its facets, in the
+`links` and `facets` columns. A link names a `relation`, a `target` the row writes as
+it likes, such as an address or another document's id, and optional string
+`attributes`. A put keeps at most 200 links and 32 facet fields of 50 values each; the
+copy holds them with its metadata. A link without a relation or a target, a value that
+is no string, text past its bound and a `links` value that is not a JSON array are left
+out, and each is counted: `links_invalid` and `facets_invalid` in the turn's counts. The
+row is still uploaded with what was kept. A revision must change when a row's links or
+facets do, or the change is not read until the text changes.
+
+A server of the release before this one stores neither: it names `links` and `facets`
+among a put's ignored fields, and the copy is uploaded without them.
+
 ### What a table turn does
 
 - **It checks the session.** The reader reads the password file, resolves the origin's
-  name and reads the session's `readonly` setting. Any value but 2 ends the turn.
+  name, and runs the contract's checks from `connect` to `clock`
+  ([check the table](#check-the-table)). The first that fails ends the turn. A full
+  listing first checks that no two rows of the item share an id.
 - **It checks the table's freshness.** With a `fresh_until` column, the turn ends when
   the newest value among the item's rows has passed, by the clock of the table's
   ClickHouse. What fills the table has stopped, so the rows prove nothing about the
@@ -1108,11 +1184,14 @@ does not hold.
 | The source's namespace or item is not in the profile                                                                                                                                               | The turn ends `blocked` with `tool_not_allowed`, before any request. Assign it on a profile that names them.            |
 | The profile's `access` is `per_document` and the source is not mirrored, the source is mirrored and the profile's `access` is `namespace`, or the source's bound is longer than `permission_lag_s` | The turn ends `blocked` with `tool_not_allowed`, before any request, and the worker's log names both sides.             |
 | A session whose `readonly` setting is not 2                                                                                                                                                        | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.                   |
+| A user or role that holds more than read grants, or a namespace profile's table that has access columns                                                                                            | The turn ends `blocked` with `tool_not_allowed`, and the Contract section names the grant or the columns.               |
+| A mapped column that is missing or of a type the reader does not admit                                                                                                                             | The turn ends `blocked` with `mapping_changed`, and the Contract section names the column.                              |
+| A row whose `updated_at` is more than 300 seconds ahead of the table server's clock, or two rows of one id at a full listing                                                                       | The turn ends `failed` with `protocol`, before any row is read.                                                         |
 | A password file that cannot be read                                                                                                                                                                | The turn ends `needs_reconnect`.                                                                                        |
 | 429, or 503 with `Retry-After`                                                                                                                                                                     | The turn ends `failed` with `rate_limited`.                                                                             |
 | A connection that fails, a private address the profile does not allow, any other status that is not 200, an answer that was cut or that an exception ended                                         | The turn ends `failed` with `upstream_unavailable`.                                                                     |
 | A stale table                                                                                                                                                                                      | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                             |
-| A wrong password, a missing grant, a column that does not exist                                                                                                                                    | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                                    |
+| A wrong password or a missing grant                                                                                                                                                                | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                                    |
 | An `updated_at` column finer than a millisecond                                                                                                                                                    | The turn ends `failed` with `protocol` at the first row that sorts before the cursor, and no copy is retired.           |
 | A row whose body is over 4,000,000 bytes                                                                                                                                                           | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                       |
 | A row whose body is `NULL`                                                                                                                                                                         | The row is counted in `sync.unconverted`, and the turn goes on.                                                         |
@@ -1122,6 +1201,7 @@ does not hold.
 | A row whose `body_format` is not `text`, `markdown` or `html`                                                                                                                                      | The row is counted in `sync.unconverted`, the worker's log names the format's length once a turn, and the turn goes on. |
 | An `html` row whose Markdown is over 4,000,000 bytes                                                                                                                                               | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                       |
 | A snapshot table whose rows changed while it was listed                                                                                                                                            | The turn retires nothing by absence, and the next full listing reads the table again.                                   |
+| A link or a facet value that is malformed or past its bound                                                                                                                                        | It is left out and counted `links_invalid` or `facets_invalid`, and the row is uploaded with the rest.                  |
 
 A turn that failed retires no copy and is retried from the committed checkpoint.
 

@@ -19,6 +19,7 @@ from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.html_text import Converted
 from loom_source_worker.readers.table import TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, access_of, iso_time
+from loom_source_worker.readers.table_kit import KitResult
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
@@ -413,10 +414,19 @@ async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_pa
 
 
 async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(password: Path) -> None:
-    """Fails when a snapshot listing that skipped a second row of one key, or one that
-    went on from an earlier call's checkpoint, reports itself complete, or when a
-    resumed listing reads a count."""
+    """Fails when a full listing of a table that holds a key twice starts, when a
+    snapshot listing that skipped a second row of one key, or one that went on from an
+    earlier call's checkpoint, reports itself complete, or when a resumed listing reads
+    a count."""
     table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
+    reader = table.reader(profile(password))
+    assert await _refused(_listed(reader)) == "protocol"
+    assert table.kinds() == ["readonly"]
+    assert reader.kit == KitResult(False, "unique_id", "1 of 4 current rows repeat an id")
+    # A row written twice after the check is skipped, and the listing is not complete.
+    table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
+    passed = {"meta": [], "data": [{"n": "3", "u": "3"}], "rows": 1}
+    table.instead[("unique", 1)] = httpx.Response(200, json=passed)
     pages = await _listed(table.reader(profile(password)))
     assert _ids(pages) == ["row-1", "row-2", "row-3"] and not pages[-1].complete
 

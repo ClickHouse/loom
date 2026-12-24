@@ -2318,6 +2318,38 @@ _CONTRACT = (
     "bounds, terms and credential mode, and to a namespace admin its qualification and why a "
     "word is unproven; null when its card could not be read."
 )
+_TABLE_CONTRACT = (
+    "The table contract a table or push source's reader declares, and what its last turn's "
+    "contract checks found, to a namespace admin with the failed check and its detail; "
+    "null for any other source, and until a turn on the source's current profile reports "
+    "one."
+)
+
+
+class KnowledgeSourceTableContract(BaseModel):
+    # The contract's version.
+    contract: int
+    # The reader's kind: `table` or `push`.
+    kind: str
+    # Who reads the copies: `namespace` (every reader of the namespace) or `per_document`
+    # (each copy's own access list).
+    access: str
+    # How a document goes: `column` (a row marked deleted), `snapshot` (a row no longer in
+    # the table) or `listing` (a document a complete listing no longer names).
+    deletion_mode: str
+    # With `per_document`: the seconds after a row's access list was read upstream that
+    # it is sent with it.
+    permission_lag_s: int | None = None
+    # When the turn that reported it ended, ISO 8601 UTC.
+    checked_at: str = ""
+    # Whether the turn's contract checks passed; None when they did not run.
+    kit_passed: bool | None = None
+    # The check that failed and what it found, naming a column, a type or a grant: to a
+    # namespace admin alone, '' for anyone else.
+    kit_check: str = ""
+    kit_detail: str = ""
+
+
 # `copies` on an answer that changes a source, a closed set: for a worker source `kept`
 # (the action removes no stored copy and starts no expiry), `retiring` (the stored copies
 # are being removed), `expiring` (the copies stay until two times pass, which the answer
@@ -2764,6 +2796,9 @@ class KnowledgeSourceEntry(BaseModel):
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
+    table_contract: KnowledgeSourceTableContract | None = Field(
+        default=None, description=_TABLE_CONTRACT
+    )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
@@ -4094,6 +4129,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
+    table_contract: KnowledgeSourceTableContract | None = Field(
+        default=None, description=_TABLE_CONTRACT
+    )
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,
         description="The source's declared upstream rate as stored, with nulls for none, "

@@ -51,6 +51,8 @@ from collections.abc import (
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
+import pydantic
+
 from server.auth import authz, machines, reach
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
@@ -134,6 +136,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
+    KnowledgeSourceTableContract,
     KnowledgeSourceTranscription,
     KnowledgeSourceUnshare,
     KnowledgeSourceUpdateInput,
@@ -1132,6 +1135,41 @@ def _participants(detail: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _table_contract(
+    src: KnowledgeSource, detail: dict[str, Any], viewer: _WorkerViewer
+) -> KnowledgeSourceTableContract | None:
+    """The table contract the source's last turn reported, from its sync-state `detail`,
+    while the source is assigned on the profile that turn ran: None for any other source,
+    for a report of an earlier profile and before the first. A failed check and its
+    detail name the owner's columns and grants, so only a namespace admin is shown them."""
+    stored = detail.get("table_contract")
+    if not isinstance(stored, dict) or not domain.is_assigned(src):
+        return None
+    try:
+        config, _items = decode_assigned_source(src)
+    except AssignedSourceRefused:
+        return None
+    if stored.get("profile_digest") != config.profile_digest:
+        return None
+    kit = stored.get("kit")
+    kit = kit if isinstance(kit, dict) else {}
+    shown = bool(kit) and not kit.get("passed") and await viewer.admin(src)
+    try:
+        return KnowledgeSourceTableContract(
+            contract=stored["contract"],
+            kind=stored["kind"],
+            access=stored["access"],
+            deletion_mode=stored["deletion_mode"],
+            permission_lag_s=stored.get("permission_lag_s"),
+            checked_at=stored.get("at", ""),
+            kit_passed=kit.get("passed") if kit else None,
+            kit_check=kit.get("check", "") if shown else "",
+            kit_detail=kit.get("detail", "") if shown else "",
+        )
+    except (KeyError, pydantic.ValidationError):
+        return None
+
+
 def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
     """`shown`, a sync block's fields, with its held files as the request may read them.
     A token narrowed below the namespace reads their addresses, suites and hashes, never
@@ -1925,6 +1963,7 @@ async def handle_knowledge_source_list(
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.summaries.get(s.name),
                 contract=contracts.get(s.name),
+                table_contract=await _table_contract(s, detail, viewer),
                 **_participants(detail),
                 **shown,
             )
@@ -2370,6 +2409,7 @@ async def handle_knowledge_source_inspect(
             ],
             card=cards.summaries.get(src.name),
             contract=contracts.get(src.name),
+            table_contract=await _table_contract(src, detail, viewer),
             **_participants(detail),
             **shown,
         )

@@ -10,7 +10,6 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +22,6 @@ from loom_source_worker.conformance.fake_upstream import Faults, Recorded
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.loom_client import DOCUMENT_TURNS, ClaimLost
-from loom_source_worker.readers.table import TableSource
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_types import SourceReader
@@ -119,7 +117,7 @@ async def test_a_table_profile_qualifies_on_its_recording_and_then_its_table(
             for n in (1, 2, 3)
         ]
     )
-    live = partial(TableSource, transport=table, resolve=table.resolve)
+    live = table.source
     backend = ServiceBackend([profile], readers={"table": live})
     loom = Loom(reader="table", digest=profile.digest)
     loom.features, loom.qualify = _FEATURES, _FIRST

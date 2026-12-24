@@ -1298,6 +1298,18 @@ is found, 1 with a finding and 2 for a usage error or a file it cannot read.
 `qualify` runs the same checks first and exits 2 on a finding
 ([draft and check a spec](../docs/guides/document-worker-as-a-service.md#draft-and-check-a-spec)).
 
+`loom-source-sync table-check --profile FILE [--item ID]` proves that a table
+profile's table and database user meet the table contract before the profile is
+approved: it connects with the profile's user and password file and prints one
+`PASS`, `FAIL` or `INFO` line a check (the profile, the connection, `readonly = 2`,
+the grants, the mapped columns' types, the access columns, the clock, unique ids,
+a snapshot table's count and a per-document table's access freshness). A failed
+profile, connection, `readonly` or grant check runs no further one. It reads no
+settings file and calls no Loom op, and no line holds a row's value or the
+password. It exits 0 when no check fails, 1 when one does, and 2 when the profile
+file cannot be read or `--item` is not one of the profile's items
+([check the table](../docs/guides/document-worker-as-a-service.md#check-the-table)).
+
 **The loop.** After a turn that ended, the next claim follows at once. When
 nothing is due, or a rate limit of Loom ended the turn, the worker waits what
 that answer asked, `poll_seconds` at most and up to a tenth longer, so workers

@@ -178,7 +178,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudget
-from server.knowledge.domain import access_list, card_tags, convert
+from server.knowledge.domain import access_list, card_tags, convert, entry_links
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -1235,6 +1235,19 @@ def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
     return {key: value for key, value in report.items() if value is not None}
 
 
+def _contract_report(
+    input: KnowledgeSourceWorkerCommitInput, profile_digest: str, now: datetime
+) -> dict[str, Any]:
+    """The table contract a turn's last commit reports, stored with the profile it ran on
+    and when, which the source shows while it stays assigned on that profile
+    (`sources._table_contract`); {} keeps what the last turn sent."""
+    if not input.done or input.table_contract is None:
+        return {}
+    reported = input.table_contract.model_dump()
+    at = now.replace(microsecond=0).isoformat()
+    return {"table_contract": {**reported, "profile_digest": profile_digest, "at": at}}
+
+
 def _verified(src: KnowledgeSource) -> None:
     """A turn that ended without an error verified the source: this process reads the
     new stamp and state on its next request, serves the copies again and lists the
@@ -1378,6 +1391,7 @@ async def _commit(
                 absent, turn_id, clears=input.done and (checked or not input.absence_retires)
             ),
             **report,
+            **_contract_report(input, turn.config.profile_digest, now),
         )
         after, answer.qualification = _record_qualification(
             turn,
@@ -2056,13 +2070,18 @@ async def _retire_kept_out(turn: Turn, uris: list[str]) -> None:
 class Upload(NamedTuple):
     """An upload's checked fields: the link and source date as its copy stores them
     ('' for none), its creation time and author as sent (`source_fields.stamped` keeps
-    what of them a copy may store) and its title as stored."""
+    what of them a copy may store), its title as stored, and the declared links and facet
+    values its copy keeps (`entry_links`), with how many of each it does not."""
 
     link: str
     date: str
     created: str
     author: str
     title: str
+    links: list[entry_links.EntryLink]
+    facets: dict[str, list[str]]
+    links_invalid: int
+    facets_invalid: int
 
 
 def checked_upload(input: KnowledgeSourceWorkerDocument) -> Upload:
@@ -2090,7 +2109,19 @@ def checked_upload(input: KnowledgeSourceWorkerDocument) -> Upload:
         # The three tags that mark a copy are the server's to set.
         raise ValidationError("tags: no tag starts with `source:`, `source-id:` or `source-kind:`")
     title = observations.clean_title(input.title)
-    return Upload(link, date, input.created_at, input.source_author, title)
+    links, links_invalid = entry_links.clean_links(input.links)
+    facets, facets_invalid = entry_links.clean_facets(input.facets)
+    return Upload(
+        link,
+        date,
+        input.created_at,
+        input.source_author,
+        title,
+        links,
+        facets,
+        links_invalid,
+        facets_invalid,
+    )
 
 
 async def _keeps_chunks(
@@ -2207,8 +2238,12 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         # Counted here, with no source or address, as the write's private scope drops
         # every public metric.
         metrics.record_access_withheld("acl_stale", 1)
+    upload = checked_upload(input)
     async with mirror_scope(turn.src, home):
-        return await _store_upload(turn, input, text, permissions, home, now, declared)
+        answer = await _store_upload(turn, input, upload, text, permissions, home, now, declared)
+    # Every answer counts the declared links and facet values its copy does not keep.
+    answer.links_invalid, answer.facets_invalid = upload.links_invalid, upload.facets_invalid
+    return answer
 
 
 async def upload_label(
@@ -2347,7 +2382,8 @@ def upload_fields(
     """The tags and metadata the copy at `uri` of a checked upload stores: the three tags
     that mark it the source's, the upload's own, and those of the source's card the
     catalog wants (`wanted`, `catalog_tags.wanted_for`), which the upload's never lose;
-    where it came from, its revision and its dates."""
+    where it came from, its revision, its dates, and the links and facets it declares
+    that the check kept."""
     src = turn.src
     tags = [
         "source-kind:design_doc",
@@ -2355,7 +2391,7 @@ def upload_fields(
         domain.source_id_tag(src.source_id),
         *upload.tags,
     ]
-    metadata = {
+    metadata: dict[str, Any] = {
         "source_kind": src.kind,
         "source_reader": turn.config.reader,
         "source_name": src.name,
@@ -2369,6 +2405,10 @@ def upload_fields(
         metadata[DATE_KEY] = checked.date
     # When the upstream created the document and who did, apart from the source date.
     metadata.update(stamped(checked.created, checked.author))
+    if checked.links:
+        metadata[entry_links.ENTRY_LINKS_KEY] = [dataclasses.asdict(link) for link in checked.links]
+    if checked.facets:
+        metadata[entry_links.ENTRY_FACETS_KEY] = checked.facets
     return card_tags.stamp(wanted, tags, uri=uri, metadata=metadata)
 
 
@@ -2437,6 +2477,7 @@ class CopyRoom:
 async def _store_upload(
     turn: Turn,
     input: KnowledgeSourceWorkerPutInput,
+    upload: Upload,
     text: str,
     permissions: access_list.AccessList | None,
     home: str,
@@ -2455,7 +2496,6 @@ async def _store_upload(
     mirror's scope drops) and leaves one audit row with its label's fields, the implicit
     declaration's included, and its address only by its hash."""
     src = turn.src
-    upload = checked_upload(input)
     uri = copy_uri(src, input.document_id)
     # No status of its own for either: a worker that does not know one fails its turn on
     # it. The exclusion list and the keep-out entries name a document by its address in

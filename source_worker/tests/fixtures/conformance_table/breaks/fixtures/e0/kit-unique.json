@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/",
+    "query": {
+      "max_execution_time": "30",
+      "timeout_overflow_mode": "throw",
+      "max_result_rows": "1",
+      "max_result_bytes": "67108864",
+      "result_overflow_mode": "throw",
+      "param_item": "space"
+    },
+    "body": "SELECT count() AS n, uniqExact(sipHash128(`feed`.`documents`.`item_id`)) AS u FROM `feed`.`documents` WHERE `feed`.`documents`.`space_id` = {item:String} FORMAT JSON"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"meta\":[],\"data\":[{\"n\":\"3\",\"u\":\"2\"}],\"rows\":1}"
+  }
+}

@@ -1564,6 +1564,14 @@ nothing was written." and exits 2.
 - Another `access` switches a held source
   ([switching who reads a source](#switching-who-reads-a-source)); an assignment that
   leaves `access` out keeps the source's access and bound.
+- A `table` source answers `table_contract` in `knowledge.source.list` and `inspect`,
+  as the last turn on the assignment's profile reported it: the contract, its `access`,
+  `deletion_mode` and `permission_lag_s`, `checked_at`, and `kit_passed`, whether the
+  turn's contract checks passed. The failed check and what it found (`kit_check`,
+  `kit_detail`) are answered to a namespace admin alone, and the source's Contract
+  section in the dashboard shows them. It is null before the first such turn, once the
+  profile changes and for any other source
+  ([check the table](../guides/document-worker-as-a-service.md#check-the-table)).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -1791,6 +1799,13 @@ first entry that fails: that entry answers `failed` with its error code and ever
 one `not_attempted`. A call sent again with its idempotency key answers what the first
 answered and writes nothing
 ([a worker subject's turn](../architecture/document-sources.md#a-worker-subjects-turn)).
+
+A `put` or a `put_batch` entry may carry the links the document declares, up to 200
+objects of a `relation`, a `target` and optional string `attributes`, and its facets, up
+to 32 fields of string values. The copy keeps each well-formed link and up to 50 values
+a field in its metadata, as `entry_links` and `entry_facets`. The answer counts what was
+left out in `links_invalid` and `facets_invalid`, and the document is stored either way
+([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)).
 
 A `put` of new text under an address a
 [required regression suite](regression-suites.md#a-document) covers answers 409

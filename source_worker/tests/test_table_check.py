@@ -1,0 +1,347 @@
+"""`loom-source-sync table-check`: the checks that prove a table and its database user
+meet the table contract, run against the scripted table of `table_fakes`."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from collections.abc import Iterator
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+from loom_source_worker import sync_main, table_check
+from loom_source_worker.readers import table as table_reader
+from loom_source_worker.readers import table_kit
+from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
+from loom_source_worker.service_backend import parse_profile
+from table_fakes import READ_GRANT, START_MS, Row, Table, described, document, secret
+
+_LAG = {"access": "per_document", "permission_lag_s": 3600}
+_PASSED_START = [
+    "PASS connect: clickhouse.example.com answers",
+    "PASS readonly: the session's readonly is 2",
+    "PASS grants: the user and its roles hold read grants only",
+]
+
+
+@pytest.fixture(autouse=True)
+def _process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """The settings variable names a file that does not exist, and what `main` sets for
+    its process is put back."""
+    monkeypatch.setenv(sync_main.CONFIG_VARIABLE, str(tmp_path / "absent.json"))
+    package = logging.getLogger("loom_source_worker")
+    level, umask = package.level, os.umask(0)
+    os.umask(umask)
+    yield
+    os.umask(umask)
+    package.setLevel(level)
+
+
+@pytest.fixture
+def password(tmp_path: Path) -> Path:
+    return secret(tmp_path / "password", "first-password")
+
+
+def _check(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    table: Table,
+    held: dict[str, Any],
+    *arguments: str,
+) -> tuple[int, list[str], str]:
+    """The exit code, the lines `table-check` prints and what it writes to stderr for
+    the profile `held` over `table`, whose columns are those a table profile maps
+    unless the test set them."""
+    path = Path(held["password_file"]).with_name("profile.json")
+    path.write_text(json.dumps(held))
+    if table.described is None and held.get("reader") == "table":
+        table.described = described_of(held)
+    checks = partial(table_check.run_checks, transport=table, resolve=table.resolve)
+    monkeypatch.setattr(table_check, "run_checks", checks)
+    argv = ["loom-source-sync", "table-check", "--profile", str(path), *arguments]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exited:
+        sync_main.main()
+    out, err = capsys.readouterr()
+    assert "first-password" not in out + err
+    return int(exited.value.code or 0), out.splitlines(), err
+
+
+def described_of(held: dict[str, Any]) -> dict[str, str]:
+    return described(parse_profile(json.dumps(held).encode()))
+
+
+def _acl_rows() -> list[Row]:
+    """Three rows of a per-document table: one checked now, one never, one two hours ago."""
+    return [
+        Row("row-1", START_MS, acl_emails=["pat@example.com"], acl_checked_at=START_MS),
+        Row("row-2", START_MS + 1, acl_emails=["pat@example.com"]),
+        Row("row-3", START_MS + 2, acl_emails=["pat@example.com"], acl_checked_at=0),
+    ]
+
+
+def test_a_conforming_per_document_snapshot_table_passes_and_reports_its_freshness(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], password: Path
+) -> None:
+    """Fails when a table that meets the contract fails a check, when the run leaves a
+    check out, when the rows served to nobody are not reported as INFO, or when a line
+    holds a row's value or the password."""
+    table = Table(_acl_rows())
+    code, lines, _ = _check(monkeypatch, capsys, table, document(password, *ACCESS_COLUMNS, **_LAG))
+    assert code == 0
+    assert lines == [
+        "PASS profile: table contract 1, access per_document, deletion_mode snapshot, "
+        "permission_lag_s 3600",
+        *_PASSED_START,
+        "PASS columns: 10 mapped columns have admitted types",
+        "PASS access_columns: each row carries its own access list",
+        "PASS clock: the newest updated_at 2026-01-05 00:00:00.000 is within 300 s of the "
+        "table server's clock",
+        "PASS unique_id: 3 rows, each with an id of its own",
+        "PASS snapshot_count: the listing's count and count() agree: 3",
+        "INFO access_freshness: 1 rows have no check time and 1 are past 3600 s; they are "
+        "served to nobody",
+        "table-check: 9 passed, 0 failed",
+    ]
+    assert not any("pat@example.com" in line or "row-" in line for line in lines)
+    assert table.of("freshness") == [{"lag": "3600"}]
+
+
+@pytest.mark.parametrize(
+    ("found", "text"),
+    [
+        (None, "acl_checked_at (acl_checked_at) is missing"),
+        (
+            "String",
+            "acl_checked_at (acl_checked_at) is String; admitted: Nullable(DateTime64(3)), "
+            "DateTime64(3)",
+        ),
+    ],
+)
+def test_a_mapped_column_missing_or_of_another_type_fails_and_the_checks_go_on(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    found: str | None,
+    text: str,
+) -> None:
+    """Fails when a mapped column the table lacks, or holds as a type the contract does
+    not admit for it, passes, or when that failure stops the checks after it."""
+    held = document(password, *ACCESS_COLUMNS, **_LAG)
+    table = Table(_acl_rows())
+    table.described = described_of(held)
+    del table.described["acl_checked_at"]
+    if found is not None:
+        table.described["acl_checked_at"] = found
+    code, lines, _ = _check(monkeypatch, capsys, table, held)
+    assert code == 1
+    assert f"FAIL columns: {text}" in lines
+    assert lines[-1] == "table-check: 8 passed, 1 failed"
+
+
+@pytest.mark.parametrize(
+    ("direct", "final", "roles", "text"),
+    [
+        (
+            [READ_GRANT, "GRANT INSERT ON feed.documents TO reader"],
+            [READ_GRANT, "GRANT INSERT ON feed.documents TO reader"],
+            [],
+            "the user holds INSERT ON feed.documents; a table source reads with SELECT only",
+        ),
+        (
+            ["GRANT SELECT ON feed.documents TO reader WITH GRANT OPTION"],
+            ["GRANT SELECT ON feed.documents TO reader WITH GRANT OPTION"],
+            [],
+            "the user holds WITH GRANT OPTION ON feed.documents; a table source reads with "
+            "SELECT only",
+        ),
+        (
+            [READ_GRANT, "GRANT writers TO reader"],
+            [READ_GRANT],
+            [],
+            "the user holds role writers, which is not a default role, so what it grants "
+            "cannot be checked",
+        ),
+        (
+            [READ_GRANT, "GRANT writers TO reader"],
+            [READ_GRANT, "GRANT ALTER UPDATE ON feed.documents TO reader"],
+            [{"role_name": "writers", "with_admin_option": 0}],
+            "the user holds ALTER UPDATE ON feed.documents; a table source reads with SELECT only",
+        ),
+    ],
+)
+def test_a_grant_beyond_reading_fails_and_no_check_runs_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    direct: list[str],
+    final: list[str],
+    roles: list[dict[str, Any]],
+    text: str,
+) -> None:
+    """Fails when a user that can write, grant, or hold what a role it does not enable
+    grants passes, or when a check runs as that user after the grants fail."""
+    table = Table([Row("row-1", START_MS)])
+    table.grants, table.grants_final, table.roles = direct, final, roles
+    code, lines, _ = _check(monkeypatch, capsys, table, document(password))
+    assert code == 1
+    assert lines[1:] == [
+        *_PASSED_START[:2],
+        f"FAIL grants: {text}",
+        "table-check: 3 passed, 1 failed",
+    ]
+    assert table.kinds(kit=True) == ["readonly", "grants", "grants_final", "roles"]
+
+
+def test_a_session_that_is_not_readonly_2_or_does_not_answer_stops_the_checks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], password: Path
+) -> None:
+    """Fails when a check runs after the session was found writable, or after the origin
+    did not answer, or when either is not a FAIL."""
+    table = Table([Row("row-1", START_MS)])
+    table.readonly = "0"
+    code, lines, _ = _check(monkeypatch, capsys, table, document(password))
+    assert (code, lines[1:]) == (
+        1,
+        [
+            _PASSED_START[0],
+            "FAIL readonly: the session's readonly is 0; the user needs readonly = 2",
+            "table-check: 2 passed, 1 failed",
+        ],
+    )
+    assert table.kinds(kit=True) == ["readonly"]
+
+    table = Table()
+    table.down = True
+    code, lines, _ = _check(monkeypatch, capsys, table, document(password))
+    assert (code, lines[1:]) == (
+        1,
+        ["FAIL connect: upstream_unavailable", "table-check: 1 passed, 1 failed"],
+    )
+
+
+def test_a_row_ahead_of_the_clock_and_an_id_held_twice_each_fail(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], password: Path
+) -> None:
+    """Fails when a row whose time is ahead of the table server's clock, or two current
+    rows of one id, pass, or when either failure stops the checks after it."""
+    table = Table([Row("row-1", START_MS), Row("row-2", START_MS + 1), Row("row-1", START_MS + 2)])
+    table.ahead = True
+    code, lines, _ = _check(monkeypatch, capsys, table, document(password))
+    assert code == 1
+    assert lines[6:] == [
+        "FAIL clock: the newest updated_at 2026-01-05 00:00:00.000 is ahead of the table "
+        "server's clock by more than 300 s",
+        "FAIL unique_id: 1 of 3 current rows repeat an id",
+        "PASS snapshot_count: the listing's count and count() agree: 3",
+        "table-check: 7 passed, 2 failed",
+    ]
+
+
+def test_access_columns_a_namespace_profile_would_read_past_fail(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], password: Path
+) -> None:
+    """Fails when a namespace profile over a table whose rows carry access columns
+    passes, unless it says it reads none of them."""
+    for keys, found in (
+        (
+            {},
+            "FAIL access_columns: acl_columns_present: the table has acl_emails, acl_anyone "
+            "and the profile declares access namespace",
+        ),
+        (
+            {"acl_columns": "ignore"},
+            "PASS access_columns: the profile reads none of the table's access columns",
+        ),
+    ):
+        held = document(password, **keys)
+        table = Table([Row("row-1", START_MS)])
+        table.described = {
+            **described_of(held),
+            "acl_emails": "Array(String)",
+            "acl_anyone": "UInt8",
+        }
+        code, lines, _ = _check(monkeypatch, capsys, table, held)
+        assert (code, lines[5]) == (int(found.startswith("FAIL")), found)
+
+
+def test_a_container_table_is_checked_over_the_item_it_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], password: Path
+) -> None:
+    """Fails when the checks of a container table read another item than `--item`, or
+    the profile's first without it, or when an item the profile does not name is
+    checked."""
+    held = document(password, "container", items=["acme/widgets", "acme/gadgets"])
+    rows = [
+        Row("7", START_MS, container="acme/widgets"),
+        Row("7", START_MS, container="acme/gadgets"),
+    ]
+    for arguments, item in (((), "acme/widgets"), (("--item", "acme/gadgets"), "acme/gadgets")):
+        table = Table(rows)
+        code, lines, _ = _check(monkeypatch, capsys, table, held, *arguments)
+        assert (code, lines[-1]) == (0, "table-check: 9 passed, 0 failed")
+        assert {values["item"] for values in table.of("unique") + table.of("clock")} == {item}
+
+    table = Table(rows)
+    code, lines, err = _check(monkeypatch, capsys, table, held, "--item", "acme/other")
+    assert (code, lines, table.requests) == (2, [], [])
+    assert "names no item 'acme/other'" in err
+
+
+def test_a_profile_that_cannot_be_read_or_is_no_table_profile_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when a file that cannot be read exits other than 2, or when a profile that
+    does not load, or that is not a table's, connects anywhere or exits other than 1."""
+    gone = tmp_path / "gone.json"
+    monkeypatch.setattr(sys, "argv", ["loom-source-sync", "table-check", "--profile", str(gone)])
+    with pytest.raises(SystemExit) as exited:
+        sync_main.main()
+    assert exited.value.code == 2
+    assert "cannot be read" in capsys.readouterr().err
+
+    table = Table()
+    code, lines, _ = _check(monkeypatch, capsys, table, {**document(password), "contract": 7})
+    assert code == 1 and lines[-1] == "table-check: 0 passed, 1 failed"
+    assert lines[0].startswith("FAIL profile: ") and table.requests == []
+    site = {"reader": "sitemap", "origin": "https://docs.example.com", "max_pages": 10}
+    (tmp_path / "site.json").write_text(json.dumps({**site, "max_page_bytes": 10_000}))
+    argv = ["loom-source-sync", "table-check", "--profile", str(tmp_path / "site.json")]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exited:
+        sync_main.main()
+    assert (exited.value.code, capsys.readouterr().out.splitlines()) == (
+        1,
+        [
+            "FAIL profile: invalid: $.reader: table-check reads a table profile",
+            "table-check: 0 passed, 1 failed",
+        ],
+    )
+
+
+def test_every_column_a_profile_maps_has_its_admitted_types() -> None:
+    """Fails when a profile may map a column the columns check has no type for, or the
+    check admits types for a column no profile maps."""
+    assert set(table_reader._Columns.model_fields) == set(table_kit.ADMITTED_TYPES)
+    for logical, found in (
+        ("updated_at", "DateTime64(3, 'UTC')"),
+        ("container", "LowCardinality(String)"),
+        ("tags", "Array(LowCardinality(String))"),
+        ("revision", "FixedString(32)"),
+        ("body_format", "Enum8('text' = 1, 'markdown' = 2, 'html' = 3)"),
+    ):
+        assert table_kit.admitted(logical, found), (logical, found)
+    for logical, found in (
+        ("id", "UInt64"),
+        ("updated_at", "DateTime64(6)"),
+        ("body_format", "Enum8('text' = 1, 'pdf' = 2)"),
+        ("acl_anyone", "Nullable(UInt8)"),
+    ):
+        assert not table_kit.admitted(logical, found), (logical, found)
