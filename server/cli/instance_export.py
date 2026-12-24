@@ -28,14 +28,7 @@ from server.auth import (
 )
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import (
-    label_scope,
-    pg,
-    pg_code_repos,
-    pg_grants,
-    pg_namespace_types,
-    pg_registry,
-)
+from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT

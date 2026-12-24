@@ -73,17 +73,20 @@ vector search once the worker's walk over every memory reaches them, one slice o
    With `--namespace`, the bundle carries that namespace's content, and the account rows
    its grants and owner name, so the plan can place them, each with its blacklist
    entries and single sign-on links. Those accounts' own content, their per-type
-   settings, policies, guide and identity decisions included, moves with a later export that selects them,
-   which the target reads as the same landing. An org or namespace with nothing to
-   export refuses the export. A bundle carries no label, removal or cited run
-   ([labels](../architecture/labels.md#every-rewrite-carries-them)). A labelled write is
-   stored in its namespace's derived shadow (`<namespace>~derived`), and a deletion or an
-   erasure of such a row records its refusal under the shadow. A namespace whose shadow
-   holds a live memory or document, or such a refusal, refuses the export before anything
-   is written, and the refusal names each such namespace. So does a memory or a document of the namespace
-   itself that carries a label, a removal or a cited run. The manifest names the bundle's
-   format version, and an import refuses a bundle of another: export with a build whose
-   bundles the target's build reads, such as the same release.
+   settings, policies, guide and identity decisions included, moves with a later export
+   that selects them, which the target reads as the same landing. An org or namespace
+   with nothing to export refuses the export. A bundle carries no label, removal or
+   cited run ([labels](../architecture/labels.md#every-rewrite-carries-them)). A
+   labelled write is stored in its namespace's derived shadow (`<namespace>~derived`),
+   and a deletion or an erasure of such a row records its refusal under the shadow. A
+   namespace whose shadow holds a live memory or document, or such a refusal, refuses
+   the export before anything is written, and the refusal names each such namespace. So
+   does a memory or a document of the namespace itself that carries a label, a removal
+   or a cited run. Deleting a shadow's rows does not lift the refusal, since each
+   deletion records a refusal under the shadow: export the other namespaces, each named
+   with `--namespace`, and leave such a namespace on the source. The manifest names the
+   bundle's format version, and an import refuses a bundle of another: export with a
+   build whose bundles the target's build reads, such as the same release.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
@@ -225,9 +228,10 @@ once the delete completes.
 
 During a rolling upgrade, `instance.export`, `instance.import` and an upload's first
 part answer 503 until every replica serves the transfer tables
-([rolling upgrades](../architecture/rolling-upgrades.md)). A replica of the previous
-build exports without the derived shadow check of [step 3](#procedure), so it leaves
-behind a labelled write stored in a shadow: export once every replica runs this build
+([rolling upgrades](../architecture/rolling-upgrades.md)). A replica of a build without
+the derived shadow check of [step 3](#procedure) exports a namespace without its shadow
+and leaves behind a labelled write stored there: during an upgrade to a build with the
+check, export once every replica runs it
 ([labelled writes](./upgrades.md#labelled-writes)). `instance.export`,
 `instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
 `instance.bundle.get_part` write an audit row; the map file stays out of it.
