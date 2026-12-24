@@ -421,11 +421,14 @@ def test_a_lost_keeper_is_reported_and_keeps_the_replica_in_rotation(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_reported_check_holds_no_probe_once_it_has_answered() -> None:
+async def test_a_reported_check_holds_no_probe_once_it_has_answered(monkeypatch) -> None:
     """A reported check cannot make the process unready, so it must not make a probe late
     either: a prober that gives up sooner than the check's bound would count every replica
     failed at once. Fails when a probe waits for the read of a lapsed answer, when two
     reads run at once, or when the answer the read brings is not the next probe's."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(readiness, "time", clock)
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 600.0)  # the parked read is not cut
     release = asyncio.Event()
     calls = 0
 
@@ -438,27 +441,90 @@ async def test_a_reported_check_holds_no_probe_once_it_has_answered() -> None:
         return CheckResult(False, "lost")
 
     readiness.register("keeper", check, required=False, ttl_s=5.0)
-    entry = readiness._CHECKS["keeper"]
     assert (await readiness.evaluate()).checks["keeper"] == CheckResult(True)
 
-    entry.at -= 6.0  # the answer lapsed
+    clock.advance(6.0)  # the answer lapsed
     for _ in range(3):  # each probe answers at once, with the last answer
         answer = await asyncio.wait_for(readiness.evaluate(), timeout=1.0)
         assert answer.ready and answer.checks["keeper"] == CheckResult(True)
     await asyncio.sleep(0)
-    assert calls == 2 and entry.reading is not None  # one read behind the probes
+    assert calls == 2  # one read behind the probes
 
+    read = readiness._reads.running("keeper")
+    assert read is not None
     release.set()
-    await entry.reading
-    assert entry.reading is None
+    await read
     assert (await readiness.evaluate()).checks["keeper"] == CheckResult(False, "lost")
     assert calls == 2  # inside its TTL again: no third read
 
 
 @pytest.mark.asyncio
-async def test_a_required_check_with_a_ttl_is_still_waited_for() -> None:
+async def test_a_reported_answer_far_past_its_ttl_is_not_shown(monkeypatch) -> None:
+    """A process nothing probed for a while answers its next probe with a read, as its
+    first probe did: the last answer could be an hour old. Fails when a probe shows an
+    answer older than its TTL plus the lag, or waits for one inside the lag."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(readiness, "time", clock)
+    answers = [CheckResult(True), CheckResult(False, "lost"), CheckResult(True)]
+
+    async def check() -> CheckResult:
+        return answers.pop(0)
+
+    readiness.register("keeper", check, required=False, ttl_s=5.0)
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(True)
+
+    clock.advance(5.0 + readiness.REPORTED_LAG_S)  # past the lag: the read's own answer
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(False, "lost")
+
+    clock.advance(5.0 + readiness.REPORTED_LAG_S - 0.5)  # inside it: the last answer
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(False, "lost")
+    for _ in range(10):  # until the read behind that probe has answered
+        if not answers:
+            break
+        await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(True)
+    assert answers == []
+
+
+@pytest.mark.asyncio
+async def test_a_checks_read_carries_its_own_tag_and_no_probes_request() -> None:
+    """Every check's statements are tagged `readiness.<name>` in the query log, whichever
+    probe or op started the read, and a reported check's read is every probe's: it runs
+    with no probe's context. Fails when a reported read inherits its starter's context, or
+    a check runs under its caller's tag."""
+    from contextvars import ContextVar
+
+    from server.core.ch import current_query_tag, query_tag
+
+    request: ContextVar[str] = ContextVar("probing_request", default="")
+    seen: dict[str, tuple[str, str]] = {}
+
+    def checked(name: str) -> Any:
+        async def check() -> CheckResult:
+            seen[name] = (current_query_tag(), request.get())
+            return CheckResult(True)
+
+        return check
+
+    readiness.register("governance_journal", checked("reported"), required=False, ttl_s=15.0)
+    readiness.register("revocation", checked("required"))
+    request.set("req-1")
+    with query_tag("ops.incidents req-1"):
+        await readiness.evaluate()
+
+    assert seen == {
+        "reported": ("readiness.governance_journal", ""),
+        "required": ("readiness.revocation", "req-1"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_required_check_with_a_ttl_is_still_waited_for(monkeypatch) -> None:
     """Only a reported check is read behind the probe: a required one decides the answer,
     so a probe that finds its answer lapsed waits for the read."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(readiness, "time", clock)
     answers = [CheckResult(True), CheckResult(False, "down")]
 
     async def check() -> CheckResult:
@@ -466,7 +532,7 @@ async def test_a_required_check_with_a_ttl_is_still_waited_for() -> None:
 
     readiness.register("token_state", check, ttl_s=5.0)
     assert (await readiness.evaluate()).ready
-    readiness._CHECKS["token_state"].at -= 6.0
+    clock.advance(6.0)
     assert (await readiness.evaluate()).failing == ["token_state"]
 
 

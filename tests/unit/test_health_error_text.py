@@ -122,25 +122,50 @@ def test_a_ping_slower_than_the_bound_answers_503(monkeypatch: pytest.MonkeyPatc
     assert (body["ch_ok"], body["ch_error"]) == (False, "BACKEND_TIMEOUT")
 
 
+class _AnswersTogether:
+    """A driver whose statements answer once two are in flight. Statements sent in turn
+    never reach two: the first waits out its bound."""
+
+    def __init__(self) -> None:
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self.both = asyncio.Event()
+
+    async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        if self.in_flight == 2:
+            self.both.set()
+        try:
+            await self.both.wait()
+        finally:
+            self.in_flight -= 1
+        return SimpleNamespace(column_names=("one",), result_rows=[(1,)])
+
+    async def close(self) -> None:
+        return None
+
+
 def test_the_ping_and_a_check_that_reads_the_store_wait_side_by_side(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under a store that stops answering, the `keeper` check waits its bound as the ping
-    does: both statements are in flight together, so the 503 comes after one bound, not
-    after the two in turn."""
+    """The route sends the ping and the checks' reads together, so under a store that
+    stops answering the 503 comes after one bound, not after the ping's and then the
+    `keeper` check's. Fails when the route waits for one before it starts the other: the
+    first statement then never answers and is cut at the bound."""
     from server.core import readiness
 
-    ch, driver = _slow_store(monkeypatch, bound=1.0)  # both statements start well inside it
+    ch, _ = _slow_store(monkeypatch, bound=5.0)  # only statements sent in turn wait it out
+    driver = _AnswersTogether()
+    ch._client = driver
     readiness.register("keeper", boot._keeper_check(ch), required=False, ttl_s=5.0)
 
     answer = _get_health()
 
-    assert answer.status_code == 503
-    body = answer.json()
-    assert (body["ch_ok"], body["ch_error"]) == (False, "BACKEND_TIMEOUT")
-    keeper = body["readiness"]["checks"]["keeper"]
-    assert (body["readiness"]["ready"], keeper["ok"], keeper["required"]) == (True, False, False)
     assert driver.most_in_flight == 2
+    body = answer.json()
+    assert (answer.status_code, body["ch_ok"]) == (200, True)
+    assert body["readiness"]["checks"]["keeper"] == {"ok": True, "required": False}
 
 
 def test_the_rate_limiter_and_the_workers_blocks_name_the_kind(

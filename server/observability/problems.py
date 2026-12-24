@@ -1408,11 +1408,10 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
             "ClickHouse is slow or short of memory; BACKEND_TIMEOUT is also what a "
             "ClickHouse that accepts no connection within LOOM_READINESS_CHECK_TIMEOUT_S "
             "shows (a paused service, a network that drops packets); a DatabaseError whose "
-            "log line has "
-            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
-            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
-            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
-            "the error.",
+            "log line has code 202 means ClickHouse is at one of its concurrent-query "
+            "limits, and ClickHouse's line names which ('Requests fail with "
+            "BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md). This "
+            "server's log names the error.",
             source="runtime",
         )
     ]

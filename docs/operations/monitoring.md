@@ -71,10 +71,12 @@ curl -s 'http://localhost:7777/v1/health?include=workers' | jq '.workers_leader'
   check listed with `required: false` is reported and takes no replica out of rotation.
   `keeper` is one: it reads one KeeperMap key, at most every 5 s in each process, since
   `SELECT 1` needs no ClickHouse Keeper and the status stays 200 when the Keeper is
-  lost. A probe shows the check's last answer and does not wait for that read, so the
-  answer can be one read older. Any failure of that read fails it, so it also fails
-  while ClickHouse does not answer, when `ch_ok` is false as well; its `reason` names
-  the error's kind, or the bound the read ran past. While it fails,
+  lost. Past those 5 s a probe still shows the check's last answer while one read
+  replaces it. It waits for the read only when there is no answer yet or the last one is
+  more than 60 s past its 5 s, so it shows no older answer. Any failure of that read
+  fails it, so it also fails while ClickHouse does not answer, when `ch_ok` is false as
+  well; its `reason` names the error's kind, or the bound the read ran past. While it
+  fails,
   [`ops.incidents`](#opsincidents) lists a `readiness`/`keeper` warn; what a lost Keeper
   stops depends on the table engines
   ([when a dependency is down](../architecture/failure-and-recovery.md#when-a-dependency-is-down)).

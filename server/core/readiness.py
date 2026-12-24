@@ -11,9 +11,14 @@ cached answer lapsed waits for that check, so a prober's own timeout must exceed
 bound.
 
 `required=False` checks are reported but never make the process unready, by their
-answer or by their wait: once such a check with a TTL has answered, a probe takes its
-last answer and a lapsed one is read again in a task of the process, so the answer a
-probe shows can be one read older than the TTL.
+answer or, under a prober, by their wait: past its TTL such a check's last answer still
+answers the probe while one read of the process replaces it, so a read that does not
+answer holds no probe. A probe waits for that read only when there is no answer yet
+(the first probe of a process) or the last one is `REPORTED_LAG_S` past its TTL (a
+process nothing probed for that long), so it never shows an older one.
+
+Every check runs under the query tag `readiness.<name>`, whichever probe or op started
+it.
 
 A startup gate (`startup=True`) is evaluated on probes, under its TTL, until it
 first passes; from then on this process answers it as passed and never runs it
@@ -42,13 +47,20 @@ import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import Context
 from dataclasses import dataclass
+from typing import Final
 
-from server.core.background import detached_task
 from server.core.errors import shown_unauthenticated
+from server.core.single_flight import SingleFlight
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# How far past its TTL a reported check's last answer still answers a probe. The probe
+# intervals in use (5 s to 30 s) fit inside it, so a steady prober never waits.
+# not a setting: a prober slower than this only waits for each read, within its bound
+REPORTED_LAG_S: Final = 60.0
 
 
 @dataclass(frozen=True)
@@ -76,11 +88,11 @@ class _Entry:
     at: float = 0.0
     last: CheckResult | None = None
     lock: asyncio.Lock | None = None
-    # The read of a reported check's lapsed answer, while it runs (`_read_behind`).
-    reading: asyncio.Task[None] | None = None
 
 
 _CHECKS: dict[str, _Entry] = {}
+# The read of each reported check with a TTL, by name, while it runs (`_reported`).
+_reads: SingleFlight[str, CheckResult] = SingleFlight()
 _draining = False
 
 
@@ -106,10 +118,14 @@ def draining() -> bool:
 
 
 async def _run(entry: _Entry) -> CheckResult:
+    # Imported here: ch reaches this module through the modules that define a check.
+    from server.core.ch import query_tag
+
     try:
-        out = entry.check()
-        if inspect.isawaitable(out):
-            out = await asyncio.wait_for(out, timeout=settings.readiness_check_timeout_s)
+        with query_tag(f"readiness.{entry.name}"):
+            out = entry.check()
+            if inspect.isawaitable(out):
+                out = await asyncio.wait_for(out, timeout=settings.readiness_check_timeout_s)
         return out
     except TimeoutError:
         return CheckResult(False, f"no answer within {settings.readiness_check_timeout_s:g} s")
@@ -123,9 +139,8 @@ async def _cached(entry: _Entry) -> CheckResult:
         return CheckResult(True)
     if entry.ttl_s <= 0:
         out = await _run(entry)
-    elif not entry.required and entry.last is not None:
-        _read_behind(entry)
-        out = entry.last
+    elif not entry.required:
+        out = await _reported(entry)
     else:
         if entry.lock is None:
             entry.lock = asyncio.Lock()
@@ -140,22 +155,28 @@ async def _cached(entry: _Entry) -> CheckResult:
     return out
 
 
-def _read_behind(entry: _Entry) -> None:
-    """Read a reported check's lapsed answer again in a task of the process, one read at
-    a time. The probe that found it lapsed does not wait: a check that cannot make the
-    process unready must not make it answer late either, or a prober that gives up
-    sooner than the check's bound counts every replica failed at once."""
-    if entry.reading is not None or time.monotonic() - entry.at < entry.ttl_s:
-        return
+async def _reported(entry: _Entry) -> CheckResult:
+    """A reported check's answer under its TTL. Past the TTL its last answer still answers
+    the probe, and one read of the process replaces it behind the probe: a check that
+    cannot make the process unready must not make it answer late either, or a prober that
+    gives up sooner than the check's bound counts every replica failed at once. The probe
+    waits for that read only when there is no answer yet or the last one is
+    `REPORTED_LAG_S` past its TTL. The read is every probe's, so it runs in a context of
+    its own, with no probe's request in it."""
+    age = time.monotonic() - entry.at
+    if entry.last is not None and age < entry.ttl_s:
+        return entry.last
+    read = _reads.start(entry.name, lambda: _read(entry), context=Context())
+    if entry.last is None or age >= entry.ttl_s + REPORTED_LAG_S:
+        # Shielded: a probe that stops waiting leaves the read to the others.
+        return await asyncio.shield(read)
+    return entry.last
 
-    async def read() -> None:
-        try:
-            entry.last = await _run(entry)
-            entry.at = time.monotonic()
-        finally:
-            entry.reading = None
 
-    entry.reading = detached_task(read(), name=f"readiness-{entry.name}")
+async def _read(entry: _Entry) -> CheckResult:
+    out = await _run(entry)
+    entry.last, entry.at = out, time.monotonic()
+    return out
 
 
 @dataclass(frozen=True)

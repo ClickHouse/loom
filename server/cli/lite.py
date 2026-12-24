@@ -85,7 +85,8 @@ _PORT_PICKS = 3  # not a setting: a bound on this command's own retry
 
 def _running(url: str) -> dict[str, Any] | None:
     """The health body of a Loom answering at `url`, or None."""
-    _, body = _http_get_json(f"{url}/v1/health", timeout=2.0)
+    # longer than the bound of the route's ClickHouse ping (`readiness_check_timeout_s`)
+    _, body = _http_get_json(f"{url}/v1/health", timeout=3.0)
     return body if body is not None and "status" in body else None
 
 

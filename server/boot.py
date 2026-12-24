@@ -2033,14 +2033,14 @@ def _keeper_check(ch: Any) -> Callable[[], Awaitable[Any]]:
     and, on replicated tables, so does every read sent with sequential consistency, the
     reads that admit a token among them. Any failure of the read fails the check, so it
     fails while ClickHouse itself does not answer too. The read's statement deadline is
-    a readiness check's bound. Only the first probe of a process waits for the read:
-    the check is reported, so later probes take its last answer
-    (`readiness._read_behind`)."""
+    a readiness check's bound. The check is reported, so under a prober only the first
+    probe of a process waits for the read and later ones take its last answer
+    (`readiness._reported`)."""
     from server.core import leases, readiness
-    from server.core.ch import query_tag, statement_timeout
+    from server.core.ch import statement_timeout
 
     async def check() -> readiness.CheckResult:
-        with query_tag("readiness.keeper"), statement_timeout(settings.readiness_check_timeout_s):
+        with statement_timeout(settings.readiness_check_timeout_s):
             await ch.query_one(leases.LOCK_HOLDER, {"name": KEEPER_PROBE_KEY})
         return readiness.CheckResult(True)
 
