@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -98,12 +99,16 @@ async def test_list_excludes_deleted_by_default(control_plane_url: str) -> None:
 @pytest.mark.asyncio
 async def test_path_fragments_apply_before_paging_and_preserve_the_original_address(
     control_plane_url: str,
+    mint_test_token: Any,
 ) -> None:
     from loom import Agent
 
     ns = f"paths-{uuid.uuid4().hex[:6]}"
     wanted = ["Runbooks/Bücher/ΚΟΣΜΟΣ.md", "Runbooks/bücher/Beta.md"]
-    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=token
+    ) as a:
         for i, uri in enumerate([*wanted, "Elsewhere/Bücher.md", "Runbooks/Draft_1%.md"]):
             await a.knowledge.add(content=f"Check the service at {i}.", source_uri=uri)
         for order in ("ingested", "recent"):
