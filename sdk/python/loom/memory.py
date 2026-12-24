@@ -1342,11 +1342,13 @@ class MemoryClient:
             stage=stage,
             only_for=only_for,
         )
-        return await self._post_set(payload, files)
+        return await self._post_set("/v1/memory.set", payload, files)
 
-    async def _post_set(self, payload: dict[str, Any], files: list[str] | None) -> MemorySetResult:
-        """Send one `set`'s payload and its `files`, gathered into a coalesced bulk write where
-        it may be."""
+    async def _post_set(
+        self, route: str, payload: dict[str, Any], files: list[str] | None
+    ) -> MemorySetResult:
+        """Send one `set`'s payload and its `files` to `route`, gathered into a coalesced bulk
+        write where it may be."""
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
         coalescer = self._set_coalescer()
@@ -1358,7 +1360,7 @@ class MemoryClient:
             # `conflict_verdict` and `noop`; `memory_id` / `content_sha256`
             # are point-path fields a coalesced write does not return.
             return cast("MemorySetResult", await coalescer.submit(payload))
-        return cast("MemorySetResult", await self._agent.transport.post("/v1/memory.set", payload))
+        return cast("MemorySetResult", await self._agent.transport.post(route, payload))
 
     async def ask(
         self,

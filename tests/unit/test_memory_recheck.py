@@ -1366,7 +1366,7 @@ async def test_every_postgres_commit_a_restore_included_waits_for_the_rollout(
     from server.memory.app import blacklist_guard, snapshot_rows
     from server.memory.store import pg_publish
 
-    async def _no_policy(rows: Any) -> dict[Any, int]:
+    async def _no_policy(rows: Any, **_k: Any) -> dict[Any, int]:
         return {}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -1392,7 +1392,7 @@ async def test_a_restore_the_rollout_refuses_commits_none_of_its_batches(
 
     committed: list[list[str]] = []
 
-    async def _no_policy(rows: Any) -> dict[Any, int]:
+    async def _no_policy(rows: Any, **_k: Any) -> dict[Any, int]:
         return {}
 
     async def _commit(rows: Any, **_k: Any) -> None:
