@@ -4642,6 +4642,15 @@ async def test_a_run_writes_the_retry_key_before_its_apply_only_where_it_owes_a_
     a, b, c = "a" * 40, "b" * 40, "c" * 40
     state = {"git_head": c, w.WATERMARK: b, w.RETRY: json.dumps({"../x": a})}
     repo = _versioned_repo(state)
+    put = repo.set_state.side_effect
+    written: list[str] = []
+
+    async def set_state(org, ns, key, value, *args, **kw):
+        if key == w.RETRY:
+            written.append(value)
+        return await put(org, ns, key, value, *args, **kw)
+
+    repo.set_state.side_effect = set_state
 
     async def harness(co, base, head, out, modules, cfg_):
         return _built(out, head, modules, "skip lib: scip-go failed: x\ndone svc\n")
@@ -4657,6 +4666,7 @@ async def test_a_run_writes_the_retry_key_before_its_apply_only_where_it_owes_a_
     )
     assert await _native_pass(repo, _Cfg()) == "TierDegraded"  # `lib` failed
     assert repo.writes == [w.RETRY, w.WATERMARK, w.RETRY]
+    assert [json.loads(v) for v in written] == [{"../x": a, "lib": b}, {"lib": b}]
     assert json.loads(state[w.RETRY]) == {"lib": b}
 
 

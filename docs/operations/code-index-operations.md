@@ -3663,14 +3663,13 @@ file. Such a module that another pass, whose checkout holds it, writes to the ke
 a pass builds leaves that pass's key the same way, the modules in its place owed past
 the move unless a run of the pass built them from its base or in full.
 
-A module the key names whose `go.mod` the branch no longer holds stays in the key until
-the pass's write after its move: a pass that stops before its move leaves the watermark
-where it was, and the next pass's window from there, to a branch head that puts the
-`go.mod` back, names none of the files the module marked, so the module runs from its
-base again. A pass that stops after its move and before that write leaves the entry
-there, and the next pass reads it as one no window from the watermark takes out: the
-module that holds each such file runs from the entry's base in its place, or in full
-where the key names that module from another commit.
+Such a module stays in the key until the pass's write after its move: a pass that stops
+before its move leaves the watermark where it was, and the next pass's window from
+there, to a branch head that puts the `go.mod` back, names none of the files the module
+marked, so the module runs from its base again. A pass that stops after its move and
+before that write leaves the entry there, and the next pass reads it as one no window
+from the watermark takes out: the module that holds each such file runs from the entry's
+base in its place, or in full where the key names that module from another commit.
 
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
