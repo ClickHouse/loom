@@ -126,7 +126,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -301,6 +301,17 @@ MSG_NO_LEDGER = (
     "capture-precision: the server's cost ledger (cost.summary) did not book the preflight "
     "capture within {wait_s:g}s ({answer}), so --max-usd would count each reply's tokens at "
     "the extraction model's price. Check the server log for failed agent_events writes."
+)
+MSG_SERVER_UNPRICED = (
+    "capture-precision: the server's cost ledger booked the preflight capture's calls of "
+    "{models} at $0: the server's price table lacks them, though this checkout's prices "
+    "them, so --max-usd would count those calls at $0. Run a server whose "
+    "server/observability/cost_accumulator.py prices them, then run again."
+)
+MSG_NO_MODELS = (
+    "capture-precision: the server's cost ledger (cost.summary by model) did not say which "
+    "models the preflight capture called ({answer}), so the run cannot tell whether the "
+    "server prices them. Run again."
 )
 MSG_UNPRICED = (
     "capture-precision: {model} has no price in server/observability/cost_accumulator.py, so "
@@ -1537,7 +1548,8 @@ def ledger_of(summary: Mapping[str, Any], captures: int, replays: int) -> Ledger
     if done[CAPTURE_OP] < captures or done[REPLAY_OP] < replays:
         return None
     return Ledger(
-        float(summary.get("total_cost_usd") or 0.0),
+        # Rounded, so a sum the server adds up in another order still agrees.
+        round(float(summary.get("total_cost_usd") or 0.0), 9),
         int(summary.get("total_unpriced_ops") or 0),
         held,
     )
@@ -1549,8 +1561,8 @@ async def read_ledger(
     """What the ledger booked to the namespace of `scope` since the UTC day `since`, once it
     holds every row (`ledger_of`) and a second read LEDGER_POLL_S later agrees: a worker books
     a failed attempt too, so a batch's last attempt may still be on its way when the counts
-    are met. Past LEDGER_WAIT_S a read that holds every row is taken as it is. (None, why)
-    when no read held them, `why` the last read's refusal when it was refused."""
+    are met. Past LEDGER_WAIT_S the last read that held every row is taken as it is.
+    (None, why) when no read held them, `why` the last read's refusal when it was refused."""
     deadline = time.monotonic() + LEDGER_WAIT_S
     last: Ledger | None = None
     while True:
@@ -1577,8 +1589,8 @@ async def read_ledger(
         if ledger is not None and (ledger == last or past):
             return ledger, ""
         if past:
-            return None, why
-        last = ledger
+            return (last, "") if last is not None else (None, why)
+        last = ledger or last
         await asyncio.sleep(LEDGER_POLL_S)
 
 
@@ -2103,14 +2115,43 @@ async def preflight_capture(
     return reply
 
 
-async def preflight_ledger(post: Post, scope: Mapping[str, str], since: date) -> Ledger:
+async def preflight_ledger(
+    post: Post, scope: Mapping[str, str], since: date, models: Collection[str]
+) -> Ledger:
     """What the ledger booked to the preflight capture; SetupError when it did not book it,
-    since the cap would then count every reply's tokens at the extraction model's price. A
-    call to a model with no price, such as an OpenAI-compatible embedder's, which the ledger
-    books at $0, is counted on the cost line, not refused."""
+    since the cap would then count every reply's tokens at the extraction model's price, or
+    when it booked a call of one of `models` (price-table names) with no price: the
+    server's own table prices the ledger, and it can lack a model this checkout's prices.
+    A call of another model with no price, such as an OpenAI-compatible embedder's, is
+    counted on the cost line, not refused."""
     ledger, why = await read_ledger(post, scope, since, 1, 0)
     if ledger is None:
         raise SetupError(MSG_NO_LEDGER.format(wait_s=LEDGER_WAIT_S, answer=why))
+    if not ledger.unpriced_ops:
+        return ledger
+    try:
+        by_model = await post(
+            "/v1/cost.summary",
+            {
+                "org": scope["org"],
+                "namespace": scope["namespace"],
+                "from_date": (since - timedelta(days=1)).isoformat(),
+                "to_date": (utc_today() + timedelta(days=1)).isoformat(),
+                "group_by": ["model"],
+                "include_cache": False,
+            },
+        )
+    except (httpx.HTTPError, ValueError) as e:
+        raise SetupError(MSG_NO_MODELS.format(answer=_error_text(e))) from e
+    unpriced = sorted(
+        {
+            str(row.get("model"))
+            for row in by_model.get("rows") or ()
+            if int(row.get("unpriced_ops") or 0) and str(row.get("model")) in models
+        }
+    )
+    if unpriced:
+        raise SetupError(MSG_SERVER_UNPRICED.format(models=", ".join(unpriced)))
     return ledger
 
 
@@ -2189,7 +2230,10 @@ async def run_live(
             if extraction:
                 require_priced(extraction, health, settings)
             meter.record(preflight, preflight_scope["namespace"], case_capture=False)
-            ledger = await preflight_ledger(post, preflight_scope, since)
+            # The models the run prices, under the names the server's ledger books them by.
+            priced = {model, extraction, *(job for job, _ in job_models(settings))} - {""}
+            billed = {billed_as(name, health, settings) for name in priced}
+            ledger = await preflight_ledger(post, preflight_scope, since, billed)
             meter.settle(preflight_scope["namespace"], ledger, scales=True)
             runs = [
                 run.run_case(case, r, plan.scopes[(case.id, r)], plan.bodies[(case.id, r)])

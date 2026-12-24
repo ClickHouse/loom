@@ -903,15 +903,17 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 
 **Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE` is
 set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
-the provider and model the server runs, that the conflict resolver is on, that the server's
-price table (`server/observability/cost_accumulator.py`) prices that model under the name
-the server bills it by, on a free local server, that every model the run's writes may call
-runs there (below), and that the table prices each of those models: the extraction
+the provider and model the server runs, that the conflict resolver is on, that this
+checkout's price table (`server/observability/cost_accumulator.py`) prices that model under
+the name the server bills it by, on a free local server, that every model the run's writes
+may call runs there (below), and that the table prices each of those models: the extraction
 verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and, while link suggestions
 are on, theirs. A canned capture in a throwaway namespace then checks that the token is
 accepted, that the capture succeeds with no pipeline error and spends LLM tokens, that the
-table prices the model the extraction ran on, and that the server's cost ledger books the
-capture within 10 seconds. Each failure prints one line naming the fix.
+table prices the model the extraction ran on, that the server's cost ledger books the
+capture within 10 seconds, and that the ledger books none of its calls of those models at
+$0: the server's own price table prices the ledger, and it can lack a model this checkout's
+prices. Each failure prints one line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
@@ -932,13 +934,13 @@ counting the captures in flight at the mean cost so far; a case whose ledger fig
 from its scaled replies' price can still carry the spend past it. Captures are posted past
 the exact-prompt cache, so every repeat runs the model again, and inline, so each reply
 carries its tokens; with `--deferred` the run polls each batch and prices it at the mean
-until the ledger books the worker's extraction. A case whose ledger read is refused, or does
-not hold every row within 10 seconds, keeps its replies' price. The `cost` line counts those
-namespaces, and the ops that called a model the table does not price, usually an
-OpenAI-compatible embedder's, which the ledger books at $0. What the server books after a
-case's read is not counted: the conflict resolver and link suggestions run in workers, on
-`LOOM_CONFLICT_RESOLVER_MODEL` and `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and their later
-spend is missed.
+until the ledger books the worker's extraction. A case whose ledger reads are refused, or do
+not hold every row, for 10 seconds keeps its replies' price, and so does a case cut short
+when the run is withheld. The `cost` line counts those namespaces, and the ops that called a
+model the table does not price, usually an OpenAI-compatible embedder's, which the ledger
+books at $0. What the server books after a case's read is not counted: the conflict resolver
+and link suggestions run in workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and
+`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and their later spend is missed.
 
 **A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
 makes that the operator's own server (`server.llm.local.is_free_local_server`), is priced as

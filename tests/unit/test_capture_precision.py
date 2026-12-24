@@ -1520,6 +1520,9 @@ class StubServer:
         self.book: Callable[[str, list[dict[str, Any]]], Any] = booked
         self.replies: dict[str, list[dict[str, Any]]] = {}
         self.reads: Counter[str] = Counter()
+        self.overrun: set[str] = set()  # namespaces read more than LEDGER_READS_MAX times
+        # cost.summary by model: the preflight's calls of each model.
+        self.by_model: Callable[[str], Any] = lambda namespace: {"rows": []}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/health":
@@ -1536,13 +1539,18 @@ class StubServer:
             return reply
         if path == "/v1/cost.summary":
             namespace = body["namespace"]
+            if body["group_by"] == ["model"]:
+                return httpx.Response(200, json=self.by_model(namespace))
             ledger = self.book(namespace, self.replies.get(namespace, []))
             if isinstance(ledger, httpx.Response):
                 return ledger
             # As on a server, each earlier read is an op of its own in the namespace it read.
             earlier = self.reads[namespace]
-            # A run whose reads never agree would poll for LEDGER_WAIT_S: fail it at once.
-            assert earlier < LEDGER_READS_MAX, f"{namespace}: {earlier} ledger reads"
+            # A run whose reads never agree would poll for LEDGER_WAIT_S: stop it at once,
+            # and `run_live` fails the test.
+            if earlier >= LEDGER_READS_MAX:
+                self.overrun.add(namespace)
+                raise RuntimeError(f"{namespace}: {earlier} ledger reads")
             self.reads[namespace] += 1
             read_row = {"operation": cp.READ_OP, "ops": earlier, "errors": 0}
             ledger = {
@@ -1589,12 +1597,14 @@ async def run_live(
     args = cp.parse_args(
         ["--fixture", str(fixture or live_fixture(tmp_path)), "--token", "t", *flags]
     )
-    return await cp.run(
+    code = await cp.run(
         args,
         transport=httpx.MockTransport(server.handle),
         build_bodies=fake_bodies,
         read_settings=read_settings or (lambda: dict(settings or SETTINGS)),
     )
+    assert not server.overrun, f"ledger reads never agreed: {sorted(server.overrun)}"
+    return code
 
 
 @pytest.fixture
@@ -2347,10 +2357,15 @@ async def test_each_case_counts_at_the_ledgers_figure(
     assert "replies" not in cost
     captures = [b for p, b in server.calls if p == "/v1/memory.set_from_messages"]
     reads = [b for p, b in server.calls if p == "/v1/cost.summary"]
-    # Two agreeing reads of each namespace the run captured in, the preflight's included.
-    assert Counter(b["namespace"] for b in reads) == {b["namespace"]: 2 for b in captures}
+    by_op = [b for b in reads if b["group_by"] == ["operation"]]
+    # Two agreeing reads of each namespace the run captured in, the preflight's included,
+    # and one by model of the preflight's, whose ledger names an unpriced op.
+    assert Counter(b["namespace"] for b in by_op) == {b["namespace"]: 2 for b in captures}
+    assert [b["namespace"] for b in reads if b["group_by"] == ["model"]] == [
+        captures[0]["namespace"]
+    ]
     assert all(
-        (b["org"], b["group_by"], b["include_cache"]) == ("dev", ["operation"], False)
+        (b["org"], b["include_cache"]) == ("dev", False)
         and date.fromisoformat(b["to_date"]) - date.fromisoformat(b["from_date"])
         >= timedelta(days=2)
         for b in reads
@@ -2516,6 +2531,102 @@ async def test_a_case_settles_on_two_agreeing_ledger_reads(
     # 7 captures and 5 extra rows at 10 x CAPTURE_USD, and the preflight.
     assert f"~${(1 + 12 * 10) * CAPTURE_USD:.2f} of $6.00" in _cost_line(capsys.readouterr().out)
     assert sorted(reads.values()) == [2, 3, 3, 3, 3, 3]
+
+
+def _unpriced_rows(*models: str) -> Callable[[str], Any]:
+    return lambda namespace: {"rows": [{"model": m, "unpriced_ops": 1} for m in models]}
+
+
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        # The server's own table lacks the verifier this checkout prices.
+        (
+            ("claude-opus-5-5", "nomic-embed-text"),
+            cp.MSG_SERVER_UNPRICED.format(models="claude-opus-5-5"),
+        ),
+        # An OpenAI-compatible embedder's model no table lists: counted, not refused.
+        (("nomic-embed-text",), ""),
+    ],
+    ids=["verifier", "embedder"],
+)
+async def test_a_model_the_servers_table_lacks_refuses_at_the_preflight(
+    tmp_path: Path,
+    env_file: None,
+    capsys: pytest.CaptureFixture[str],
+    models: tuple[str, ...],
+    expected: str,
+) -> None:
+    """The server's own price table prices its ledger, and it can lack a model this
+    checkout's prices, such as a server built from a change's base: a preflight call of a
+    model the run prices that the ledger booked with no price refuses before a case writes.
+    Fails when the run counts that model at $0, or refuses for an embedder's model."""
+    server = StubServer()
+    server.book = lambda namespace, replies: ledger_reply(len(replies), unpriced=len(models))
+    server.by_model = _unpriced_rows(*models)
+    code = await run_live(tmp_path, server, "--repeats", "1")
+    out = capsys.readouterr().out
+    if expected:
+        assert (code, out.strip()) == (cp.EXIT_SETUP, expected)
+        _only_preflight_wrote(server)
+    else:
+        assert code == cp.EXIT_MISS  # nothing stored
+        reads = [b for p, b in server.calls if p == "/v1/cost.summary"]
+        assert [b["group_by"] for b in reads].count(["model"]) == 1
+
+
+async def test_a_refused_read_by_model_exits_2(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    server.book = lambda namespace, replies: ledger_reply(len(replies), unpriced=1)
+    real = server.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/cost.summary" and json.loads(request.content)["group_by"] == [
+            "model"
+        ]:
+            return httpx.Response(503, text="busy")
+        return real(request)
+
+    server.handle = handle  # type: ignore[method-assign]
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    answer = f"503 Service Unavailable from {URL}/v1/cost.summary: busy"
+    assert capsys.readouterr().out.strip() == cp.MSG_NO_MODELS.format(answer=answer)
+    _only_preflight_wrote(server)
+
+
+async def test_a_ledger_refused_at_the_deadline_settles_on_its_last_full_read(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A ledger whose rows keep landing until LEDGER_WAIT_S, read twice more while refused,
+    settles on the last read that held every row. Fails when a refusal throws that read
+    away and leaves the case at its replies' price."""
+    clock = ManualClock()
+    monkeypatch.setattr(cp, "time", clock)
+    server = StubServer()
+    reads: Counter[str] = Counter()
+
+    def book(namespace: str, replies: list[dict[str, Any]]) -> Any:
+        clock.advance(1.0)  # on every read, so no ledger is read forever
+        reads[namespace] += 1
+        if "preflight" in namespace:
+            return booked(namespace, replies)
+        if reads[namespace] >= 9:  # the last two reads before LEDGER_WAIT_S
+            return _refused(namespace, replies)
+        # A worker row lands before every read, so no two reads agree.
+        rows = len(replies) + reads[namespace]
+        return ledger_reply(rows, usd=rows * CAPTURE_USD)
+
+    server.book = book
+    flags = ("--repeats", "1", "--concurrency", "1")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_MISS  # nothing stored
+    cost = _cost_line(capsys.readouterr().out)
+    # Each case at its 8th read: its captures plus 8 rows, at CAPTURE_USD each.
+    assert f"~${(1 + 7 + 5 * 8) * CAPTURE_USD:.2f} of $6.00" in cost and "replies" not in cost
 
 
 def test_cost_meter_settles_a_namespace_at_the_ledgers_figure() -> None:
