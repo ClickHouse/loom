@@ -271,6 +271,28 @@ describe("the review of a document", () => {
     );
   });
 
+  it("shows the reviewed document revision even after the document changes", async () => {
+    seed("writer");
+    vi.mocked(getKnowledge).mockResolvedValue(served());
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item(),
+      reviews: [
+        {
+          reviewed_by: "human:peer@example.com",
+          reviewed_at: "2026-09-18T09:00:00Z",
+          result: "confirmed",
+          target_version_text: "1765000000000000123",
+          target_revision: 4,
+          of_current_content: false,
+        },
+      ],
+    });
+    const box = await review();
+    expect(await within(box).findByText("Revision 4")).toBeVisible();
+    expect(within(box).queryByText(/1765000000000000123/)).toBeNull();
+  });
+
   // Fails when a review is offered on content whose hash the server did not send: the
   // record would bind nothing the person read.
   it.each([

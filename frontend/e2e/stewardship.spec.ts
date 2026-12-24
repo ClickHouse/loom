@@ -327,6 +327,7 @@ for (const [kind, width] of [
           results: [
             row,
             row,
+            { source_uri: "repo-doc:policy:returns.md", title: "Support policy", synced_from: { kind: "repo_file" } },
             { ...row, source_uri: "other.md", namespace: "elsewhere" },
             { ...row, source_uri: "copy.md", synced_from: { source: "remote" } },
           ],
@@ -352,7 +353,8 @@ for (const [kind, width] of [
       .fill("refund");
     const match = choose.getByRole("button", { name: doc ? key : /policy\/refund-window.*support/ });
     await expect(match).toBeVisible();
-    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 1 : 2);
+    await expect(choose.getByRole("listitem")).toHaveCount(2);
+    if (doc) await expect(choose.getByRole("button", { name: "repo-doc:policy:returns.md" })).toBeVisible();
     if (!doc) await expect(choose.getByText("The second policy")).toBeVisible();
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
@@ -378,3 +380,59 @@ for (const [kind, width] of [
     );
   });
 }
+
+test("a page without eligible items still leads to the next shared item", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 850 });
+  await installApi(page);
+  await page.route("**/v1/stewardship.list", (route) =>
+    route.fulfill({ json: { items: [], counts: { total: 0 }, truncated: false } }),
+  );
+  await page.route("**/v1/memory.list", (route) => {
+    const { limit, offset, contains } = route.request().postDataJSON();
+    if (limit !== 12) return route.fallback();
+    const row = { agent: "support", memory_key: "refunds", value: "Policy" };
+    const result =
+      contains && !offset
+        ? { entries: [{ ...row, memory_key: "narrowed" }] }
+        : offset === 12
+          ? { entries: [row] }
+          : { entries: [{ ...row, sensitivity: "high" }], truncated: true, rows_read: 12 };
+    return route.fulfill({ json: result });
+  });
+  await page.route("**/v1/knowledge.list", (route) => {
+    const { cursor } = route.request().postDataJSON();
+    return route.fulfill({
+      json:
+        cursor === "read-more"
+          ? { rows: [{ source_uri: "support.md", title: "Support" }] }
+          : { rows: [{ source_uri: "source.md", text_owner: { kind: "source" } }], next_cursor: "read-more" },
+    });
+  });
+  await page.goto("/admin/review_queue?tab=stewardship");
+  await page.getByRole("button", { name: "Add for review" }).click();
+  const picker = page.getByRole("dialog", { name: "Add for review" });
+  const next = picker.getByRole("button", { name: "Next page" });
+  const previous = picker.getByRole("button", { name: "Previous page" });
+  const empty = picker.getByText("No eligible items on this page.");
+  await expect(empty).toBeVisible();
+  await expect(picker.getByRole("listitem")).toHaveCount(0);
+  await next.click();
+  await expect(picker.getByRole("button", { name: /refunds.*support/ })).toBeVisible();
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(empty).toBeVisible();
+  await next.click();
+  await picker.getByPlaceholder("Search shared memories by key or text").fill("narrowed");
+  await expect(picker.getByRole("button", { name: /narrowed/ })).toBeVisible();
+  await expect(next).toHaveCount(0);
+  await picker.getByPlaceholder("Search shared memories by key or text").clear();
+  await next.click();
+  await picker.getByText("Documents", { exact: true }).click();
+  await expect(empty).toBeVisible();
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(picker.getByRole("button", { name: "support.md" })).toBeVisible();
+  await expect(next).toBeDisabled();
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  expect(await violations(page)).toEqual([]);
+});

@@ -20,10 +20,11 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
-import { formatValue } from "../lib/format";
+import { formatValue, listTimeTitle } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent, isOpAbsentNotMissing } from "../lib/opAbsent";
 import { ABSENT, coverageLine, DOCUMENT_REVIEW_COVERS, resultLabel, stewardName, targetName } from "../lib/stewardship";
+import { versionTime } from "../lib/versionTime";
 
 const CHOICES: readonly ChoiceOption<ReviewResult>[] = [
   {
@@ -282,7 +283,7 @@ export function StewardshipReviewDialog({
                 {note}
               </p>
             ))}
-            {reviews.length > 0 && <ReviewRecords reviews={reviews} />}
+            {reviews.length > 0 && <ReviewRecords reviews={reviews} kind={target.kind} />}
             {shown.sha ? (
               <>
                 <p className="m-0 text-xs text-text-muted">
@@ -342,13 +343,31 @@ export function StewardshipReviewDialog({
   );
 }
 
-function ReviewRecords({ reviews }: { reviews: StewardshipReview[] }) {
+function ReviewedVersion({ review, kind }: { review: StewardshipReview; kind: ItemTarget["kind"] }) {
+  if (kind === "document" && review.target_revision != null)
+    return <div className="text-text-muted">Revision {review.target_revision}</div>;
+  const version = review.target_version_text;
+  if (!version || version === "0") return null;
+  const written = kind === "memory" ? versionTime(version) : null;
+  if (!written) return <div className="break-all text-text-muted">Version {version}</div>;
+  return (
+    <details className="text-text-muted">
+      <summary className="cursor-pointer">
+        Version written <time dateTime={written}>{listTimeTitle(written)}</time>
+      </summary>
+      <span className="break-all font-mono">{version}</span>
+    </details>
+  );
+}
+
+function ReviewRecords({ reviews, kind }: { reviews: StewardshipReview[]; kind: ItemTarget["kind"] }) {
   return (
     <ul aria-label="Reviews" className="m-0 list-none space-y-1 p-0 text-sm">
       {reviews.map((r) => (
         <li key={`${r.reviewed_at}/${r.reviewed_by}`}>
           {resultLabel(r.result)} by {reviewer(r.reviewed_by)}, <ListTime time={r.reviewed_at} />
           {r.of_current_content === false && <span className="text-text-muted"> · of earlier content</span>}
+          <ReviewedVersion review={r} kind={kind} />
         </li>
       ))}
     </ul>
@@ -395,7 +414,7 @@ export function ReviewHistory({
         ) : reviews === null ? (
           <Loading label="Loading review history" />
         ) : reviews.length ? (
-          <ReviewRecords reviews={reviews} />
+          <ReviewRecords reviews={reviews} kind={target.kind} />
         ) : (
           <p className="m-0">
             No reviews recorded. A writer can choose Review from this item's menu to check the content and record the

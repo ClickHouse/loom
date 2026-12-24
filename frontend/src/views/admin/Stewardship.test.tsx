@@ -158,6 +158,7 @@ describe("the Stewardship tab", () => {
           reviewed_by: "human:peer@example.com",
           reviewed_at: "2026-09-18T09:00:00Z",
           result: "confirmed",
+          target_version_text: "1765000000000000123",
           of_current_content: false,
         },
       ],
@@ -167,6 +168,8 @@ describe("the Stewardship tab", () => {
     await userEvent.click(within(table).getAllByRole("button", { name: "Review history" })[0]);
     const box = await screen.findByRole("dialog", { name: "Review history" });
     expect(await within(box).findByText(/Confirmed by peer@example.com/)).toHaveTextContent("of earlier content");
+    await userEvent.click(within(box).getByText(/Version written/));
+    expect(within(box).getByText("1765000000000000123")).toBeVisible();
     expect(within(box).queryByRole("radiogroup")).toBeNull();
   });
 

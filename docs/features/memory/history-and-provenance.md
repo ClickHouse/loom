@@ -1291,8 +1291,10 @@ items already on the list when their owner cannot act.
 The first review is due immediately. A signed-in writer or admin selects **Review** to
 read the content and confirm it, request a correction or ask for evidence. Confirmation
 starts the interval. A content change calls for another review. **Review history** shows
-who reviewed which version and when. The reviewer can differ from the owner. The review
-state changes nothing about how Loom serves, ranks or expires the item.
+who reviewed the item and when. It shows a document's revision or the time a memory
+version was written. Expand that time for the exact version number. The reviewer can differ
+from the owner. The review state changes nothing about how Loom serves, ranks or expires
+the item.
 
 An agent can call `stewardship.list` to find work and `stewardship.get` to read its history.
 For a memory, carry both the key and the writing agent into `memory.get`. For a document,
