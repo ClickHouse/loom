@@ -24,7 +24,7 @@ from server.memory.domain import trust
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.search_types import is_shared_row
-from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
+from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE, FROM_OBSERVATION_TAG
 
 SaidBy = Literal["", "user", "assistant", "mixed"]
 MemoryStage = Literal["", "decided", "undecided"]
@@ -40,6 +40,13 @@ RULE_TYPES: Final = ("preference", SCHEMA_NAME)
 def is_coding_capture(tags: Iterable[str]) -> bool:
     """Whether a coding plugin's session capture wrote the row (or the request)."""
     return any(str(t).lower().startswith(CODING_SOURCES) for t in tags)
+
+
+def is_coding_row(tags: Iterable[str]) -> bool:
+    """Whether a stored row came from a coding session: a plugin's capture of it, or the
+    facts distilled from its observed steps, which carry no `source:` tag."""
+    tags = [str(t).lower() for t in tags]
+    return FROM_OBSERVATION_TAG in tags or is_coding_capture(tags)
 
 
 def said_by_of(tags: Iterable[str]) -> SaidBy:

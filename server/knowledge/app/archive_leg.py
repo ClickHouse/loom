@@ -1,8 +1,8 @@
 """The archive import leg (docs/architecture/document-sources.md#archive-import): after
 its live legs, a chat source's sync turn takes the source's oldest import job that waits
-on a leg: a previewing job is previewed, writing nothing but the job's own rows, and a
+on a leg: a previewing job is previewed, writing nothing but the job's own rows, a
 confirmed or running one is imported, writing each planned document at the address live
-sync composes for it.
+sync composes for it, and one whose undo waits or runs is undone.
 
 The leg reads the export from its upload parts (`archive_parts`): the member list, then
 `users.json`, whose workspace must be the source's before anything else is read, then
@@ -40,6 +40,13 @@ so a resumed import neither writes twice nor counts twice. It ends `done` with t
 channels whose skip reason moved since the preview (`changed_channels`). Every end of a
 job is audited (`knowledge.source.archive_import.ended`) and counted in the job metrics.
 
+An undo pages the live copies the job wrote that still carry it, under its export's
+address prefix, and retires each at the revision its page read, so a copy live sync
+rewrote since is kept; a copy a legal hold covers is counted and kept. Each removal
+spends one of the leg's own `ARCHIVE_DOCUMENTS_PER_TURN`. It ends `undone` with its
+figures counted again from the store, so a crash between a removal and a save loses no
+count.
+
 One leg runs in a process at a time (`ARCHIVE_LEGS_PER_PROCESS`), whichever concurrent
 sync or request worker turns ask, so the process holds one leg's memory at most: two
 upload parts, one member and its parse tree, the channel's thread index and
@@ -52,6 +59,7 @@ lease refuses is logged and leaves the job to the next sync pass.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import time
@@ -73,12 +81,18 @@ from server.knowledge.domain.archive_jobs import (
     ARCHIVE_PREVIEW_TTL,
     ENDED,
     KNOWN,
+    UNDOING,
     JobView,
+    UndoCounts,
     effective_state,
     live_state,
+    undo_balance,
+    undo_documents,
 )
 from server.knowledge.domain.slack import day_address, parse_ts, thread_address
 from server.knowledge.domain.slack_archive import (
+    UNDO_BATCH,
+    UNDO_PAGE,
     ArchiveChannel,
     ArchiveCounts,
     ArchiveFormatError,
@@ -100,6 +114,7 @@ from server.knowledge.domain.slack_archive import (
     index_after,
     index_from_json,
     index_to_json,
+    job_prefix,
     layout,
     orphans_of,
     parse_channels,
@@ -115,7 +130,7 @@ from server.knowledge.domain.slack_archive import (
     thread_messages,
 )
 from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, json_object
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, home, json_object
 from server.knowledge.store import archive_imports
 from server.observability import audit, metrics
 
@@ -211,6 +226,20 @@ class ArchiveTurn(Protocol):
         """Marks the turn as leaving work for the next one."""
         ...
 
+    def on_hold(self, uri: str) -> bool:
+        """Whether a legal hold keeps the copy at the address."""
+        ...
+
+    def spend_removal(self) -> bool:
+        """Spends one of the leg's ARCHIVE_DOCUMENTS_PER_TURN on an undo's removal; False
+        once they are spent."""
+        ...
+
+    async def retire(self, uri: str, *, revision: int) -> bool:
+        """The copy at `uri` retired at `revision`, restorable; False when it is at another
+        revision, held, or no longer the source's."""
+        ...
+
 
 class _Cancelled(Exception):
     """A cancel reached the leg at a member boundary, or as an import started; `counts`
@@ -267,7 +296,10 @@ async def _leg(turn: ArchiveTurn) -> None:
         return
     async with _LEG_SLOT:
         try:
-            more = await _run_job(turn, view)
+            if effective_state(view, now) in UNDOING:
+                more = await _run_undo(turn, view, now)
+            else:
+                more = await _run_job(turn, view)
         finally:
             turn.end_leg()
     if more:
@@ -293,14 +325,14 @@ async def _ask_turn(turn: ArchiveTurn) -> None:
         )
 
 
-# The states a leg drives: a preview, a confirmed preview and an import under way.
-_DRIVEN: Final = frozenset({"previewing", "queued", "running"})
+# The states a leg drives: a preview, a confirmed preview, an import under way and an undo.
+_DRIVEN: Final = frozenset({"previewing", "queued", "running", *UNDOING})
 
 
 def _actionable(views: Sequence[JobView], now: datetime) -> JobView | None:
-    """The oldest job reading `previewing`, `queued` or `running`. A job in a state this
-    build does not know is left to the build that wrote it, and so is every later job of
-    the source."""
+    """The oldest job reading `previewing`, `queued`, `running`, `undo_queued` or
+    `undoing`. A job in a state this build does not know is left to the build that wrote
+    it, and so is every later job of the source."""
     for view in sorted(views, key=lambda v: (v.job.created_at, v.job.job_id)):
         state = effective_state(view, now)
         if state not in KNOWN:
@@ -324,15 +356,16 @@ async def _settle(views: Sequence[JobView], now: datetime) -> None:
                 await _Job(view).end("failed", error="job_stalled")
             elif how == "cancelling":
                 await _Job(view).end("cancelled")
-            elif how in ("undo_queued", "undoing"):
+            elif how in UNDOING:
                 await _restore(_Job(view), how)
 
 
-async def _restore(job: _Job, how: str) -> None:
-    """A stalled undo's job back in the ended state it had: the stored one when the undo
-    never started, else the one the undo recorded. The undo is marked taken up, so no
-    undo is pending, and the counts so far stay. A job with no ended state to go back to
-    is left as it is, as one in a state this build does not know is."""
+async def _restore(job: _Job, how: str, why: str = "stalled") -> None:
+    """A stalled or failing undo's job back in the ended state it had: the stored one when
+    the undo never started, else the one the undo recorded. The undo is marked taken up,
+    so no undo is pending, and its figures so far stay, with `why` as its outcome. A job
+    with no ended state to go back to is left as it is, as one in a state this build does
+    not know is."""
     row = job.row
     cp = json_object(row.checkpoint)
     state = row.state if how == "undo_queued" else cp.get("undo_from")
@@ -341,12 +374,22 @@ async def _restore(job: _Job, how: str) -> None:
     undo = job.view.decisions.get("undo")
     if undo is not None:
         cp["undo_of"] = undo.created_at.isoformat()
-    await job.write(state=state, checkpoint=json.dumps(cp, sort_keys=True))
+    if how == "undoing":
+        figures = UndoCounts.of(json_object(row.counts)) or UndoCounts()
+    else:  # never taken up: the count it was confirmed with, nothing removed
+        figures = UndoCounts(documents=undo_documents(undo) if undo is not None else 0)
+    figures.outcome = why
+    await job.write(
+        state=state,
+        checkpoint=json.dumps(cp, sort_keys=True),
+        counts=_with_undo(row.counts, figures),
+    )
     log.warning(
-        "archive import %s/%s: job %s undo stalled, back to %s",
+        "archive import %s/%s: job %s undo %s, back to %s",
         row.namespace,
         row.source_name,
         row.job_id,
+        why,
         state,
     )
     await audit.emit(
@@ -358,7 +401,7 @@ async def _restore(job: _Job, how: str) -> None:
             "source_name": row.source_name,
             "job_id": row.job_id,
             "state": state,
-            "undo": "stalled",
+            "undo": why,
         },
     )
 
@@ -554,9 +597,10 @@ class _Job:
         await self.write(paused_reason=reason)
         return True
 
-    async def failed_turn(self, e: Exception) -> None:
+    async def failed_turn(self, e: Exception, *, undo: bool = False) -> None:
         """A failed turn counted on the stored checkpoint, which a turn that advances a
-        member resets; the job ends failed at LEG_FAILURES_MAX in a row."""
+        member or an undo's batch resets; at LEG_FAILURES_MAX in a row an import ends
+        failed, and an undo gives the job back the ended state it started from."""
         log.warning(
             "archive import %s/%s: job %s turn failed: %s",
             self.row.namespace,
@@ -566,6 +610,10 @@ class _Job:
         )
         cp = json_object(self.row.checkpoint)
         failures = _failures(cp) + 1
+        if failures >= LEG_FAILURES_MAX and undo:
+            how = "undoing" if self.row.state == "undoing" else "undo_queued"
+            await _restore(self, how, why="failed")
+            return
         if failures >= LEG_FAILURES_MAX:
             await self.end("failed", error="leg_failed")
             return
@@ -1025,3 +1073,153 @@ class _Walk:
             counts=figures,
             checkpoint="{}",
         )
+
+
+async def _run_undo(turn: ArchiveTurn, view: JobView, now: datetime) -> bool:
+    """An undo's turn: taken up when it waits, then its walk over the copies the job wrote;
+    whether a later turn goes on with it. A failing turn is tried again next turn;
+    LEG_FAILURES_MAX in a row give the job back the ended state the undo started from."""
+    job = _Job(view)
+    try:
+        if effective_state(view, now) == "undo_queued":
+            await _take_up_undo(job)
+        return await _undo_walk(turn, job)
+    except _TURNS:
+        raise
+    except Exception as e:  # noqa: BLE001 — one failing undo must not fail its source's live turn; it tries again next turn, LEG_FAILURES_MAX times
+        await job.failed_turn(e, undo=True)
+        return False
+
+
+async def _take_up_undo(job: _Job) -> None:
+    """The waiting undo taken up: the job reads `undoing`, and records the undo it took
+    up (so it is no longer pending), the ended state it came from (which a stall or a
+    failing undo gives back) and when it started (from which the end counts removals). Its
+    figures start from the count its confirm sent, beside the import's own."""
+    row, undo = job.row, job.view.decisions["undo"]
+    cp = {
+        **json_object(row.checkpoint),
+        "phase": "undo",
+        "undo_of": undo.created_at.isoformat(),
+        "undo_from": row.state,
+        "after": "",
+        "undo_started_at": _now().isoformat(),
+        "failures": 0,
+    }
+    figures = UndoCounts(documents=undo_documents(undo))
+    await job.write(
+        state="undoing",
+        checkpoint=json.dumps(cp, sort_keys=True),
+        counts=_with_undo(row.counts, figures),
+    )
+
+
+async def _undo_walk(turn: ArchiveTurn, job: _Job) -> bool:
+    """The copies the job wrote that still carry it, in address order from where the last
+    turn saved: a held one is counted and kept, any other is retired at the revision its
+    page read, which a live rewrite since moved on. The figures and position are saved
+    after each batch. The walk stops at the leg's time or once its allowance is spent,
+    with work left for the next turn; past the last copy the undo ends (`_finish_undo`)."""
+    row = job.row
+    ns, tag = home(turn.src)
+    prefix = job_prefix(row.team_id)
+    undo = UndoCounts.of(json_object(row.counts)) or UndoCounts()
+    after = str(json_object(row.checkpoint).get("after") or "")
+    while page := await archive_imports.import_copies(
+        row.org, ns, prefix, tag, row.job_id, after=after, limit=UNDO_PAGE
+    ):
+        for batch in itertools.batched(page, UNDO_BATCH):
+            if turn.stopping():
+                return True
+            for uri, revision in batch:
+                if turn.on_hold(uri):
+                    undo.held += 1  # progress; the end counts again
+                elif not turn.spend_removal():
+                    await _save_undo(job, undo, after)
+                    return True
+                elif await turn.retire(uri, revision=revision):
+                    undo.removed += 1  # progress; the end counts again
+                after = uri  # past every address, kept or not, so a page never repeats
+            await _save_undo(job, undo, after)
+    return await _finish_undo(turn, job, undo)
+
+
+async def _finish_undo(turn: ArchiveTurn, job: _Job, undo: UndoCounts) -> bool:
+    """The undo ends `undone`, its figures counted again from the store, so a removal a
+    crash kept off the job row still counts: `removed` from the job's tombstones since the
+    undo started, `held` from the copies still carrying the job, and the rest of its count
+    `rewritten`. Under the Postgres authority it first waits (`publication_pending`) until
+    ClickHouse holds every address of the job at its newest version, leaving work for the
+    next turn as a walk with work left does, so until then the source runs a turn every
+    request gap (`knowledge_source_sync_request_gap_seconds`): the walk's own last
+    removals are usually still owed here, and waiting for the next scheduled turn would
+    hold the end of every such undo for a whole sync interval. Whether a later turn goes
+    on with it."""
+    row = job.row
+    if not await archive_import.publication_settled(turn.src, row.team_id):
+        await job.pause("publication_pending")
+        return True
+    ns, tag = home(turn.src)
+    prefix = job_prefix(row.team_id)
+    started = utc_instant(datetime.fromisoformat(json_object(row.checkpoint)["undo_started_at"]))
+    removed = await archive_imports.removed_since(row.org, ns, prefix, tag, row.job_id, started)
+    held, _ = await archive_imports.undo_figures(row.org, ns, prefix, tag, row.job_id, b"")
+    rewritten = undo_balance(undo.documents, removed, held)
+    final = UndoCounts(undo.documents, removed, held, rewritten, outcome="undone")
+    if removed + held > undo.documents:  # a restored copy removed a second time
+        log.warning(
+            "archive import %s/%s: job %s undo removed %d and found %d held, past the %d counted",
+            row.namespace,
+            row.source_name,
+            row.job_id,
+            removed,
+            held,
+            undo.documents,
+        )
+    at = _now()
+    taken = {"undo_of": job.view.decisions["undo"].created_at.isoformat()}
+    await job.write(
+        at=at,
+        state="undone",
+        ended_at=at,
+        counts=_with_undo(row.counts, final),
+        checkpoint=json.dumps(taken),
+    )
+    log.info(
+        "archive import %s/%s: job %s undone: removed=%d held=%d rewritten=%d",
+        row.namespace,
+        row.source_name,
+        row.job_id,
+        final.removed,
+        final.held,
+        final.rewritten,
+    )
+    await audit.emit(
+        "knowledge.source.archive_import.ended",
+        org=row.org,
+        namespace=row.namespace,
+        actor=SYNC_WORKER_ACTOR,
+        subject={
+            "source_name": row.source_name,
+            "job_id": row.job_id,
+            "state": "undone",
+            "undo": final.to_json(),
+        },
+    )
+    metrics.record_archive_job(state="undone", seconds=(at - started).total_seconds())
+    return False
+
+
+async def _save_undo(job: _Job, undo: UndoCounts, after: str) -> None:
+    """The undo's figures and position on the job row: the Jobs section reads them rise."""
+    cp = {**json_object(job.row.checkpoint), "after": after, "failures": 0}
+    await job.write(
+        counts=_with_undo(job.row.counts, undo), checkpoint=json.dumps(cp, sort_keys=True)
+    )
+
+
+def _with_undo(counts: str, undo: UndoCounts) -> str:
+    """The job's counts with `undo` under "undo", the import's own figures kept."""
+    kept = ArchiveCounts.from_json(counts)
+    kept.extra["undo"] = undo.to_json()
+    return kept.to_json()

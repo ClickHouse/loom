@@ -418,6 +418,8 @@ EXEMPT: dict[str, str] = {
             "knowledge.composite.approve",
             "knowledge.draft_decide",
             "knowledge.links.confirm",
+            # Proves its turn only for a service account calling as itself.
+            "knowledge.source.worker.put_identities",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",

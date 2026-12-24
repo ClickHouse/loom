@@ -556,7 +556,7 @@ def over_http(reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callabl
 
 
 # The ops `over_http` serves: the search, and an op whose answer a key replays.
-HTTP_OPS = ("search.query", "knowledge.synthesize")
+HTTP_OPS = ("search.query", "knowledge.dedup_list")
 
 
 @pytest.fixture
@@ -636,31 +636,27 @@ def _answered(over_http: Callable[..., int], monkeypatch: pytest.MonkeyPatch) ->
 
 
 def _replayed(over_http: Callable[..., int], monkeypatch: pytest.MonkeyPatch) -> Calls:
-    """A `knowledge.synthesize` sent with a key whose stored answer replays, over MCP and
+    """A `knowledge.dedup_list` sent with a key whose stored answer replays, over MCP and
     over HTTP: no handler runs."""
     from server.core import idempotency
     from server.transport import gates, mcp_call
 
-    stored = idempotency.CacheHit(status_code=200, body={"answer": "stored"}, headers={})
+    stored = idempotency.CacheHit(status_code=200, body={"doc_clusters": []}, headers={})
     monkeypatch.setattr(
         idempotency, "check", AsyncMock(return_value=idempotency.CacheResult(stored, False))
     )
     monkeypatch.setattr(gates, "_stored_answer_admitted", AsyncMock(return_value=True))
-    sent = {
-        "audience": "group:q",
-        "namespace": SHARED,
-        "task": "summarize the launch",
-        "source_uris": ["launch.md"],
-    }
+    sent = {"audience": "group:q", "namespace": SHARED}
 
     def over_mcp() -> dict[str, Any]:
         arguments = {**sent, "idempotency_key": "k"}
-        params = {"name": "loom_knowledge_synthesize", "arguments": arguments}
+        params = {"name": "loom_knowledge_dedup_list", "arguments": arguments}
         answer: dict[str, Any] = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))
         result: dict[str, Any] = answer["result"]
         return result
 
-    return over_mcp, lambda: over_http(sent, "knowledge.synthesize", **{"Idempotency-Key": "k"})
+    over = {"Idempotency-Key": "k"}
+    return over_mcp, lambda: over_http(sent, "knowledge.dedup_list", **over)
 
 
 @pytest.mark.parametrize("calls", [_answered, _replayed], ids=["answered", "replayed"])

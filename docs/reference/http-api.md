@@ -858,7 +858,10 @@ however often it is sent with its key:
   conflict. `GET /v1/operations` and `ops.capabilities` name each op's `replays`: false
   for these ops. A `write, no replay` op is not made safe to resend by a key: its
   handler answers a repeat, as `grants.accept_invite` answers its accepter the role they
-  hold now.
+  hold now. A call of any other op whose answer is checked against its caller's access to
+  a mirrored document before it is sent stores no answer either and runs again when
+  repeated: a list of held values (`knowledge.source.held`) that holds such a document is
+  one.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a
@@ -914,7 +917,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
 `skill.delete`,
 `source.worker.poll` (`knowledge.source.worker.claim`, `knowledge.source.worker.stored`
 and `knowledge.source.worker.renew`), `source.worker.write`
-(`knowledge.source.worker.commit` and `knowledge.source.worker.put`), `run.progress` and `default` (`server/core/ratelimit.py`,
+(`knowledge.source.worker.commit`, `knowledge.source.worker.put` and
+`knowledge.source.worker.put_identities`), `run.progress` and `default` (`server/core/ratelimit.py`,
 `DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
 
 | Tier         | Key                                                         | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                                                                |

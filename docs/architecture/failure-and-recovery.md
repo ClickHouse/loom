@@ -67,7 +67,10 @@ records it: [row-scoped operations](security.md#row-scoped-operations) lists bot
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs.
+(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
+answers from the documents its caller may read then and keeps none (`replays=False`).
+Whatever an op declares, a call that kept the proof of a mirrored copy for the check
+before its answer is sent stores no answer, so its repeat runs the handler.
 
 ### The write deadline
 
@@ -259,8 +262,11 @@ deletion or apply a write twice:
   process holds a cached entry younger than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
   (600 s) that no grant change has superseded, which it serves
   ([tokens](security.md#tokens)). The single grant lookup
-  (`authz.grant_role_for`) counts a failed read as no grant. A restricted namespace whose
-  classification cannot be read is denied.
+  (`authz.grant_role_for`) counts a failed read as no grant. A failed read of an org's
+  namespace classifications serves the last snapshot while it is younger than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; past that, or with none, every call on a
+  namespace of the org that the restricted check decides (any but a collection) is
+  refused, a direct grant's holder included.
 - **Boot migrations.** A failed migration stops the process before any worker starts.
 - **Erasure.** A federated backend that cannot confirm deletion fails its step; residue
   anywhere in scope fails the saga.
@@ -543,13 +549,13 @@ a source when a person calls it.
   and the source's sync answer shows it by the same rule. The reason is a fixed code,
   never the upstream's text.
 
-| `status`       | What the probe met                                                                                                                                                                                                                                                                                                                | `failures` |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `ok`           | the upstream answered                                                                                                                                                                                                                                                                                                             | set to 0   |
-| `failed`       | the upstream refused the credential (`credential_refused`), did not answer (`unreachable`), does not know a person a recording source reads (`unknown_user`, which a check answers as unreachable) or still has the API off (`upstream_disabled`); or the credential no longer opens (`credential_invalid`), and no call went out | one more   |
-| `timeout`      | the probe ran past its bound (`timeout`)                                                                                                                                                                                                                                                                                          | one more   |
-| `skipped`      | nothing of whether the upstream works: the budget refused the call or the upstream throttled it (`rate_limited`), or the budget's store did not answer and no call went out (`budget_unavailable`)                                                                                                                                | kept       |
-| `unconfigured` | the source's kind has no probe (`kind_unsupported`)                                                                                                                                                                                                                                                                               | kept       |
+| `status`       | What the probe met                                                                                                                                                                                                                                                                                                                                                                                                                                       | `failures` |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `ok`           | the upstream answered                                                                                                                                                                                                                                                                                                                                                                                                                                    | set to 0   |
+| `failed`       | the upstream refused the credential (`credential_refused`), did not answer (`unreachable`), does not know a person a recording source reads (`unknown_user`, which a check answers as unreachable), answered for a recording account with more active users than a source may read (`unreachable`, as a check answers it) or still has the API off (`upstream_disabled`); or the credential no longer opens (`credential_invalid`), and no call went out | one more   |
+| `timeout`      | the probe ran past its bound (`timeout`)                                                                                                                                                                                                                                                                                                                                                                                                                 | one more   |
+| `skipped`      | nothing of whether the upstream works: the budget refused the call or the upstream throttled it (`rate_limited`), or the budget's store did not answer and no call went out (`budget_unavailable`)                                                                                                                                                                                                                                                       | kept       |
+| `unconfigured` | the source's kind has no probe (`kind_unsupported`)                                                                                                                                                                                                                                                                                                                                                                                                      | kept       |
 
 - **Clearing.** A passing probe of a source whose API was turned off clears
   `upstream_disabled` and records a sync request in the same write, as a passing check
