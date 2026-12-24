@@ -433,27 +433,29 @@ def _ingest(
     points: int,
 ) -> list[Check]:
     out = []
-    got = sorted(
-        (r for r in mine if r["leg"] == "ingest" and r.get("docs_per_s")),
-        key=lambda r: r["point"]["docs"],
-    )
+    ingest = sorted((r for r in mine if r["leg"] == "ingest"), key=lambda r: r["point"]["docs"])
+    got = [r for r in ingest if r.get("docs_per_s")]
     name = f"{authority} ingest at the largest base"
-    # The bar spans one decade: the largest base against the smallest within a decade below
-    # it (H2's 10^8 against its 10^7, not its 10^6).
-    below = [r for r in got[:-1] if 10 * r["point"]["docs"] >= got[-1]["point"]["docs"]]
     if points < 2:
         out.append(Check(name, "recorded", "the rung has one base"))
-    elif not below:
-        out.append(Check(name, "fail", "no ingest row within a decade below the largest base"))
+    elif not ingest or not ingest[-1].get("docs_per_s"):
+        out.append(Check(name, "fail", "the largest base's ingest did not answer"))
     else:
-        ratio = got[-1]["docs_per_s"] / below[0]["docs_per_s"]
-        out.append(
-            Check(
-                name,
-                "pass" if ratio >= INGEST_RATIO_BAR else "fail",
-                f"{ratio:.2f} of the {below[0]['point']['docs']:,}-document base's rate",
+        # The bar spans one decade: the largest base against the smallest within a decade
+        # below it (H2's 10^8 against its 10^7, not its 10^6).
+        largest = got[-1]
+        below = [r for r in got[:-1] if 10 * r["point"]["docs"] >= largest["point"]["docs"]]
+        if not below:
+            out.append(Check(name, "fail", "no ingest row within a decade below the largest base"))
+        else:
+            ratio = largest["docs_per_s"] / below[0]["docs_per_s"]
+            out.append(
+                Check(
+                    name,
+                    "pass" if ratio >= INGEST_RATIO_BAR else "fail",
+                    f"{ratio:.2f} of the {below[0]['point']['docs']:,}-document base's rate",
+                )
             )
-        )
     if authority == "postgres":
         ch = {
             r["point"]["docs"]: r

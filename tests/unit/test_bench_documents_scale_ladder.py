@@ -299,6 +299,26 @@ def test_the_ingest_bar_spans_the_decade_below_the_largest_base() -> None:
     assert bar().detail == "no ingest row within a decade below the largest base"
 
 
+def test_the_ingest_bar_fails_when_the_largest_base_did_not_answer() -> None:
+    rows = [
+        _row("ingest", 10**6, docs_per_s=100.0),
+        _row("ingest", 10**7, docs_per_s=95.0),
+        _row("ingest", 10**8, error="no document landed", docs_per_s=None),
+    ]
+
+    def bar() -> fits.Check:
+        got = _by_name(fits.verdicts("H2", rows, {}, legs=[], hosted=True, points=3))
+        return got["postgres ingest at the largest base"]
+
+    # 10^7 against 10^6 would pass: the bar judges the rung's largest base or fails
+    assert bar() == fits.Check(
+        "postgres ingest at the largest base", "fail", "the largest base's ingest did not answer"
+    )
+    for r in rows:
+        r["docs_per_s"] = None
+    assert bar().detail == "the largest base's ingest did not answer"
+
+
 EARLIER = {"H2": ("L", "H1"), "H3": ("L", "H1", "H2")}
 SERVICES = {
     "smoke": {"replicas": 1, "cpus": 6.0},
