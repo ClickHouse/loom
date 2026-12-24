@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
 from .field_profile import FieldCounts
@@ -29,6 +29,10 @@ ReaderCode = Literal[
     "access_missing",
     "acl_stale",
 ]
+# The codes that concern one document: the engine counts it and goes on with the turn.
+ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
+    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
+)
 
 
 class ReaderError(Exception):

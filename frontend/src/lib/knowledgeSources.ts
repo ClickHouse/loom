@@ -772,7 +772,7 @@ export function accessCountsLine(
   const missing = source.access_missing ?? 0;
   const kept = source.withheld_n1 ?? 0;
   if (stale > 0) parts.push(`${stale} copies withheld because their access list is older than its bound`);
-  if (missing > 0) parts.push(`${missing} documents not stored because they have no list`);
+  if (missing > 0) parts.push(`${missing} documents not stored because they have no usable list`);
   if (kept > 0) parts.push(`${kept} kept back by the worker`);
   return parts.join("; ");
 }

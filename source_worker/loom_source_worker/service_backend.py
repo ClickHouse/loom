@@ -255,14 +255,15 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
     return profiles
 
 
-def _built(reader: ReaderClass, profile: Profile) -> ProfileReader:
+def _reader_of(reader: ReaderClass, profile: Profile) -> ProfileReader:
     """`reader` of `profile`. A contract refusal names the profile's file."""
     try:
         return reader(profile)
     except ContractRefused as refused:
         if not profile.name:
             raise
-        raise ContractRefused(refused.code, f"{profile.name}: {refused.text}") from None
+        text = f"{profile.name}: {refused.text}"
+        raise ContractRefused(refused.code, text, where=refused.where) from None
 
 
 class ServiceBackend:
@@ -277,7 +278,7 @@ class ServiceBackend:
         self._profiles = {profile.digest: profile for profile in profiles}
         self._readers = readers
         self._built = {
-            digest: _built(readers[profile.reader], profile)
+            digest: _reader_of(readers[profile.reader], profile)
             for digest, profile in self._profiles.items()
             if profile.reader in readers
         }

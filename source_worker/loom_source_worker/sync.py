@@ -82,6 +82,7 @@ from .conformance import harness
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
 from .sync_binding import SyncBackend, SyncBinding
 from .sync_types import (
+    ONE_DOCUMENT,
     FollowsMoves,
     Listed,
     Page,
@@ -149,10 +150,6 @@ _COUNTS = (
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
-# A reader's codes that concern one document: it is counted and the turn goes on.
-_ONE_DOCUMENT = frozenset(
-    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
-)
 # Those that keep a document back for its access list: each is a count of its name.
 _WITHHELD = frozenset({"access_missing", "acl_stale"})
 # The codes a commit's `error` may name.
@@ -953,7 +950,7 @@ class _Turn:
                 try:
                     moved = await mover.locate(listed, deadline=self._deadline)
                 except ReaderError as e:
-                    if e.code not in _ONE_DOCUMENT:
+                    if e.code not in ONE_DOCUMENT:
                         raise
                     moved = mover.moved_to(listed)
             if moved in unnamed:
@@ -1033,7 +1030,7 @@ class _Turn:
         try:
             document = await reader.fetch(item.id, deadline=self._deadline)
         except ReaderError as e:
-            if e.code not in _ONE_DOCUMENT:
+            if e.code not in ONE_DOCUMENT:
                 raise
             # A fetch that failed after the document moved still names where it lives
             # now, so the absence check keeps a copy there.

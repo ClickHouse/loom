@@ -139,38 +139,15 @@ class Probe:
 
     def bearer(self, principal: Principal, org: str | None = None) -> str:
         """A signed-in session of `principal` in `org` (the probe's by default), or in
-        the probe's other org when `principal.foreign`. Its verified email is seeded where
-        the reader's directory finds it, and its role as a grant, which the assistant
-        reads before it answers for the person."""
+        the probe's other org when `principal.foreign` (`session`)."""
         org = self.foreign if principal.foreign else org or self.org
-        if (org, principal.name) not in self._seeded:
-            seed_namespaces(
-                self.ch_client,
-                [
-                    {
-                        "org": org,
-                        "namespace": f"person-{principal.name}",
-                        "owner_email": principal.name,
-                        "contact_email": principal.email,
-                        "password_hash": "",
-                    }
-                ],
-            )
-            self.ch_client.insert(
-                "loom.namespace_grants",
-                [[org, self.namespace, principal.name, principal.roles[0], WORKER, 1]],
-                column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-            )
-            self._seeded.add((org, principal.name))
-        return self.mint(
+        return session(
+            self.mint,
+            self.ch_client,
+            principal,
             org=org,
-            namespaces=["*"] if principal.foreign else [self.namespace],
-            roles=list(principal.roles),
-            subject=principal.name,
-            is_service_account=False,
-            session_id=uuid.uuid4().hex,
-            # The assistant refuses a token that ends before an answer may.
-            ttl_seconds=1800,
+            namespace=self.namespace,
+            seeded=self._seeded,
         )
 
     def read(self, principal: Principal, op: str, body: dict[str, Any], *, org: str = "") -> Any:
@@ -185,6 +162,52 @@ class Probe:
             },
             timeout=60,
         )
+
+
+def session(
+    mint: Callable[..., str],
+    ch_client: Any,
+    principal: Principal,
+    *,
+    org: str,
+    namespace: str = HOME,
+    seeded: set[tuple[str, str]] | None = None,
+) -> str:
+    """A signed-in session of `principal` in `org`, holding its roles on `namespace`, or
+    on every namespace when `principal.foreign`. Its verified email is seeded where the
+    reader's directory finds it, and its role as a grant, which the assistant reads
+    before it answers for the person: once for each org and name `seeded` does not hold,
+    which it then holds."""
+    if seeded is None or (org, principal.name) not in seeded:
+        seed_namespaces(
+            ch_client,
+            [
+                {
+                    "org": org,
+                    "namespace": f"person-{principal.name}",
+                    "owner_email": principal.name,
+                    "contact_email": principal.email,
+                    "password_hash": "",
+                }
+            ],
+        )
+        ch_client.insert(
+            "loom.namespace_grants",
+            [[org, namespace, principal.name, principal.roles[0], WORKER, 1]],
+            column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
+        )
+        if seeded is not None:
+            seeded.add((org, principal.name))
+    return mint(
+        org=org,
+        namespaces=["*"] if principal.foreign else [namespace],
+        roles=list(principal.roles),
+        subject=principal.name,
+        is_service_account=False,
+        session_id=uuid.uuid4().hex,
+        # The assistant refuses a token that ends before an answer may.
+        ttl_seconds=1800,
+    )
 
 
 def leak_probe(
@@ -381,4 +404,5 @@ __all__ = [
     "fake_worker",
     "leak_probe",
     "probe_reads",
+    "session",
 ]

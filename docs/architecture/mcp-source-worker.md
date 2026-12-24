@@ -395,25 +395,29 @@ built through another profile. Each commit of a turn carries what the profile di
 A field profile is part of the digest of the mapping, resource profile or table profile
 that holds it, so a profile that gains or changes one is approved again, and one without
 it keeps its digest. Each commit of a turn whose reader is bound names the digest of its
-field profile (`fields_digest`, '' for none), and Loom keeps the last one in the source's
-sync state. A commit that names another marks the state `profile_changed` at the turn's
-claim, and `sync.profile_changed` says that some copies may hold what the earlier field
-profile let leave (`server/knowledge/domain/source_worker_schedule.py`, `fields_read`).
-A profile digest that changed with the field profile as it was sets no mark and sends
-nothing again, since a revision folds in the field profile alone. Each commit of a full
-turn claimed after the mark notes on it a document it sent no put for that may hold a
-copy (`profile_refused`, `failed`, `too_large`, `over_budget`, `access_missing`,
-`acl_stale`, `withheld_n1`, or `over_cap_moved`: a document the source's limit kept out that moved,
-whose copy stays at the id listed, or at the id it moved to when the id listed holds
-none), so a listing that spans turns is judged whole (`profile_noted`). The full listing
-that completes clears the mark when none of its turns noted one and its last commit
-says its absence check ran to its end (`absence_checked`) and retired every copy it
-found absent. A listing that ran no check keeps it: one resumed from a checkpoint, as a
-rewrite of more documents than a turn sends is, names only the rest, and one that names
-no document reports nothing absent. So does one whose check the turn's time cut, or
-whose retirement the share guard holds, and either way the note is cleared for the next
-listing. A `selected` source names each document it holds and has no absence check to
-run.
+field profile (`fields_digest`, '' for none), and Loom keeps the last one in the
+source's sync state. A commit that names another marks the state `profile_changed` at
+the turn's claim, and `sync.profile_changed` says that some copies may hold what the
+earlier field profile let leave (`server/knowledge/domain/source_worker_schedule.py`,
+`fields_read`). A profile digest that changed with the field profile as it was sets no
+mark and sends nothing again, since a revision folds in the field profile alone. Each
+commit of a full turn claimed after the mark notes on it a document it sent no put for
+that may hold a copy (`profile_refused`, `failed`, `too_large`, `over_budget`,
+`access_missing`, `acl_stale`, `withheld_n1`, or `over_cap_moved`: a document the
+source's limit kept out that moved, whose copy stays at the id listed, or at the id it
+moved to when the id listed holds none), so a listing that spans turns is judged whole
+(`profile_noted`). The full listing that completes clears the mark when none of its
+turns noted one and its last commit says its absence check ran to its end
+(`absence_checked`) and retired every copy it found absent. A listing that ran no check
+keeps it: one resumed from a checkpoint, as a rewrite of more documents than a turn
+sends is, names only the rest, and one that names no document reports nothing absent. So
+does one whose check the turn's time cut, or whose retirement the share guard holds, and
+either way the note is cleared for the next listing. A `selected` source names each
+document it holds and has no absence check to run. Nor does a table whose
+`deletion_mode` is `column`, which retires only the rows it marks deleted: the copy of a
+row it dropped stays as it was made, with what the earlier field profile let leave, so
+its mark stays set for good. Marking those rows deleted retires their copies, and
+removing the source and assigning it again starts its copies anew.
 
 `loom-source-sync spec-check` checks the field profile of a mapping or a table profile
 as the worker loads it, and `qualify` runs the same checks first; the credential rule

@@ -17,6 +17,7 @@ from loom_source_worker import sync_main
 from loom_source_worker.conformance import cli
 from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import digest, load
+from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.spec_check import BUDGET
 from loom_source_worker.sync_types import SyncDocument
 from table_fakes import secret
@@ -120,11 +121,10 @@ def test_a_per_document_table_profile_is_qualified_as_a_mirrored_source(
         bound.append(binding)
 
     monkeypatch.setattr(cli.ServiceBackend, "qualification_plan", plan)
-    acl = ("acl_emails", "acl_groups", "acl_domains", "acl_anyone", "acl_checked_at")
     for access in ("namespace", "per_document"):
         document = profile_document(TABLE_PAIRS / "meets", password_file=password)
         if access == "per_document":
-            columns = {**document["columns"], **{name: name for name in acl}}
+            columns = {**document["columns"], **{name: name for name in ACCESS_COLUMNS}}
             document.update(access=access, permission_lag_s=3600, columns=columns)
         path = tmp_path / f"{access}.json"
         path.write_text(json.dumps(document))

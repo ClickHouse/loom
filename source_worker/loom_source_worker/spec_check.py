@@ -314,7 +314,7 @@ def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
         findings += block or [Finding(e.where, str(e), "invalid")]
     except ContractRefused as e:
         # A rule of the table contract, named by its code.
-        findings.append(Finding("$", e.text, e.code))
+        findings.append(Finding(e.where, e.text, e.code))
     except WrittenTwice as e:
         findings.append(_written_twice(e))
     except ValidationError as e:

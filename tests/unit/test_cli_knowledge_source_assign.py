@@ -153,6 +153,6 @@ def test_the_access_lines_name_each_non_zero_count() -> None:
     ]
     assert cli._access_lines(sources) == [
         "notes: 4 copies withheld because their access list is older than its bound; "
-        "2 documents not stored because they have no list; 1 kept back by the worker",
-        "decks: 3 documents not stored because they have no list",
+        "2 documents not stored because they have no usable list; 1 kept back by the worker",
+        "decks: 3 documents not stored because they have no usable list",
     ]

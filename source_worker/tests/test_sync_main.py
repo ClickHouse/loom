@@ -207,15 +207,18 @@ def test_a_table_profile_that_breaks_its_contract_names_its_file_and_rule(
             assert stopped.value.code == (
                 f"loom-source-sync: invalid reader profile wiki.json: {refused}"
             )
-    unmarked = table_fakes.document(password)
-    del unmarked["contract"]
-    path.write_text(json.dumps(unmarked))
-    with pytest.raises(SystemExit) as stopped:
-        _run_main(monkeypatch, tmp_path, settings, "--check")
-    assert stopped.value.code == (
-        "loom-source-sync: invalid reader profile wiki.json: "
-        "contract: 1 is required in a table profile (contract_missing)"
-    )
+    for key, refused in (
+        ("contract", "contract: 1 is required in a table profile (contract_missing)"),
+        ("access", "access is required: namespace or per_document (access_mode_missing)"),
+    ):
+        unmarked = table_fakes.document(password)
+        del unmarked[key]
+        path.write_text(json.dumps(unmarked))
+        with pytest.raises(SystemExit) as stopped:
+            _run_main(monkeypatch, tmp_path, settings, "--check")
+        assert (
+            stopped.value.code == f"loom-source-sync: invalid reader profile wiki.json: {refused}"
+        )
 
 
 def test_a_missing_token_file_stops_the_process_and_names_no_path(

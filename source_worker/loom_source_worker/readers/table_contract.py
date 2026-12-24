@@ -38,12 +38,13 @@ Withheld = Literal["access_missing", "acl_stale"]
 
 
 class ContractRefused(ValueError):
-    """A table profile the contract refuses: `code` names the rule, and `text` says what
-    the profile must hold, naming keys and never a value."""
+    """A table profile the contract refuses: `code` names the rule, `text` says what the
+    profile must hold, naming keys and never a value, and `where` is the JSON path of the
+    key the rule refuses, `$` for a rule over several."""
 
-    def __init__(self, code: str, text: str) -> None:
+    def __init__(self, code: str, text: str, *, where: str = "$") -> None:
         super().__init__(text)
-        self.code, self.text = code, text
+        self.code, self.text, self.where = code, text, where
 
 
 def refusal_in(error: ValidationError) -> ContractRefused | None:
@@ -57,25 +58,38 @@ def refusal_in(error: ValidationError) -> ContractRefused | None:
 
 def declared_refusal(config: Mapping[str, object]) -> ContractRefused | None:
     """Why a profile's own keys break the contract before any is typed: no `contract`,
-    no `deletion_mode`, one that names both modes or the reserved `feed`, or other than
-    one namespace; None otherwise."""
+    no `access`, no `deletion_mode`, one that names both modes or the reserved `feed`,
+    or other than one namespace; None otherwise."""
     if "contract" not in config:
-        return ContractRefused("contract_missing", "contract: 1 is required in a table profile")
+        return ContractRefused(
+            "contract_missing", "contract: 1 is required in a table profile", where="$.contract"
+        )
+    if "access" not in config:
+        return ContractRefused(
+            "access_mode_missing", "access is required: namespace or per_document", where="$.access"
+        )
     mode = config.get("deletion_mode")
+    where = "$.deletion_mode"
     if mode is None:
         return ContractRefused(
-            "deletion_mode_missing", "deletion_mode is required: column or snapshot"
+            "deletion_mode_missing", "deletion_mode is required: column or snapshot", where=where
         )
     if isinstance(mode, list) or (
         isinstance(mode, str) and "column" in mode and "snapshot" in mode
     ):
-        return ContractRefused("deletion_mode_both", "deletion_mode names one mode, not both")
+        return ContractRefused(
+            "deletion_mode_both", "deletion_mode names one mode, not both", where=where
+        )
     if mode == "feed":
-        return ContractRefused("deletion_mode_reserved", "deletion_mode feed is reserved")
+        return ContractRefused(
+            "deletion_mode_reserved", "deletion_mode feed is reserved", where=where
+        )
     namespaces = config.get("namespaces")
     if isinstance(namespaces, list) and len(namespaces) != 1:
         return ContractRefused(
-            "namespaces_not_one", "a contract 1 profile names exactly one namespace"
+            "namespaces_not_one",
+            "a contract 1 profile names exactly one namespace",
+            where="$.namespaces",
         )
     return None
 

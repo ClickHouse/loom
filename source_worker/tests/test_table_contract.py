@@ -17,11 +17,11 @@ import pytest
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.html_text import Converted
 from loom_source_worker.readers.table import TableSource
-from loom_source_worker.readers.table_contract import ContractRefused, access_of
+from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, ContractRefused, access_of
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import SyncAccess
-from table_fakes import ACL, BINDING, START_MS, Row, Table, document, profile, secret
+from table_fakes import BINDING, START_MS, Row, Table, document, profile, secret
 from test_table_reader import _Held, _ids, _pages, _refused, _rows, _soon, _turn
 
 # The seconds since 1970 a reader's clock reads: an hour after the first row's time.
@@ -39,7 +39,7 @@ def password(tmp_path: Path) -> Path:
 def _per_document(password: Path, *optional: str, **keys: Any) -> Profile:
     """A per-document profile that sends a list read up to an hour before."""
     keys = {"access": "per_document", "permission_lag_s": 3600, **keys}
-    return profile(password, *ACL, *optional, **keys)
+    return profile(password, *ACCESS_COLUMNS, *optional, **keys)
 
 
 def _refusal(document: dict[str, Any]) -> ContractRefused:
@@ -53,14 +53,15 @@ def _without(document: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def test_a_profile_that_breaks_the_contract_is_refused_by_its_rule(password: Path) -> None:
-    """Fails when a profile that declares no contract or no deletion mode, names both
-    modes or the reserved one, names other than one namespace, deletes by a column it
-    does not map, or declares an access mode its access columns or lag contradict loads,
-    or is refused by another rule than the one it breaks."""
+    """Fails when a profile that declares no contract, no access mode or no deletion
+    mode, names both modes or the reserved one, names other than one namespace, deletes
+    by a column it does not map, or declares an access mode its access columns or lag
+    contradict loads, or is refused by another rule than the one it breaks."""
     plain = document(password)
-    acl = document(password, *ACL, access="per_document", permission_lag_s=3600)
+    acl = document(password, *ACCESS_COLUMNS, access="per_document", permission_lag_s=3600)
     broken = [
         (_without(plain, "contract"), "contract_missing"),
+        (_without(plain, "access"), "access_mode_missing"),
         (_without(plain, "deletion_mode"), "deletion_mode_missing"),
         ({**plain, "deletion_mode": ["column", "snapshot"]}, "deletion_mode_both"),
         ({**plain, "deletion_mode": "column,snapshot"}, "deletion_mode_both"),
@@ -71,7 +72,7 @@ def test_a_profile_that_breaks_the_contract_is_refused_by_its_rule(password: Pat
         (_without(acl, "permission_lag_s"), "permission_lag_missing"),
         ({**acl, "columns": _without(acl["columns"], "acl_groups")}, "acl_columns_missing"),
         (document(password, "acl_emails"), "acl_columns_present"),
-        (document(password, *ACL), "acl_columns_present"),
+        (document(password, *ACCESS_COLUMNS), "acl_columns_present"),
     ]
     for wrong, code in broken:
         refused = _refusal(wrong)
@@ -94,20 +95,21 @@ def test_a_profile_that_breaks_the_contract_is_refused_by_its_rule(password: Pat
     column = document(password, "deleted", deletion_mode="column")
     TableSource(parse_profile(json.dumps(column).encode()))
     TableSource(parse_profile(json.dumps({**acl, "deletion_mode": "snapshot"}).encode()))
-    ignored = document(password, *ACL, acl_columns="ignore")
+    ignored = document(password, *ACCESS_COLUMNS, acl_columns="ignore")
     TableSource(parse_profile(json.dumps(ignored).encode()))
 
 
 def test_a_refusal_at_start_names_the_profile_file(tmp_path: Path, password: Path) -> None:
     """Fails when a backend built of a profile read from a directory refuses it without
-    naming its file."""
+    naming its file, or names another key than the rule's."""
     held = profile(password, deletion_mode="feed")
     named = dataclasses.replace(held, name="wiki.json")
     with pytest.raises(ContractRefused) as refused:
         ServiceBackend([named])
-    assert (refused.value.code, refused.value.text) == (
+    assert (refused.value.code, refused.value.text, refused.value.where) == (
         "deletion_mode_reserved",
         "wiki.json: deletion_mode feed is reserved",
+        "$.deletion_mode",
     )
     with pytest.raises(ContractRefused) as refused:
         ServiceBackend([held])
@@ -119,7 +121,7 @@ async def test_access_columns_a_namespace_table_ignores_are_never_read(password:
     ignore` reads one of them, or a put of its source carries a list."""
     rows = _rows(2, acl_emails=["pat@example.com"], acl_checked_at=START_MS)
     table, loom = Table(rows), _Held()
-    report = await _turn(loom, table, profile(password, *ACL, acl_columns="ignore"))
+    report = await _turn(loom, table, profile(password, *ACCESS_COLUMNS, acl_columns="ignore"))
     assert (report.error, report.counts["uploaded"]) == ("", 2)
     for _, statement, _ in table.sent:
         assert "acl_" not in statement
@@ -257,7 +259,7 @@ async def test_a_list_read_again_changes_the_listed_revision(password: Path) -> 
     assert await _refused(reader.fetch("row-1", deadline=_soon())) == "protocol"
 
     plain = Table([_acl_row("row-1", START_MS)])
-    held = profile(password, *ACL, acl_columns="ignore")
+    held = profile(password, *ACCESS_COLUMNS, acl_columns="ignore")
     (first,) = (item.revision for page in await _pages(plain.reader(held)) for item in page.items)
     plain.rows[0].acl_checked_at = START_MS + 60_000
     (second,) = (item.revision for page in await _pages(plain.reader(held)) for item in page.items)

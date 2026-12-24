@@ -1325,13 +1325,14 @@ assigned source. Every other caller gets none of the three keys:
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
 - `access_missing`: documents the last turn could not store because their upload had no
-  usable list.
+  usable list, or whose list the worker found older than the source's lag, so that it
+  sent nothing of them (`acl_stale` in its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists.
 
 The source's row in the dashboard shows the non-zero counts, linking to the
 [`LoomAccessListStale` runbook](../operations/alerts.md#loomaccessliststale) when copies
 are withheld. `loom knowledge source list` prints them on stderr as
-`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list`.
+`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no usable list`.
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the

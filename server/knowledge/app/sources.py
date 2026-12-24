@@ -901,7 +901,8 @@ async def _fill_access_counts(
 ) -> None:
     """Set the access counts of every assigned source in `found` on its answer entry, for
     a namespace administrator only: the documents the last turn could not store for want
-    of an access list and those its worker kept back, from the turn's counts in its sync
+    of a usable access list, none or one the worker found past the source's lag
+    (`acl_stale`), and those its worker kept back, from the turn's counts in its sync
     state (`states`, by name), and for a mirrored source the copies whose list is past
     its bound now. The stale copies are counted in the namespace's mirror, one statement
     for the request, on a request that can be marked; None when they cannot be read. Any
@@ -913,7 +914,11 @@ async def _fill_access_counts(
     mirrored = []
     for s, entry in assigned:
         counts = schedule.turn_state(_state_detail(states.get(s.name))).counts
-        entry.access_missing = int(counts.get("access_missing", 0))
+        # A row the worker found past the lag reaches no copy, so `access_stale`, which
+        # counts copies, never shows it.
+        entry.access_missing = int(counts.get("access_missing", 0)) + int(
+            counts.get("acl_stale", 0)
+        )
         entry.withheld_n1 = int(counts.get("withheld_n1", 0))
         entry.access_stale = 0
         if s.access != domain.MIRRORED_ACCESS:

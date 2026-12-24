@@ -294,7 +294,8 @@ copies.
 counts of each assigned source: `access_stale`, its copies whose list is past the
 source's bound now, counted in the mirror on a request marked as reading it, left out
 when they could not be counted and 0 for a namespace source; `access_missing`, the
-documents its last turn could not store for want of a list; and `withheld_n1`, those its
+documents its last turn could not store for want of a usable list, those whose list its
+worker found past the source's lag (`acl_stale`) among them; and `withheld_n1`, those its
 worker kept back because the server stored no lists. Any other caller is answered none of
 the three keys and costs no statement.
 

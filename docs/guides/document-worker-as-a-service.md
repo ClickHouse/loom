@@ -831,7 +831,7 @@ reader puts on each statement. A turn through any other session reads nothing.
 | `contract`              | `1`: the [table contract](#table-contract-1) the profile holds to. Required.                                                                    |
 | `access`                | `namespace` or `per_document`: who reads the copies. Required.                                                                                  |
 | `deletion_mode`         | `column` or `snapshot`: how a document leaves the table. Required.                                                                              |
-| `permission_lag_s`      | With `access: per_document`: the seconds after a row's list was read upstream that the row is still sent, 60 to 604,800. Required there.        |
+| `permission_lag_s`      | With `access: per_document`: the seconds a row is sent after its list was read, 60 to 604,800, and no less than the bound's floor. Required.    |
 | `acl_columns`           | With `access: namespace`: `ignore` to map access columns the reader reads none of. Default `use`.                                               |
 | `origin`                | The HTTP interface of the ClickHouse, `https://host[:port]`. Required. A profile with a `credential_file` is refused.                           |
 | `database`, `table`     | The table or view to read. Required.                                                                                                            |
@@ -890,22 +890,32 @@ the administrator who approves the profile approves them too.
 A row is sent with its list while the list is no older than the lag: the bound the
 assignment trusts a list for (`--permission-lag-bound-s`, by default
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`), which may not be longer than the profile's
-`permission_lag_s`, or `permission_lag_s` from a server that names no bound. A row whose
-`acl_checked_at` is `NULL`, or whose access columns hold another type, is counted
-`access_missing`; a row whose list is older than the lag is counted `acl_stale`. Nothing
-of either row is sent: its copy keeps the list it holds, which the server stops serving
-once that list passes its bound. Empty lists with `acl_anyone` 0 are a list that admits
-nobody: such a row is sent, and its copy loses its earlier readers at once. A row whose
-list alone was read again has a new revision, so its copy gets the new list at the next
-turn. The job that fills the table therefore reads each row's list again, and moves its
-`acl_checked_at`, well within the lag; a copy whose list is past half the bound is read
-again at each turn until then.
+`permission_lag_s`, or `permission_lag_s` from a server that names no bound. The server
+refuses a bound shorter than twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, which
+a dry run of `loom knowledge source assign` prints as `permission_lag_bound_min_s`, so
+`permission_lag_s` is at least that floor, and the assignment's bound lies between the
+floor and `permission_lag_s`. A profile with a shorter lag is served by no assignment:
+each of its turns ends `blocked` with `tool_not_allowed`. A row whose `acl_checked_at`
+is `NULL`, or whose access columns hold another type, is counted `access_missing`; a row
+whose list is older than the lag is counted `acl_stale`. A namespace admin's source list
+shows both as `access_missing`, the documents not stored for want of a usable list.
+Nothing of either row is sent: its copy keeps the list it holds, which the server stops
+serving once that list passes its bound. Empty lists with `acl_anyone` 0 are a list that
+admits nobody: such a row is sent, and its copy loses its earlier readers at once. A row
+whose list alone was read again has a new revision, so its copy gets the new list at the
+next turn. The job that fills the table therefore reads each row's list again, and moves
+its `acl_checked_at`, well within the lag; a copy whose list is past half the bound is
+read again at each turn until then.
 
 **How a document leaves the table (`deletion_mode`).**
 
 - `column`: the table marks each row whose document is gone, in the `deleted` column,
   which the profile maps. A row the table no longer holds keeps its copy, so a feed may
-  drop old rows. Only a marked or private row loses its copy.
+  drop old rows. Only a marked or private row loses its copy. The copy of a dropped row
+  stays as it was made: after a change of the profile's `fields`, such copies keep what
+  the earlier field profile let through, and the source's `sync.profile_changed` stays
+  true. Mark those rows deleted to retire their copies, or remove the source and assign
+  it again, which retires every copy and copies the rows the table holds anew.
 - `snapshot`: the table holds every document of the item. A row the table no longer
   holds loses its copy at the end of a full listing that read the item whole, under the
   share guard: a turn that would retire more than a tenth of a source of 20 copies or
@@ -924,6 +934,7 @@ names the same code.
 | Code                     | Rule                                                                                |
 | ------------------------ | ----------------------------------------------------------------------------------- |
 | `contract_missing`       | The profile has no `contract`.                                                      |
+| `access_mode_missing`    | The profile has no `access`.                                                        |
 | `deletion_mode_missing`  | The profile has no `deletion_mode`.                                                 |
 | `deletion_mode_both`     | `deletion_mode` names both modes.                                                   |
 | `deletion_mode_reserved` | `deletion_mode` is `feed`, which no reader of this release serves.                  |
