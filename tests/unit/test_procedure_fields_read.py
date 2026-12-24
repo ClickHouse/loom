@@ -312,9 +312,9 @@ def _version(name: str, version: int, value: str, memory_type: str = "procedural
 async def test_the_fields_read_runs_on_clickhouse_at_the_version_asked_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On ClickHouse a key read at its head's version gets that version's fields, a head that
-    holds no procedure gets '', and a key whose head moved past the version asked for gets
-    none."""
+    """On ClickHouse a key read at its head's version gets that version's fields, a head
+    that holds no procedure gets '', and a key whose head moved past the version asked for
+    gets none."""
     ch = LocalCH(
         ddl("memory"),
         _version("held", 1, QUARANTINED),

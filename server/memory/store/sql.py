@@ -14,8 +14,8 @@ from typing import Any
 # it, with every string kept as written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row
 # stored with date inference on holds a string that reads as a date as a Date, and renders
 # it in another spelling. The column serves a row whose text is no object (an import keeps
-# one beside a string), and a text the JSON type cannot parse; any other value is the
-# stored text.
+# one beside a string), and a text the JSON type cannot parse; any other value is the stored
+# text.
 SERVED_VALUE = (
     "if(length(toString(value_json)) > 2, "
     "ifNull(toString(accurateCastOrNull(value, 'JSON')), toString(value_json)), value)"

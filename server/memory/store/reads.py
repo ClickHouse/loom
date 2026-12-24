@@ -955,12 +955,12 @@ async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[
 
 
 async def procedure_fields(versions: Mapping[IdentityKey, int]) -> dict[IdentityKey, str]:
-    """Each key's `procedure_fields` (`sql.PROCEDURE_GUIDANCE_FIELDS`, '' for a head that
-    is no procedure) from ClickHouse, read only for the keys a caller found procedural:
-    the expression reads `value_json`, and reading that JSON column costs every dynamic
-    path of each granule it touches, whatever the row holds. A key whose head is no
-    longer the version `versions` names is left out: its fields are another revision's.
-    Postgres serves them with the head (`pg_memory.guidance_heads`)."""
+    """Each key's `procedure_fields` (`sql.PROCEDURE_GUIDANCE_FIELDS`, '' for a head that is
+    no procedure) from ClickHouse, read only for the keys a caller found procedural: the
+    expression reads `value_json`, and reading that JSON column costs every dynamic path of
+    each granule it touches, whatever the row holds. A key whose head is no longer the
+    version `versions` names is left out: its fields are another revision's. Postgres serves
+    them with the head (`pg_memory.guidance_heads`)."""
     if not versions:
         return {}
     rows = await _head_columns(list(versions), f"version, {PROCEDURE_GUIDANCE_FIELDS}")
