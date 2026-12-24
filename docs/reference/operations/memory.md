@@ -1187,6 +1187,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
 | `memory_id` | `str` | The resolved memory row's id. |
 | `value` | `str` | The memory's value as text, clipped to 2000 characters. |
+| `source_class` | `str` | How the memory's content entered memory, as the row stores it, `imported` for a row that names none (`provenance.fenced_class`); "" when not found. |
 | `items` | `list[MemoryEvidenceItem]` | One item per live evidence link on this page, ordered by `observed_at`. |
 | `truncated` | `bool` | True when the memory has more live links than `limit`. |
 | `cited` | `int` | Counts by scope over ALL links (not just the returned page). |
@@ -2113,6 +2114,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `memory_type` | `str` | Dry-run preview of the destination: its type and the first 200 chars. |
 | `value_preview` | `str` | Dry run only: the first 200 chars of the destination value; "" for a high source, whose value is read by key (memory.get). |
 | `sensitivity` | `str` | Dry run only: the source's sensitivity tier ('' \| low \| medium \| high). |
+| `source_class` | `str` | Dry run only: the source row's class, which the fence reads the preview by; `imported` for a row that names none (`provenance.fenced_class`). |
 | `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
 | `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
@@ -2443,7 +2445,7 @@ Resolve a memory's origin for user-facing provenance.
 | `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| memory \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
 | `actor` | `str` | Stored at write time: who wrote the live version and asserted \| extracted \| observed \| derived \| imported \| external. |
 | `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
-| `source_label` | `str` | human-readable origin |
+| `source_label` | `str` | The origin in words: Loom's for a trace convention it knows, else the trace as its writer wrote it (`_source_label`). |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
 | `thread_exists` | `bool` | Whether the source conversation is live for the caller: one of its turns is still retained, in the caller's read scope and session reach; false when the thread read failed, which `degraded` names as `thread_unread`. |
 | `thread_title` | `str` | The live thread's title; empty when the thread is not live for the caller or is untitled. |
