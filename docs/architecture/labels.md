@@ -728,8 +728,8 @@ shadow both hold answers one row, a served one before a retired or proposed one 
 the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
 `memory.bulk_get` pick the same row, under either authority. A past-time read by key,
 `memory.history` and `memory.changes` judge the key by that row too
-(`past_time._HEAD_BY_KEY`, and `pg_memory.served_heads` under the Postgres authority), so
-`memory.changes` lists and counts the key once.
+(`past_time._HEAD_BY_KEY`, and `pg_memory.served_key_heads` under the Postgres
+authority), so `memory.changes` lists and counts the key once.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a

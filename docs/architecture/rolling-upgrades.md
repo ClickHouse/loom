@@ -19064,9 +19064,9 @@ in ClickHouse as before.
      least one key in its `cut` gap whichever build counted. For a key with a head in
      the namespace and one in a shadow the request reads, N's `bounds_and_heads` keeps
      the head a read by key serves (`past_time._HEAD_BY_KEY`), and under the Postgres
-     authority reads the shadow's heads as well (`pg_memory.served_heads`), so every
-     past-time read by key, `memory.history` and N's check of a `memory.changes` page
-     judge such a key by that head. N-1 judges it by whichever head it read last, and
+     authority reads the shadow's heads as well (`pg_memory.served_key_heads`), so
+     every past-time read by key, `memory.history` and N's check of a `memory.changes`
+     page judge such a key by that head. N-1 judges it by whichever head it read last, and
      under the Postgres authority by the namespace's head alone, so on N-1 a past-time
      read answers a key whose only head is in the shadow as one that never existed.
      N-1 answers as before: it

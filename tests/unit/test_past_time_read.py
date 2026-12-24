@@ -1736,62 +1736,55 @@ async def test_a_bulk_read_of_no_keys_at_another_time_carries_coverage(
 # ------------------------------------------------------------------ the authority's heads
 
 
-@pytest.mark.parametrize(
-    ("scope_kind", "kept"),
-    [(None, ["mine", "theirs", "other-session"]), ("own_user", ["mine", "other-session"]),
-     ("own_session", ["mine"])],
-)  # fmt: skip
-async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_scope(
-    monkeypatch: pytest.MonkeyPatch, scope_kind: str | None, kept: list[str]
+async def test_under_the_postgres_authority_the_heads_are_read_inside_the_callers_scope(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The authority's read is by exact key and applies no read scope, so the head read drops
-    a head outside it: a token narrowed to one user or one session gets no head, and so
-    no history, of another's key. A deleted head is asked for too."""
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    """The authority's heads are read for the exact keys asked, inside the caller's read
+    scope and under its label scope of the namespace, which names the shadows it reads
+    (`pg_memory.served_key_heads`, which `tests/integration/test_past_time_heads_pg.py`
+    runs on a Postgres); a deleted head answers as one. Fails when the read gets no read
+    scope, so a token narrowed to one user would get a head, and a history, of another's
+    key."""
+    from server.core.label_scope import LabelScope
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import past_time as store
 
-    owners = {"mine": ("u-1", "s-1"), "theirs": ("u-2", "s-1"), "other-session": ("u-1", "s-2")}
     asked: list[Any] = []
 
-    async def _heads_by_keys(keys: list[Any], **kw: Any) -> dict[Any, dict[str, Any]]:
-        asked.append((list(keys), kw))
+    async def _served(org: str, ids: Any, *, label: Any, scope: Any) -> dict[Any, Any]:
+        asked.append((org, list(ids), label, scope))
         return {
             key: {
                 "memory_id": "00000000-0000-0000-0000-00000000000a",
-                "org": key[0],
-                "namespace": key[1],
-                "agent": key[2],
-                "user_id": key[3],
-                "session_id": key[4],
-                "memory_key": key[5],
+                "org": org,
+                "namespace": "ns",
+                "agent": key[0],
+                "user_id": key[1],
+                "session_id": key[2],
+                "memory_key": key[3],
                 "memory_type": "semantic",
                 "value": "v",
                 "confidence": 1.0,
                 "version": 7,
                 "pinned": False,
                 "created_at": NOW - timedelta(days=1),
-                "tombstoned_at": NOW if key[5] == "mine" else None,
+                "tombstoned_at": NOW,
             }
-            for key in keys
+            for key in ids
         }
 
     async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
         return {}
 
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    monkeypatch.setattr(store.pg_memory, "heads_by_keys", _heads_by_keys)
-    scope = (
-        WHOLE_NAMESPACE
-        if scope_kind is None
-        else ReadFilters(scope=scope_kind, user_id="u-1", session_id="s-1")  # type: ignore[arg-type]
-    )
-    ids = [("a", user, session, key) for key, (user, session) in owners.items()]
+    monkeypatch.setattr(store.pg_memory, "served_key_heads", _served)
     monkeypatch.setattr(store, "_bounds", _no_bounds)
+    scope = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+    ids = [("a", "u-1", "s-1", "mine")]
     _, heads, registration = await store.bounds_and_heads("o", "ns", ids, 8, scope=scope)
     assert registration is None  # no memory window applies under the authority
-    assert sorted(key[3] for key in heads) == sorted(kept)
-    assert asked == [([("o", "ns", *i) for i in ids], {"include_tombstoned": True})]
-    assert heads[("a", "u-1", "s-1", "mine")] == Head(7, NOW, None, NOW - timedelta(days=1))
+    assert asked == [("o", ids, LabelScope(targets=("ns",)), scope)]
+    assert heads == {ids[0]: Head(7, NOW, None, NOW - timedelta(days=1))}
 
 
 # ------------------------------------------------------------------ a list at another time

@@ -3271,7 +3271,7 @@ async def heads_by_keys(
     return {identity_key(r): _counted(r) for r in rows}
 
 
-async def served_heads(
+async def served_key_heads(
     org: str, ids: Sequence[KeyInNamespace], *, label: LabelScope, scope: ReadFilters
 ) -> dict[KeyInNamespace, dict[str, Any]]:
     """The head a read by key judges of each of `ids`, an exact `(agent, user_id,
