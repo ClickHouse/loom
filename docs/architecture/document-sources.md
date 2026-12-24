@@ -4414,25 +4414,30 @@ installation of a GitHub App that the deployment's operator creates and installs
   the failing one did: a next link that pages by number is rewritten to the page of the
   new size that holds the first entry not yet read, the entries before it on that page
   passed over, and one that pages by cursor keeps its cursor and asks the new size. A
-  listing keeps the size that answered for its later pages on that turn.
+  listing keeps the size that answered for its later pages on that turn. Once a page of
+  issues or comments is stuck, the turn asks each later page once
+  (`TurnResult.page_stuck`), so an outage costs a turn one step-down and not one for each
+  repository and issue.
   - _A page of issues_ still failing after the last retry leaves the listing stuck there.
     The repository is `no_access` with the page's last answer as its reason
-    (`http_<status>` or `unreachable`), its state's `stuck` records the size, the tries,
-    that reason and when the first turn stuck there (`at`, kept while it stays stuck),
+    (`http_<status>` or `unreachable`), its state's `stuck` records the listing (the
+    cursor it starts from, `stamp` or `full_since`), the size, the tries, that reason and
+    when the first turn stuck there (`at`, kept while no page of that listing answers),
     and the turn fails
     `listing_stuck: <owner>/<name> page <n> at size <s> after <t> tries (<reason>)`, the
     page counted from where this turn's listing started. The issues of the pages before
     are written, and the stamp stays at the last whole page, so the next turn's listing
     starts with the same page. A stuck listing reaches no end, so it records no full
     listing, starts no sweep and retires nothing of its repository, and the repository's
-    `ruled` waits as for any `no_access` one. A turn whose listings of the repository
-    pass, or fail another way, ends the stuck state, and so does one that does not read
-    the repository; a turn a rate limit or the pass bound stops keeps it. List and inspect
-    serve it as the repository's `stuck_since` and `stuck_size` while it is `no_access`
-    for the reason `stuck` names, so a record an older build kept past another status is
-    not shown; `loom knowledge source inspect` prints the repository as `stuck` with the
-    command that syncs the source again, and the source details show it as stuck with the
-    size its next page fails at.
+    `ruled` waits as for any `no_access` one. The stuck state ends at the first page of
+    that listing that answers, so a page stuck later records its own time. A turn whose
+    listings of the repository fail another way, or that does not read it, ends it too,
+    and a turn a rate limit or the pass bound stops before that page answers keeps it.
+    List and inspect serve it as the repository's `stuck_since` and `stuck_size` while it
+    is `no_access` for the reason `stuck` names, so a record an older build kept past
+    another status is not shown; `loom knowledge source inspect` prints the repository as
+    `stuck` with the command that syncs the source again, and the source details show it
+    as stuck with the size its next page fails at.
   - _A comment page_ still failing makes its issue wait unwritten with reason
     `comments_stuck`, since a copy with fewer comments would replace the stored one; the
     stamp stays below the issue's change, as for any wait. The comment page after one that

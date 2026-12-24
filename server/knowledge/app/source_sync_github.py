@@ -39,11 +39,13 @@ turn reads is `ok` again. A page past the client's byte bound is asked again in 
 pages first, and the page after it in a full one. A page of issues, comments or the
 installation's list that fails with a server error or no answer is asked again at half the
 size, down to the operator's floor and a few times at most, with no try starting once the
-pass starts no more work (`server.clients.page_step`). A listing keeps the size that
-answered, while an issue's next comment page is asked at the full size again. A page of
-issues still failing leaves its repository `no_access`, `stuck` since the first turn that
-stuck there, with its stamp at the last whole page, so the next turn asks the page again;
-a turn whose listings of it pass or fail otherwise ends that. A comment page still failing
+pass starts no more work (`server.clients.page_step`); once a page of issues or comments
+is stuck, the turn asks each later one once, so an outage costs it one step-down. A
+listing keeps the size that answered, while an issue's next comment page is asked at the
+full size again. A page of issues still failing leaves its repository `no_access`, `stuck`
+since the first turn that stuck there, with its stamp at the last whole page, so the next
+turn asks the page again; the first page of that listing that answers ends that, and so
+does a turn whose listings of it fail otherwise. A comment page still failing
 makes its issue wait unwritten, so a copy with fewer comments never replaces the stored
 one, and an installation's list still failing is incomplete. The installation's whole list
 is read at most once a full interval; the turns between read it as far as it names the
@@ -281,7 +283,7 @@ async def _installation(
         inst = await github_issues.installation(app)
         # A list that stopped early is no evidence: `_access` asks GitHub of one it misses.
         found, complete = await github_issues.installed_repositories(
-            inst, None if whole else keys, policy=_step_policy(run)
+            inst, None if whole else keys, policy=_step_policy(run, result)
         )
     except github_issues.PermissionRefused as e:
         # Cut like every turn failure built from a client error (`client_error`).
@@ -503,7 +505,6 @@ async def _listing(
     # The size a page is asked at: the API's ceiling, or the size a failing page answered
     # at once asked smaller, which the listing keeps.
     limit = size
-    policy = _step_policy(run)
     reached: datetime | None = None  # the latest change a page of this listing reached
     repo.held_at = ""
     unnamed = _recorded_since(repo.key, result, floor)
@@ -518,7 +519,7 @@ async def _listing(
             page, answered = await page_step.fetch_stepping(
                 functools.partial(_issue_page, inst, repo.key, since, url),
                 size=size,
-                policy=policy,
+                policy=_step_policy(run, result),
                 position=f"page {handled + 1}",
                 transient=github_issues.transient,
             )
@@ -528,7 +529,7 @@ async def _listing(
             url = ""  # the same page again, from where it started, smaller
             continue
         except page_step.PageStuck as e:
-            return _stuck(src, result, repo, e)
+            return _stuck(src, result, repo, cursor, e)
         except github_issues.RateLimited:
             _limited(result, repo.state)
             return None
@@ -544,6 +545,9 @@ async def _listing(
             if not await _issue(src, inst, repo, entry, stored, run, result):
                 return None
         handled += 1
+        if _stuck_of(repo.state, cursor) is not None:
+            # The page this listing was stuck at answered: one that sticks later is new.
+            del repo.state["stuck"]
         _forget_passed(repo, result, unnamed, page.newest if page.next_url else "")
         if newest := repo.held_at or page.newest:
             repo.state[cursor] = _stamp(newest, started, floor)
@@ -573,10 +577,14 @@ async def _issue_page(
     return await github_issues.issue_page(inst, key, since=since, url=url, per_page=size)
 
 
-def _step_policy(run: sync.Pass) -> page_step.StepPolicy:
-    """How this turn asks a failing page again: the operator's settings, with no try
-    starting once the pass starts no more work. A try's request timeout then ends inside
-    the share of the pass kept past that point, before the pass's deadline."""
+def _step_policy(run: sync.Pass, result: sync.TurnResult) -> page_step.StepPolicy:
+    """How this turn asks a failing page again: as the operator's settings say, with no
+    try starting once the pass starts no more work, so a try's request timeout ends inside
+    the share of the pass kept past that point, before the pass's deadline. Once a page of
+    the turn is stuck (`TurnResult.page_stuck`), each later page is asked once: a code host
+    that fails every page costs the turn one step-down, not one a repository and issue."""
+    if result.page_stuck:
+        return page_step.ONCE
     return page_step.policy_from_settings(until=run.budget.stop_after)
 
 
@@ -851,20 +859,25 @@ def _no_access(result: sync.TurnResult, repo: _Repository, reason: str) -> bool:
 
 
 def _stuck(
-    src: KnowledgeSource, result: sync.TurnResult, repo: _Repository, e: page_step.PageStuck
+    src: KnowledgeSource,
+    result: sync.TurnResult,
+    repo: _Repository,
+    cursor: str,
+    e: page_step.PageStuck,
 ) -> bool:
-    """A page of the repository's listing still failed once asked smaller: the repository
-    is `no_access` with the page's last status as its reason, keeps every issue handled
-    before the page and the stamp of the last whole page, so its next listing starts with
-    the page, and records how it is stuck (`stuck`: the size, the tries and the reason it
-    set) and since when, the first turn's time kept while it stays stuck. The turn fails
-    naming it. False, as `_no_access` answers."""
-    was = repo.state.get("stuck")
-    at = was.get("at") if isinstance(was, dict) else None
+    """A page of the repository's listing from the stamp under `cursor` still failed once
+    asked smaller: the repository is `no_access` with the page's last status as its
+    reason, keeps every issue handled before the page and the stamp of the last whole
+    page, so its next listing starts with the page, and records how it is stuck (`stuck`:
+    the listing, the size, the tries and the reason it set) and since when, the first
+    turn's time kept while no page of that listing answers. The turn fails naming it, and
+    asks its later pages once. False, as `_no_access` answers."""
+    at = (_stuck_of(repo.state, cursor) or {}).get("at")
     reason = page_step.reason_of(e.status)
-    repo.stuck = True
+    repo.stuck = result.page_stuck = True
     repo.state["stuck"] = {
         "at": at if isinstance(at, str) and at else utc_now().isoformat(),
+        "listing": cursor,
         "size": e.size,
         "tries": e.tries,
         "reason": reason,
@@ -881,6 +894,13 @@ def _stuck(
     )
     result.fail("failed", f"listing_stuck: {repo.key} {e}")
     return False
+
+
+def _stuck_of(state: Mapping[str, Any], cursor: str) -> Mapping[str, Any] | None:
+    """The repository's `stuck` record when its listing from the stamp under `cursor` is
+    the one stuck; None otherwise."""
+    was = state.get("stuck")
+    return was if isinstance(was, dict) and was.get("listing") == cursor else None
 
 
 async def _issue(
@@ -976,11 +996,12 @@ async def _write(
                 repo.key,
                 n,
                 max_bytes=DOCUMENT_MAX_BYTES,
-                policy=_step_policy(run),
+                policy=_step_policy(run, result),
             )
         except page_step.PageStuck as e:
             # Never written from the pages read: a copy with fewer comments would replace
             # the stored one. The wait holds the stamp below the issue's change.
+            result.page_stuck = True
             return sync.wait(f, result, "comments_stuck", str(e))
         except github_issues.RateLimited:
             _limited(result, repo.state)

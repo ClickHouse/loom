@@ -388,23 +388,30 @@ def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _stuck_repositories(out: dict[str, Any]) -> list[dict[str, Any]]:
-    """The repositories of a github source's sync block whose listing is stuck at a page."""
+def _repositories(out: dict[str, Any]) -> list[Any]:
+    """The rows of a github source's sync block that name its repositories; [] for none."""
     sync = out.get(SYNC)
     held = sync.get("repositories") if isinstance(sync, dict) else None
-    rows = held if isinstance(held, list) else []
-    return [r for r in rows if isinstance(r, dict) and r.get("stuck_since")]
+    return held if isinstance(held, list) else []
+
+
+def _is_stuck(row: Any) -> bool:
+    """Whether a repository's row says its listing is stuck at a page."""
+    return isinstance(row, dict) and bool(row.get("stuck_since"))
+
+
+def _stuck_repositories(out: dict[str, Any]) -> list[dict[str, Any]]:
+    """The repositories of a github source's sync block whose listing is stuck at a page."""
+    return [r for r in _repositories(out) if _is_stuck(r)]
 
 
 def _stuck_worded(out: dict[str, Any]) -> dict[str, Any]:
     """`out` with each stuck repository's status worded STUCK; `out` itself when none is."""
-    if not _stuck_repositories(out):
+    rows = _repositories(out)
+    if not any(map(_is_stuck, rows)):
         return out
-    rows = [
-        {**r, "status": STUCK} if isinstance(r, dict) and r.get("stuck_since") else r
-        for r in out[SYNC]["repositories"]
-    ]
-    return {**out, SYNC: {**out[SYNC], "repositories": rows}}
+    worded = [{**r, "status": STUCK} if _is_stuck(r) else r for r in rows]
+    return {**out, SYNC: {**out[SYNC], "repositories": worded}}
 
 
 def _stuck_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:

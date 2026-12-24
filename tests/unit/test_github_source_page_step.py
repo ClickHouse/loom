@@ -33,6 +33,7 @@ from tests.unit.test_knowledge_source_sync import _detail, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_github import (
     API,
+    WEB,
     _ask_full,
     _item,
     _removals,
@@ -302,6 +303,24 @@ def test_a_turn_cut_before_a_stuck_repository_s_listing_keeps_it_stuck(
     assert len(_listing_requests(one)) == (0 if cut == "pass_bound" else 1)
 
 
+def test_a_stuck_page_that_answers_ends_the_stuck_state_though_the_turn_is_cut_after_it(
+    world: _World, one: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _stuck_once(world, one, monkeypatch)
+    assert first["listing"] == "stamp"
+    # The stuck page answers, and the turn's document bound ends the listing after it.
+    one.page_size = 2
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
+    _sync()
+    state = _repositories(world)[API]
+    assert state["status"] == "ok" and "stuck" not in state
+    assert len(_listing_requests(one)) == 1 and len(world.upserts) == 2
+    # A page stuck later is stuck since then, not since the first turn.
+    one.queue(LISTING, httpx.Response(502))
+    _sync()
+    assert _repositories(world)[API]["stuck"]["at"] > first["at"]
+
+
 @pytest.mark.parametrize(
     ("status", "reason", "shown"),
     [
@@ -342,6 +361,12 @@ def test_a_stuck_full_listing_retires_nothing_and_counts_no_full_listing(
     assert state["phase"] == "list"
     assert one.exist_batches() == [] and one.lookups() == []
     assert _removals(world) == {} and len(world.docs) == 5
+    # Still failing: the listing of changes answers, which says nothing of the full
+    # listing's page, so the stuck time stays the first turn's.
+    stuck = state["stuck"]
+    assert stuck["listing"] == "full_since"
+    _sync()
+    assert _repositories(world)[API]["stuck"] == stuck
 
 
 def test_a_stuck_comment_page_leaves_the_copy_with_more_comments_as_it_is(
@@ -372,6 +397,41 @@ def test_a_stuck_comment_page_leaves_the_copy_with_more_comments_as_it_is(
     assert state["stamp"] < at(20).replace("Z", ".000Z")
     _sync()
     assert "Comment 2." in world.upserts[0][0].content
+
+
+def test_once_a_listing_page_is_stuck_the_turn_asks_each_later_page_once(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    for repo in (API, WEB):
+        hub.issue(repo, 1, updated=1)
+    hub.comment(WEB, 1, body="Seen.")
+    # acme/api's listing keeps failing; acme/web's answers, and its issue's comments fail.
+    _failing(hub, monkeypatch, lambda r: API in r.url.path)
+    for _ in range(7):
+        hub.queue("/graphql", httpx.Response(503))
+    _sync()
+    assert len(_listing_requests(hub)) == 7 + 1 and clock.sleeps == [1, 2, 4, 8, 16, 16]
+    assert hub.graphql_numbers() == [1]
+    states = _repositories(world)
+    assert states[API]["stuck"]["tries"] == 7 and "stuck" not in states[WEB]
+    assert _detail(world)["file_waits"][github.file_id(WEB, 1)][2] == "comments_stuck"
+    assert world.upserts == []
+
+
+def test_once_a_comment_page_is_stuck_the_turn_asks_each_later_page_once(
+    world: _World, one: FakeGitHub, clock: ManualClock
+) -> None:
+    for n in (1, 2):
+        one.issue(API, n, updated=n)
+        one.comment(API, n, body=f"Comment on {n}.")
+    for _ in range(14):
+        one.queue("/graphql", httpx.Response(503))
+    _sync()
+    # The first issue's page steps down to the floor; the second issue's is asked once.
+    assert one.graphql_numbers() == [1] * 7 + [2] and clock.sleeps == [1, 2, 4, 8, 16, 16]
+    waits = _detail(world)["file_waits"]
+    assert [waits[github.file_id(API, n)][2] for n in (1, 2)] == ["comments_stuck"] * 2
+    assert world.upserts == []
 
 
 def test_a_comment_page_that_answers_only_smaller_leaves_out_no_comment(
