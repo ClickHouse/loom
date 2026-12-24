@@ -6747,11 +6747,12 @@ they say. Agents never read a marked passage:
   from it, so neither the `links` nor the `facets` of a `knowledge.get` name anything
   only the passage states. The one exception is a
   [machine block](../guides/source-profiles.md#machine-blocks) written as an HTML
-  comment, which a profile's block rules read though a read leaves the comment out. A
-  key output reads none of a passage, even one a person showed to agents, so no chunk
-  holds a key from one. The profile's dry run (`knowledge.source.update` with
-  `dry_run`) plans each item the same way, so it lists the links, keys and facet values
-  a write would give.
+  comment outside any passage hidden for another reason, which a profile's block rules
+  read though a read leaves the comment out. A key output reads none of a passage, even
+  one a person showed to agents, so no chunk holds a key from one. The profile's dry run
+  (`knowledge.source.update` with `dry_run`) plans each item the same way, so it lists
+  the links, keys and facet values a write would give, but for those of such a comment
+  block, which the dry run's text leaves out.
 
 A hidden PowerPoint slide or Excel sheet is not hidden text: it is served, and a hit or a
 passage from it is labelled (`hidden: "hidden_slide"`, `"hidden_sheet"`; `loom_search`

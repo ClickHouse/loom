@@ -693,11 +693,13 @@ async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
 async def test_the_records_written_since_a_version_without_a_part_read_with_no_final(
     tmp_path: Path,
 ) -> None:
-    """The items with a record version the source wrote past the bound that reads
-    `current` without the part, a version a later one replaced included, since the read
-    has no FINAL and the caller reads each item's newest record; not a version at the
-    bound or before it, a pending one, one holding the part before another class's, or
-    another source's, namespace's or org's. The limit bounds the answer."""
+    """The record versions the source wrote past a (version, address) position that read
+    `current` without the part, by position, a version a later one replaced included,
+    since the read has no FINAL and the caller reads each item's newest record; not one
+    at the position or before it, a pending one, one holding the part before another
+    class's, or another source's, namespace's or org's. Versions one wave wrote alike
+    page by address, a position with no address reads its version, and the limit bounds
+    the answer."""
     ch = item_link_rows.kept(tmp_path)
     part = "text=served"
 
@@ -718,13 +720,17 @@ async def test_the_records_written_since_a_version_without_a_part_read_with_no_f
             record("kb://docs/f.md", "links=a1", 5, source_name="other"),
             record("kb://docs/g.md", "links=a1", 5, ns="team"),
             {**record("kb://docs/h.md", "links=a1", 5), "org": "globex"},
+            record("kb://docs/i.md", "links=a1", 4),
         ],
     )
 
-    async def since(bound: int, limit: int = 10) -> list[str]:
-        found = await unstamped_since(ORG, "pub", "docs", part, since=bound, limit=limit, ch=ch)
-        return sorted(found)
+    async def since(after: tuple[int, str], limit: int = 10) -> list[tuple[str, int]]:
+        return await unstamped_since(ORG, "pub", "docs", part, after, limit=limit, ch=ch)
 
-    assert await since(3) == ["kb://docs/a.md", "kb://docs/b.md"]
-    assert await since(5) == []
-    assert len(await since(3, limit=1)) == 1
+    a, b = ("kb://docs/a.md", 5), ("kb://docs/b.md", 5)
+    c, i = ("kb://docs/c.md", 3), ("kb://docs/i.md", 4)
+    assert await since((3, "")) == [c, i, a, b]
+    assert await since(c[::-1]) == [i, a, b]
+    assert await since(a[::-1]) == [b]
+    assert await since(b[::-1]) == []
+    assert await since((3, ""), limit=2) == [c, i]

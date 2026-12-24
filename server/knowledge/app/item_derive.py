@@ -74,7 +74,7 @@ from server.knowledge.domain.item_derive import (
     due,
     repair_due,
     text_check_due,
-    text_check_since,
+    text_check_from,
     wire_state,
 )
 from server.knowledge.domain.item_links import AliasReason, LiveAlias
@@ -260,8 +260,9 @@ async def run_pass(*, deadline_s: float) -> DerivePassResult:
 async def _with_work(
     found: Sequence[KnowledgeSource], rows: _Rows, result: DerivePassResult
 ) -> list[_Work]:
-    """The sources of `found` with page work or a repair due, from where the last pass
-    stopped: their profiles read in one statement an org, never one a source."""
+    """The sources of `found` with page work, a repair or a served-text check due, from
+    where the last pass stopped: their profiles read in one statement an org, never one a
+    source."""
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for s in found:
         by_org[s.org].append(s)
@@ -283,7 +284,7 @@ async def _with_work(
         state = DeriveState.of(rows.of(s, key), s.source_id)
         control = Control.of(rows.of(s, control_key), s.source_id)
         d = due(state, control, stored.version, wanted, now)
-        if d.work or repair_due(d.state, now):
+        if d.work or repair_due(d.state, now) or text_check_due(d.state, wanted, now):
             work.append(_Work(s, stored, wanted))
     return rotate_to(work, pass_context.resume_cursor(), key=lambda w: _cursor_of(w.src))
 
@@ -768,22 +769,24 @@ class _Page:
 
     async def unstamped(self, now: float) -> bool:
         """Whether a build that derives from the stored text derived an item of the
-        source since the last check, as one does after a rollback below the gate: no lap
-        finds it, since the lap's target holds the `text` part already. A read, with no
-        FINAL, of up to TEXT_CHECK_ITEMS items with a record version past
-        `text_check_since` without the part, then, for those found, their live keys and
-        newest records, as a lap's page reads them: an item behind there, or a full page,
-        starts a catch-up lap. A failed check waits its hour as one that ran, so the
-        repair still runs; it logs the source, never an address."""
+        source, as one does after a rollback below the gate: no lap finds it, since the
+        lap's target holds the `text` part already. A read, with no FINAL, of up to
+        TEXT_CHECK_ITEMS record versions without the part past `text_check_from`, by
+        (version, address), then of the live keys and newest records of the items they
+        name, as a lap's page reads them: an item behind there that the last lap did not
+        give up on starts a catch-up lap. A full page with none, of versions a later
+        one replaced or of items given up on, leaves the next pass to read past it
+        (`DeriveState.text_read`). A failed check waits its hour as one that ended, so
+        the repair still runs; it logs the source, never an address."""
         st, src = self.st, self.work.src
-        st.text_checked_at = now
         try:
             with sequential_reads():
-                uris = await item_links_write.unstamped_since(
-                    src, self.namespace, since=text_check_since(st), limit=TEXT_CHECK_ITEMS
+                found = await item_links_write.unstamped_since(
+                    src, self.namespace, text_check_from(st), limit=TEXT_CHECK_ITEMS
                 )
-                found = bool(uris) and await self._behind_among(uris)
+                behind_any = bool(found) and await self._behind_among([u for u, _v in found])
         except Exception as e:  # noqa: BLE001 — a failed check must not hold the repair
+            st.text_checked_at = now
             if not mirror_synced(src):
                 log.warning(
                     "%s: %s: the served-text check failed: %s",
@@ -792,18 +795,17 @@ class _Page:
                     error_summary(e),
                 )
             return False
-        st.text_checked_to = int(now * 1_000_000_000)
-        return found
+        full = len(found) >= TEXT_CHECK_ITEMS and not behind_any
+        st.text_read(now, (found[-1][1], found[-1][0]) if full else None)
+        return behind_any
 
     async def _behind_among(self, uris: Sequence[str]) -> bool:
-        """Whether `uris` fill the check's page, or one of them is a live item behind at
-        its newest record."""
-        if len(uris) >= TEXT_CHECK_ITEMS:
-            return True
+        """Whether one of `uris` is a live item behind at its newest record that the
+        last lap did not give up on (`_due`)."""
         org, ns = self.work.src.org, self.namespace
-        live = await store.keys_at(org, ns, self.tag, uris)
+        live = await store.keys_at(org, ns, self.tag, sorted(set(uris)))
         recs = await item_links_store.derivation_records(org, ns, [k.source_uri for k in live])
-        return any(behind(recs.get(k.source_uri), k.revision, self.work.wanted) for k in live)
+        return any(self._due(k, recs) for k in live)
 
     async def repair(self, now: float) -> None:
         """An idle source's check for derives a failed wave left `pending`, a deleted

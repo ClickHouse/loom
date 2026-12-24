@@ -36,13 +36,14 @@ MAX_ATTEMPTS: Final = 3
 # not a setting: the least time between two checks of an idle source for derives left
 # pending by a failed wave
 REPAIR_EVERY_S: Final = 3_600
-# not a setting: the records one check for items a build that derives from the stored
-# text derived reads (`text_check_due`); a full page starts a lap without more reads
+# not a setting: the records one page of the check for items a build that derives from
+# the stored text derived reads (`text_check_due`)
 TEXT_CHECK_ITEMS: Final = 100
-# not a setting: how far before its last read the check reads again. A record lands
-# after the time its version was taken by its wave's run, on a clock up to
-# `past_time.CLOCK_MARGIN_S` off, both far under an hour.
+# not a setting: how far before its last read, or before the last lap's start, the check
+# reads. A record lands after the time its version was taken by its wave's run, on a
+# clock up to `past_time.CLOCK_MARGIN_S` off, both far under an hour.
 TEXT_CHECK_MARGIN_S: Final = REPAIR_EVERY_S
+_NS: Final = 1_000_000_000
 # The reason an item whose claim another writer held counts under, once the retry list
 # cannot hold it and no later read finds it again.
 BUSY: Final = "busy"
@@ -124,12 +125,13 @@ class DeriveState:
     finished_at: float = 0.0
     control_at: float = 0.0  # the time of the control row read last
     # epoch seconds of the last check for items a build that derives from the stored
-    # text derived (`text_check_due`), whether it ran or failed
+    # text derived (`text_check_due`) that ended or failed
     text_checked_at: float = 0.0
-    # the record version (ns) the last check that ran read up to; a build that does not
-    # know the field drops it when it writes the state, and the check then reads from
-    # the last lap's end
+    # the position, (record version in ns, address), past which the check reads next
+    # (`text_check_from`); a build that does not know the fields drops them when it
+    # writes the state, and the check then reads from the last lap's start
     text_checked_to: int = 0
+    text_checked_uri: str = ""
 
     @classmethod
     def of(cls, detail: Mapping[str, Any], source_id: str) -> DeriveState:
@@ -159,6 +161,7 @@ class DeriveState:
             _float(detail.get("control_at")),
             _float(detail.get("text_checked_at")),
             _int(detail.get("text_checked_to")),
+            str(detail.get("text_checked_uri") or ""),
         )
 
     def stored(self) -> dict[str, Any]:
@@ -179,6 +182,18 @@ class DeriveState:
         self.done = self.total = 0
         self.unprocessed, self.failures = {}, {}
         self.started_at, self.finished_at = now, 0.0
+
+    def text_read(self, now: float, last: tuple[int, str] | None) -> None:
+        """A page of the check ran. `last`: the position of the last record of a full
+        page with no item behind, which the next pass reads past; None when the check
+        ended, and the next one, REPAIR_EVERY_S on, reads past `now` less
+        TEXT_CHECK_MARGIN_S."""
+        if last is not None:
+            self.text_checked_to, self.text_checked_uri = last
+            return
+        self.text_checked_at = now
+        self.text_checked_to = int(now * _NS) - TEXT_CHECK_MARGIN_S * _NS
+        self.text_checked_uri = ""
 
     def finish(self, now: float) -> None:
         """The lap ended: every address examined and nothing left to try again. `done_at`
@@ -421,9 +436,10 @@ def repair_due(state: DeriveState, now: float) -> bool:
 
 def text_check_due(state: DeriveState, wanted: Mapping[str, str], now: float) -> bool:
     """Whether an idle source with nothing to try again is checked for items a build
-    that derives from the stored text derived since its last check: once every replica
-    derives from the text a read serves (`wanted` holds the `text` part), at most once
-    per REPAIR_EVERY_S, a failed check included."""
+    that derives from the stored text derived: once every replica derives from the text
+    a read serves (`wanted` holds the `text` part), at most once per REPAIR_EVERY_S after
+    a check that ended or failed, and at the next pass after a full page with no item
+    behind (`DeriveState.text_read`)."""
     return (
         TEXT_CLASS in wanted
         and state.phase is Phase.IDLE
@@ -432,14 +448,17 @@ def text_check_due(state: DeriveState, wanted: Mapping[str, str], now: float) ->
     )
 
 
-def text_check_since(state: DeriveState) -> int:
-    """The record version (ns) past which the check reads: the later of its last read and
-    the last lap's end, less TEXT_CHECK_MARGIN_S. A record from before the lap's end is
-    the lap's to derive, and one the lap gave up on is not read again. A build that
-    derives from the stored text and ends a lap of its own targets no `text` part, so
-    the next pass starts a catch-up lap (`due`)."""
-    read_to = max(state.text_checked_to, int(state.finished_at * 1_000_000_000))
-    return max(0, read_to - TEXT_CHECK_MARGIN_S * 1_000_000_000)
+def text_check_from(state: DeriveState) -> tuple[int, str]:
+    """The position, (record version in ns, address), past which the check reads: where
+    its last page left it, or, when later, the last lap's start less TEXT_CHECK_MARGIN_S.
+    A record from before the lap's start is the lap's to derive. One written during the
+    lap is read, as one an earlier build wrote while the gate was closed and the lap
+    waited in its end check, past the address that check had read to; the items the lap
+    gave up on are passed over (`_Page.unstamped`). A build that derives from the stored
+    text and ends a lap of its own targets no `text` part, so the next pass starts a
+    catch-up lap (`due`)."""
+    lap = max(0, int(state.started_at * _NS) - TEXT_CHECK_MARGIN_S * _NS)
+    return max((state.text_checked_to, state.text_checked_uri), (lap, ""))
 
 
 _WIRE: Final[Mapping[Phase, WireState]] = {

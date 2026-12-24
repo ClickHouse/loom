@@ -621,9 +621,14 @@ def _overlaps(spans: Sequence[tuple[int, int]], start: int, end: int) -> bool:
 
 def _hidden(item: FacetInput, start: int, end: int) -> bool:
     """Whether the span of the item's text overlaps a passage the text hides, or spans a
-    place where a passage was cut out of it (`joins`)."""
-    if _overlaps(item.hidden, start, end):
-        return True
+    place where a passage was cut out of it (`_spans_cut`)."""
+    return _overlaps(item.hidden, start, end) or _spans_cut(item, start, end)
+
+
+def _spans_cut(item: FacetInput, start: int, end: int) -> bool:
+    """Whether the span of the item's text spans a place where a passage was cut out of
+    it (`joins`): stored, it would cover the passage, which no read that leaves it out
+    serves."""
     i = bisect_right(item.joins, start)
     return i < len(item.joins) and item.joins[i] < end
 
@@ -869,7 +874,8 @@ def _stack_signature(
     item: FacetInput, rule: StackSignatureFacet, pattern: Any
 ) -> list[_Raw] | None:
     """The signature of the rule's section's top frames; None when the section is not
-    found or holds no frame."""
+    found, holds no frame, or spans a place a passage was cut out of (`_spans_cut`),
+    since the value's span is the section's."""
     if rule.heading is not None:
         wanted = norm_heading(rule.heading)
         sec = next((s for s in item.sections if norm_heading(_title(s)) == wanted), None)
@@ -879,6 +885,8 @@ def _stack_signature(
     if found is None:
         return None
     start, end, lines = found
+    if _spans_cut(item, start, end):
+        return None
     candidates = _frame_lines(item, start, lines)
     if pattern is not None:
         candidates = [ln for ln in candidates if pattern.search(ln)]

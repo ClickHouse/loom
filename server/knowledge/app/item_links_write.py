@@ -1135,7 +1135,7 @@ def _derive_input(
         hidden=tuple(kept),
         cuts=tuple(cuts),
         block_text=row.content if blocks else "",
-        block_hidden=tuple(hidden_text.row_ranges(row)) if blocks else (),
+        block_hidden=tuple(hidden_text.row_spans(row)) if blocks else (),
         turn_map=(turn_maps or {}).get((row.namespace, row.source_uri, row.revision)),
     )
 
@@ -1835,15 +1835,16 @@ async def pending_of(
 
 
 async def unstamped_since(
-    src: KnowledgeSource, namespace: str, *, since: int, limit: int
-) -> list[str]:
-    """Up to `limit` items in `namespace`, where the source's copies live, with a record
-    version the source wrote past `since` (ns) that reads `current` without the `text`
-    part (`store.unstamped_since`): one a build that derives from the stored text wrote.
-    A version a later one replaced may be among them."""
+    src: KnowledgeSource, namespace: str, after: tuple[int, str], *, limit: int
+) -> list[tuple[str, int]]:
+    """`(address, version)` of up to `limit` record versions the source wrote in
+    `namespace`, where its copies live, past `after`, a `(version, address)` position, by
+    position, that read `current` without the `text` part (`store.unstamped_since`): ones
+    a build that derives from the stored text wrote. A version a later one replaced may
+    be among them."""
     part = f"{TEXT_CLASS}={SERVED_TEXT}"
     return await store.unstamped_since(
-        src.org, namespace, record_key(src), part, since=since, limit=limit
+        src.org, namespace, record_key(src), part, after, limit=limit
     )
 
 

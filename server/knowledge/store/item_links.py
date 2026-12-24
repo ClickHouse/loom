@@ -576,11 +576,14 @@ _HOLDS_ITEMS: Final = f"SELECT 1 AS held {_OF_SOURCE} AND state IN ('pending', '
 # The items with a record version the source wrote past a version that reads `current`
 # without a digest part, with no FINAL: the PREWHERE reads the version and source name of
 # the namespace's records, and the other columns only of a granule where one passes.
+# One wave gives its records one version, so the position names the address too.
 _UNSTAMPED_SINCE: Final = (
-    f"SELECT DISTINCT source_uri FROM {DERIVATION_TABLE} "
-    "PREWHERE version > {since:UInt64} AND source_name = {src:String} "
+    f"SELECT source_uri, version FROM {DERIVATION_TABLE} "
+    "PREWHERE version >= {v:UInt64} AND source_name = {src:String} "
     "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'current' "
-    "AND NOT has(splitByChar(';', profile_digest), {part:String}) LIMIT {n:UInt32}"
+    "AND NOT has(splitByChar(';', profile_digest), {part:String}) "
+    "AND (version, source_uri) > ({v:UInt64}, {address:String}) "
+    "ORDER BY version, source_uri LIMIT {n:UInt32}"
 )
 # A record already pending stays as it is; the filter is the inner query's, since beside
 # the REPLACE `state` would be the replacement's.
@@ -723,25 +726,27 @@ async def unstamped_since(
     namespace: str,
     source_name: str,
     part: str,
+    after: tuple[int, str],
     *,
-    since: int,
     limit: int,
     ch: _CHClient | None = None,
-) -> list[str]:
-    """Up to `limit` items with a derivation record version `source_name` wrote past
-    `since` (ns) that reads `current` without the digest part `part` (`class=digest`).
-    With no FINAL, a version a later one replaced may be among them: the caller reads
-    each item's newest record."""
+) -> list[tuple[str, int]]:
+    """`(source_uri, version)` of up to `limit` derivation record versions `source_name`
+    wrote past `after`, a `(version, address)` position, by position, that read
+    `current` without the digest part `part` (`class=digest`). With no FINAL, a version
+    a later one replaced may be among them: the caller reads each item's newest record."""
+    v, address = after
     params = {
         "org": org,
         "ns": namespace,
         "src": source_name,
         "part": part,
-        "since": since,
+        "v": v,
+        "address": address,
         "n": limit,
     }
     rows = await (ch or _default_client()).query_all(_UNSTAMPED_SINCE, params=params)
-    return [str(r["source_uri"]) for r in rows]
+    return [(str(r["source_uri"]), int(r["version"])) for r in rows]
 
 
 async def retract_source_rows(

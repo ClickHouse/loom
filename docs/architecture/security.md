@@ -3674,7 +3674,9 @@ those passages out of every agent read: search, `knowledge.get`, the outline, sy
 grep, citation checks, list previews, a source profile's dry run, the context pack and
 the text download. A source profile's derive reads the same text, so no link, mention,
 facet value or chunk key comes from a passage either
-([writing links](links.md#writing-links)). An agent is refused the original file of a
+([writing links](links.md#writing-links)), except from a machine block written as an
+HTML comment outside any other hidden passage, which its block rules read from the
+stored text and its dry run does not list. An agent is refused the original file of a
 document that holds them. Nothing judges what a passage says: a hidden passage is left
 out whatever it holds, and a visible one is served whatever it holds. Only a person's
 call over HTTP may read them, with `include_hidden` on the read; the server refuses it to

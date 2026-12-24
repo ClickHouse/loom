@@ -570,7 +570,8 @@ says. The text is `item_links_write.served_text`: the stored text without the
 shows to agents and a hidden slide or sheet kept. So no link, mention or facet value
 comes from a passage an agent does not read, and a match across the place one was cut
 reads as an agent reads the text there. Machine blocks are read over the stored text
-instead, which keeps a block written as an HTML comment though no read serves it
+instead, which keeps a block written as an HTML comment though no read serves it, unless
+a passage hidden for another reason holds it
 ([machine blocks](#machine-blocks-and-boilerplate)). A person's choice of passages to
 show is a write of the item, whose derive reads the text it now serves. A derive also
 writes the item's lookup alias and its derivation record. The lookup alias maps the
@@ -907,9 +908,10 @@ write's derive and key step read it (`source_profile._as_served`, the text
 `key_outputs.key_text`), so a passage a read leaves out gives no match, link, key, facet
 value or count in either, and every span is an offset into the text a read serves. A
 match across the place a passage was cut gives the dry run the link or key it gives the
-write. A range check reads the highest number among the drawn items
-the caller may read, never the stored highest, which would count the items hidden from
-the caller. The answer carries the titles and match context of the items it lists, so the
+write. The write reads machine blocks over the stored text, so a block written as an
+HTML comment gives the write links and facet values the dry run does not list. A range
+check reads the highest number among the drawn items the caller may read, never the
+stored highest, which would count the items hidden from the caller. The answer carries the titles and match context of the items it lists, so the
 dry run is receipted as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
@@ -1699,18 +1701,25 @@ spans that it does not find are dropped, since no derive of theirs waits, and so
 retried address's failed passes at a revision other than its live one: an item the lap
 gave up on that a later write derived keeps no entry. Once every replica derives from
 the text a read serves ([rolling upgrade](#rolling-upgrade)), an idle source is also
-checked, at most once an hour, for items a build that derives from the stored text
-derived after the lap ended, as after a rollback below the gate (`_Page.unstamped`). The
-check reads, with no FINAL, up to 100 items with a record version the source wrote past
-the later of its last read and the lap's end, less an hour, that reads `current` without
-the `text` part. For those it finds it reads their live keys and newest records, as a
-lap's page does, and an item behind there, or a full page, starts a catch-up lap. A
-record from before that bound, such as one of an item the lap gave up on, is not read
-again. The read's PREWHERE reads the version and source name of each of the namespace's
-records, and its other columns only where a record passes. A check that fails waits its
-hour as one that ran, and the repair still runs. A settled source costs one state read
-and its org's profile read a pass, and at most once an hour its turn lease, a read of
-its rows, that check, the repair's check and a state write; it reads no text. The pass's
+checked for items a build that derives from the stored text derived, as after a rollback
+below the gate (`_Page.unstamped`). The check reads, with no FINAL, up to 100 record
+versions the source wrote that read `current` without the `text` part, by (version,
+address), past the later of where its last page left it and the last lap's start less
+an hour; one wave gives its records one version, so the position names the address too.
+For the items they name it reads their live keys and newest records, as a lap's page
+does, and an item behind there that the lap did not give up on starts a catch-up lap.
+Reading from the lap's start finds a record the earlier build wrote while the lap waited
+in its end check, before the address that check had read to. A full page with no item
+behind, of versions a later one replaced or of items given up on, leaves the next pass
+to read past its last; otherwise the next check runs an hour on. The read's PREWHERE
+reads the version and source name of each of the namespace's records, and its other
+columns only where a record passes. The source name is not in the table's key, and
+once the records merge into one part the version bound skips none of them, so each
+source's check can read every record of its namespace: S sources of one namespace read
+about S times its records an hour. A check that fails waits its hour as one that ended,
+and the repair still runs. A settled source costs one state read and its org's profile
+read a pass, and at most once an hour its turn lease, a read of its rows, that check,
+the repair's check and a state write; it reads no text. The pass's
 state read leaves out each state's failed passes and all but the first address to try
 again, which decide nothing it reads them for; a page reads its source's rows whole.
 
@@ -1972,7 +1981,8 @@ added and removed first, at most 50 an item, with the totals `facets_added`,
 a template that matched no generation is listed among an item's drops
 (`template_unmatched`) and drops no value. It writes nothing, and reads each item as a
 write's derive does (`item_links_write.served_text`), so it lists the values the write
-gives.
+gives, but for those of a block written as an HTML comment, which the write reads from
+the stored text ([machine blocks](#machine-blocks-and-boilerplate)).
 
 ## Machine blocks and boilerplate
 
@@ -1985,7 +1995,10 @@ value of one is `block_malformed`, and undeclared keys are not read. A `kv` line
 undeclared key is skipped, while a YAML or JSON body parses whole: a repeated key
 anywhere in it is `block_malformed`, as are a YAML anchor and YAML nested past depth 3.
 A fenced block in a passage the text hides is not read; a block written as an HTML
-comment, which the text hides by its form, is. A block's author is the turn that holds
+comment, which the text hides by its form, is, unless it overlaps a passage hidden for
+another reason, such as invisible text (`machine_blocks._in_hidden`): the stored spans
+merge overlapping passages into one named by the first, so only a comment passage that
+lies within the block is its own. A block's author is the turn that holds
 it, by its participant's name, email, store id and upstream id, or the item's author by
 name without a turn map; in a discussion with no map (its write deferred) no block has a
 known author, so none is trusted. The derive reads the maps in one statement a wave for
@@ -2271,13 +2284,15 @@ no page of a lap that targets one. Chunk keys are not keyed again: the earlier b
 key step dropped every match whose span overlaps a passage, so no key holds a passage's
 text, and an item takes this build's keys at its next write. After a rollback below the
 gate the earlier build ignores the parts already stamped, and a record it writes holds
-none. Once the gate reopens, the sources' laps already target the part, so the profile
-check starts no lap. The hourly check of each idle source
+none. A lap waits through the rollback, as no build takes a page of it, and once the
+gate reopens it goes on with its target, which holds the part, so the profile check
+starts no lap. The check of each idle source
 ([re-deriving after a profile change](#re-deriving-after-a-profile-change)) reads the
-source's record versions written since its last read or the lap's end, finds such an
-item and starts a catch-up lap, which derives each of them again; a sync turn of a
-source whose turns compare their copies may derive one first
-([rule 754](rolling-upgrades.md#the-rules)).
+source's record versions written since its last read or the last lap's start, finds
+such an item and starts a catch-up lap, which derives each of them again; a sync turn
+of a source whose turns compare their copies may derive one first. A source whose lap a
+namespace administrator cancelled starts no catch-up lap: its items are derived again
+once the lap resumes or the profile changes ([rule 754](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

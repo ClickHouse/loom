@@ -244,10 +244,10 @@ def _link_writers_closed() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _served_text_closed() -> Iterator[None]:
-    """The served-text gate reads closed, with no fleet read: a derive stamps no `text`
-    part and no record reads behind for lacking one. A test of the re-derive it starts
-    opens it with `monkeypatch.setattr(item_links_write, "served_open", ...)`. (Not
-    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    """The served-text gate reads closed, with no fleet read: a derive still stamps the
+    `text` part, but no record reads behind for lacking one. A test of the re-derive it
+    starts opens it with `monkeypatch.setattr(item_links_write, "served_open", ...)`.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.knowledge.app import item_links_write
 
     async def closed() -> bool:

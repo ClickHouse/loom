@@ -56,6 +56,7 @@ DETECTED: frozenset[str] = EXTRACTED | SCREEN_REASONS
 # A held secret's placeholder: never served to agents, and no person shows it to them (it
 # holds no text of the value, which is sealed apart).
 HELD = "secret_held"
+COMMENT = "markup_comment"  # an HTML comment's passage, which the screen marks
 REASONS: frozenset[str] = DETECTED | LABELLED_ONLY
 CHECKED_FORMATS: tuple[str, ...] = ("docx", "html", "pdf")
 PLACE_CHARS_MAX = 200  # not a setting: the contract's bound on `place`

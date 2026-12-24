@@ -58,7 +58,7 @@ def facets_contributor(item: DeriveInput) -> Contribution:
             code = reference_rules.code_spans(prepared)
             code_end = reference_rules.code_end(prepared)
         if sections_read:
-            # The hidden passages blanked, offsets kept: a heading the answer cuts opens none.
+            # The passages the text keeps blanked, offsets kept: a heading in one opens none.
             sections = detect_sections(hidden_text.blank_ranges(text, item.hidden))
     blocks = item.blocks.facet_blocks if item.blocks is not None else {}
     res = facets.extract(

@@ -293,8 +293,9 @@ first value and counts each other one it reads as `multi`.
   `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64 by default), in profile order. A rule holds
   no more distinct values than that bound, and counts each further one as `cap` each
   time it reads it. A value is never read from a passage the text hides, except a
-  machine block written as an HTML comment, which the text hides by its form, and a
-  heading there opens no section. A `capture` match past the first 10,000 code marks of
+  machine block written as an HTML comment, which the text hides by its form, outside
+  any passage hidden for another reason; a heading in a hidden passage opens no
+  section. A `capture` match past the first 10,000 code marks of
   a text is dropped as `code_unknown`, since whether it lies in code is not known. A
   dictionary rule counts a code its dataset does not hold as `dictionary_unknown`, and
   every code as `dictionary_unavailable` while its dataset has no served snapshot.
@@ -380,7 +381,8 @@ info string is code, and a marker inside it is no block.
   nested past three levels. A list value keeps every element for a `multi` field, else
   its first; a date reads as ISO 8601. Only the first 200 blocks of an item are read
   (`block_scan_capped`). A fenced block in a passage the text hides is not read; a block
-  written as an HTML comment is.
+  written as an HTML comment is, unless it lies in a passage hidden for another reason,
+  such as invisible text.
 - **Author.** In a thread or a meeting, a block's author is the person whose turn holds
   it, by name, email and user id; elsewhere, the item's author, by name. A thread or
   meeting stored without its map of turns has no block of a known author. An `authors`

@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.knowledge.domain import declared_links, machine_blocks, reference_rules
+from server.knowledge.domain import declared_links, hidden_text, machine_blocks, reference_rules
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.extraction import CompiledExtractor
 from server.knowledge.domain.item_links import Authority, Basis, DeriveInput, ItemRef
@@ -307,12 +307,41 @@ def test_each_listed_entry_matches_the_authors_key_of_its_own_kind(listed: str, 
     assert (win.author, win.listed_keys) == ("review bot", (key,))
 
 
+def _span(text: str, reason: str, start: int, end: int) -> hidden_text.HiddenSpan:
+    return hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(text[start:end]), reason, "", start, end
+    )
+
+
 def test_a_fenced_block_the_text_hides_is_not_read_and_a_comment_block_is() -> None:
     fence = "```verdict\noutcome: fixed\n```\n"
-    text = fence + "<!-- verdict outcome: wontfix -->\n"
-    hidden = ((0, len(fence)), (len(fence), len(text)))
+    comment = "<!-- verdict outcome: wontfix -->"
+    text = fence + comment + "\n"
+    at = len(fence)
+    hidden = (_span(text, "vanish", 0, at), _span(text, "markup_comment", at, at + len(comment)))
     ev = evaluate(text, [_rule()], None, "Ada Admin", hidden)
     assert [o.values["outcome"] for o in ev.outcomes] == [("wontfix",)]
+
+
+@pytest.mark.parametrize(
+    ("before", "reason"),
+    [
+        ("Hidden run:\n", "vanish"),  # the run's span, first, names the merged passage
+        ("", "display_none"),
+        ("", "secret_held"),
+        ("", "markup_comment"),  # a run that starts with the comment, named by it
+    ],
+)
+def test_a_comment_block_in_a_passage_hidden_for_another_reason_is_not_read(
+    before: str, reason: str
+) -> None:
+    """A defect: a block written as an HTML comment was read whatever passage held it,
+    so one inside invisible text, a hidden element or a vanish run gave its values. The
+    stored span merges the passages that overlap; when it is named by the comment it
+    holds more than the block."""
+    text = f"{before}<!-- verdict outcome: wontfix --> more\n"
+    span = _span(text, reason, 0, len(text) - 1)
+    assert evaluate(text, [_rule()], None, "Ada Admin", (span,)).outcomes == ()
 
 
 @pytest.mark.parametrize(

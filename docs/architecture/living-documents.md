@@ -1985,10 +1985,11 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
 - **Derived links, facets and keys.** A source's derive reads each item's text as a read serves it
   (`item_links_write.served_text`), so a passage a read leaves out gives no link, mention or facet value, and a match
   across the place it was cut reads as an agent reads the text there; machine blocks alone are read over the stored
-  text, where a block written as an HTML comment is read. Key outputs read that text with no passage shown
-  (`key_outputs.key_text`): a person's choice re-flags the stored chunks and keeps their keys, so no passage gives a
-  key. A source profile's preview plans each item the same way, so it lists the links, keys and facet values a write
-  would give, every span an offset into the served text. A person's choice of passages to show is a write, whose
+  text, where a block written as an HTML comment is read unless a passage hidden for another reason holds it. Key
+  outputs read that text with no passage shown (`key_outputs.key_text`): a person's choice re-flags the stored chunks
+  and keeps their keys, so no passage gives a key. A source profile's preview plans each item the same way, so it
+  lists the links, keys and facet values a write would give, every span an offset into the served text, but for those
+  of such a comment block, which the served text leaves out. A person's choice of passages to show is a write, whose
   derive reads the text it now serves.
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served

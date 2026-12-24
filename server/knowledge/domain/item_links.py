@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
     from server.knowledge.domain.facets import FacetResult
+    from server.knowledge.domain.hidden_text import HiddenSpan
     from server.knowledge.domain.machine_blocks import Evaluated
     from server.knowledge.domain.source_profile import StoredProfile
 
@@ -961,10 +962,11 @@ class DeriveInput:
     cuts: tuple[tuple[int, int], ...] = ()
     # for a profile with block rules, the text they read, the row's as the derive holds
     # it (a write's stored text, a dry run's served one), and the passages it hides: no
-    # block is read of them but one written as an HTML comment, which the text hides by
-    # its form, so a write reads such a block though no read serves it
+    # block is read of them but one written as an HTML comment that no other passage
+    # overlaps, which the text hides by its form, so a write reads such a block though
+    # no read serves it
     block_text: str = ""
-    block_hidden: tuple[tuple[int, int], ...] = ()
+    block_hidden: tuple[HiddenSpan, ...] = ()
     # the item's turn map, read on the event loop for a profile with block rules: who
     # wrote each block, offsets into `block_text`
     turn_map: TurnMap | None = None
