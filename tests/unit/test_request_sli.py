@@ -1321,6 +1321,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
         ("server/memory/app/entity_read.py", "_readable", never),
+        # (a namespace and its holders, which judge whether a source's links resolve:
+        # `identity: unresolved_reach_unverified`)
+        ("server/knowledge/app/link_checks.py", "_readable", never),
         # (the namespaces a coding session's rows lie in, or that a listing names or else
         # the caller's runs': `identity: session_reach_unverified`; a receipt or listing an
         # unverified check leaves empty is marked by its handler, which reads which check
