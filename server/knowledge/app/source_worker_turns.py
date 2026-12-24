@@ -911,7 +911,8 @@ def _spec_reported(
     """The sync state `detail` once the commit `input` reported on the assigned profile's
     spec, and the answer's `qualification`: the report it carried
     (`conformance.recorded`), and on the turn's last commit the upstream API version the
-    turn met (`schedule.api_version_noted`), approved as the stored report names it."""
+    turn met: held against the version the stored report names when the turn ended
+    `api_version_changed` (`schedule.api_version_noted`), dropped otherwise."""
     digest = config.profile_digest
     status: conformance.Status | Literal[""] = ""
     after = detail
@@ -919,17 +920,16 @@ def _spec_reported(
         after, status = conformance.recorded(
             after, input.qualification, profile_digest=digest, done=input.done, now=now
         )
-    if input.done:
-        # The stored report is parsed only for a turn that holds the source.
-        held = input.error == "api_version_changed"
+    if input.done and input.error == "api_version_changed":
         after = schedule.api_version_noted(
             after,
-            error=input.error,
             profile_digest=digest,
-            approved=conformance.approved_api_version(after, digest) if held else "",
+            approved=conformance.approved_api_version(after, digest),
             reported=input.observed_api_version,
             now=now,
         )
+    elif input.done:
+        after = schedule.api_version_dropped(after)
     return after, status
 
 

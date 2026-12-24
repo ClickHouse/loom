@@ -124,7 +124,6 @@ def test_a_hold_reads_only_its_own_digest_and_reason() -> None:
     beside another reason, as a turn an older build ended leaves it."""
     noted = schedule.api_version_noted(
         {"status": "blocked", "reason": "api_version_changed"},
-        error="api_version_changed",
         profile_digest=ops.DIGEST,
         approved="",
         reported="unprintable",
@@ -140,7 +139,4 @@ def test_a_hold_reads_only_its_own_digest_and_reason() -> None:
     for status, reason in [("ok", ""), ("blocked", "mapping_changed")]:
         carried = {**noted, "status": status, "reason": reason}
         assert schedule.api_version_held(carried, ops.DIGEST) is None
-    cleared = schedule.api_version_noted(
-        noted, error="", profile_digest=ops.DIGEST, approved="", reported="", now=ops.START
-    )
-    assert "api_version_held" not in cleared
+    assert "api_version_held" not in schedule.api_version_dropped(noted)

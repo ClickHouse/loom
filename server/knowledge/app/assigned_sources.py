@@ -23,9 +23,11 @@ refuses the other way round). Any other subject, a service account that runs a w
 for a team, syncs only a namespace no workload trust made for an agent and that takes a
 shared source: its readers are the audience, as for a source added to the namespace.
 Add and change are one op, since a host applies its wanted state repeatedly: a call
-that changes nothing writes nothing. `knowledge.source.update` pauses and resumes an
-assignment through `set_paused`, and sets its `discover_org_wide` through
-`set_discovery`, under the rule a re-sent assignment has.
+that changes nothing writes nothing. Binding a source to a profile digest is a person's
+act, so over MCP only a call that keeps the digest the source is bound to is served
+(`assign_person_fields`, checked again under the lease). `knowledge.source.update`
+pauses and resumes an assignment through `set_paused`, and sets its `discover_org_wide`
+through `set_discovery`, under the rule a re-sent assignment has.
 
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same two functions (`_request`, `_planned`) and answers what the
@@ -90,6 +92,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
+from server.observability.invocation import call_transport
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 
 # What a change keeps: another worker subject, reader or connection is another source,
@@ -328,6 +331,8 @@ class _Plan:
     changed: bool
     # The switch of the held source's access the assignment makes; None for none.
     switch: _Switch | None = None
+    # The assignment as stored before this one; None for a new source.
+    held: KnowledgeSource | None = None
 
 
 def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
@@ -420,7 +425,12 @@ async def _planned(request: _Request) -> _Plan:
                 )
         switch = _Switch(assigned, "narrow" if row.access == MIRRORED_ACCESS else "widen")
     return _Plan(
-        request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
+        request.name,
+        changed or assigned,
+        created=False,
+        changed=changed is not None,
+        switch=switch,
+        held=assigned,
     )
 
 
@@ -469,6 +479,15 @@ async def _require_confirmed(plan: _Plan, sent: str) -> None:
         )
 
 
+def _bound_on(held: KnowledgeSource | None, digest: str) -> bool:
+    """Whether `held` is an assignment of the worker profile `digest`."""
+    return (
+        held is not None
+        and domain.is_assigned(held)
+        and decode_assigned_source(held)[0].profile_digest == digest
+    )
+
+
 async def assign_person_fields(input: KnowledgeSourceWorkerAssignInput) -> tuple[str, ...]:
     """The fields of an assignment only a person gives (`Operation.person_fields`):
     `profile_digest`, unless the source is already assigned exactly that digest. Binding
@@ -476,16 +495,13 @@ async def assign_person_fields(input: KnowledgeSourceWorkerAssignInput) -> tuple
     not; a name with no assigned source is a new binding. The registration is read as
     the handler reads it, sequentially, so a replica that has not seen a person's
     rebinding does not admit the digest it replaced. One that cannot be read answers as
-    another digest, so the call is refused, never admitted."""
+    another digest, so the call is refused, never admitted. The read takes no lease, so
+    the handler compares again under it (`_require_bound_over_mcp`)."""
     try:
         name = domain.normalize_name(input.name)
         with sequential_reads(), ch.decision_reads():
             held = await store.get_source(input.org, input.namespace, name)
-        bound = (
-            held is not None
-            and domain.is_assigned(held)
-            and decode_assigned_source(held)[0].profile_digest == input.profile_digest
-        )
+        bound = _bound_on(held, input.profile_digest)
     except Exception as e:  # noqa: BLE001 — an unread registration refuses the call, never admits it
         log.warning("worker_assign person check unread: %s", type(e).__name__)
         return ("profile_digest",)
@@ -500,6 +516,7 @@ async def handle_knowledge_source_worker_assign(
         # Under the lease nothing else writes this namespace's sources, and an agent's
         # share waits for it, so the checks hold until the insert.
         plan = await _planned(request)
+        _require_bound_over_mcp(plan, input.profile_digest)
         await _require_confirmed(plan, input.preview_sha256)
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
@@ -526,6 +543,23 @@ async def handle_knowledge_source_worker_assign(
         created=plan.created,
         changed=plan.changed,
         switch=plan.switch.way if plan.switch is not None else "",
+    )
+
+
+def _require_bound_over_mcp(plan: _Plan, digest: str) -> None:
+    """Over MCP, refuse under the lease an assignment that binds the source to `digest`
+    now. MCP's person check (`assign_person_fields`) admitted the call on the source it
+    read before the lease, and a person may have rebound or removed the source since:
+    writing the call then would put back the digest that person moved away from."""
+    if call_transport() != "mcp" or _bound_on(plan.held, digest):
+        return
+    raise AuthInsufficientError(
+        "knowledge.source.worker_assign with profile_digest is not callable on this MCP "
+        "connection: the source was bound to another digest or removed while the call "
+        "waited. To change another field, send the digest the source is bound to now; a "
+        "person binds a new one over HTTP or with the CLI.",
+        code="OP_NOT_ON_MCP",
+        fields=["profile_digest"],
     )
 
 

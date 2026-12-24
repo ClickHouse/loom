@@ -1068,7 +1068,7 @@ HTTP 422, raised as `server.core.errors.OneRepoRequiredError`. 422 — `run.acti
 
 #### `OP_NOT_ON_MCP`
 
-Raised in `server/transport/mcp_call.py`, `server/transport/mcp_op.py`.
+Raised in `server/knowledge/app/assigned_sources.py`, `server/transport/mcp_call.py`, `server/transport/mcp_op.py`.
 
 #### `ORDER_RECENT_NEEDS_A_WORD`
 

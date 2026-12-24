@@ -521,27 +521,24 @@ def ended(
 
 
 def api_version_noted(
-    detail: dict[str, Any],
-    *,
-    error: str,
-    profile_digest: str,
-    approved: str,
-    reported: str,
-    now: datetime,
+    detail: dict[str, Any], *, profile_digest: str, approved: str, reported: str, now: datetime
 ) -> dict[str, Any]:
-    """The sync state a turn's last commit leaves of the upstream's API version: held
-    when the turn ended `api_version_changed` under `profile_digest`, dropped when it
-    ended otherwise."""
-    after = dict(detail)
-    if error != "api_version_changed":
-        after.pop(_API_VERSION_HELD, None)
-        return after
-    after[_API_VERSION_HELD] = {
+    """The sync state of a turn whose last commit ended it `api_version_changed` under
+    `profile_digest`: the source held, `approved` against the version the upstream
+    `reported`."""
+    held = {
         "digest": profile_digest,
         "approved": approved,
         "reported": reported,
         "at": now.replace(microsecond=0).isoformat(),
     }
+    return {**detail, _API_VERSION_HELD: held}
+
+
+def api_version_dropped(detail: dict[str, Any]) -> dict[str, Any]:
+    """The sync state of a turn whose last commit ended it otherwise: no hold."""
+    after = dict(detail)
+    after.pop(_API_VERSION_HELD, None)
     return after
 
 
