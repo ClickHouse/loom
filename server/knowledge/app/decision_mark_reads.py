@@ -328,7 +328,11 @@ async def namespace_hints(
     """The namespaces the reader may name each of the first HINTED_KEYS_MAX unknown bare
     keys `warnings` name in (`decision_targets.namespace_hints`); None, after a
     degradation note, when they could not be read."""
-    keys = _hinted(warnings)
+    return await _key_hints(org, _hinted(warnings), doc_namespace=doc_namespace)
+
+
+async def _key_hints(org: str, keys: Sequence[str], *, doc_namespace: str) -> Hints | None:
+    """`namespace_hints` for the bare keys `keys` as they are, picked by the caller."""
     if not keys:
         return {}
     try:
@@ -344,14 +348,20 @@ async def served_hints(
     org: str, read: RestsOnRead, entries: Sequence[str], hints: Hints | None, *, doc_namespace: str
 ) -> Hints | None:
     """The namespace hints of `read` as far as `entries` declare it (`RestsOnRead.served`),
-    given `hints`, those read for the whole record's warnings: read again for the keys the
-    list serves when one of them is not among the keys `hints` were read for, as when an
-    entry it leaves out took one of the HINTED_KEYS_MAX; else `hints`, and None when that
-    read failed, which noted it."""
-    served = read.served(entries, doc_namespace).warnings
-    if hints is None or set(_hinted(served)) <= set(_hinted(read.warnings)):
+    given `hints`, those read for the whole record's warnings. The list's first
+    HINTED_KEYS_MAX unknown bare keys take their hints from `hints`, except the keys among
+    them `hints` were not read for, as when an entry the list leaves out took one of the
+    record's HINTED_KEYS_MAX: those keys alone are read now. With none, `hints`. None when
+    either read failed, which noted it."""
+    served = _hinted(read.served(entries, doc_namespace).warnings)
+    looked_up = set(_hinted(read.warnings))
+    missing = [k for k in served if k not in looked_up]
+    if hints is None or not missing:
         return hints
-    return await namespace_hints(org, served, doc_namespace=doc_namespace)
+    if (more := await _key_hints(org, missing, doc_namespace=doc_namespace)) is None:
+        return None
+    merged = {**hints, **more}
+    return {k: merged[k] for k in served}
 
 
 def rests_on_out(

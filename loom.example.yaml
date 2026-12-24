@@ -3791,6 +3791,11 @@ settings:
   # setting. [live]
   # knowledge_fetch_fresh_max_items: 10
 
+  # The most parts, 1 to 64, one composite read may declare; a declaration with more is
+  # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
+  # live.query call of a composite run more reads. [live]
+  # knowledge_composite_max_parts: 16
+
   # How many top per-item hits, 0 to 50, a search may ask to recheck live with
   # `recheck_permissions`; a larger request is served at this many and `applied` names
   # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
@@ -4757,7 +4762,7 @@ settings:
 
   # The Wilson lower bound an extractor version's audited precision must reach to serve
   # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
-  # default one once its labels show it below. [live]
+  # default one once its labels put it under the floor. [live]
   # knowledge_extractor_precision_floor: 0.95
 
   # The labels an extractor version's audit needs before it gives any verdict, 20 to
@@ -5557,8 +5562,8 @@ settings:
   # memory_clean_up_interval_s: 86400
 
   # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after
-  # a pass that left namespaces for the next one: 500 done, or the pass's time over (1
-  # to 3600). [restart]
+  # a pass that stopped with namespaces left: more than its page of 500, or too little
+  # time before its deadline to take another (1 to 3600). [restart]
   # memory_clean_up_behind_interval_s: 300
 
   # `demote` multiplies confidence by this factor, never below

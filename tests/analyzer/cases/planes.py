@@ -980,8 +980,8 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.delete_copies(ORG, NS, model=MODEL, cid=2, ch=ch)
     await C.moved_keys(ORG, NS, model=MODEL, to=2, after=(0, "", 0, 0), rows=10, ch=ch)
     await C.delete_moved(ORG, NS, model=MODEL, cid=1, keys=[key], ch=ch)
-    # `_resume` re-centres the clusters it split, not the new ones. More ids send more
-    # statements of the same text (`mean_batches`), so one id renders the shape.
+    # `_resume` passes the clusters it split as `cids`, one array parameter, so one id
+    # renders the shape.
     await C.survivor_means(
         ORG,
         NS,
@@ -1956,6 +1956,15 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     where = {"path": "svc", "exact": "", "prefix": "svc/"}
     await code_plane_reads.scope_decided(ORG, NS, **where, limit=200, ch=ch)
     await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
+
+
+async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """A code read's lessons: the served rows of the memories linked to the file read
+    (`served_excerpts`)."""
+    from server.memory.store import code_plane_reads
+
+    memory = (NS, "a", "-", "-", "k", "00000000-0000-0000-0000-000000000001")
+    await code_plane_reads.served_excerpts(ORG, [NS], [memory], limit=3, ch=ch)
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4091,6 +4100,14 @@ def cases() -> list[Case]:
             "scope_decisions.reads",
             "server.memory.store.code_plane_reads",
             _scope_decision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "served_excerpts",
+            "server.memory.store.code_plane_reads",
+            _served_excerpts,
             {},
         )
     )

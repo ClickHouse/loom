@@ -1741,8 +1741,9 @@ async def _cut_hints(
     fm = output._cut_frontmatter
     if page is None or page.rests_on is None or fm is None:
         return page
-    doc = page.docs.get((row.namespace, row.source_uri))
-    if doc is None or marks_read.trusted_index(doc.index, row.content_sha256, row.version) is None:
+    # `page` is `marks_for` of this key alone (`_page_marks`), which holds it, as in `_living`.
+    index = page.docs[(row.namespace, row.source_uri)].index
+    if marks_read.trusted_index(index, row.content_sha256, row.version) is None:
         return page
     hints = await decision_mark_reads.served_hints(
         org, page.rests_on, fm.decisions, page.hints, doc_namespace=row.namespace
@@ -1795,7 +1796,7 @@ def _living(
     key = (row.namespace, row.source_uri)
     doc = marks_read.served(page)[key]
     index = doc.trusted(row.content_sha256, row.version)
-    raw = page.docs[key].marks if key in page.docs else ()
+    raw = page.docs[key].marks
     cleared = (
         reads.cleared(drafts.live_of(row), [r.mark for r in raw]) if reads else frozenset[str]()
     )

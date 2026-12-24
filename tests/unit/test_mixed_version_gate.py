@@ -533,6 +533,79 @@ def test_a_build_that_answers_no_next_cursor_fails_the_gate() -> None:
     assert calls == ["knowledge.add", "knowledge.add", "knowledge.search"]
 
 
+_LISTED_URI = "gate://listing-filters"
+_LISTED = {
+    "knowledge": {"results": [{"source_uri": _LISTED_URI, "matched_by": ["filter"]}]},
+    "applied": [{"field": "order", "served": "recent", "reason": "no_query"}],
+}
+_NEEDS_A_WORD = (422, {"code": "ORDER_RECENT_NEEDS_A_WORD"})
+
+
+@pytest.mark.parametrize(
+    ("answers", "failures"),
+    [
+        pytest.param({"N-1": _NEEDS_A_WORD, "N": _LISTED}, 0, id="older"),
+        pytest.param({"N-1": _LISTED, "N": _LISTED}, 0, id="both-list"),
+        pytest.param(
+            {"N-1": (422, {"code": "VALIDATION_FAILED"}), "N": _LISTED}, 1, id="refused-otherwise"
+        ),
+        pytest.param(
+            {"N-1": {**_LISTED, "ignored_args": ["not_linked"]}, "N": _LISTED},
+            1,
+            id="filter-ignored",
+        ),
+        pytest.param({"N-1": _NEEDS_A_WORD, "N": _NEEDS_A_WORD}, 1, id="n-refuses"),
+        pytest.param({"N-1": _NEEDS_A_WORD, "N": {**_LISTED, "applied": []}}, 1, id="no-order"),
+        pytest.param(
+            {
+                "N-1": _NEEDS_A_WORD,
+                "N": {
+                    **_LISTED,
+                    "knowledge": {
+                        "results": [{"source_uri": _LISTED_URI, "matched_by": ["words"]}]
+                    },
+                },
+            },
+            1,
+            id="ranked",
+        ),
+        pytest.param({"N-1": _NEEDS_A_WORD, "N": {**_LISTED, "knowledge": {}}}, 1, id="no-hit"),
+    ],
+)
+def test_each_build_lists_an_empty_query_by_a_link_filter_or_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, object], failures: int
+) -> None:
+    """Fails when a build that refuses for another reason, lists with the filter named
+    in `ignored_args`, ranks the document or names no order passes the gate, or when N
+    passes without listing the document it wrote."""
+    monkeypatch.setattr(mixed_version, "LINK_WAIT_S", 0.0)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(answers)  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    calls = []
+
+    def answer(build: str, op: str, body: dict[str, object], **_: object) -> object:
+        reply = answers[build]
+        return reply if isinstance(reply, tuple) else (200, {})
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append((build, op, body))
+        if op == "knowledge.add":
+            return {"source_uri": body["source_uri"]}
+        return dict(answers[build])  # type: ignore[call-overload]
+
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.listing_filters_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    (build, op, written), *searches = calls
+    assert (build, op, written["source_uri"]) == ("N", "knowledge.add", _LISTED_URI)
+    for _, op, body in searches:
+        assert op == "search.query" and body["query"] == ""
+        assert set(body) - {"org", "namespace", "sections", "top_k"} == {"query", "not_linked"}
+
+
 class _Catalog:
     """A replica of N serving a catalogue of three pushed sets, one a page under any
     budget, each page's cursor the index of the next set; `knows_cursor` False answers
@@ -4134,3 +4207,80 @@ def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_
     assert {op for _, op, _ in asked} == {"entity.decide"}
     assert [b["dry_run"] for build, _, b in asked if build == "N"] == [True, False][:asked_n]
     assert all(b["entity"].startswith("entity:service/") for _, _, b in asked)  # type: ignore[union-attr]
+
+
+_REPOSITORY_FIELDS = (
+    '    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "failures"),
+    [
+        pytest.param(
+            422,
+            {"code": "BAD_CONFIG", "message": "add_items[0]: unknown key 'pulls'"},
+            0,
+            id="older-build",
+        ),
+        pytest.param(200, {}, 1, id="older-build-takes-pulls"),
+        pytest.param(
+            422,
+            {"code": "BAD_CONFIG", "message": "add_items[0]: the installation lists no acme/api"},
+            1,
+            id="older-build-refuses-for-another-reason",
+        ),
+    ],
+)
+def test_a_pulls_item_is_refused_by_a_base_build_whose_repository_item_lacks_it(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, status: int, detail: dict, failures: int
+) -> None:
+    """Fails when the gate passes a base build that takes a repository item with `pulls`,
+    or refuses it for a reason that does not name the field."""
+    from server.knowledge.store import sources as sources_store
+
+    (tmp_path / "server/knowledge/domain").mkdir(parents=True)
+    (tmp_path / "server/knowledge/domain/sources.py").write_text(_REPOSITORY_FIELDS)
+    stored: list[tuple[str, list[dict]]] = []
+
+    async def insert_source(src: object, *, ch: object) -> None:
+        stored.append((src.kind, src.items))  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(sources_store, "insert_source", insert_source)
+    asked: list[tuple[str, str, dict]] = []
+
+    def answer(build: str, op: str, body: dict) -> tuple[int, dict]:
+        asked.append((build, op, body))
+        return status, detail
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.github_pulls_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    [(kind, items)] = stored
+    [(build, op, body)] = asked
+    assert (kind, build, op) == ("github", "N-1", "knowledge.source.update")
+    assert body["add_items"] == [{**items[0], "pulls": True}]
+
+
+@pytest.mark.parametrize(
+    ("held", "why"),
+    [
+        ("", "N-1 has no github kind"),
+        (_REPOSITORY_FIELDS.replace('"name",', '"name", "pulls",'), "takes pulls"),
+    ],
+    ids=["no-github-kind", "takes-pulls"],
+)
+def test_no_pulls_item_is_sent_to_a_base_build_without_the_kind_or_that_takes_it(
+    tmp_path, capsys: pytest.CaptureFixture[str], held: str, why: str
+) -> None:
+    (tmp_path / "server/knowledge/domain").mkdir(parents=True)
+    (tmp_path / "server/knowledge/domain/sources.py").write_text(held)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.failures = []
+    scenario.github_pulls_across()
+    assert scenario.failures == [] and why in capsys.readouterr().out

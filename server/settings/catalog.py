@@ -3344,6 +3344,10 @@ class KnowledgeSettings(BaseModel):
     # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
     # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
     knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # The most parts, 1 to 64, one composite read may declare; a declaration with more is
+    # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
+    # live.query call of a composite run more reads.
+    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
     # How many top per-item hits, 0 to 50, a search may ask to recheck live with
     # `recheck_permissions`; a larger request is served at this many and `applied` names
     # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
@@ -4132,7 +4136,7 @@ class KnowledgeSettings(BaseModel):
     )
     # The Wilson lower bound an extractor version's audited precision must reach to serve
     # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
-    # default one once its labels show it below.
+    # default one once its labels put it under the floor.
     knowledge_extractor_precision_floor: Annotated[float, LIVE] = Field(
         default=0.95, ge=0.5, le=1.0
     )
@@ -4924,8 +4928,8 @@ class MemorySettings(BaseModel):
     # UTC day in each namespace that turned it on (`clean_up_auto`).
     memory_clean_up_interval_s: int = Field(default=86400, ge=3600)
     # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a
-    # pass that left namespaces for the next one: 500 done, or the pass's time over (1 to
-    # 3600).
+    # pass that stopped with namespaces left: more than its page of 500, or too little time
+    # before its deadline to take another (1 to 3600).
     memory_clean_up_behind_interval_s: int = Field(default=300, ge=1, le=3600)
     # `demote` multiplies confidence by this factor, never below
     # `memory_expiry_demote_floor`.
@@ -9844,6 +9848,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 12 ms, and judging its lists about 380 ms of Python; at 5,000 lists 25 ms, 12 ms and
     # 91 ms. The whole request is not measured.
     "knowledge.catalog": 500,
+    # A set: each part's request checked against its op's input in process, then under the
+    # name's lease one read of the name's versions, one count of the namespace's names
+    # and one insert. A dry run stops after the checks.
+    "knowledge.composite.set": 500,
+    # One read of the namespace's versions, and for a namespace admin one lint a version.
+    "knowledge.composite.list": 300,
+    # Under the name's lease one read of its versions, the lint and one insert; the
+    # catalogue index refreshes beside the call.
+    "knowledge.composite.approve": 500,
+    "knowledge.composite.remove": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
     # compared. Under the ClickHouse authority that is an identifier read and a text read,
     # each with sequential consistency (about 10 ms of Keeper round trip each on a

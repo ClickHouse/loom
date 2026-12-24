@@ -16,7 +16,9 @@ the target, which stays deleted and fails no run, beside one marked wrong there,
 stays rejected until its content changes at the source; a copy a prune removed, whose text
 is written again when its concept returns or its key is renamed at the source, and which
 leaves the target's own row of that text editable; a raw chunk that quotes the deleted
-copy, which is left out while the chunk beside it is written; the chunks and digests of
+copy, which is left out while the chunk beside it is written; a raw chunk an import wrote,
+which carries the mark of its file, beside a chunk of the target's own, which keeps its
+source; the chunks and digests of
 one call under one user and under two, of which those that quote a text their own user
 deleted are left out and no other; rows the target stores with other tags or another type
 than the bundle sends, which are written once; and the commands with no token on a server
@@ -36,6 +38,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.procedural_contract import RETYPE_TAG
 from server.memory.domain.record_kinds import is_reserved
@@ -1089,6 +1092,70 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
     assert [answer[count] for count in counts] == [1, 1, 0, 2]
     named = (answer["forgotten_chunks"], answer["forgotten_digests"])
     assert named == (["sess-deleted:0"], ["sess-deleted"])
+
+
+def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_keeps_its_source(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A bundle carries two raw chunks: one whose source its writer named, one stored
+    with the default source. The target holds a chunk of its own, of another session.
+    After one import and after two, the target serves each copy once, under the import's
+    agent, with `source_url` `okf:` and the path of its file in the bundle and every other
+    field as the source serves it, and its own chunk as it was written. An export of the
+    target then writes the mark in each copy's file and the own chunk's source in its
+    file."""
+    url = control_plane_url
+    ns = f"okf-mark-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    plan = {"namespace": ns, "agent": "writer-a", "memory_key": "plan", "memory_type": "semantic"}
+    _op(url, seed, SRC_ORG, "memory.set", {**plan, "value": "The release is cut on Thursday."})
+    named = {"session_id": "sess-named", "content": "The user said the release is on Thursday."}
+    named |= {"memory_keys": ["plan"], "line_start": 3, "line_end": 9}
+    plain = {"session_id": "sess-plain", "chunk_index": 2, "content": "A note about the ferry."}
+    sent = [{**named, "source_url": "transcript:sess-named"}, plain]
+    at_source = {"namespace": ns, "agent": "writer-a", "chunks": sent}
+    assert _op(url, seed, SRC_ORG, "memory.import_evidence", at_source)["chunks_written"] == 2
+    own = {"session_id": "sess-own", "content": "A note this Loom wrote about the harbour."}
+    at_target = {"namespace": ns, "agent": "local", "chunks": [own | {"source_url": "notes:own"}]}
+    assert _op(url, writer, DST_ORG, "memory.import_evidence", at_target)["chunks_written"] == 1
+
+    def served(token: str, org: str) -> dict[str, dict[str, Any]]:
+        """Each session's chunk as the Loom of `org` serves it."""
+        page = _op(url, token, org, "memory.export_evidence", {"namespace": ns})
+        assert len(page["chunks"]) == len({c["session_id"] for c in page["chunks"]})
+        return {c["session_id"]: c for c in page["chunks"]}
+
+    origin = served(seed, SRC_ORG)
+    sources = {session: c["source_url"] for session, c in origin.items()}
+    assert sources == {"sess-named": "transcript:sess-named", "sess-plain": "okf-import"}
+    before = served(writer, DST_ORG)
+    assert (before["sess-own"]["agent"], before["sess-own"]["source_url"]) == ("local", "notes:own")
+    bundle = tmp_path / "bundle"
+    _loom(url, seed, "export", "--org", SRC_ORG, "--namespace", ns, "--out", str(bundle))
+    files = {
+        "sess-named": "evidence/sess-named/00000.md",
+        "sess-plain": "evidence/sess-plain/00002.md",
+    }
+    assert all((bundle / rel).is_file() for rel in files.values())
+
+    marks = {session: f"okf:{rel}" for session, rel in files.items()}
+    # A copy differs from the chunk it copies in its agent, its source and its date.
+    copies = {
+        session: origin[session] | {"agent": "follow", "source_url": mark, "created_at": ""}
+        for session, mark in marks.items()
+    }
+    for _ in range(2):
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns, "--agent", "follow"]
+        assert "  evidence: 2/2 raw chunks (1 links), " in _loom(url, writer, *imp)
+        after = served(writer, DST_ORG)
+        assert after.pop("sess-own") == before["sess-own"]
+        assert {session: c | {"created_at": ""} for session, c in after.items()} == copies
+
+    back = tmp_path / "back"
+    _loom(url, writer, "export", "--org", DST_ORG, "--namespace", ns, "--out", str(back))
+    exported, _digests = okf_ev.parse_files(okf_lint.read_bundle(back))
+    assert {c.session_id: c.source_url for c in exported} == marks | {"sess-own": "notes:own"}
 
 
 @pytest.mark.parametrize("users", [("-",), ("ana", "ben")], ids=["one user", "two users"])

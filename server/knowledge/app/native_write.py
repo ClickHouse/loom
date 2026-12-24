@@ -30,14 +30,18 @@ def _iso(at: datetime | None) -> str:
 
 def check(src: KnowledgeSource, doc: kinds.NativeDocument) -> None:
     """ValueError naming the tag when one of `doc.tags` is under none of the kind's
-    `kind_tag_prefixes`, and when a participant of its turn map has a store id of another
-    kind than the source's: such a participant gives no `uid:` key, so the person erasure
-    would neither find nor keep out its turns."""
+    `kind_tag_prefixes`, naming the key when one of `doc.metadata` is not a `source_` key,
+    and when a participant of its turn map has a store id of another kind than the
+    source's: such a participant gives no `uid:` key, so the person erasure would neither
+    find nor keep out its turns."""
     spec = kinds.spec(src.kind)
     prefixes = spec.kind_tag_prefixes if spec is not None else ()
     for tag in doc.tags:
         if not tag.startswith(prefixes):
             raise ValueError(f"tag {tag!r} is under none of the {src.kind} kind's prefixes")
+    for key in doc.metadata:
+        if not key.startswith("source_"):
+            raise ValueError(f"metadata key {key!r} is not a source_ key")
     for p in doc.turn_map.participants if doc.turn_map is not None else ():
         if p.store_id and p.store_kind != src.kind:
             raise ValueError(f"a participant's store id is not a {src.kind} id")
@@ -51,7 +55,8 @@ async def write_native(
 ) -> Written:
     """Write `doc` at its address. Its creation time, author and item type ride the
     listing item the write stamps them from, so a turn map's author is read after the
-    suppression; its status and `extra_metadata` ride the metadata. `refused:taken_or_
+    suppression; its status, its own `metadata` and `extra_metadata`, in that order, ride
+    the metadata. `refused:taken_or_
     excluded` when another writer took the address, or the exclusion list came to name it,
     during the fetch. ValueError from `check`, before any write; the write's own errors
     (ChecksRequiredError, ValidationError, a store failure) go on to the caller."""
@@ -65,9 +70,11 @@ async def write_native(
         "author": doc.author,
         "item_type": doc.item_type,
     }
-    metadata = {
-        k: v for k, v in kinds.stamp_metadata(doc).items() if k != source_fields.AUTHOR_KEY
-    } | dict(extra_metadata or {})
+    metadata = (
+        {k: v for k, v in kinds.stamp_metadata(doc).items() if k != source_fields.AUTHOR_KEY}
+        | dict(doc.metadata)
+        | dict(extra_metadata or {})
+    )
     permissions = doc.access if doc.access is not None else access_list.UNREAD
     if doc.turn_map is not None:
         meta = ItemMeta(

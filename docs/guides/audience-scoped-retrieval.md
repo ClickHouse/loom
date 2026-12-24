@@ -393,7 +393,9 @@ live one.
   under an audience, so a token signed for a shared request reads everything its person
   reads, `@me` included. The narrowing is the host's choice of `namespaces` on each
   call. Keep the token and the signing key in the host: a tool environment that holds
-  either one is not bound by this pattern.
+  either one is not bound by this pattern. Token verification reads no
+  [claim that caps an end-user token at named collections](https://github.com/ClickHouse/loom/issues/6684),
+  which would move the narrowing into Loom.
 - **An audience narrows the read that names it.** The person's token sent without one
   reads everything the person reads; only a token bound by `aud_principal` carries its
   audience into every read. Keep the person's token in the host.

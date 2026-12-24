@@ -154,6 +154,7 @@
  "knowledge_bm25_capped_blocks_max",
  "knowledge_bm25_corpus_ttl_s",
  "knowledge_bm25_prune_min_chunks",
+ "knowledge_composite_max_parts",
  "knowledge_connected_sources_max_per_namespace",
  "knowledge_connected_sources_max_per_person",
  "knowledge_corrections_scan_cap",
