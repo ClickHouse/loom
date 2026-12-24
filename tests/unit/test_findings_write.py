@@ -1,0 +1,309 @@
+"""A record of a schema that declares a link, through `memory.record.write`: every check
+of the link refuses before the record is written; a stored record asserts the agent's
+lead link under the finding's lease, reading the record's head and the owner's links there
+with sequential consistency as decision statements; a revised record moves its link and
+retracts the confirmations of the old one; and a failure after the record is stored says
+so. A record of a schema without a link answers as before and reads nothing more."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+
+from server.auth.machines import ROLLOUT_INCOMPLETE
+from server.core import ch
+from server.core.errors import OverloadedError, ValidationError
+from server.knowledge.app import findings, item_links_write
+from server.knowledge.domain import mark_notes
+from server.knowledge.domain.item_links import (
+    Authority,
+    Basis,
+    ItemRef,
+    LinkAssertion,
+    Writer,
+    person_asserter,
+)
+from server.memory.app import records
+from server.memory.app.records import RecordHead
+from server.memory.store import records as record_store
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.findings_world import (
+    AGENT,
+    ISSUE_2,
+    ISSUE_3,
+    NS,
+    ORG,
+    SCHEMA,
+    World,
+    record,
+)
+
+LEAD = ("agent:process:bot", "suspected_cause")
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    return World().install(monkeypatch)
+
+
+def write(inp: Any = None) -> Any:
+    return asyncio.run(records.write_record(inp if inp is not None else record()))
+
+
+def confirm(world: World, owner: str, item: str, person: str = "ana@example.com") -> None:
+    """A person's confirmation of `owner`'s link from `item`, as the confirm op stores it."""
+    a = LinkAssertion(
+        "suspected_cause", item, owner, Basis.DECIDED, Authority.STRONG, person_asserter(person)
+    )
+    writer = Writer(actor=f"human:{person}", source_class="asserted", user_id="bo@example.com")
+    asyncio.run(item_links_write.assert_exact(ItemRef(ORG, NS, owner, 0), [a], writer=writer))
+
+
+def nothing_written(world: World) -> bool:
+    return not [s for s in world.ch.calls if s.kind == "insert"] and world.links.calls == []
+
+
+# --- refusals before the write -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("item", ["not an address", "/issues/2", "", 7])
+def test_a_value_that_names_no_item_is_refused_and_nothing_stored(
+    world: World, item: object
+) -> None:
+    with pytest.raises(ValidationError) as refused:
+        write(record(item, key="k1"))
+
+    assert refused.value.extra == {"reason": "invalid_address", "field": "fields.item"}
+    assert refused.value.message.startswith("Not stored: item holds no item address")
+    assert nothing_written(world)
+
+
+def test_a_key_too_long_to_address_is_refused(world: World) -> None:
+    with pytest.raises(ValidationError) as refused:
+        write(record(key="k" * 2100))
+
+    assert refused.value.extra == {"reason": "invalid_address", "field": "memory_key"}
+    assert nothing_written(world)
+
+
+def test_a_relation_the_namespace_retired_since_is_refused(world: World) -> None:
+    world.link_json = '{"address_field":"item","relation":"old_cause","title_field":"summary"}'
+    with pytest.raises(ValidationError) as refused:
+        write()
+
+    assert refused.value.extra == {"reason": "relation_retired", "field": "link.relation"}
+    assert "a namespace admin registers the schema again" in refused.value.message
+    assert nothing_written(world)
+
+
+def test_before_every_replica_writes_links_it_is_refused_and_nothing_stored(
+    world: World,
+) -> None:
+    world.open = False
+    with pytest.raises(OverloadedError) as refused:
+        write()
+
+    assert (refused.value.message, refused.value.extra) == (
+        ROLLOUT_INCOMPLETE,
+        {"retry_after_s": 30, "reason": "rollout_incomplete"},
+    )
+    assert nothing_written(world)
+
+
+def test_a_relation_index_that_cannot_be_read_stores_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreadable(org: str, namespace: str) -> Any:
+        raise ConnectionError("registry unavailable")
+
+    monkeypatch.setattr(findings, "load_relations", unreadable)
+    with pytest.raises(ConnectionError):
+        write()
+    assert nothing_written(world)
+
+
+# --- a stored finding --------------------------------------------------------------------
+
+
+def test_a_record_reads_as_the_agents_lead_link_with_its_identity(world: World) -> None:
+    out = write()
+
+    owner = world.owner(out.memory_key)
+    assert out.finding is not None
+    assert out.finding.model_dump() == {
+        "relation": "suspected_cause",
+        "from_address": ISSUE_2,
+        "to_address": owner,
+    }
+    assert world.live(owner) == [(*LEAD, ISSUE_2, "inferred", "lead")]
+    ((row),) = world.links.newest_links().values()
+    assert (row["actor"], row["agent"], row["user_id"], row["session_id"]) == (
+        AGENT,
+        "bot",
+        "bo@example.com",
+        "s1",
+    )
+    assert world.taken == [f"finding:{ORG}:{owner}"]
+
+
+def test_the_lease_holds_every_read_with_sequential_consistency_as_a_decision(
+    world: World,
+) -> None:
+    write()
+
+    assert {r.what for r in world.reads} == {"heads", "links"}
+    assert all(r.sequential and r.decision for r in world.reads)
+
+
+def test_a_record_of_a_schema_without_a_link_answers_as_before(world: World) -> None:
+    world.link_json = ""
+    out = write()
+
+    assert out.finding is None
+    assert "finding" not in json.loads(out.model_dump_json())
+    assert world.reads == [] and world.taken == [] and world.links.calls == []
+    assert [s.table for s in world.ch.calls if s.kind == "insert"] == [
+        "loom.memory_records",
+        "loom.memory_record_fields",
+    ]
+
+
+def test_a_link_this_build_cannot_read_links_nothing_and_stores_the_record(
+    world: World,
+) -> None:
+    world.link_json = '{"relation":'
+    out = write()
+
+    assert out.finding is None and world.links.calls == [] and world.reads == []
+    assert world.ch.inserted("loom.memory_records")
+
+
+def test_a_revision_naming_another_item_moves_the_link_and_retracts_its_confirmations(
+    world: World,
+) -> None:
+    first = write(record(key="k1"))
+    owner = world.owner(first.memory_key)
+    confirm(world, owner, ISSUE_2)
+    confirm(world, owner, ISSUE_2, person="cy@example.com")
+
+    write(record(ISSUE_3, key="k1"))
+
+    assert world.live(owner) == [(*LEAD, ISSUE_3, "inferred", "lead")]
+
+
+def test_a_revision_naming_the_same_item_keeps_its_confirmation(world: World) -> None:
+    first = write(record(key="k1"))
+    owner = world.owner(first.memory_key)
+    confirm(world, owner, ISSUE_2)
+
+    write(record(key="k1", summary="Still the retry loop."))
+
+    assert world.live(owner) == [
+        (*LEAD, ISSUE_2, "inferred", "lead"),
+        ("person:ana@example.com", "suspected_cause", ISSUE_2, "decided", "strong"),
+    ]
+
+
+def test_a_later_write_of_the_key_is_what_the_lease_asserts(world: World) -> None:
+    """The head read under the lease names another record of the key, which a later
+    write stored first: its item is asserted, with its writer identity."""
+    key = (NS, SCHEMA, "k1")
+    world.on_take.append(lambda: world.put_head(key, ISSUE_3, record_id="later"))
+
+    out = write(record(key="k1"))
+
+    assert out.finding is not None and out.finding.from_address == ISSUE_3
+    assert world.live(world.owner("k1")) == [(*LEAD, ISSUE_3, "inferred", "lead")]
+
+
+def test_a_later_head_naming_no_item_asserts_nothing(world: World) -> None:
+    key = (NS, SCHEMA, "k1")
+    world.on_take.append(lambda: world.put_head(key, "no address", record_id="later"))
+
+    out = write(record(key="k1"))
+
+    assert out.finding is None and world.links.calls == []
+
+
+def test_a_replica_without_the_record_cannot_move_the_link_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replica that has not received the record answers the previous one unless the
+    read is sequential: the lease's read sees the new record, so the new item is asserted
+    as the record's own and the old item's confirmation is retracted."""
+    first = write(record(key="k1"))
+    owner = world.owner(first.memory_key)
+    confirm(world, owner, ISSUE_2)
+    previous = world.head((NS, SCHEMA, "k1"))
+    assert previous is not None
+
+    def lagging(keys: Any) -> dict[Any, RecordHead]:
+        if not ch.sequential_reads_active():
+            return {k: previous for k in keys}
+        return {k: h for k in keys if (h := world.head(k)) is not None}
+
+    rebuilt: list[Any] = []
+    real = findings.prepare_from_head
+
+    async def spy(f: Any, head: Any) -> Any:
+        rebuilt.append(head)
+        return await real(f, head)
+
+    monkeypatch.setattr(findings, "prepare_from_head", spy)
+    world.answer_heads = lagging
+    out = write(record(ISSUE_3, key="k1"))
+
+    assert out.finding is not None and out.finding.from_address == ISSUE_3
+    assert rebuilt == []
+    assert world.live(owner) == [(*LEAD, ISSUE_3, "inferred", "lead")]
+
+
+# --- after the record is stored ----------------------------------------------------------
+
+
+def test_a_lease_held_elsewhere_answers_busy_and_the_record_stands(world: World) -> None:
+    world.busy.add(f"finding:{ORG}:{world.owner('k1')}")
+    with pytest.raises(OverloadedError) as refused:
+        write(record(key="k1"))
+
+    assert refused.value.extra == {"retry_after_s": 1, "reason": "finding_busy"}
+    assert refused.value.message == mark_notes.refusal_text("finding_busy_stored")
+    assert refused.value.message.startswith("The record is stored")
+    assert len(world.active((NS, SCHEMA, "k1"))) == 1 and world.links.calls == []
+
+
+def test_a_link_store_error_answers_unlinked_and_writing_again_links_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = item_links_write.assert_links
+
+    async def failing(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("link store unavailable")
+
+    monkeypatch.setattr(item_links_write, "assert_links", failing)
+    with pytest.raises(OverloadedError) as refused:
+        write(record(key="k1"))
+
+    assert refused.value.extra == {"retry_after_s": 1, "reason": "finding_unlinked"}
+    assert refused.value.message.startswith("The record is stored")
+    assert len(world.active((NS, SCHEMA, "k1"))) == 1
+
+    monkeypatch.setattr(item_links_write, "assert_links", real)
+    out = write(record(key="k1"))
+
+    assert len(world.active((NS, SCHEMA, "k1"))) == 1
+    assert out.finding is not None
+    assert world.live(world.owner("k1")) == [(*LEAD, ISSUE_2, "inferred", "lead")]
+
+
+def test_the_head_read_binds_every_key_on_the_sort_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store's statement: the tuple key after `org`, active and untombstoned, one row
+    per key, as a decision read under the lease."""
+    fake = RecordingCH(strict=False)
+    asyncio.run(record_store.key_heads(ORG, [(NS, SCHEMA, "b"), (NS, SCHEMA, "a")], ch=fake))
+
+    (statement,) = fake.statements("FROM loom.memory_records FINAL")
+    assert statement.params == {"org": ORG, "keys": [(NS, SCHEMA, "a"), (NS, SCHEMA, "b")]}

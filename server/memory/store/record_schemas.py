@@ -21,13 +21,14 @@ SchemaRows = tuple[dict[str, Any], list[dict[str, Any]]]
 
 
 async def by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
-    """The name's schema unless tombstoned: its id, name, description and status. Postgres
-    reads its `fields` in the same row; ClickHouse reads them in `fields`."""
+    """The name's schema unless tombstoned: its id, name, description, status and declared
+    link (`link_json`). Postgres reads its `fields` in the same row; ClickHouse reads them
+    in `fields`."""
     if pg.enabled():
         return await pg_record_schemas.by_name(org, namespace, name)
     return await _default_client().query_one(
         """
-        SELECT toString(schema_id) AS schema_id, name, description, status
+        SELECT toString(schema_id) AS schema_id, name, description, status, link_json
         FROM loom.memory_schemas FINAL
         WHERE org = {org:String}
           AND namespace = {ns:String}
@@ -123,6 +124,7 @@ async def approve(
                 "name": name,
                 "description": str(row.get("description") or ""),
                 "status": status,
+                "link_json": str(row.get("link_json") or ""),
                 "version": version,
                 "created_at": now,
                 "created_by": created_by,
@@ -150,8 +152,8 @@ async def add_fields(
 async def namespace_schemas(
     org: str, namespace: str, *, include_proposed: bool, limit: int
 ) -> list[dict[str, Any]]:
-    """The namespace's schemas in name order, each with its `fields`: the active ones, or
-    every one not tombstoned with `include_proposed`."""
+    """The namespace's schemas in name order, each with its declared link and its `fields`:
+    the active ones, or every one not tombstoned with `include_proposed`."""
     if pg.enabled():
         return await pg_record_schemas.namespace_schemas(
             org, namespace, include_proposed=include_proposed, limit=limit
@@ -159,7 +161,7 @@ async def namespace_schemas(
     status_filter = "" if include_proposed else "AND status = 'active'"
     rows = await _default_client().query_all(
         f"""
-        SELECT toString(schema_id) AS schema_id, name, description, status
+        SELECT toString(schema_id) AS schema_id, name, description, status, link_json
         FROM loom.memory_schemas FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -182,6 +184,7 @@ _COPIED = (
     "name",
     "description",
     "status",
+    "link_json",
     "version",
     "created_at",
     "created_by",

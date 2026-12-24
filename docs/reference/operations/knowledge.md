@@ -1172,6 +1172,30 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `labels_to_pass` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
 | `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
 
+## `knowledge.links.confirm`
+
+`knowledge.links.confirm`: a person who administers the namespace adds their decided assertion of a finding's link, carrying the record's identity tuple, so the record's erasure removes it too.
+
+`POST /v1/knowledge.links.confirm` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `finding` | `str` | required | The finding's address as the link read shows it: record:&lt;namespace>/&lt;schema>/&lt;key>. |
+| `from_address` | `str` | required | The item address the link shows at its other end; a finding revised since then answers 409 `finding_changed`, naming the address it holds now. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `finding` | `str` | The finding's address, echoed. |
+| `relation` | `str` | The relation as the namespace stores it. |
+| `from_address` | `str` | The link's two ends, canonical. |
+| `to_address` | `str` |  |
+| `basis` | `Literal['decided']` | The confirmation's basis: a person decided it. |
+| `authority` | `Literal['strong', 'lead']` | `strong`, or `lead` for a relation whose links are leads whoever asserts them. |
+| `asserters` | `list[str]` | The live asserters of the link after the write: the agent and each confirming person. |
+| `written` | `bool` | False: the caller's confirmation was already live, and nothing was written. |
+
 ## `knowledge.list`
 
 Paginated listing of the documents of one namespace or several, for curation tools.

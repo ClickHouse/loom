@@ -472,6 +472,7 @@ def test_the_journal_files() -> None:
         "385_namespace_ontology_derived.sql",
         "386_served_text_derive_gate.sql",
         "387_linear_lifecycle_gate.sql",
+        "388_memory_schema_link.sql",
     ]
 
 

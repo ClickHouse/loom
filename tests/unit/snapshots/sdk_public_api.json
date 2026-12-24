@@ -4812,6 +4812,7 @@
               "description",
               "status",
               "created_by",
+              "link",
               "namespace"
             ]
           }

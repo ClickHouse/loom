@@ -2186,6 +2186,9 @@ type FieldRule = wire.FieldRule
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
+// FindingLink is a model used by Loom operations.
+type FindingLink = wire.FindingLink
+
 // FindingSection is a model used by Loom operations.
 type FindingSection = wire.FindingSection
 
@@ -2869,6 +2872,12 @@ type KnowledgeLinksAuditInput = wire.KnowledgeLinksAuditInput
 
 // KnowledgeLinksAuditOutput is the response from knowledge.links.audit.
 type KnowledgeLinksAuditOutput = wire.KnowledgeLinksAuditOutput
+
+// KnowledgeLinksConfirmInput is the request to knowledge.links.confirm.
+type KnowledgeLinksConfirmInput = wire.KnowledgeLinksConfirmInput
+
+// KnowledgeLinksConfirmOutput is the response from knowledge.links.confirm.
+type KnowledgeLinksConfirmOutput = wire.KnowledgeLinksConfirmOutput
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry = wire.KnowledgeListEntry
@@ -5992,6 +6001,9 @@ type SchemaFieldInput = wire.SchemaFieldInput
 
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
+
+// SchemaLinkInput is a model used by Loom operations.
+type SchemaLinkInput = wire.SchemaLinkInput
 
 // ScopeStatus is a model used by Loom operations.
 type ScopeStatus = wire.ScopeStatus
@@ -10584,6 +10596,17 @@ func (s KnowledgeService) LinksAudit(ctx context.Context, in KnowledgeLinksAudit
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeLinksAuditOutput](s.client, ctx, "knowledge.links.audit", in)
+}
+
+// LinksConfirm calls knowledge.links.confirm.
+func (s KnowledgeService) LinksConfirm(ctx context.Context, in KnowledgeLinksConfirmInput) (*KnowledgeLinksConfirmOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLinksConfirmOutput](s.client, ctx, "knowledge.links.confirm", in)
 }
 
 // List calls knowledge.list.
@@ -15720,6 +15743,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.legal_hold.release":           {idempotent: false, readOnly: false, replays: true},
 	"knowledge.legal_hold.update":            {idempotent: false, readOnly: false, replays: true},
 	"knowledge.links.audit":                  {idempotent: false, readOnly: false, replays: true},
+	"knowledge.links.confirm":                {idempotent: true, readOnly: false, replays: true},
 	"knowledge.list":                         {idempotent: true, readOnly: true, replays: true},
 	"knowledge.move":                         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.outline":                      {idempotent: true, readOnly: true, replays: true},

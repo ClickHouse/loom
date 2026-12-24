@@ -473,6 +473,10 @@ _INSTEAD: dict[str, str] = {
         "import or cancels one",
         "the CLI's `loom call` with this operation",
     ),
+    "knowledge.links.confirm": person_decision(
+        "in the Library document view's Links section → Confirm, which a namespace admin uses",
+        "the CLI's `loom call` with this operation, the finding's address and the item's address",
+    ),
     # The proof is the person's sign-in with the alias, from a form their browser posts.
     "person.alias_confirm": person_decision(
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "

@@ -79,6 +79,7 @@ _memory_protected: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
 _links_derived_evaluations: Any = None
+_findings: Any = None
 _links_written: Any = None
 _links_deferred: Any = None
 _link_read_seconds: Any = None
@@ -428,7 +429,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _link_read_cuts
-    global _extractor_matches, _memory_protected, _links_derived_evaluations
+    global _extractor_matches, _memory_protected, _links_derived_evaluations, _findings
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -503,6 +504,15 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_derived_evaluations = meter.create_counter(
         name="loom.links.derived_evaluations",
         description="Derived rule walks of a links read, by outcome",
+        unit="1",
+    )
+    # Agent findings, records of a schema that declares a link, by `event`, a closed set:
+    # `written` (a record write asserted its link), `confirmed` (a person's confirmation)
+    # and `refused` (a confirmation refused on the finding itself); and by `relation`
+    # (capped per process, `label_cap`).
+    _findings = meter.create_counter(
+        name="loom.findings",
+        description="Agent findings written, confirmed or refused, by event and relation",
         unit="1",
     )
     # Links reads cut short, once a read by `reason`: limit (a node's `limit`, or past an
@@ -2977,6 +2987,22 @@ def record_link_read(
         )
         for reason in cuts:
             _link_read_cuts.add(1, attributes={"reason": str(reason)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+FINDING_EVENTS: Final = ("written", "confirmed", "refused")
+
+
+@public_only
+def record_finding(event: str, relation: str) -> None:
+    """Count one finding event (`FINDING_EVENTS`; any other is dropped) of `relation`, a
+    capped label (`label_cap.capped`). Never raises."""
+    if _findings is None or event not in FINDING_EVENTS:
+        return
+    try:
+        label = label_cap.capped("findings.relation", str(relation)[:64])
+        _findings.add(1, attributes={"event": event, "relation": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

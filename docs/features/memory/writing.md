@@ -1860,6 +1860,104 @@ They answer predicate questions without parsing text.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
 
+### Findings as links
+
+A schema that declares `link` turns each of its records into a finding: a lead link from
+the item its address field names to the record, asserted by the agent that wrote it. A
+namespace admin who confirms the finding makes the link decided.
+
+```json
+{
+  "namespace": "eng",
+  "name": "finding",
+  "description": "An agent's finding about an item",
+  "fields": [
+    { "name": "item", "type": "string", "identity": true },
+    { "name": "summary", "type": "string", "required": true }
+  ],
+  "link": { "relation": "suspected_cause", "address_field": "item" }
+}
+```
+
+- `relation` is a relation the namespace registers that links an item to a record
+  ([team vocabulary](../team-vocabulary.md)); a derived or retired relation is refused.
+- `address_field` is a string identity field. Its value is the item's address.
+- `title_field` is the string field whose text a links read shows as the record's title.
+  Left out, register stores the first required string field that is not an identity
+  field (`summary` here); `memory_schema.list` serves the stored `link`.
+
+```bash
+loom call memory_schema.register --data @schema.json
+loom call memory.record.write --data @record.json
+```
+
+with `record.json`:
+
+```json
+{
+  "namespace": "eng",
+  "schema_name": "finding",
+  "fields": {
+    "item": { "value": "issue://example/app/2" },
+    "summary": { "value": "The retry loop drops the last page of results." }
+  }
+}
+```
+
+The write answers `finding`: the stored `relation`, the item's address as `from_address`
+and the record's address as `to_address`, `record:<namespace>/<schema>/<memory_key>` with
+each part percent-encoded. A write to a schema without `link` answers no `finding`.
+
+A links read of the item that asks for leads shows the finding:
+
+```bash
+loom call knowledge.get --namespace eng source_uri=issue://example/app/2 links.authority=all
+```
+
+The edge reads `basis: inferred`, `authority: lead` and `asserters: ["agent:<writer>"]`. Its
+record node has `kind: record` and the title field's text as `title`; its `address` is
+the record's, which `knowledge.get` does not read. Read the record with
+`memory.record.query`, filtering on the address field:
+
+```bash
+loom call memory.record.query --namespace eng schema_name=finding filters.item=issue://example/app/2
+```
+
+The finding is the row whose `memory_key` is the address's last segment percent-decoded:
+`record:eng/finding/finding%3A3f9a` names the key `finding:3f9a`. A record is shown only
+to a reader of its own namespace whose token is not bounded to one user, and only while it
+is active.
+
+A person who administers the namespace confirms the link they read:
+
+```bash
+loom call knowledge.links.confirm --namespace eng \
+  finding=record:eng/finding/finding%3A3f9a from_address=issue://example/app/2
+```
+
+The answer names the link with `basis: decided`, its `authority` (`strong`, or `lead` when
+the relation's authority class is `lead`), every `asserters` entry (the agent and the
+person) and `written: false` when the person had confirmed it already. Only a person
+confirms: an agent's token and MCP are refused 403 `person_only`, and a token bounded to
+one user is refused 403 before the op runs. A finding outside the namespace, or whose
+schema or record is not active, answers 404 as a missing one.
+
+Writing the record again with another address moves the link and retracts every
+confirmation of the old one. Both rows carry the record's identity tuple, so erasing the
+record's user removes the finding's link with the record, and a namespace erasure removes
+both. Erasing the admin who confirmed removes the confirmation, and the finding reads as
+the agent's lead again.
+
+| Reason               | Status | Answered by                                                 | Means                                                                                                                                                     |
+| -------------------- | ------ | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_link`       | 422    | `memory_schema.register`, `.propose`                        | `field` names the part at fault; a relation the namespace refuses answers its own reason at `link.relation`. Nothing is written.                          |
+| `invalid_address`    | 422    | `memory.record.write`                                       | The address field holds no item address (`scheme:rest`), or the key makes an address over 2,048 characters. Nothing is stored.                            |
+| `not_a_finding`      | 422    | `knowledge.links.confirm`                                   | The record's schema declares no link. Nothing is confirmed.                                                                                               |
+| `finding_changed`    | 409    | `knowledge.links.confirm`                                   | Code `PRECONDITION_FAILED`, keyed on `detail.reason`: the record now names `current_address`. Read the links again.                                       |
+| `finding_busy`       | 503    | both                                                        | Another write of the finding holds it. After a record write the record is stored: write it again to link it. A confirmation confirmed nothing: try again. |
+| `finding_unlinked`   | 503    | `memory.record.write`                                       | The record is stored and its link is not: write the record again to link it.                                                                              |
+| `rollout_incomplete` | 503    | `memory_schema.register`, `.propose`, `memory.record.write` | A replica still runs a build that stores no link: retry once the upgrade is done.                                                                         |
+
 ## Change webhooks
 
 A product built on Loom (a chat service that shows a user what the assistant remembers,
@@ -2103,6 +2201,15 @@ Conflict and duplicate settings are in
 - **A misspelled argument is refused** (422 `UNKNOWN_ARGUMENT`); an unknown one with no
   close match is served and named in `ignored_args`.
 - Error codes are in the [errors reference](../../reference/errors.md).
+
+## Where to use it
+
+- `memory_schema.register` ([reference](../../reference/operations/memory_schema.md#memory_schemaregister)):
+  in the dashboard, Settings → Structure; `loom call memory_schema.register`, which also
+  takes `link` ([findings as links](#findings-as-links)); over MCP, through `loom_op`.
+- `knowledge.links.confirm` ([reference](../../reference/operations/knowledge.md#knowledgelinksconfirm)):
+  not in the dashboard yet; `loom call knowledge.links.confirm`. It is not served over
+  MCP: only a person confirms a finding.
 
 ## Related
 

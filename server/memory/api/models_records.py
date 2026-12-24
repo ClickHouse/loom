@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.core.content_tag import CONTENT
+from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import IdentityName, RecordTime
 from server.operations.arguments import PerItemInput
@@ -55,6 +56,18 @@ class SchemaFieldInput(BaseModel):
     description: str = ""
 
 
+class SchemaLinkInput(ClosedModel):
+    # The relation from the item a record names to the record: a relation this namespace
+    # has registered (an inverse spelling or an alias is accepted), never a derived one.
+    relation: str = Field(min_length=1, max_length=64)
+    # The string identity field that holds the item's address (scheme:rest), such as
+    # issue://example/app/2.
+    address_field: str = Field(min_length=1, max_length=64)
+    # The string field whose value titles the finding where its link is read; default: the
+    # first required string field that is not an identity field.
+    title_field: str | None = Field(default=None, min_length=1, max_length=64)
+
+
 class MemorySchemaRegisterInput(BaseModel):
     org: str
     namespace: str
@@ -69,6 +82,10 @@ class MemorySchemaRegisterInput(BaseModel):
     # For `memory_schema.register`, `active` is writable at once and `proposed` waits
     # for approval; `memory_schema.propose` always stores `proposed`, regardless of this field.
     status: Literal["active", "proposed"] = "active"
+    # Each record of the schema reads as a lead link from the item its address_field names
+    # to the record, attributed to the writing agent; a namespace admin confirms it with
+    # knowledge.links.confirm. Not on a built-in record kind's schema. Default: none.
+    link: SchemaLinkInput | None = None
 
 
 class MemorySchemaRegisterOutput(BaseModel):
@@ -109,6 +126,9 @@ class MemorySchemaSummary(BaseModel):
     description: Annotated[str, CONTENT] = ""
     status: str = "active"
     fields: list[SchemaFieldOutput] = Field(default_factory=list)
+    # The declared link, with the title field register chose; null for none, or for one
+    # this build cannot read.
+    link: SchemaLinkInput | None = None
 
 
 class MemorySchemaListOutput(AudienceEcho):
@@ -194,6 +214,15 @@ class MemoryRecordWriteInput(PerItemInput, AudienceInput):
         return _uuid_or_none(v, "memory_id must be a memory id (a UUID), or omitted")
 
 
+class FindingLink(BaseModel):
+    # The relation as the namespace stores it.
+    relation: str
+    # The link's two ends, canonical: the item the record names and the record itself,
+    # record:<namespace>/<schema>/<memory_key>, each part percent-encoded.
+    from_address: str
+    to_address: str
+
+
 class MemoryRecordWriteOutput(AudienceEcho):
     # The new record's id; every write mints a fresh one.
     record_id: str
@@ -216,6 +245,8 @@ class MemoryRecordWriteOutput(AudienceEcho):
     superseded_record_id: str = ""
     # Field disagreements with the superseded record written to the conflicts table.
     conflicts: int = 0
+    # The lead link the record asserts when its schema declares `link`; left out otherwise.
+    finding: FindingLink | None = Field(default=None, exclude_if=lambda value: value is None)
     # The fields of the record written, and of the record this write superseded (None for
     # none): not on the wire.
     _fields: dict[str, Any] = PrivateAttr(default_factory=dict)
