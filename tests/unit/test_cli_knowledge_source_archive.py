@@ -520,6 +520,43 @@ def test_a_file_that_changes_under_the_upload_records_nothing(
     )
 
 
+def test_a_part_stored_under_another_hash_records_nothing(
+    server: Server, export: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    importing(server)
+    other = {"upload_id": "00000001-0000-4000-8000-000000000000", "sha256": "0" * 64}
+    server.uploads = [(201, other)]
+    assert run(str(export)) == 1
+    assert len(server.parts) == 1 and "dry_run" not in server.ops()
+    assert capsys.readouterr().err.strip() == (
+        "Part 1 of 3 was stored under another hash. "
+        "Parts already uploaded expire on their own; run the command again."
+    )
+
+
+def test_ctrl_c_during_the_upload_records_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    server: Server,
+    export: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    importing(server)
+    sends = server.post_bytes
+
+    def interrupt(url: str, data: bytes, token: str, timeout: float = 90.0) -> Any:
+        if len(server.parts) == 1:
+            raise KeyboardInterrupt
+        return sends(url, data, token, timeout)
+
+    monkeypatch.setattr(archive_cli, "post_bytes", interrupt)
+    assert run(str(export)) == 130
+    assert len(server.parts) == 1 and "dry_run" not in server.ops()
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "Stopped before the dry run: nothing was recorded. "
+        "Parts already uploaded expire on their own; run the command again."
+    )
+
+
 # ---- the preview ----------------------------------------------------------------------
 
 
