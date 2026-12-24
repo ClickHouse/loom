@@ -9,6 +9,7 @@ an absorb's source and a deployment move's stores take holds to the same."""
 from __future__ import annotations
 
 import asyncio
+import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -18,7 +19,7 @@ import clickhouse_connect
 import pytest
 from aiohttp import web
 from clickhouse_connect.driver import httputil
-from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core.ch import ExternalCHClient
 from server.core.remote_ch import blocking_client, connect, driver_client, failure
@@ -372,6 +373,76 @@ async def test_a_blocking_client_by_name_goes_through_the_proxy_the_environment_
         await asyncio.to_thread(_blocking_error, lambda: _blocking(stage.first))
     assert stage.at_first == []
     assert stage.at_second and stage.at_second[0][0] == "POST"
+
+
+_PROXY_VARIABLES = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
+
+
+@pytest.mark.parametrize(
+    ("secure", "env", "asked"),
+    [
+        (True, {"HTTPS_PROXY": "http://tls-proxy:3128"}, {"https_proxy": "http://tls-proxy:3128"}),
+        (True, {"HTTP_PROXY": "http://plain-proxy:3128"}, {"https_proxy": None}),
+        (
+            False,
+            {"HTTP_PROXY": "http://plain-proxy:3128"},
+            {"http_proxy": "http://plain-proxy:3128"},
+        ),
+        (False, {"ALL_PROXY": "http://any-proxy:3128"}, {"http_proxy": None}),
+    ],
+)
+def test_a_blocking_client_takes_the_proxy_the_async_client_takes(
+    monkeypatch: pytest.MonkeyPatch, secure: bool, env: dict[str, str], asked: dict[str, Any]
+) -> None:
+    """`HTTPS_PROXY` alone over TLS, `HTTP_PROXY` alone on a plain connection, never
+    `ALL_PROXY`. The driver's own blocking factory would also take `HTTP_PROXY` over TLS."""
+    for name in _PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    pools: list[tuple[dict[str, Any], Any]] = []
+    build = httputil.get_pool_manager
+
+    def pool_manager(**keywords: Any) -> Any:
+        pools.append((keywords, build(**keywords)))
+        return pools[-1][1]
+
+    monkeypatch.setattr(httputil, "get_pool_manager", pool_manager)
+    monkeypatch.setattr(clickhouse_connect, "get_client", lambda **kw: _Built())
+    try:
+        blocking_client(host="ch.example.com", port=8443 if secure else 8123, secure=secure)
+        assert [keywords for keywords, _ in pools] == [asked]
+    finally:
+        for _, pool in pools:
+            httputil._close_pool_manager(pool)
+
+
+class _Built:
+    """What the driver's factory answers, without a server."""
+
+    def __init__(self) -> None:
+        self._backend = type("Backend", (), {})()
+
+
+def test_a_blocking_client_that_cannot_start_leaves_no_pool_open() -> None:
+    """A start that fails closes the client's pool as the driver closes one it built:
+    cleared and out of the driver's list of pools, which it otherwise keeps for good."""
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+    before = set(httputil.all_managers)
+    with pytest.raises(OperationalError):
+        _blocking(port)
+    assert set(httputil.all_managers) == before
 
 
 def test_a_blocking_client_refuses_the_keywords_that_shape_the_drivers_pool() -> None:

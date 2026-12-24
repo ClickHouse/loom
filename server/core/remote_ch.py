@@ -95,14 +95,17 @@ _POOL_KEYWORDS = frozenset(
 def blocking_client(*, host: str, port: int, secure: bool, **arguments: Any) -> Any:
     """The blocking clickhouse-connect client of a ClickHouse a URL names, which a thread
     reads: an absorb's source, which a platform admin names in `instance.absorb` and the
-    worker opens after the outbound host gate, and the stores a deployment move names. It
-    takes the keywords of the driver's factory but those that shape its pool, and the
-    factory builds it on a pool of its own, whose every request is sent with
+    worker opens after the outbound host gate, and the stores a deployment move copies
+    between. It takes the keywords of the driver's factory but those that shape its pool,
+    and the factory builds it on a pool of its own, whose every request is sent with
     `redirect=False`: a redirect is an answer with its status, which fails the statement,
-    from the first statement on. It connects by name, through the proxy the environment
-    names as the driver reads it, `HTTPS_PROXY` over TLS and `HTTP_PROXY` on a plain
-    connection, never `ALL_PROXY` (`tests/unit/test_remote_ch_follows_no_redirect.py`)."""
+    from the first statement on. The client owns the pool, so closing the client closes
+    it. It connects by name, through the proxy the environment names as the async client
+    reads it, `HTTPS_PROXY` over TLS and `HTTP_PROXY` on a plain connection, never
+    `ALL_PROXY`; the driver's own blocking factory also takes `HTTP_PROXY` over TLS when
+    `HTTPS_PROXY` is unset (`tests/unit/test_remote_ch_follows_no_redirect.py`)."""
     import clickhouse_connect
+    from clickhouse_connect.driver import httputil
     from clickhouse_connect.driver.httputil import check_env_proxy, get_pool_manager
 
     if shaping := sorted(_POOL_KEYWORDS & arguments.keys()):
@@ -125,7 +128,8 @@ def blocking_client(*, host: str, port: int, secure: bool, **arguments: Any) -> 
             host=host, port=int(port), secure=secure, pool_mgr=pool, **arguments
         )
     except BaseException:
-        pool.clear()
+        # As the driver closes a pool it built: cleared and out of its list of pools.
+        httputil._close_pool_manager(pool)
         raise
     # The driver closes only a pool it built; this one is the client's alone.
     client._backend.owns_pool_manager = True

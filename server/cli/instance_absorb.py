@@ -314,7 +314,11 @@ def source_orgs(request: Request) -> list[str]:
     what its absorb left here."""
     if request.orgs:
         return sorted(set(request.orgs))
-    return _checked(request, print).held_there
+    checked = _checked(request, print)
+    try:
+        return checked.held_there
+    finally:
+        checked.close()
 
 
 def _held_there(src: Any, database: str, side: _PgSide | None) -> list[str]:
@@ -349,6 +353,11 @@ class _Checked:
     # its absorb's key (`_taken_elsewhere`).
     moved_away: _Taken | None = None
 
+    def close(self) -> None:
+        """Close both clients: each owns its connection pool (`remote_ch.blocking_client`),
+        which the worker's process would otherwise keep open."""
+        _close_both(self.there[0], self.here[0])
+
 
 def _checked(request: Request, say: Say) -> _Checked:
     """Refuse a source this deployment takes no orgs from: its own stores, a source of
@@ -369,6 +378,30 @@ def _checked(request: Request, say: Say) -> _Checked:
     ):
         raise AbsorbRefused("the source is this deployment's own ClickHouse")
     src, dst = move_ch.connect(source), move_ch.connect(target)
+    try:
+        return _checks(request, say, here_pg, (src, source), (dst, target))
+    except BaseException:
+        _close_both(src, dst)
+        raise
+
+
+def _close_both(src: Any, dst: Any) -> None:
+    """Close the source's client and this deployment's, the second even when the first
+    fails to close."""
+    try:
+        src.close()
+    finally:
+        dst.close()
+
+
+def _checks(
+    request: Request, say: Say, here_pg: bool, there: tuple[Any, Any], here: tuple[Any, Any]
+) -> _Checked:
+    """`_checked`'s checks on the clients it opened."""
+    from server.cli import move_ch
+    from server.settings import settings
+
+    (src, source), (dst, target) = there, here
     side = _PgSide(request.postgres, request.postgres_password, settings.pg_dsn, say)
     pg_side = side if here_pg else None
     _check_here_version(dst, target.database, pg_side)
@@ -442,9 +475,19 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     """Run one absorb pass, a plan alone with `dry_run`; each line it reports goes to `say`.
     `stop` is asked between partitions: true ends the pass where it is, to resume later.
     The caller announces the orgs to this deployment's processes once they `landed`."""
+    checked = _checked(request, say)
+    try:
+        return _absorb_checked(checked, request, say, stop)
+    finally:
+        checked.close()
+
+
+def _absorb_checked(
+    checked: _Checked, request: Request, say: Say, stop: Callable[[], bool]
+) -> Outcome:
+    """`absorb`'s pass on the clients `_checked` opened."""
     from server.cli import consolidate_ch as cc
 
-    checked = _checked(request, say)
     (src, source), (dst, target) = checked.there, checked.here
     pg_side, held_there = checked.pg_side, checked.held_there
     whole = _orgs_of_whole(checked) if not (request.orgs or held_there) else []
@@ -567,14 +610,27 @@ def abandon(absorb_id: str, *, dry_run: bool = True, say: Say = print) -> Outcom
     orgs are served here. Its callers hold `ABSORB_LEASE` while it deletes, so no pass runs
     beside it; a dry run reports what it deletes, and an abandon stopped part way runs
     again."""
+    from server.cli import move_ch
+    from server.settings import settings
+
+    here_pg = _refuse_lite_or_cell(postgres=False)
+    target = move_ch.server_endpoint(_here(settings))
+    dst = move_ch.connect(target)
+    try:
+        return _abandon_on(dst, target.database, here_pg, absorb_id, dry_run=dry_run, say=say)
+    finally:
+        dst.close()  # it owns its connection pool (`remote_ch.blocking_client`)
+
+
+def _abandon_on(
+    dst: Any, database: str, here_pg: bool, absorb_id: str, *, dry_run: bool, say: Say
+) -> Outcome:
+    """`abandon` on this deployment's ClickHouse client `dst`."""
     from server.cli import consolidate_ch as cc
     from server.cli import move_ch
     from server.core import object_store as objects
     from server.settings import settings
 
-    here_pg = _refuse_lite_or_cell(postgres=False)
-    target = move_ch.server_endpoint(_here(settings))
-    dst, database = move_ch.connect(target), target.database
     absorb = next((a for a in absorbs_here.unlanded_in(dst, database) if a.key == absorb_id), None)
     if absorb is None:
         if _landed(dst, database, absorb_id):

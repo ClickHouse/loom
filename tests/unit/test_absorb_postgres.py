@@ -26,6 +26,15 @@ from tests.unit.schema_ddl import pg_column_lines
 _TAKEN_AT = datetime(2030, 1, 1)
 
 
+class _Client:
+    """A client fake: the absorb closes each client it opens once it is done with it."""
+
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
 def _pg_org_tables() -> dict[str, str]:
     """Each Postgres table with an `org` column: its body."""
     return {
@@ -359,7 +368,7 @@ def test_the_postgres_copy_runs_once_before_the_first_identity_table(
     seen: list[str] = []
     names = ("memory", "tasks", "document_blobs", "blob_uploads", "namespaces", "org_directory")
     tables = {n: object() for n in names}
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
     monkeypatch.setattr(cc, "org_tables", lambda client, db: tables)
     monkeypatch.setattr(move_ch, "check_columns", lambda source, target, alias: [])
     monkeypatch.setattr(cc, "recorded", lambda client, db, absorb_id: {})
@@ -404,7 +413,7 @@ def test_the_units_after_the_postgres_copy_take_the_absorb_as_committed(
     """The Postgres side's copy marks the absorb committed once it returns, so every unit
     after it in the pass takes the path that deletes no row of the orgs here."""
     tables = {n: object() for n in ("memory", "namespaces")}
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
     monkeypatch.setattr(cc, "org_tables", lambda client, db: tables)
     monkeypatch.setattr(move_ch, "check_columns", lambda source, target, alias: [])
     monkeypatch.setattr(cc, "recorded", lambda client, db, absorb_id: {})
@@ -451,8 +460,8 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     )
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
     checked = ia._Checked(
-        (object(), endpoint),
-        (object(), endpoint),
+        (_Client(), endpoint),
+        (_Client(), endpoint),
         object() if postgres else None,  # type: ignore[arg-type]
         "d",
         ["globex"],
@@ -626,7 +635,7 @@ def test_an_absorb_refuses_while_a_first_boot_step_is_open_on_either_side(
     clients: list[object] = []
 
     def connect(endpoint: object) -> object:
-        clients.append(object())
+        clients.append(_Client())
         return clients[-1]
 
     asked: list[tuple[object, ...]] = []
@@ -673,7 +682,7 @@ def test_a_source_moved_away_is_held_for_the_pass_before_the_checks_it_would_fai
         raise moved
 
     monkeypatch.setattr(instance_absorb, "_refuse_this_deployment", lambda request: True)
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
     monkeypatch.setattr(move_ch, "refuse_rebuilding", unchecked)
     monkeypatch.setattr(instance_absorb, "_source_deployment", lambda *a: ("clickhouse", "d1"))
     monkeypatch.setattr(instance_absorb, "_check_here_version", lambda *args: None)
@@ -718,7 +727,7 @@ def test_an_absorb_refuses_a_source_whose_plain_rows_wait_for_its_seal(
         raise Past
 
     monkeypatch.setattr(instance_absorb, "_refuse_this_deployment", lambda request: True)
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
     monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
     monkeypatch.setattr(instance_absorb, "_source_deployment", lambda *a: ("postgres", "d1"))
     monkeypatch.setattr(instance_absorb, "_check_here_version", lambda *args: None)

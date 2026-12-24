@@ -53,6 +53,15 @@ URL = "https://loom@ch.team-a:8443/loom"
 _TAKEN_AT = datetime(2030, 1, 1)
 
 
+class _Client:
+    """A client fake: the absorb closes each client it opens once it is done with it."""
+
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
 @pytest.fixture(autouse=True)
 def _first_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each pass here runs with no abandon of it begun, and with the source not moved away
@@ -126,7 +135,7 @@ def test_retention_of_their_own_is_read_from_the_source_s_authority() -> None:
 def _checked(side: Any = None, held: tuple[str, ...] = ("acme",)) -> Any:
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
     return ia._Checked(
-        (object(), endpoint), (object(), endpoint), side, "d", list(held), ia._Telemetry("", "")
+        (_Client(), endpoint), (_Client(), endpoint), side, "d", list(held), ia._Telemetry("", "")
     )
 
 
@@ -1206,10 +1215,83 @@ async def test_a_pass_cut_off_stops_the_copy_and_waits_for_its_thread() -> None:
     assert ended.is_set()
 
 
+def _opening(opened: list[_Client]) -> Callable[[Any], _Client]:
+    """A `move_ch.connect` that keeps each client it opens in `opened`."""
+
+    def connect(endpoint: Any) -> _Client:
+        opened.append(_Client())
+        return opened[-1]
+
+    return connect
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_copy_closes_both_clients_whether_it_copies_or_refuses(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Each client owns its connection pool, which the worker's process would keep."""
+    opened: list[_Client] = []
+    monkeypatch.setattr(move_ch, "connect", _opening(opened))
+
+    def copy(a: Any, src: Any, dst: Any) -> Any:
+        if fails:
+            raise move_ch.MoveRefused("the source's tables differ from this deployment's")
+        return "report"
+
+    monkeypatch.setattr(cc, "_absorb_all", copy)
+    endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
+    a = cc.Absorb(endpoint, endpoint, ["globex"], "r", "absorb:d:globex", None)
+    if fails:
+        with pytest.raises(move_ch.MoveRefused):
+            cc.absorb_all(a)
+    else:
+        assert cc.absorb_all(a) == "report"
+    assert [c.closed for c in opened] == [True, True]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_pass_closes_the_clients_its_checks_opened(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    checked = _checked()
+    monkeypatch.setattr(ia, "_checked", lambda request, say: checked)
+
+    def run(c: Any, request: Any, say: Any, stop: Any) -> Any:
+        if fails:
+            raise ia.AbsorbRefused("an abandon of the absorb began here")
+        return "landed"
+
+    monkeypatch.setattr(ia, "_absorb_checked", run)
+    request = ia.Request(clickhouse="https://team-a:8443/loom")
+    if fails:
+        with pytest.raises(ia.AbsorbRefused):
+            ia.absorb(request)
+    else:
+        assert ia.absorb(request) == "landed"
+    assert (checked.there[0].closed, checked.here[0].closed) == (True, True)
+
+
+def test_an_abandon_closes_its_client_when_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[_Client] = []
+    here = move_ch.Endpoint("here", "loom", lambda: None, "server")
+    monkeypatch.setattr(ia, "_refuse_lite_or_cell", lambda postgres: False)
+    monkeypatch.setattr(ia, "_here", lambda settings: None)
+    monkeypatch.setattr(move_ch, "server_endpoint", lambda address: here)
+    monkeypatch.setattr(move_ch, "connect", _opening(opened))
+
+    def unknown(*args: Any, **kwargs: Any) -> Any:
+        raise ia.AbsorbRefused("no absorb absorb:d:acme is begun here and not landed")
+
+    monkeypatch.setattr(ia, "_abandon_on", unknown)
+    with pytest.raises(ia.AbsorbRefused):
+        ia.abandon("absorb:d:acme")
+    assert [c.closed for c in opened] == [True]
+
+
 def test_the_copy_stops_between_tables_once_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     copied: list[str] = []
     tables = {n: object() for n in ("memory", "tasks", "namespaces")}
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
     monkeypatch.setattr(cc, "org_tables", lambda client, db: tables)
     monkeypatch.setattr(move_ch, "check_columns", lambda source, target, alias: [])
     monkeypatch.setattr(cc, "recorded", lambda client, db, absorb_id: {})
@@ -1250,7 +1332,7 @@ def test_a_live_pass_holds_back_the_bots_with_the_accounts_and_grants(
         "org_directory",
     )
     tables = {n: object() for n in names}
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
     monkeypatch.setattr(cc, "org_tables", lambda client, db: tables)
     monkeypatch.setattr(move_ch, "check_columns", lambda source, target, alias: [])
     monkeypatch.setattr(cc, "recorded", lambda client, db, absorb_id: {})
@@ -1286,7 +1368,7 @@ def test_the_last_pass_reads_the_names_other_orgs_bots_hold_once_for_bots_and_re
     and not the bot, or the other way round."""
     steps: list[Any] = []
     tables = {n: object() for n in ("memory", "service_accounts", cc.BOTS, "namespaces")}
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
     monkeypatch.setattr(cc, "org_tables", lambda client, db: tables)
     monkeypatch.setattr(move_ch, "check_columns", lambda source, target, alias: [])
     monkeypatch.setattr(cc, "recorded", lambda client, db, absorb_id: {})
@@ -1597,7 +1679,7 @@ class _Here:
         monkeypatch.setattr(ia, "_refuse_lite_or_cell", lambda *, postgres: kw.get("pg", False))
         monkeypatch.setattr(ia, "_here", lambda settings: None)
         monkeypatch.setattr(move_ch, "server_endpoint", lambda address: here)
-        monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+        monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
         monkeypatch.setattr(move_ch, "telemetry_database", lambda client, database: "sli")
         monkeypatch.setattr(ia, "_landed", lambda dst, database, key: key in self.landed)
         monkeypatch.setattr(absorb_objects, "here", lambda: absorb_objects.Relocation("s3://b/r"))
