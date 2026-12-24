@@ -426,9 +426,8 @@ server/llm/fallback.py::FallbackLLMClient.complete::2                           
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
 server/llm/openai.py::_error_body::1                                                   noted_by_caller  # None sends the 400 on: OpenAILLMClient._read raises it in _raise_for_status
 server/memory/app/amend.py::_mirror_start::1                                           write
-server/memory/app/apply.py::_mirror::1                                                 write
 server/memory/app/apply.py::apply_one::1                                               write
-server/memory/app/apply.py::mirror::1                                                  write  # the search copy of a row memory.apply already stored; the drift repair writes it again
+server/memory/app/apply.py::mirror::1                                                  write
 server/memory/app/ask/cascade.py::_first_answer::1                                     full_answer_fallback
 server/memory/app/ask/handler.py::_record_contradiction._bg::1                         write
 server/memory/app/ask/handler.py::_schedule_cited_used._bg::1                          write
