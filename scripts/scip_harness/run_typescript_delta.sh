@@ -585,7 +585,8 @@ if [[ "$BASE" != "--full" ]]; then
     rewrite=()
     [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" --tree "$WORK/tree.json" \
-      "${UMBRELLA[@]}" "${rewrite[@]}" --base "$BASE" "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
+      "${UMBRELLA[@]}" "${rewrite[@]}" --base "$BASE" --refused-file-list "$WORK/refused.txt" \
+      "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
@@ -602,6 +603,14 @@ if [[ "$BASE" != "--full" ]]; then
     # still drop out of the compiler rows. An unowned config does not rebuild anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] && has_config; then
       CONFIG_ONLY_REBUILD=1
+    fi
+    if [[ -s "$WORK/refused.txt" ]]; then
+      # A file a changed config leaves to a project whose config scip-typescript refuses
+      # gets its document from no run: it keeps the rows the project that listed it built,
+      # listed as skipped, so marked stale, which the moved watermark would otherwise vouch
+      # for. The config's change selects a member and converts the whole index, so the
+      # converter lists each of them.
+      CONVERT_ARGS+=(--failed-unless-indexed "$WORK/refused.txt")
     fi
   fi
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then

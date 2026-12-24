@@ -2220,18 +2220,23 @@ def test_a_referenced_project_whose_tsconfig_fails_to_load_fails_the_pass(
     assert "convert" not in (tmp_path / "calls").read_text()
 
 
-def _shared_errored(tmp_path: Path) -> tuple[Path, str]:
+def _shared_errored(
+    tmp_path: Path,
+    app: dict[str, Any] | None = None,
+    shared: dict[str, Any] | None = None,
+) -> tuple[Path, str]:
     """The root names `app` and `m1`; `m1` references `shared`, which no member names and
     whose config names an option tsc 5.9.3 rejects (TS5025), and `app` lists
-    `../shared/x.ts`, which it owns, as an error-free holder. `shared` holds view.ts and
-    view.tsx, of which tsc lists view.ts."""
+    `../shared/x.ts`, which it owns, as an error-free holder; `app` and `shared`, where
+    given, are those configs instead. `shared` holds view.ts and view.tsx, of which tsc
+    lists view.ts."""
     references = [{"path": "app"}, {"path": "m1"}]
-    shared = {"compilerOptions": {"strictt": True}, "include": ["."]}
+    shared = shared or {"compilerOptions": {"strictt": True}, "include": ["."]}
     return _layout(
         tmp_path,
         {
             "tsconfig.json": json.dumps({"files": [], "references": references}),
-            "app/tsconfig.json": json.dumps({"files": ["a.ts", "../shared/x.ts"]}),
+            "app/tsconfig.json": json.dumps(app or {"files": ["a.ts", "../shared/x.ts"]}),
             "app/a.ts": "export const a = 1;\n",
             "m1/tsconfig.json": json.dumps(
                 {"include": ["."], "references": [{"path": "../shared"}]}
@@ -2245,19 +2250,75 @@ def _shared_errored(tmp_path: Path) -> tuple[Path, str]:
     )
 
 
-def test_a_file_a_config_leaves_to_a_project_whose_config_does_not_load_runs_it_not(
-    tmp_path: Path,
+# app's config at the base and at the head of a window that leaves x.ts to `shared`
+# (`_shared_errored`): it stops naming x.ts in `files`, or the directory of x.ts in
+# `include`, or excludes x.ts from that directory
+_APP_DROPS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "files": ({"files": ["a.ts", "../shared/x.ts"]}, {"files": ["a.ts"]}),
+    "include": ({"include": [".", "../shared"]}, {"include": ["."]}),
+    "exclude": (
+        {"include": [".", "../shared"]},
+        {"include": [".", "../shared"], "exclude": ["../shared/x.ts"]},
+    ),
+}
+
+# shared's config, which tsc 5.9.3 reports a diagnostic for: an option it rejects
+# (TS5025), or an `extends` that names no file (TS5083)
+_SHARED_REFUSED = {
+    "TS5025": {"compilerOptions": {"strictt": True}, "include": ["."]},
+    "TS5083": {"extends": "./missing.json", "include": ["."]},
+}
+
+
+@pytest.mark.parametrize(
+    ("drop", "refused"),
+    [("files", "TS5025"), ("include", "TS5025"), ("exclude", "TS5025"), ("files", "TS5083")],
+)
+def test_a_file_a_config_leaves_to_a_project_whose_config_does_not_load_is_skipped(
+    tmp_path: Path, drop: str, refused: str
 ) -> None:
-    """The window drops x.ts from app's `files`, which leaves x.ts to `shared`
-    (`_shared_errored`), whose config does not load: its run is known to fail, so the
-    window does not rebuild `m1` for it, and rebuilds `app` alone, while x.ts keeps its
-    rows."""
-    repo, base = _shared_errored(tmp_path)
-    (repo / "app/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
+    """The window drops x.ts from app's config (`_APP_DROPS`), which leaves x.ts, and
+    view.ts with the directory, to `shared` (`_shared_errored`), whose config does not load
+    (`_SHARED_REFUSED`): its run is known to fail, so the window does not rebuild `m1` for
+    it, and rebuilds `app` alone. No run gives the documents of the files it leaves to
+    `shared`, so the delta lists them as skipped: they keep the rows app's build wrote,
+    marked stale, which the moved watermark would otherwise vouch for."""
+    before, after = _APP_DROPS[drop]
+    repo, base = _shared_errored(tmp_path, before, _SHARED_REFUSED[refused])
+    (repo / "app/tsconfig.json").write_text(json.dumps(after))
     head = _commit(repo, "app drops x.ts")
     delta = _compiled_delta(tmp_path, repo, base, head)
     assert _targets(_runs((tmp_path / "calls").read_text())) == ["app"]
-    assert "shared/x.ts" not in delta["deleted_files"]
+    left = ["shared/view.ts", "shared/x.ts"] if drop == "include" else ["shared/x.ts"]
+    assert delta["skipped_files"] == left
+    assert not set(left) & set(delta["deleted_files"])
+    assert not set(left) & {f["path"] for f in delta["files"]}
+
+
+def test_a_file_a_config_leaves_to_a_member_whose_run_fails_is_skipped(tmp_path: Path) -> None:
+    """`app` and `lib` both list `../shared/x.ts`, which `app` owns, before `lib` by name.
+    The window drops it from app's `files`, which leaves it to `lib`, whose config loads:
+    the window rebuilds both, lib's run fails, a run no other member reads, and x.ts is
+    skipped with lib's own file, kept and marked stale."""
+    references = [{"path": "app"}, {"path": "lib"}]
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "app/tsconfig.json": json.dumps({"files": ["a.ts", "../shared/x.ts"]}),
+            "app/a.ts": "export const a = 1;\n",
+            "lib/tsconfig.json": json.dumps({"files": ["l.ts", "../shared/x.ts"]}),
+            "lib/l.ts": "export const l = 1;\n",
+            "shared/x.ts": "export const x = 1;\n",
+        },
+    )
+    (repo / "app/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
+    head = _commit(repo, "app drops x.ts")
+    delta = _compiled_delta(tmp_path, repo, base, head, {"BROKEN_PROJECT": "lib"})
+    assert _targets(_runs((tmp_path / "calls").read_text())) == ["app", "lib"]
+    assert [f["path"] for f in delta["files"]] == ["app/a.ts"]
+    assert delta["skipped_files"] == ["lib/l.ts", "shared/x.ts"]
+    assert delta["deleted_files"] == []
 
 
 def test_a_file_a_config_leaves_to_a_project_beside_one_whose_config_does_not_load_fails(
@@ -2740,8 +2801,9 @@ def test_a_member_whose_config_does_not_load_runs_only_for_its_own_change(
     """`bad`'s config names an option tsc 5.9.3 rejects (TS5025) and lists x.ts and b.ts;
     `app` lists x.ts too and owns it, as an error-free holder. The window deletes `app`,
     which leaves x.ts to `bad`: bad's run is known to fail, so the pass rebuilds no member
-    for it and exits 0, x.ts keeping its rows. Or the window edits b.ts, which `bad` alone
-    lists: `bad` is the one member rebuilt, and with every member failed the pass fails."""
+    for it and exits 0, x.ts keeping its rows, skipped, so marked stale. Or the window edits
+    b.ts, which `bad` alone lists: `bad` is the one member rebuilt, and with every member
+    failed the pass fails."""
     references = [{"path": "app"}, {"path": "bad"}]
     bad = {"compilerOptions": {"strictt": True}, "files": ["x.ts", "b.ts"]}
     repo, base = _layout(
@@ -2768,6 +2830,7 @@ def test_a_member_whose_config_does_not_load_runs_only_for_its_own_change(
         assert runs == []
         delta = json.loads((tmp_path / "delta.json").read_text())
         assert delta["deleted_files"] == ["app/a.ts"]
+        assert delta["skipped_files"] == ["bad/x.ts"]
     else:
         assert proc.returncode == 1
         assert runs == ["bad"]

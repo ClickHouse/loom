@@ -872,8 +872,67 @@ def test_a_base_config_that_is_not_read_gives_away_any_file(
     monkeypatch.setattr(_MOD, "_read_blobs", spy)
     tree = _MOD.load_tree(tmp_path)
     taken = _MOD.taken_over(tree, tmp_path, ["app", "lib"], ["app/tsconfig.json"], base)
-    assert taken == {"app", "lib"}
+    assert taken.projects == {"app", "lib"}
     assert all(size <= _MOD._BASE_CONFIG_LIMIT for size in read)
+
+
+def _left_to_shared(root: Path, readable: bool = True, outside: bool = False) -> str:
+    """`m1` references `shared`, whose config names an option tsc 5.9.3 rejects (TS5025)
+    and lists x.ts and s.ts, and `app` lists `../shared/x.ts`, which it owns as an
+    error-free holder, in a base config that is read, or not (a syntax error), until the
+    window drops it. With `outside`, the repository lies in `root/repo`, and `shared` also
+    lists `../../outside/o.ts`, a file beside it. The base commit."""
+    repo = root / "repo" if outside else root
+    references = [{"path": "app"}, {"path": "m1"}]
+    _write(repo, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(repo, "m1/tsconfig.json", json.dumps({"references": [{"path": "../shared"}]}))
+    _write(repo, "m1/m.ts", "export const m = 1;\n")
+    shared = {"compilerOptions": {"strictt": True}, "include": ["."]}
+    if outside:
+        shared["include"] = [".", "../../outside"]
+        _write(root, "outside/o.ts", "export const o = 1;\n")
+    _write(repo, "shared/tsconfig.json", json.dumps(shared))
+    _write(repo, "shared/x.ts", "export const x = 1;\n")
+    _write(repo, "shared/s.ts", "export const s = 1;\n")
+    _write(repo, "app/a.ts", "export const a = 1;\n")
+    listed = json.dumps({"files": ["a.ts", "../shared/x.ts"]})
+    _write(repo, "app/tsconfig.json", listed if readable else listed[:-1] + ' "x": 1}')
+    base = _commit(repo, "base")
+    _write(repo, "app/tsconfig.json", json.dumps({"files": ["a.ts"]}))
+    _commit(repo, "app drops x.ts")
+    return base
+
+
+@pytest.mark.parametrize("base", ["read", "none", "not read"])
+def test_a_file_a_config_leaves_to_a_project_whose_config_does_not_load_is_refused(
+    tmp_path: Path, base: str
+) -> None:
+    """The window drops x.ts from app's config (`_left_to_shared`), which leaves it to
+    `shared`: `shared` is not taken, as its run would fail, and x.ts, which no run then
+    indexes, is refused; s.ts, which app's config at the base did not list, is not.
+    Without the base, or where app's config there is not read, app could have listed any
+    file, and each file `shared` owns is."""
+    at = _left_to_shared(tmp_path, readable=base != "not read")
+    tree = _MOD.load_tree(tmp_path)
+    taken = _MOD.taken_over(
+        tree, tmp_path, ["app", "m1"], ["app/tsconfig.json"], None if base == "none" else at
+    )
+    assert taken.projects == ({"app", "m1"} if base == "not read" else set())
+    assert taken.refused == ({"shared/x.ts"} if base == "read" else {"shared/s.ts", "shared/x.ts"})
+
+
+def test_the_filter_writes_the_refused_files_the_checkout_holds(tmp_path: Path) -> None:
+    """The window drops x.ts from app's config, which the base holds unread
+    (`_left_to_shared`), and `shared` lists `../../outside/o.ts` too: the filter writes
+    each file of the checkout `shared` owns to its refused list, and not o.ts, a file
+    outside the checkout, which holds no row of the repository."""
+    base = _left_to_shared(tmp_path, readable=False, outside=True)
+    refused = tmp_path / "refused.txt"
+    args = ["--base", base, "--refused-file-list", str(refused), "--", "app", "m1"]
+    out = _run("filter", tmp_path / "repo", "app/tsconfig.json", *args)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == b"app\0m1\0"
+    assert refused.read_bytes() == b"shared/s.ts\0shared/x.ts\0"
 
 
 def test_a_window_that_drops_a_workspace_member_through_a_manifest_link_keeps_the_full_set(

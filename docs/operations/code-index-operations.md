@@ -1373,7 +1373,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   project would own it if it listed it: an error-free project comes before one with a
   config diagnostic, then one whose directory holds the file, then the most specific, then
   the first by name. A project whose config holds a diagnostic is not rebuilt for such a
-  file: scip-typescript refuses its config, and the file keeps its rows. The config at the base bounds the files to those below the paths its
+  file: scip-typescript refuses its config, so no run gives the file's document, and the
+  delta lists the file as skipped: it keeps the rows the config's project built, marked
+  stale until a project that can index it does. The config at the base bounds the files to those below the paths its
   `files` and `include` name, up to a wildcard (`*` or `?`). An entry a relative `extends`
   gives it resolves from the extended config's directory, or from the changed config's
   under `${configDir}`, as the compiler reads the chain. A package's `extends` resolves
