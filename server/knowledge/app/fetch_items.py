@@ -206,17 +206,7 @@ async def handle_items(
     max_items = settings.knowledge_fetch_max_items
     reading = items[:max_items]
     try:
-        if budget.chars is None:  # nothing but the items past the bound is deferred
-            at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
-            served = await _a_few_at_a_time(partial(one, fresh=input.fresh), reading, at_once)
-        else:
-            # Measured as dumped: whether MCP drops an answer's empty values turns on the
-            # depth of every item it serves (`lean_results.answer_as_sent`), which no item's
-            # read knows.
-            budget = replace(budget, sent_form=None)
-            with bind_budget(budget):
-                held = _held(input, items, budget, walk, max_items)
-                served = await _fitted(input, reading, budget, held, one, partial(one, fresh=True))
+        served = await _served(input, budget, reading, walk, one, partial(one, fresh=True))
     finally:
         holders.release()
     if persons_read and not input.fresh:  # a deferred item's read made its lookup too
@@ -230,6 +220,29 @@ async def handle_items(
         _set_graph(out, input, walk, budget)
         await field_masking.mask_graph(input.org, out)
     return out
+
+
+async def _served(
+    input: KnowledgeGetInput,
+    budget: ReplyBudget,
+    reading: Sequence[FetchItem],
+    walk: LinkWalk | None,
+    read: ReadItem,
+    read_fresh: ReadItem,
+) -> list[Read]:
+    """The reads of the items of `reading` the answer serves, by `read`, or by `read_fresh`
+    for a call with `fresh`: with no budget every one, a few at a time; else the first
+    that fit `budget` beside the rest of the call's items held as deferred (`_held`,
+    `_fitted`). Each is measured with every null, on MCP too: whether MCP drops an
+    answer's empty values turns on the depth of every item it serves
+    (`lean_results.answer_as_sent`), which no item's read knows."""
+    if budget.chars is None:  # nothing but the items past the bound is deferred
+        at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
+        return await _a_few_at_a_time(read_fresh if input.fresh else read, reading, at_once)
+    budget = replace(budget, sent_form=None)
+    with bind_budget(budget):
+        held = _held(input, input.items or [], budget, walk, settings.knowledge_fetch_max_items)
+        return await _fitted(input, reading, budget, held, read, read_fresh)
 
 
 async def _walk(input: KnowledgeGetInput, readable: Collection[str]) -> LinkWalk:
