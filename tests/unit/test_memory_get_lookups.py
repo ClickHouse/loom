@@ -97,25 +97,15 @@ async def test_both_lookups_read_the_callers_own_writes(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "refusal",
-    [ch.BusyError("refused"), RuntimeError("a refusal its callee turned into another error"), None],
-    ids=["raised", "converted", "swallowed"],
-)
 async def test_an_any_agent_lookup_refused_a_slot_is_read_after_a_miss(
-    monkeypatch: pytest.MonkeyPatch, refusal: Exception | None
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The claim says it was refused (`_hold_best_effort`), whatever its callee made of it."""
     read: list[str] = []
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         read.append(identity.agent)
-        claim = ch._best_effort_var.get()
-        if claim is not None:
-            claim.refused = True
-            if refusal is not None:
-                raise refusal
-            return None
+        if ch._best_effort_var.get() is not None:
+            raise ch.BusyError("no ClickHouse slot free for best-effort work")
         return _row("mcp") if identity.agent == "*" else None
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
@@ -194,9 +184,15 @@ _STEP = "any_agent_at_once"
     [
         (False, {"*": _THEIRS}, "mcp", [("*", True, _STEP), ("claude-code", False, "")]),
         (True, {"*": _THEIRS}, "mcp", [("*", False, ""), ("claude-code", False, "")]),
+        (
+            False,
+            {"*": _THEIRS, "claude-code": _OWN},
+            "claude-code",
+            [("*", True, _STEP), ("claude-code", False, "")],
+        ),
         (True, {"*": _THEIRS, "claude-code": _OWN}, "claude-code", [("claude-code", False, "")]),
     ],
-    ids=["free", "full", "own row, full"],
+    ids=["free", "full", "own row, free", "own row, full"],
 )
 async def test_over_the_real_store_and_client_the_lookup_is_the_lanes_one_statement(
     monkeypatch: pytest.MonkeyPatch,
@@ -205,9 +201,10 @@ async def test_over_the_real_store_and_client_the_lookup_is_the_lanes_one_statem
     served: str,
     sent: list[tuple[str, bool, str]],
 ) -> None:
-    """The any-agent lookup is the one statement the lane sends, under a step of its own.
-    With the lane full it is refused before it is sent: read after a miss, and not at all
-    when the own row answers."""
+    """The any-agent lookup is the one statement the lane sends, under a step of its own,
+    and gives its slot back when it ends, after the own row answered too. With the lane
+    full it is refused before it is sent: read after a miss, and not at all when the own
+    row answers."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 64)
     monkeypatch.setattr(label_scope, "_loader", None)
     hm._fallback_slots.cache_clear()
@@ -220,6 +217,8 @@ async def test_over_the_real_store_and_client_the_lookup_is_the_lanes_one_statem
     try:
         with ch.own_write_reads():
             assert await _served_agent() == served
+        left = [t for t in asyncio.all_tasks() if t.get_name() == "memory.get any-agent lookup"]
+        await asyncio.gather(*left)
     finally:
         hm._fallback_slots.cache_clear()
     assert sorted(s for s in driver.sent if s[0]) == sent

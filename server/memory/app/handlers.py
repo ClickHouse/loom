@@ -24,6 +24,7 @@ from server.core.background import register_deferred_task, retrieve_task
 from server.core.ch import (
     BestEffortClaim,
     BestEffortSlots,
+    BusyError,
     best_effort,
     best_effort_limit,
     get_client,
@@ -511,7 +512,8 @@ async def _point_lookup(
     identity: Any, input: MemoryGetInput, *, wide: bool = True, fallback_at_once: bool = False
 ) -> MemoryRow | None:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
-    user's row under any agent and session, with the row's own usage counters.
+    user's row under any agent and session, with its usage counters as stored: memory.get
+    raises them to the totals (`counted_row`).
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
@@ -573,10 +575,7 @@ async def _point_lookup(
     else:
         try:
             found = await any_agent_read
-        except Exception:
-            if not claim.refused:
-                raise
-        if claim.refused:  # no slot was free at once: read it in turn
+        except BusyError:  # no slot was free at once: read it in turn
             found = await any_agent()
     return found if found is not None and same_user(found, identity) else None
 

@@ -281,7 +281,7 @@ async def _count_withheld(
 @cache
 def _count_slots() -> BestEffortSlots:
     """The pool slots the counts of what audiences withheld hold at once, process-wide,
-    apart from the code ops' lead block (`ch.best_effort_limit`)."""
+    apart from the other kinds of best-effort work (`ch.best_effort_limit`)."""
     return BestEffortSlots(limit=best_effort_limit())
 
 

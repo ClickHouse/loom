@@ -3464,8 +3464,8 @@ statements hold at once (`width`). There are three kinds: the code ops' `lead` b
 several namespaces ([audiences and code](sharing.md#audiences-and-code),
 `search_fanout._count_slots`), and the lookup of a `memory.get` key under any agent that the
 op sends beside the caller's own row (`handlers._fallback_slots`), one statement of width
-one, read after a miss when it was refused. Each kind's slots are an eighth of
-`LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool is unbounded
+one, read after a miss when it was refused. Each kind's slots (`ch.best_effort_limit`) are
+an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool is unbounded
 (`LOOM_CH_POOL_MAXSIZE=0`), apart from the other kinds', so best-effort work holds at most
 three eighths of a pool of 8 or more. One call's or one count's width is half its kind's
 slots, at least one, and a count's at most `LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the
