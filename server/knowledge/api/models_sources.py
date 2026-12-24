@@ -3155,12 +3155,13 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     notification meanwhile waits for the source's first sync after the resume, which
     goes on from its stored cursor. Beside `paused`, a worker source takes only its card
     and its secret policy and allow patterns (`secret_policy`, `secret_allow_patterns`),
-    and one assigned to a worker subject also `rate_budget`, `discover_org_wide` and,
-    where it is mirrored, `reads_as`. A source worker's registration is paused or
-    resumed by its owner, with writer, or by a namespace admin, and a source assigned to
-    a worker subject by the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for
-    anyone else), whose resume also needs admin and who alone, as a namespace admin,
-    sets its `discover_org_wide`. The card fields (`description`, `tags`,
+    and one assigned to a worker subject also `rate_budget`, `discover_org_wide`,
+    `group_evidence` and, where it is mirrored, `reads_as`. A source worker's
+    registration is paused or resumed by its owner, with writer, or by a namespace
+    admin, and a source assigned to a worker subject by the subject that assigned
+    it (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs
+    admin and who alone, as a namespace admin, sets its `discover_org_wide` and
+    `group_evidence`. The card fields (`description`, `tags`,
     `item_descriptions`, `item_tags`, `authority`, `examples`) set the source's card, of
     any kind, for a namespace admin, sent with no other change; a text that instructs
     agents or links to another origin, or a tag Loom sets itself, is refused and nothing

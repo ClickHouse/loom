@@ -1647,9 +1647,10 @@ preview it says so, offers no save and changes nothing.
 Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
 [secret policy and allow patterns](#secret-screening), its
 [`rate_budget`](#a-sources-upstream-rate), its
-[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search) and, on a mirrored
-source, its `reads_as`. A source worker's own registration takes only `paused`, its card
-and its secret policy and allow patterns. Any other change is refused: with the field's
+[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search), its
+[`group_evidence`](#org-identity-source) and, on a mirrored source, its `reads_as`. A
+source worker's own registration takes only `paused`, its card and its secret policy and
+allow patterns. Any other change is refused: with the field's
 own refusal where one answers first (`BAD_CONFIG` for `mine_decisions: true`, for
 example), and otherwise with `SOURCE_WORKER_OWNED`, as the other source operations
 refuse the source. The design is in

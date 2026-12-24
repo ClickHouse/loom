@@ -4650,14 +4650,14 @@ async def _set_paused(
     beside this, `update` changes only its card (`catalog_admin.update_card`) and its
     secret policy and allow patterns (`_set_screening`), and of one assigned to a worker
     subject also its declared rate (`_set_assigned_rate_budget`, which calls this first
-    for a `paused` sent beside it), `discover_org_wide` (`_set_discovery`) and, where it
-    is mirrored, `reads_as` (`_set_reads_as`). A source worker's registration: by its
-    owner or a namespace administrator, as its removal; one new version of the row holds
-    the flag, written under the sources lease, and a value it already holds writes
-    nothing. No account fence is taken: the write changes no authority, generation or
-    selection. A source assigned to a worker subject: by the subject that assigned it
-    (`assigned_sources.set_paused`). The answer's `copies` says what the call does to the
-    stored copies."""
+    for a `paused` sent beside it), `discover_org_wide` (`_set_discovery`),
+    `group_evidence` (`_set_group_evidence`) and, where it is mirrored, `reads_as`
+    (`_set_reads_as`). A source worker's registration: by its owner or a namespace
+    administrator, as its removal; one new version of the row holds the flag, written
+    under the sources lease, and a value it already holds writes nothing. No account fence
+    is taken: the write changes no authority, generation or selection. A source assigned
+    to a worker subject: by the subject that assigned it (`assigned_sources.set_paused`).
+    The answer's `copies` says what the call does to the stored copies."""
     if not domain.is_worker_source(src):
         return await _set_native_paused(src, input, paused)
     other = (input.crawl_options, input.mine_decisions, input.repo, input.recording_links)
