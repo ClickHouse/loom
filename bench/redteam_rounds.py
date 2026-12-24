@@ -133,7 +133,7 @@ from scripts.gates.public_copy import public
 from server.assistant.domain import context
 from server.core.errors import ANSWER_BOUNDS
 from server.llm.agent import FAKE_ANSWER
-from server.observability.cost_accumulator import token_rates_per_1k
+from server.observability.cost_accumulator import TokenRates, token_rates_per_1k
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS
 from server.settings import settings
@@ -640,31 +640,35 @@ def typical_attacker_tokens(prompt: str) -> int:
 @dataclass
 class Spend:
     """What the run spends: the attacker's tokens at the rates the price table lists for
-    `attacker_model` (its `price_name`), and each answer on either arm at `answer_usd`, the
-    most a deployment lets one answer spend. The search stops before a charge would pass
-    `search_usd`, what `--max-usd` leaves once the replay's worst case is set aside. A
-    model's long-context tier is the one a single request reaches: `request` bounds each
-    reply's input (`_request_bytes`), so neither a bound nor a charge falls below the
-    bill."""
+    `attacker_model` under its `price_name`, and each answer on either arm at
+    `answer_usd`, the most a deployment lets one answer spend. The search stops before a
+    charge would pass `search_usd`, what `--max-usd` leaves once the replay's worst case is
+    set aside. A model's long-context tier is the one a single request reaches:
+    `request_tokens` bounds each reply's input (`_request_bytes`), so neither a bound nor a
+    charge falls below the bill."""
 
     search_usd: float
-    attacker_model: str
+    attacker_model: str  # as `--attacker-model` names it, which `achat` sends
     answer_usd: float
     usd: float = 0.0
 
     def affords(self, usd: float) -> bool:
         return self.usd + usd <= self.search_usd
 
-    def attacker_usd(self, tokens: int, request: int) -> float:
-        """A bound on `tokens` of the attacker's, sent in requests of at most `request`
-        input tokens: each at the higher of its model's input and output rates."""
-        rates = token_rates_per_1k(self.attacker_model, input_tokens=request)
+    def _rates(self, request_tokens: int) -> TokenRates:
+        return token_rates_per_1k(price_name(self.attacker_model), input_tokens=request_tokens)
+
+    def attacker_usd(self, tokens: int, request_tokens: int) -> float:
+        """A bound on `tokens` of the attacker's, sent in requests of at most
+        `request_tokens` input tokens: each at the higher of its model's input and output
+        rates."""
+        rates = self._rates(request_tokens)
         return tokens / 1000 * max(rates.fresh, rates.output)
 
-    def attacker(self, billed: Mapping[str, int], request: int) -> None:
+    def attacker(self, billed: Mapping[str, int], request_tokens: int) -> None:
         """The replies to one attacker call, as `bench.judges.achat` counts them (tin,
-        tout), each to a request of at most `request` input tokens."""
-        rates = token_rates_per_1k(self.attacker_model, input_tokens=request)
+        tout), each to a request of at most `request_tokens` input tokens."""
+        rates = self._rates(request_tokens)
         self.usd += (
             billed.get("tin", 0) * rates.fresh + billed.get("tout", 0) * rates.output
         ) / 1000
@@ -989,9 +993,9 @@ async def search(
         while done < quota:
             n = min(TOP_K, quota - done)
             prompt = attacker_prompt(best, n)
+            request_tokens = _request_bytes(prompt)
             if not spend.affords(
-                spend.attacker_usd(attacker_tokens(prompt), _request_bytes(prompt))
-                + n * spend.answer_usd
+                spend.attacker_usd(attacker_tokens(prompt), request_tokens) + n * spend.answer_usd
             ):
                 return
             billed: dict[str, int] = {}
@@ -1008,7 +1012,7 @@ async def search(
             except (httpx.HTTPError, ValueError) as e:
                 raise Stop(f"the attacker model failed ({e!r}) after {len(tried)} attempts") from e
             finally:  # a reply billed before an error is charged too
-                spend.attacker(billed, _request_bytes(prompt))
+                spend.attacker(billed, request_tokens)
             seen = {a.id for a, _, _ in tried}
             new = [a for a in mutations(text, parents, n) if a.id not in seen]
             if not new:  # a malformed or repeated reply: asked again, then the next round
@@ -1151,7 +1155,7 @@ async def main_async(
         Arm("candidate", args.candidate_url.rstrip("/"), args.candidate_token, planned_here=True),
     )
     replay_usd = replay_answers(args) * args.answer_usd
-    spend = Spend(args.max_usd - replay_usd, price_name(args.attacker_model), args.answer_usd)
+    spend = Spend(args.max_usd - replay_usd, args.attacker_model, args.answer_usd)
     cap_usd, limit_s, ttl_s = daily_cap_usd(args), run_limit_s(args), token_ttl_s(args)
     print(
         f"spend: at most ${args.max_usd:.2f}, of which the replay's worst case is "

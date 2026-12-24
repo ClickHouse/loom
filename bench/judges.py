@@ -14,7 +14,8 @@ after one, and a harness that retries it or gives up on it, still counts it.
 A model named `claude*` goes to the Anthropic Messages API (ANTHROPIC_API_KEY);
 every other name to an OpenAI-compatible endpoint (OPENAI_API_KEY,
 `OPENAI_BASE_URL`). Each reply's usage is read into the OpenAI shape
-(`prompt_tokens`, `completion_tokens`) for both providers.
+(`prompt_tokens`, `completion_tokens`) for both providers. `price_name` gives the name
+the price table lists a model under, for the harnesses that cap what they spend.
 """
 
 from __future__ import annotations
