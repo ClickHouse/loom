@@ -2592,6 +2592,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", forget_copy_by_ns),
+    # Before the catalogue lines' delete, so a refresh that read an approved version
+    # before this step leaves no composite line behind.
+    ("knowledge_composites.delete", ledger_steps.delete_composites_by_namespace),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_source_stats.delete", ledger_steps.delete_source_stats_by_namespace),
     ("knowledge_catalog_index.delete", _step_delete_catalog_index_by_ns),

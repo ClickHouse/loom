@@ -42,6 +42,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "scim_users": ("builder", "test_scim.py"),
     "delete_version_checks": ("builder", "test_delete_version_sql.py"),
     "memory_webhooks": ("builder", "test_memory_webhooks.py"),
+    "knowledge_composites": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_sources": ("builder", "test_knowledge_sources.py"),
     "knowledge_source_push": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_reports": ("builder", "test_repository_column_sets_match_schema.py"),

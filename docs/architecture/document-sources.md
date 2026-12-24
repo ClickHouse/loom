@@ -2266,7 +2266,12 @@ Registration, update and rotation require a current org administrator who also
 administers the source namespace. Each approval binds the signing-key lifecycle,
 canonical registrant, exact selectors, items, credential hash, verified Workspace
 customer and source generation. Workers recheck that authority after provider and
-model waits and under the source lease. An indexed read uses the same local approval
+model waits and under the source lease. The process that runs the workers reads the
+signing keyring and the revocation list at its start and keeps both current, whether it
+also serves requests or is the workers' own process; a turn that starts while either is
+unread or older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` is refused, and the next
+pass tries again; `loom knowledge sync` reads neither at its start, so a crawl source's
+turn is refused there. An indexed read uses the same local approval
 without opening a credential or contacting Google. Only a complete union listing stamped
 with the source generation admits copies; updating a registration cannot reuse its old
 listing. A check reports delegation standing without document titles or counts.
@@ -3202,15 +3207,20 @@ directory adds beyond the source's own evidence, and counts every match
 admits them all. One statement matches the entries the copies name with the directory's live
 groups before it orders and cuts them, so a match named less often than entries the
 directory does not hold is still listed or counted; only the listed matches have their
-members counted. The confirm sends the dry run's `preview_sha256`, which holds while the
-source's version and the designated source are unchanged. The declaration and the
-designation are two people's acts: the declaration trusts whichever source the org admin
-designates, and both are journalled as widenings. A group entry matches a directory group
-by its stable id; by one of the group's addresses only where the source declares the
-directory authoritative; and never by a display name, so a group the directory knows only
-by its name admits nobody. Only a source whose copies are mirrored may declare it
-(`group_evidence_unmirrored` otherwise), so no dry run of a source with no group entry
-confirms what a later switch to mirrored access admits.
+members counted. The dry run of `org` is marked as a request that touches a mirror, and
+its answer carries `mirrored: true` ([the mirror](#the-mirror)), whether or not the
+namespace has a mirror yet, so the flag tells nothing of what the namespace holds. The
+confirm sends the dry run's `preview_sha256`, which holds while the source's version and
+the designated source are unchanged. The declaration and the designation are two people's
+acts: the declaration trusts whichever source the org admin designates, and both are
+journalled as widenings. A group entry matches a directory group by its stable id; by one
+of the group's addresses only where the source declares the directory authoritative; and
+never by a display name, so a group the directory knows only by its name admits nobody.
+Only a source whose copies are mirrored may declare it (`group_evidence_unmirrored`
+otherwise), so no dry run of a source with no group entry confirms what a later switch to
+mirrored access admits. On a source assigned to a worker only the subject that assigned it
+declares it (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration
+refuses it (`SOURCE_WORKER_OWNED`).
 
 A designated source's turn writes under the org's key (namespace `''` of
 `loom.knowledge_group_members`) whatever its `access`: each group's own members
