@@ -25,14 +25,20 @@ from server.clients import page_step
 from server.code.app.index.pass_budget import PassBudget
 from server.core.datetimes import utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.knowledge.app import native_write, revalidation, revalidation_github, source_sync_github
+from server.knowledge.app import (
+    native_write,
+    revalidation,
+    revalidation_github,
+    source_sync,
+    source_sync_github,
+)
 from server.knowledge.app.revalidation import RevalidateResult
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from tests.unit.clock_fake import ManualClock
-from tests.unit.github_issues_fake import READ_ONLY, FakeGitHub, at
+from tests.unit.github_issues_fake import INSTALLATION, READ_ONLY, FakeGitHub, at
 from tests.unit.test_knowledge_source_sync import _detail, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_github import (
@@ -281,7 +287,7 @@ def _revalidation_due(world: _World, *uris: str) -> None:
 
 
 def test_an_open_pull_request_is_read_again_for_a_review_its_listing_does_not_show(
-    world: _World, hub: FakeGitHub
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _items(world, pulls=True)
     hub.permissions = dict(READS_PULLS)
@@ -295,19 +301,30 @@ def test_an_open_pull_request_is_read_again_for_a_review_its_listing_does_not_sh
     hub.requests.clear()
     world.upserts.clear()
     _sync()
-    # The merged one is not read again; the open one is written at its stored revision.
+    # The merged one is not read again; the open one is written at its stored revision,
+    # read through the installation the turn opened.
     assert hub.pull_numbers() == [2]
+    assert [p for p in hub.paths() if p.startswith("/app/installations/")] == [
+        f"/app/installations/{INSTALLATION}/access_tokens"
+    ]
     assert set(_upserted(world)) == {PULL}
     doc = world.docs[PULL]
     assert "Review (changes requested):\n\nThe retry needs a bound." in doc["content"]
     assert doc["metadata"]["source_revision"] == revision
     last = _detail(world)["revalidate"]["last"]
     assert (last["checked"], last["changed"], last["gone"]) == (1, 1, 0)
-    # Read again with nothing changed: nothing is written.
+    # Read again with nothing changed: nothing is written, nor the registration read for it.
     _revalidation_due(world, PULL)
     world.upserts.clear()
+    current, checked = source_sync.require_current, []
+
+    async def require_current(src: Any) -> Any:
+        checked.append(src.name)
+        return await current(src)
+
+    monkeypatch.setattr(source_sync, "require_current", require_current)
     _sync()
-    assert world.upserts == []
+    assert world.upserts == [] and checked == []
     assert _detail(world)["revalidate"]["last"]["checked"] == 1
 
 

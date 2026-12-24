@@ -3,7 +3,8 @@ lists among its issues apart, and a pull request's detail query answers its fact
 reviews and comments, its older comments read a page at a time as an issue's are, until
 the bodies read, its reviews' included, reach the byte bound; a repository GitHub answers
 null for is no missing pull request, and a query that fails with a server error is asked
-again smaller as the policy allows. Every request goes through
+again smaller as the policy allows, the reviews a smaller answer left out asked again by
+themselves at the size asked. Every request goes through
 `tests.unit.github_issues_fake.FakeGitHub`, inside the unit suite's draw scope. Every pull
 request is made up here."""
 
@@ -142,3 +143,29 @@ async def test_a_failing_detail_is_asked_again_smaller_as_the_policy_allows(
     fake.queue("/graphql", httpx.Response(502))
     with pytest.raises(page_step.PageStuck):
         await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=100)
+
+
+async def test_reviews_a_smaller_answer_left_out_are_asked_again_at_the_size_asked(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a detail query that answered only at 50 leaves the pull request with
+    its latest 50 reviews of 70, which would replace a copy that held them all."""
+    clock = ManualClock()
+    monkeypatch.setattr(page_step, "_sleep", clock.async_sleep)
+    fake.issue(REPO, 12, updated=40, pull_request=True)
+    for n in range(70):
+        fake.review(REPO, 12, state="COMMENTED", body=f"{n:03d}", minute=n)
+    fake.queue("/graphql", httpx.Response(502))
+    policy = page_step.StepPolicy(floor=1, retries=6)
+    node = await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=10**6, policy=policy)
+    assert [r["body"] for r in node["reviews"]["nodes"]] == [f"{n:03d}" for n in range(70)]
+    queries = [json.loads(r.content) for r in fake.requests]
+    assert [q["variables"]["last"] for q in queries] == [100, 50, 100]
+    assert "comments(" not in queries[2]["query"]
+    # The reviews' own query still failing at that size leaves the pull request unread.
+    stuck = page_step.StepPolicy(floor=1, retries=1)
+    smaller = fake._pull({"owner": "acme", "name": "api", "number": 12, "last": 50})
+    for answer in (httpx.Response(502), smaller, httpx.Response(502), httpx.Response(502)):
+        fake.queue("/graphql", answer)
+    with pytest.raises(page_step.PageStuck, match="pull request reviews at size 100"):
+        await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=10**6, policy=stuck)

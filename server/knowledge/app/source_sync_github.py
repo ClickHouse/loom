@@ -2,7 +2,7 @@
 of those whose item sets `pulls`, read through a GitHub App installation
 (`server.clients.github_issues`). The pass, its bounds, the waits and the state it records
 are `server.knowledge.app.source_sync`'s; this module lists, fetches and writes the issues
-of one source.
+and pull requests of one source.
 
 Each turn mints an installation token, reads the installation's list of repositories as
 far as it names the source's, then lists each repository's issues changed since its own
@@ -305,7 +305,9 @@ async def _installation(
 ) -> tuple[Installation, _Installed] | None:
     """The installation's token and the repositories its list names: the whole list when
     `whole`, else as far as it names the source's `keys`; None when the credential or a
-    rate limit ends the turn, with the reason in `result`."""
+    rate limit ends the turn, with the reason in `result`. The installation goes into
+    `result` too, which the turn's revalidation pass reads through
+    (`revalidation_github`)."""
     try:
         credential = await source_ops.credential_for(src, deadline=run.budget.stop_after)
     except (ValidationError, TimeoutError):
@@ -339,6 +341,7 @@ async def _installation(
         return None
     by_name = {r.full_name: r for r in found}
     by_id = {r.repo_id: r for r in found}
+    result.upstream = inst
     return inst, _Installed(by_name, by_id, complete, counting=whole and complete)
 
 
@@ -1153,20 +1156,8 @@ async def _write(
                 max_bytes=DOCUMENT_MAX_BYTES,
                 policy=_step_policy(run, result),
             )
-        except page_step.PageStuck as e:
-            return _comments_stuck(f, result, e)
-        except github_issues.RateLimited:
-            _limited(result, repo.state)
-            return "stop"
-        except github_issues.CredentialRefused as e:
-            result.fail("credential_invalid", sync.client_error(e))
-            return "stop"
-        except github_issues.NotFound:
-            return sync.give_up(f, result, "not_found")
-        except github_issues.TooLarge:
-            return sync.give_up(f, result, "too_large")
-        except github_issues.VendorError as e:
-            return sync.wait(f, result, "comments_unread", sync.client_error(e))
+        except (page_step.PageStuck, github_issues.VendorError) as e:
+            return _unread(e, repo, f, result, "comments_unread")
     record = github.record_of(entry, nodes, repo.key)
     composed = compose_issue(record, github.ignore_lists(record, repo.item), store_kind="github")
     if composed is None:
@@ -1185,14 +1176,34 @@ async def _write(
         return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
 
 
-def _comments_stuck(f: dict[str, Any], result: sync.TurnResult, e: page_step.PageStuck) -> str:
-    """An item whose comment page still failed once asked smaller waits unwritten: a copy
-    with fewer comments would replace the stored one. The wait holds the stamp below the
-    item's change, and the turn asks each later page once. Its detail is `e`'s text,
+def _unread(
+    e: page_step.PageStuck | github_issues.VendorError,
+    repo: _Repository,
+    f: dict[str, Any],
+    result: sync.TurnResult,
+    reason: str,
+) -> str:
+    """An item whose read failed with `e`, as the turn goes on from it. A page that still
+    failed once asked smaller makes it wait unwritten, since a copy with fewer comments or
+    reviews would replace the stored one: the wait holds the stamp below the item's
+    change, the turn asks each later page once, and its detail is `e`'s text,
     Loom-written (the page, its size, its tries and its last status), with nothing of the
-    answer."""
-    result.page_stuck = True
-    return sync.wait(f, result, "comments_stuck", str(e))
+    answer. A rate limit and a refused credential stop the turn, an item GitHub no longer
+    has or one past the byte bound is given up, and any other failure waits as `reason`."""
+    if isinstance(e, page_step.PageStuck):
+        result.page_stuck = True
+        return sync.wait(f, result, "comments_stuck", str(e))
+    if isinstance(e, github_issues.RateLimited):
+        _limited(result, repo.state)
+        return "stop"
+    if isinstance(e, github_issues.CredentialRefused):
+        result.fail("credential_invalid", sync.client_error(e))
+        return "stop"
+    if isinstance(e, github_issues.NotFound):
+        return sync.give_up(f, result, "not_found")
+    if isinstance(e, github_issues.TooLarge):
+        return sync.give_up(f, result, "too_large")
+    return sync.wait(f, result, reason, sync.client_error(e))
 
 
 def _count_dropped(counts: Counter[str], composed: ComposedIssue) -> None:
@@ -1240,23 +1251,12 @@ async def _write_pull(
                 policy=_step_policy(run, result),
             )
         )
-    except page_step.PageStuck as e:
-        return _comments_stuck(f, result, e)
-    except github_issues.RateLimited:
-        _limited(result, repo.state)
-        return "stop"
-    except github_issues.CredentialRefused as e:
-        result.fail("credential_invalid", sync.client_error(e))
-        return "stop"
-    except github_issues.NotFound:
-        return sync.give_up(f, result, "not_found")
-    except github_issues.TooLarge:
-        return sync.give_up(f, result, "too_large")
-    except github_issues.VendorError as e:
-        return sync.wait(f, result, "pull_unread", sync.client_error(e))
-    await sync.require_current(src)
+    except (page_step.PageStuck, github_issues.VendorError) as e:
+        return _unread(e, repo, f, result, "pull_unread")
     try:
         return await write_pull(src, result, repo.key, repo.item, f, d, counts=repo.counts)
+    except sync.SourceGone:
+        raise  # the registration is gone: the turn stops
     except Exception as e:  # noqa: BLE001 — one pull request's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
@@ -1274,10 +1274,11 @@ async def write_pull(
     counts: Counter[str] | None = None,
 ) -> str:
     """Compose the pull request `d` of repository `key` under its `item`'s ignore lists and
-    write it at `f`'s revision (`_write_document`), or answer `skipped` when an ignore
-    list leaves it out; `unchanged`, writing nothing, when its composed text has the
-    SHA-256 `unless_digest`. The comments the composer left out go into `counts`, the
-    repository's of a turn. Any other failure of the write goes on to the caller."""
+    write it at `f`'s revision (`_write_document`), the registration read again first, or
+    answer `skipped` when an ignore list leaves it out; `unchanged`, reading and writing
+    nothing more, when its composed text has the SHA-256 `unless_digest`. The comments the
+    composer left out go into `counts`, the repository's of a turn. SourceGone once the
+    source is no longer active; any other failure of the write goes on to the caller."""
     record = github_pulls.pull_record_of(d, key)
     composed = compose_issue(record, github.ignore_lists(record, item), store_kind="github")
     if composed is None:
@@ -1289,6 +1290,7 @@ async def write_pull(
         return "unchanged"
     if composed.cut_comments or d.unread:
         result.comments_cut += 1
+    await sync.require_current(src)
     out = await _write_document(src, result, f, doc)
     if out == "written":
         record_change_request_written()

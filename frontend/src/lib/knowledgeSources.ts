@@ -397,12 +397,17 @@ export function stuckLine(r: KnowledgeSourceRepositoryState): string {
   return `Stuck since ${since}: its next page fails at size ${r.stuck_size ?? 0}`;
 }
 
-/** One repository's line in a source's details: its status in words, why, and its copies. */
+/** One repository's line in a source's details: its status in words, why, and its copies,
+ *  with the pull requests among them. */
 export function repositoryLine(r: KnowledgeSourceRepositoryState): string {
   const parts = [repositoryStatusWords(r)];
   if (r.reason) parts.push(r.reason);
   if (r.status === "rate_limited" && r.reset_at) parts.push(`until ${listTimeTitle(r.reset_at) || r.reset_at}`);
-  parts.push(`${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`);
+  const copies = `${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`;
+  const pulls = r.pull_documents ?? 0;
+  parts.push(
+    pulls ? `${copies}, ${fmtInt(pulls)} of them ${pulls === 1 ? "a pull request" : "pull requests"}` : copies,
+  );
   return parts.join("; ");
 }
 
@@ -1361,13 +1366,13 @@ export function pullsOffLine(repository: string, n: number): string {
   return `Turning pull requests off removes ${stored} of ${repository} and their links. Turning them back on reads them again.`;
 }
 
-/** How the reading of a repository's pull requests stands, for its switch; "" when every
- *  one is read or none is asked for. */
+/** How the reading of a repository's pull requests stands, under its switch and its line
+ *  in the source's details; "" when every one is read or none is asked for. */
 export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
   const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
   switch (state?.pulls_status) {
     case "missing_permission":
-      return "Not read: the GitHub App installation needs the Pull requests: read permission.";
+      return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
     case "backfilling":
       return `Reading the earlier pull requests over the next passes${since}.`;
     case "deferred":

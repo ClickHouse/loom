@@ -27,7 +27,7 @@ import math
 import re
 import time
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
 
@@ -103,6 +103,10 @@ query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: Stri
         for parent in ("issue", "pullRequest")
     }
 )
+_REVIEWS = f"""reviews(last: $last) {{
+        totalCount
+        nodes {{ databaseId body url state submittedAt {_AUTHOR} }}
+      }}"""
 # A pull request with its labels, its latest reviews and its latest page of comments.
 _PULL_QUERY = f"""
 query($owner: String!, $name: String!, $number: Int!, $last: Int!) {{
@@ -112,15 +116,22 @@ query($owner: String!, $name: String!, $number: Int!, $last: Int!) {{
       baseRefName headRefName mergeCommit {{ oid }}
       {_AUTHOR}
       labels(first: 100) {{ nodes {{ name }} }}
-      reviews(last: $last) {{
-        totalCount
-        nodes {{ databaseId body url state submittedAt {_AUTHOR} }}
-      }}
+      {_REVIEWS}
       comments(last: $last) {{
         totalCount
         pageInfo {{ hasPreviousPage startCursor }}
         {_COMMENT_NODES}
       }}
+    }}
+  }}
+}}
+"""
+# A pull request's latest reviews alone.
+_REVIEWS_QUERY = f"""
+query($owner: String!, $name: String!, $number: Int!, $last: Int!) {{
+  repository(owner: $owner, name: $name) {{
+    pullRequest(number: $number) {{
+      {_REVIEWS}
     }}
   }}
 }}
@@ -655,9 +666,10 @@ def _graphql_field(data: Any, what: str, key: str) -> dict[str, Any]:
     return found
 
 
-async def _pull_page(inst: Installation, owner: str, name: str, number: int, size: int) -> Any:
-    """The answer of the pull request's detail query, its latest `size` reviews and
-    comments."""
+async def _pull_page(
+    query: str, inst: Installation, owner: str, name: str, number: int, size: int
+) -> Any:
+    """The answer of the pull request's `query`, its latest `size` reviews and comments."""
     variables = {"owner": owner, "name": name, "number": number, "last": size}
     data, _ = await _send(
         "POST",
@@ -665,9 +677,18 @@ async def _pull_page(inst: Installation, owner: str, name: str, number: int, siz
         inst.token,
         "graphql",
         "github pull request",
-        body={"query": _PULL_QUERY, "variables": variables},
+        body={"query": query, "variables": variables},
     )
     return data
+
+
+def _reviews_cut(pull: Mapping[str, Any]) -> bool:
+    """Whether the pull request's answer holds fewer reviews than it has."""
+    reviews = pull.get("reviews")
+    if not isinstance(reviews, dict):
+        return False
+    total = reviews.get("totalCount")
+    return isinstance(total, int) and total > len(_nodes(reviews))
 
 
 async def pull_detail(
@@ -686,14 +707,17 @@ async def pull_detail(
     again for fewer reviews and comments, its older comment pages at that size, and
     TooLarge only past the smallest. The query and each older page that fail with a server
     error or no answer are asked again smaller as `policy` allows, as an issue's comment
-    pages are, and page_step.PageStuck once they still fail."""
+    pages are, and page_step.PageStuck once they still fail. Reviews have no older page,
+    so a query that answered only smaller and left some out has them asked again by
+    themselves at the size it asked, never smaller: a copy never holds fewer of them
+    because a request failed."""
     what = "github pull request"
     owner, name = github_values.repository(full_name).split("/")
     size = PAGE_SIZES[0]
     while True:
         try:
             data, answered = await page_step.fetch_stepping(
-                functools.partial(_pull_page, inst, owner, name, number),
+                functools.partial(_pull_page, _PULL_QUERY, inst, owner, name, number),
                 size=size,
                 policy=policy,
                 position="pull request",
@@ -706,6 +730,15 @@ async def pull_detail(
     pull = _graphql_field(data, what, "pullRequest")
     if type(pull.get("number")) is not int:
         raise VendorError(f"{what}: unexpected answer")
+    if answered < size and _reviews_cut(pull):
+        again, _ = await page_step.fetch_stepping(
+            functools.partial(_pull_page, _REVIEWS_QUERY, inst, owner, name, number),
+            size=size,
+            policy=replace(policy, floor=size),
+            position="pull request reviews",
+            transient=transient,
+        )
+        pull["reviews"] = _graphql_field(again, what, "pullRequest").get("reviews")
     found = pull.get("comments")
     if not isinstance(found, dict):
         return pull

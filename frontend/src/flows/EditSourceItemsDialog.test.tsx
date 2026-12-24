@@ -547,7 +547,7 @@ describe("a GitHub source's edit", () => {
       },
     });
     expect(screen.getByRole("switch", { name: "Pull requests of acme/api" })).toHaveAccessibleDescription(
-      "Not read: the GitHub App installation needs the Pull requests: read permission.",
+      "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.",
     );
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
   });

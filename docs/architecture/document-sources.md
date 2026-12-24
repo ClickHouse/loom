@@ -4377,7 +4377,10 @@ deployment's operator creates and installs:
   itself in one GraphQL query (`github_issues.pull_detail`): its state, draft flag,
   branches, merge time and merge commit, its labels, its latest 100 reviews and its
   latest 100 comments, then older comment pages as an issue's, until the bodies read,
-  the reviews' included, reach the byte bound. It is composed as an issue is
+  the reviews' included, reach the byte bound. Reviews have no older page: a query that
+  a server error let answer only at a smaller size has them read again by themselves at
+  the size it asked, and the pull request waits unwritten while that read fails, so a
+  copy never holds fewer reviews because a request failed. It is composed as an issue is
   (`kinds.github_pulls`), with head lines `Pull request: <base> ← <head>` and, once
   merged, `Merged:` and `Merge commit:`; a draft reads `open (draft)`, and its state tag
   is `state:open`, `state:closed` or `state:merged`. Its reviews are turns among its
@@ -4389,9 +4392,13 @@ deployment's operator creates and installs:
   `source_merge_commit`, each only when set, which the kind's default facet rules read
   (`kinds.github.DEFAULT_PROFILE`: `state`, `merged_at`, `base_ref`, `head_ref` and
   `merge_commit`), and `source_text_sha256`, its composed text's SHA-256. A default rule
-  whose id or field the source's own profile states is left to the source's rule
-  (`source_profile.with_defaults`), and the defaults are never stored, so the profile a
-  source shows holds its own rules alone. The sweep never asks for a stored pull
+  whose id or field one of the source's own facet rules states, one this build does not
+  read included, is left to the source's rule (`source_profile.default_facets`), and the
+  defaults are never stored, so the profile a source shows holds its own rules alone. The
+  fields of the defaults a source applies are declared as its own rules' fields are
+  (`facet_reads.declared_of`), so a search's `facets` and `facet_counts`, a document
+  set's facet filters and the `facet_fields` of `knowledge.source.list` take them. The
+  sweep never asks for a stored pull
   request, since GitHub neither deletes nor transfers one; its copy is retired by its
   rule or its repository's scope. Each one written adds 1 to
   `loom.knowledge.change_requests_written`.
@@ -4425,13 +4432,20 @@ deployment's operator creates and installs:
   moved a full listing while the repository reads pull requests or runs a backfill, since
   that listing passed over them; a backfill stays `backfilling` until a full listing of
   this build ends. Until every replica runs this build, a full listing that turns of
-  both builds share starts again at each turn of this build that finds it moved.
+  both builds share starts again at each turn of this build that finds it moved. The two
+  builds also derive a source's copies at different facet digests, since this build's
+  hold the kind's default rules: each build that finds the source's derivation idle at
+  the other's target starts a catch-up lap over every copy, issues included, and each
+  copy the previous build derives again loses the default facets' values, so a pull
+  request's `state`, `merged_at`, `base_ref`, `head_ref` and `merge_commit` come and go
+  until the roll ends.
 - **Open pull requests read again.** The issues listing moves a pull request's
   `updated_at` for an edit of the pull request, but a review may leave it in place. The
   [revalidation pass](#revalidation) at the end of a turn of a source with an item that
   sets `pulls` hands the kind's revalidator (`revalidation_github.GithubChanges`) the
   stored pull requests whose `source_change_state` is `open` among the copies due: each
-  is read again by itself, composed as the turn composes it, and written again only when
+  is read again by itself, through the installation the turn opened, composed as the
+  turn composes it, and written again only when
   its composed text has another `source_text_sha256`, at its stored revision, which the
   listing's own stamp still matches. One GitHub answers missing for is counted `gone`
   and kept; one of a repository whose item no longer sets `pulls`, or every one while

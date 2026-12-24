@@ -17743,14 +17743,23 @@ in ClickHouse as before.
        has no `synced_at`. N reads a pull request's `synced_at` from the repository's
        `pulls_listed_at`, which only N's turns move, so an N-1 turn that passed over the
        pull requests does not date their copies.
-     - The two builds compute different facet digests for a `github` source, since N's
-       hold the kind's default facet rules, so a copy one build derived is derived again
-       by the other, and once more after the roll.
+     - The two builds compute different `facets` digests for every `github` source,
+       since N's hold the kind's default facet rules, under the same class key, so
+       neither holds back a derivation lap the other started (`item_derive.due`). Each
+       build that finds a source's derivation idle at the other's target starts a
+       catch-up lap, and walks a lap the other started under its own rules: laps over
+       every copy of the source, its issues included, alternate for as long as derive
+       passes of both builds run. Each copy N-1 derives again loses the default facets'
+       values, so a pull request's `state`, `merged_at`, `base_ref`, `head_ref` and
+       `merge_commit` come and go until the roll ends, and N's first lap after it
+       derives them back. The cost is that derive work, and a filter or count over those
+       fields that misses the pull requests N-1 derived last.
 
      Rolled back to N-1: the stored pull request documents and their metadata keys stay,
      and N-1 neither updates nor retires them, since its sweep's lookup answers them
-     present; turning `pulls` off on N before the rollback retires them. The extra
-     repository state keys are kept and ignored
+     present; turning `pulls` off on N before the rollback retires them. N-1's next
+     derivation lap removes their default facets' values. The extra repository state
+     keys are kept and ignored
      ([a GitHub source](document-sources.md#a-github-source)). The mixed-version gate
      checks N-1's refusal of `pulls` (`github_pulls_across`); it runs no turn, since its
      servers reach no GitHub. `tests/unit/test_github_pulls_turn.py` checks N's side of

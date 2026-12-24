@@ -445,12 +445,15 @@ operation.
   is dropped. With `pulls`, the App needs `pull_requests: read`, without which Check
   refuses the permissions line and a sync turn reports the repository's pull requests as
   `missing_permission`, keeping those already stored. Without `pulls`, the repository's
-  stored pull requests are retired. The Library lists the source; each repository's
-  state, its pull requests' included (`pulls_status`, `pull_documents`,
-  `backfill_stamp`), is in the `repositories` sync block of `knowledge.source.list` and
-  `knowledge.source.inspect`, in `loom knowledge source inspect` and in the source's
-  details under **Repositories**, and `ops.incidents` names the repositories of a
-  failing source that could not be read. A listing page that GitHub keeps failing with
+  stored pull requests are retired. A pull request's facets `state`, `merged_at`,
+  `base_ref`, `head_ref` and `merge_commit` come from the kind's default rules, and a
+  search's `facets` and `facet_counts` take them as they take a profile's own. The
+  Library lists the source; each repository's state, its pull requests' included
+  (`pulls_status`, `pull_documents`, `backfill_stamp`), is in the `repositories` sync
+  block of `knowledge.source.list` and `knowledge.source.inspect`, in
+  `loom knowledge source inspect` and in the source's details under **Repositories**,
+  and `ops.incidents` names the repositories of a failing source that could not be
+  read. A listing page that GitHub keeps failing with
   a server error or no answer, asked again at smaller sizes
   (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`), leaves its
   repository stuck there (`stuck_since`, `stuck_size`): the CLI prints `stuck` and the

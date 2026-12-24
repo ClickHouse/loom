@@ -4,14 +4,15 @@ The issues listing moves a pull request's `updated_at` for an edit of the pull r
 itself, but a review, for one, may leave it in place, so a stored open pull request can
 miss text its listing never names again. The revalidation pass hands this revalidator the
 open ones (`source_change_state` `open`) whose copies are due; each is read
-(`github_issues.pull_detail`) and composed as its turn composes it, and written again only
-when its composed text changed (`github_pulls.TEXT_DIGEST_KEY`), at its stored revision,
-which the listing's own stamp still matches. A pull request GitHub answers missing for is
-reported gone; one of a repository whose item no longer sets `pulls`, or of an installation
-that no longer reads pull requests, is skipped, as the turn leaves it, and so is one whose
-read fails otherwise: a repository GitHub no longer answers for, or a page that fails with
-a server error or no answer, which the revalidator asks once (`page_step.ONCE`). A source
-none of whose items sets `pulls` runs no pass.
+(`github_issues.pull_detail`) through the installation the turn opened, composed as its
+turn composes it, and written again only when its composed text changed
+(`github_pulls.TEXT_DIGEST_KEY`), at its stored revision, which the listing's own stamp
+still matches. A pull request GitHub answers missing for is reported gone; one of a
+repository whose item no longer sets `pulls`, or of an installation that no longer reads
+pull requests, is skipped, as the turn leaves it, and so is one whose read fails
+otherwise: a repository GitHub no longer answers for, or a page that fails with a server
+error or no answer, which the revalidator asks once (`page_step.ONCE`). A source none of
+whose items sets `pulls` runs no pass.
 """
 
 from __future__ import annotations
@@ -20,14 +21,12 @@ from collections.abc import Sequence
 
 from server.clients import github_issues, page_step
 from server.core import upstream_budget
-from server.knowledge.app import source_sync as sync
-from server.knowledge.app import sources as source_ops
 from server.knowledge.app.revalidation import (
     RevalidateResult,
     RevalidationCopy,
     RevalidationRun,
 )
-from server.knowledge.app.source_sync_github import application, write_pull
+from server.knowledge.app.source_sync_github import write_pull
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES
 from server.knowledge.domain.kinds import github, github_pulls
 from server.knowledge.domain.sources import KnowledgeSource
@@ -50,14 +49,10 @@ class GithubChanges:
         self, src: KnowledgeSource, copies: Sequence[RevalidationCopy], run: RevalidationRun
     ) -> RevalidateResult:
         result = RevalidateResult()
-        credential = await source_ops.credential_for(src, deadline=run.stop_after)
-        try:
-            inst = await github_issues.installation(
-                application(credential if isinstance(credential, str) else "")
-            )
-        except (github_issues.RateLimited, upstream_budget.Unavailable):
-            result.stopped = "rate_limited"
-            return result
+        # The pass follows only a turn that ended ok, which opened the installation.
+        inst = run.turn.upstream
+        if not isinstance(inst, github_issues.Installation):
+            raise TypeError("the github turn handed over no installation")
         if not github.pulls_readable(inst.permissions):
             result.skipped = len(copies)
             return result
@@ -89,7 +84,6 @@ class GithubChanges:
                 result.skipped += 1
                 continue
             f = {"id": copy.file_id, "modifiedTime": copy.revision}
-            await sync.require_current(src)
             out = await write_pull(
                 src,
                 run.turn,

@@ -13,6 +13,7 @@ import {
   privateRepositories,
   pullsOffLine,
   pullsStatusLine,
+  repositoryLine,
   sourceAddBody,
   sourceFormProblems,
   sourceItemText,
@@ -132,6 +133,12 @@ describe("a GitHub add's body", () => {
     expect(pullsStatusLine({ ...state, pulls_status: "missing_permission" })).toContain("Pull requests: read");
     expect(pullsStatusLine({ ...state, pulls_status: "ok" })).toBe("");
     expect(pullsStatusLine(undefined)).toBe("");
+    // The repository's line in the source's details counts the pull requests among its copies.
+    expect(repositoryLine({ ...state, pull_documents: 3 })).toBe("Read; 4 copies, 3 of them pull requests");
+    expect(repositoryLine({ ...state, documents: 1, pull_documents: 1 })).toBe(
+      "Read; 1 copy, 1 of them a pull request",
+    );
+    expect(repositoryLine(state)).toBe("Read; 4 copies");
   });
 
   it("names the private repositories a probe found and a refused update", () => {

@@ -227,6 +227,10 @@ def test_the_defaults_go_first_unless_the_source_states_their_id_or_their_field(
     ids = [r.id for r in merged.profile.facets]
     assert ids[-2:] == ["team", "my-state"] and "github-state" not in ids
     assert merged.version == 3
+    # A stored rule of a kind this build does not read holds its id and its field too.
+    later = {"p_facet_later": {"field": "base_ref", "position": 0}}
+    unread = with_defaults(StoredProfile(SourceProfile(), unread_facets=later), defaults)
+    assert "github-base_ref" not in [r.id for r in unread.profile.facets]
     # A source of a kind with no defaults, and one whose rules leave none to add, keep
     # their stored profile as it is.
     stored = _own(team)

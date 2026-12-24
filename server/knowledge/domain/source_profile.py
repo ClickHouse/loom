@@ -673,18 +673,29 @@ def merge(stored: SourceProfile, sent: SourceProfile) -> SourceProfile:
     )
 
 
+def default_facets(
+    defaults: SourceProfile, ids: AbstractSet[str], fields: AbstractSet[str]
+) -> list[FacetRule]:
+    """The default facet rules of a source's kind (`defaults`, never stored) that a
+    source applies whose own facet rules, read or unread, have the ids `ids` and fill
+    `fields`: each whose id and field none of them has. A default left out this way is
+    the source's to state, so one field keeps one type."""
+    return [r for r in defaults.facets if r.id not in ids and r.field not in fields]
+
+
 def with_defaults(stored: StoredProfile, defaults: SourceProfile | None) -> StoredProfile:
-    """`stored` as a derive applies it: its kind's default facet rules (`defaults`, never
-    stored) first, each one whose id no rule of `stored` has, read or unread, and whose
-    field none of its rules fills, then its own. A default left out this way is the
-    source's to state, so one field keeps one type; a change of the defaults changes the
-    facets digest, which derives the source's copies again."""
+    """`stored` as a derive applies it: the default facet rules of its kind it applies
+    (`default_facets`) first, then its own. A change of the defaults changes the facets
+    digest, which derives the source's copies again."""
     if defaults is None or not defaults.facets:
         return stored
     own = stored.profile.facets
-    ids = {r.id for r in own} | stored.unread_facet_rules()
-    fields = {r.field for r in own}
-    added = [r for r in defaults.facets if r.id not in ids and r.field not in fields]
+    unread = stored.unread_facets.values()
+    added = default_facets(
+        defaults,
+        {r.id for r in own} | stored.unread_facet_rules(),
+        {r.field for r in own} | {str(v.get("field") or "") for v in unread},
+    )
     if not added:
         return stored
     # Not validated again: the defaults are never stored, and the stored bound is not theirs.
