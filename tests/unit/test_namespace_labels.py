@@ -138,6 +138,18 @@ async def test_the_gate_reads_no_incarnation(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.label_state
+async def test_whether_a_target_labels_peoples_writes_reads_no_incarnation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every person's write asks it: the strict fake fails an incarnations read.
+    ch = _reads(RecordingCH(), [{"namespace": HIDDEN, "label_person_writes": 1}])
+    ch.install(monkeypatch)
+    assert await namespace_labels.label_person_writes(ORG, HIDDEN)
+    assert not await namespace_labels.label_person_writes(ORG, OPEN)
+    assert len(ch.statements(kind="query_all")) == 1
+
+
+@pytest.mark.label_state
 @pytest.mark.parametrize("failing", ["settings", "incarnations"])
 async def test_a_failed_read_refuses_and_the_next_request_reads_again(
     failing: str, monkeypatch: pytest.MonkeyPatch

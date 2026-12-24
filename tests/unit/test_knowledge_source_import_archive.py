@@ -3,7 +3,8 @@ job, its preview decision and a sync turn under the org's claim and the sources 
 cancel stops a job the worker has not finished; and every refusal comes before anything is
 written, in the order the fleet gate, the mode, the source's kind, the upload parts, the
 export's size, the source's open job and the org's job cap. A source's removal ends its
-open jobs, and inspect lists the newest jobs to the namespace's admins alone."""
+open jobs, and inspect lists its open job, a preview waiting for its confirm and those that
+changed last to the namespace's admins alone."""
 
 from __future__ import annotations
 
@@ -348,7 +349,7 @@ async def test_an_empty_dry_run_answers_the_limits_and_writes_nothing(w: World) 
     assert e.to_detail() == {
         "code": "MODE_REQUIRED",
         "message": "a dry run needs upload_ids",
-        "modes": ["dry_run", "confirm", "cancel_job"],
+        "modes": ["dry_run", "confirm", "cancel_job", "undo_job"],
         "max_bytes": settings.knowledge_source_archive_max_bytes,
         "max_parts": MAX_ARCHIVE_PARTS,
     }
@@ -369,7 +370,7 @@ async def test_a_call_names_one_mode() -> None:
     with pytest.raises(ValidationError) as none:
         archive_import.mode_of(_input())
     assert _code(none.value) == "MODE_REQUIRED"
-    assert none.value.extra["modes"] == ["dry_run", "confirm", "cancel_job"]
+    assert none.value.extra["modes"] == ["dry_run", "confirm", "cancel_job", "undo_job"]
     assert "no default mode" in none.value.message
 
     for over in (
@@ -743,7 +744,7 @@ async def test_a_cancel_of_a_job_the_worker_runs_asks_for_the_turn_that_stops_it
     assert w.turns() == 1
 
 
-@pytest.mark.parametrize("state", ["done", "cancelling", "undoing"])
+@pytest.mark.parametrize("state", ["done", "cancelling", "undone"])
 async def test_a_cancel_of_a_job_that_cannot_stop_answers_it_unchanged(
     w: World, state: str
 ) -> None:
@@ -913,6 +914,35 @@ async def test_inspect_lists_the_newest_jobs_to_the_namespace_s_admins_alone(
     gdrive = replace(w.src, kind="gdrive")
     admins.add((ORG, NS))
     assert await sources._archive_imports(gdrive, sources._WorkerViewer(sources._Caller())) == []
+
+
+async def test_inspect_keeps_an_older_job_an_undo_moves(w: World) -> None:
+    """Fails when inspect lists only the newest jobs: an undo of the sixth-newest would be
+    out of the list while it blocks a new import and once it ends, so the command line
+    could neither stop before an upload the server refuses nor tell how the undo ended. Or
+    when it ranks a preview waiting for its confirm by its last change alone: undos moving
+    five jobs past it would drop a preview the server still confirms."""
+    seeded = [w.jobs.seed(_job("done", moved=timedelta(days=i + 1))) for i in range(7)]
+    sixth, oldest = seeded[5], seeded[6]
+
+    async def listed() -> list[str]:
+        return [j.job_id for j in await archive_import.jobs_for_inspect(w.src)]
+
+    newest = [j.job_id for j in seeded[:5]]
+    assert await listed() == newest
+    for state in ("undoing", "undone"):  # newest first, the four newest beside it
+        w.jobs.seed(replace(sixth, state=state, changed_at=NOW - timedelta(minutes=1)))
+        assert await listed() == [*newest[:4], sixth.job_id], state
+    # An open job is listed however long ago it last moved.
+    w.jobs.seed(replace(oldest, state="running", changed_at=NOW - timedelta(days=6)))
+    assert await listed() == [*newest[:3], sixth.job_id, oldest.job_id]
+    # A preview waiting for its confirm is not open, so undos of the five newest jobs may
+    # run while it waits; it stays listed however many of them moved since.
+    w.jobs.seed(replace(oldest, state="done"))
+    waiting = w.jobs.seed(_previewed(moved=timedelta(hours=2)))
+    for i, older in enumerate(seeded[:5]):
+        w.jobs.seed(replace(older, state="undone", changed_at=NOW - timedelta(minutes=i + 2)))
+    assert await listed() == [waiting.job_id, *newest[:3], sixth.job_id]
 
 
 def test_a_job_s_counts_list_the_busiest_channels_first() -> None:

@@ -1,7 +1,8 @@
 """sdk/python/examples/migrate_agent_framework.py runs against a scripted server: it
 publishes the report twice under one idempotency key with an empty label, reads it back
 and deletes it, deletes it too when a check or a call fails, and exits 1 when a check
-fails."""
+fails. Without LOOM_NAMESPACE it registers a new namespace with no owner first, and a
+refused registration ends the run."""
 
 from __future__ import annotations
 
@@ -32,11 +33,17 @@ class Server:
     idempotency key and answers a repeated key as it answered the first."""
 
     def __init__(
-        self, *, ignores_key: bool = False, unchecked: bool = False, refuses: bool = False
+        self,
+        *,
+        ignores_key: bool = False,
+        unchecked: bool = False,
+        refuses: bool = False,
+        refuses_register: bool = False,
     ) -> None:
         self.ignores_key = ignores_key  # stores every upsert, as if each key were new
         self.unchecked = unchecked  # stores the report without computing its label
         self.refuses = refuses  # refuses the upsert 422
+        self.refuses_register = refuses_register  # refuses namespace.register 422
         self.calls: list[tuple[str, dict[str, Any], str | None]] = []  # (op, body, key)
         self.replies: dict[str, dict[str, Any]] = {}  # idempotency key → its answer
         self.docs: dict[str, dict[str, Any]] = {}  # source_uri → content and revision
@@ -58,6 +65,11 @@ class Server:
         key = req.headers.get("Idempotency-Key")
         self.calls.append((op, body, key))
         uri = body.get("source_uri", "")
+        if op == "namespace.register":
+            if self.refuses_register:
+                detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
+                return httpx.Response(422, json={"detail": detail})
+            return httpx.Response(200, json={"registered": True})
         if op == "knowledge.upsert":
             if self.refuses:
                 detail = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
@@ -98,11 +110,15 @@ async def test_every_check_passes_and_the_report_is_deleted(
     example = load_example()
     assert await example.main() == 0
     assert server.ops() == [
+        "namespace.register",
         "knowledge.upsert",
         "knowledge.upsert",
         "knowledge.get",
         "knowledge.bulk_delete",
     ]
+    register = server.calls[0][1]
+    assert register["namespace"].startswith("py-example-")
+    assert register["owner_email"] == "" and register["kind"] == "bench"
     first, again = (call for call in server.calls if call[0] == "knowledge.upsert")
     (uri,) = server.deleted
     # Both publishes send the same report, with an empty label, under the key of its address.
@@ -146,4 +162,22 @@ async def test_a_refused_publish_still_deletes_the_report(
     server.install(monkeypatch)
     with pytest.raises(ValidationError):
         await load_example().main()
-    assert server.ops() == ["knowledge.upsert", "knowledge.bulk_delete"]
+    assert server.ops() == ["namespace.register", "knowledge.upsert", "knowledge.bulk_delete"]
+
+
+async def test_a_refused_registration_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = Server(refuses_register=True)
+    server.install(monkeypatch)
+    with pytest.raises(ValidationError):
+        await load_example().main()
+    assert server.ops() == ["namespace.register"]
+
+
+async def test_a_namespace_loom_namespace_names_is_not_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = Server()
+    server.install(monkeypatch)
+    monkeypatch.setenv("LOOM_NAMESPACE", "team")
+    assert await load_example().main() == 0
+    assert server.ops()[0] == "knowledge.upsert" and "namespace.register" not in server.ops()

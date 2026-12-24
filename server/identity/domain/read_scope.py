@@ -608,6 +608,9 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 # gap lists other people's questions, a knowledge report holds other people's words, a
 # correction names reports and other users' rows, and a regression suite, a schema
 # check and a legal hold are the namespace's record, kept by its administrators only.
+# A source worker's turn and its setup (`knowledge.source.worker.*`,
+# `knowledge.source.worker_*`) read and write the whole namespace's copies, users and
+# group members, so they answer only a namespace-scoped caller.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.corrections.",
     "knowledge.gaps.",
@@ -615,10 +618,12 @@ NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.query_history.",
     "knowledge.reports.",
     "knowledge.schema_checks.",
+    "knowledge.source.worker.",
+    "knowledge.source.worker_",
     "knowledge.suites.",
 )
-# Single ops refused the same way: a live source read and worker setup answer only a
-# namespace-scoped caller, and so do the agent-use ops.
+# Single ops refused the same way: a live source read answers only a namespace-scoped
+# caller, and so do the agent-use ops.
 NARROW_REFUSED_OPS = frozenset(
     {
         # An agent-use row belongs to the principal that wrote it, never to a user: the
@@ -657,24 +662,6 @@ NARROW_REFUSED_OPS = frozenset(
         # A finding belongs to the record's user; a token bounded to one user confirms no
         # other's.
         "knowledge.links.confirm",
-        "knowledge.source.worker.claim",
-        "knowledge.source.worker.commit",
-        "knowledge.source.worker.put",
-        "knowledge.source.worker.renew",
-        "knowledge.source.worker.stored",
-        "knowledge.source.worker_accounts",
-        "knowledge.source.worker_approve",
-        "knowledge.source.worker_assign",
-        "knowledge.source.worker_assign_preview",
-        "knowledge.source.worker_capabilities",
-        "knowledge.source.worker_disconnect",
-        "knowledge.source.worker_enroll",
-        "knowledge.source.worker_link",
-        "knowledge.source.worker_preview",
-        "knowledge.source.worker_profiles",
-        "knowledge.source.worker_register",
-        "knowledge.source.worker_resources",
-        "knowledge.source.worker_unlink",
     }
 )
 

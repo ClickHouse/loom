@@ -1237,8 +1237,12 @@ class KnowledgeSourceProbe(BaseModel):
         default_factory=list, description=_MISSING_SCOPES
     )
     # Recording source read by scope: the people whose meetings it reads, exclusions
-    # removed; null otherwise.
+    # removed; null otherwise. For an account of more than one page of users, excluded
+    # people past the first page are still counted (`users_estimated`).
     users: int | None = None
+    # True when `users` may count excluded people past the account's first users page;
+    # the dashboard and the check summary say "about".
+    users_estimated: bool = False
     # github only: every repository item checked, with whether it is private and
     # whether it is the installation's (named by the pages of the installation's list
     # the probe read, or private); [] for other kinds.
@@ -1500,6 +1504,29 @@ class KnowledgeSourceIdentities(BaseModel):
         default="",
         description="When the next identity turn may start, ISO UTC: half the bound after "
         "read_at, later after a turn that did not end ok.",
+    )
+    org_identity: bool = Field(
+        default=False,
+        description="Whether the source is the org's identity source (org.identity_source), "
+        "whose turns load the org's directory.",
+    )
+    kept_out: int | None = Field(
+        default=None,
+        description="The org's identity source only: addresses of the directory's people the "
+        "last complete turn held out because an erasure or a keep-out entry holds them; null "
+        "for any other source.",
+    )
+    depth_cut: int | None = Field(
+        default=None,
+        description="The org's identity source only: edges between groups held by groups "
+        "that the last complete turn cut past knowledge_identity_nesting_max_depth, each "
+        "counted once; null for any other source.",
+    )
+    cycle_cut: int | None = Field(
+        default=None,
+        description="The org's identity source only: edges back into a cycle of groups held "
+        "by groups that the last complete turn cut, one for each cycle it broke; null for "
+        "any other source.",
     )
 
 
@@ -1784,6 +1811,18 @@ class KnowledgeSourceSync(BaseModel):
         "meeting transcript the store deleted at once, but a recording in the store's trash "
         "only once the store answers it missing, which may be when the store deletes it for "
         "good. Null when none is held.",
+    )
+    pending_transcription: int | None = Field(
+        default=None,
+        description="Media items handed to transcription and not yet written as copies; "
+        "null for a source that transcribes nothing.",
+    )
+    transcription_codes: list[str] | None = Field(
+        default=None,
+        description="A source whose copies live in its namespace's mirror (a participants "
+        "audience, a mirrored Drive source): which of pending_transcription, no_extractor and "
+        "transcription_failed:<code> its last turn saw, without counts, since a mirror's "
+        "figures stay in it; null for every other source.",
     )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,
@@ -2860,7 +2899,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         None,
         description="What the source reads in the form that names ids per kind, instead of "
         "items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, "
-        "pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}; "
+        "pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides, "
+        "pdf, pptx; audio and video files are transcribed)}; "
         "linear: {project_ids: [1-20 project ids, "
         "UUIDs]}; notion: {page_ids: [...], database_ids: [...]} (1-20 ids in all); "
         "recording (config only): {provider: zoom, scope: ids|users (default ids), ids: [1-20 "
@@ -2870,14 +2910,17 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "to the people whose meetings it reads (never stored), transcripts: all|cloud (default "
         "all: a meeting with no cloud transcript is read from its meeting transcript), "
         "summaries: true to copy the store's summary of each meeting as a machine-authored "
-        "document derived from its transcript (default false)}; every recording option goes "
-        "in config, none in kind_options.",
+        "document derived from its transcript (default false), transcribe: true to "
+        "transcribe from its audio a meeting that still has no transcript once it settled, "
+        "by the deployment's speech-to-text service (default false)}; every recording option "
+        "goes in config, none in kind_options.",
     )
     include: list[str] | None = Field(
         None,
         description="gdrive with items or links: the file kinds read, of docs, slides, pdf, "
-        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html "
-        "(default docs, slides, pdf, pptx).",
+        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, "
+        "audio and video (transcribed by the deployment's speech-to-text service) (default "
+        "docs, slides, pdf, pptx).",
         fail_fast=True,
     )
     credential_mode: Literal["shared", "connected", "crawl"] = Field(
@@ -3038,6 +3081,65 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     )
 
 
+class KnowledgeSourceGroupEvidence(BaseModel):
+    """Where a source's group entries find their members."""
+
+    mode: Literal["source", "org"] = Field(
+        description="source: the groups the source itself reads; org: the org identity "
+        "source's, matched by the directory's stable group id. org widens who reads the "
+        "source's copies to the members the directory holds."
+    )
+    authoritative_directory: bool = Field(
+        False,
+        description="With org: a group entry also matches a directory group by one of its "
+        "addresses, for a source whose upstream names groups by the directory's addresses.",
+    )
+
+
+class KnowledgeSourceEvidenceGroup(BaseModel):
+    # The group entry the source's access lists name.
+    entry: str
+    # The directory group it matches.
+    group_id: str
+    # `id`: by the directory's stable group id; `email`: by one of the group's addresses.
+    matched_by: Literal["id", "email"]
+    # The source's copies whose list names the entry.
+    items: int
+    # The members the directory holds for the group.
+    members: int
+    # Of those, the members the source's own evidence for the entry does not hold.
+    added: int
+
+
+class KnowledgeSourceGroupEvidencePreview(BaseModel):
+    mode: Literal["source", "org"]
+    authoritative_directory: bool
+    # The org's designated identity source, as namespace and name; null when none is.
+    identity_source: list[str] | None = None
+    # With org: each match of a group entry the source's copies name with a directory
+    # group, the most named first, at most 100 of `groups_matched`.
+    groups: list[KnowledgeSourceEvidenceGroup] = Field(default_factory=list)
+    # With org: how many such matches there are, all of which the confirm admits, those
+    # past `groups` included: an entry matching two groups, or a group two entries match,
+    # counts once per match.
+    groups_matched: int = 0
+    # What a confirm sends as preview_sha256.
+    preview_sha256: str
+
+
+class KnowledgeSourceGroupEvidenceShown(BaseModel):
+    """Where a source's group entries find their members, as stored."""
+
+    mode: Literal["source", "org"]
+    authoritative_directory: bool = False
+    # With org, answered to the namespace's admin: the org's designated identity source as
+    # namespace and name, null when none is (every group entry then admits nobody) and to
+    # any other caller, and when its last complete turn started, ISO UTC, '' before the
+    # first.
+    identity_source: list[str] | None = None
+    identity_read_at: str = ""
+
+
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
@@ -3067,37 +3169,40 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     `knowledge_source_acl_stale_seconds` (`copies` `withheld_after_acl_bound`), and a
     namespace source's follow its card's `deletion_lag_action`. A request or change
     notification meanwhile waits for the source's first sync after the resume, which
-    goes on from its stored cursor. A worker source takes no other change but its card
-    and, assigned to a worker subject, `rate_budget`: a source worker's registration for
-    its owner, with writer, or a namespace admin, and a source assigned to a worker
-    subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone
-    else), whose resume also needs admin. The card fields (`description`, `tags`,
-    `item_descriptions`, `item_tags`, `authority`, `examples`) set the source's card, of
-    any kind, for a namespace admin, sent with no other change; a text that instructs
-    agents or links to another origin, or a tag Loom sets itself, is refused and nothing
-    is written. Changed `examples` are run at once, as a plain reader of the namespace,
-    and the catalogue card shows the outcome. `modes`, `lag_bounds` and `terms` set the
-    source's contract the same way, as card fields: a rung whose words the source has
-    not proven, or above what its terms allow, is refused naming why (BAD_CONFIG
-    `rung_unproven`, `terms_ceiling`), `delegated` is refused as not built
-    (`mode_not_built`), and a bound or terms looser than the spec's are refused.
-    `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
-    for a connected source its owner, sent with no other change but `paused` on a source
-    assigned to a worker subject. `reads_as` maps bot identity labels to the principals
-    a mirrored source's lists name, for a namespace admin, sent with no other change but
-    `dry_run` or `preview_sha256`; the answer names each label no active bot of the org
-    declares (`labels_without_bot`). A mapping names a service identity, a shared
-    identity or a group, never a person: a `user:` target it adds that Loom knows as a
-    person (a verified email or alias of an account) answers 422 VALIDATION_FAILED
-    `reads_as_person`, since a bot reads as a person only through that person's
-    consented delegation. A mapping that adds a target widens who reads the copies:
-    `dry_run` answers, per label and target, the copies whose list names it
-    (`reads_as_preview`) and the `preview_sha256` that confirms it; the change without
-    that hash answers 409 PRECONDITION_FAILED `preview_required`, and with one that no
-    longer matches it `preview_changed`. A change that only removes targets needs none.
-    `recheck_after_s` sets, for a namespace admin and sent with no other change, the age
-    of a per-item copy's access list past which a read asks the source live before
-    serving the copy, and withholds it when the source gives no answer."""
+    goes on from its stored cursor. Beside `paused`, a worker source takes only its card
+    and its secret policy and allow patterns (`secret_policy`, `secret_allow_patterns`),
+    and one assigned to a worker subject also `rate_budget`, `discover_org_wide`,
+    `group_evidence` and, where it is mirrored, `reads_as`. A source worker's
+    registration is paused or resumed by its owner, with writer, or by a namespace
+    admin, and a source assigned to a worker subject by the subject that assigned it
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin and
+    who alone, as a namespace admin, sets its `discover_org_wide` and `group_evidence`.
+    The card fields (`description`, `tags`, `item_descriptions`, `item_tags`,
+    `authority`, `examples`) set the source's card, of any kind, for a namespace admin,
+    sent with no other change; a text that instructs agents or links to another origin,
+    or a tag Loom sets itself, is refused and nothing is written. Changed `examples` are
+    run at once, as a plain reader of the namespace, and the catalogue card shows the
+    outcome. `modes`, `lag_bounds` and `terms` set the source's contract the same way,
+    as card fields: a rung whose words the source has not proven, or above what its
+    terms allow, is refused naming why (BAD_CONFIG `rung_unproven`, `terms_ceiling`),
+    `delegated` is refused as not built (`mode_not_built`), and a bound or terms looser
+    than the spec's are refused. `rate_budget` sets the source's declared upstream rate,
+    for a namespace admin, and for a connected source its owner, sent with no other
+    change but `paused` on a source assigned to a worker subject. `reads_as` maps bot
+    identity labels to the principals a mirrored source's lists name, for a namespace
+    admin, sent with no other change but `dry_run` or `preview_sha256`; the answer names
+    each label no active bot of the org declares (`labels_without_bot`). A mapping names
+    a service identity, a shared identity or a group, never a person: a `user:` target
+    it adds that Loom knows as a person (a verified email or alias of an account)
+    answers 422 VALIDATION_FAILED `reads_as_person`, since a bot reads as a person only
+    through that person's consented delegation. A mapping that adds a target widens who
+    reads the copies: `dry_run` answers, per label and target, the copies whose list
+    names it (`reads_as_preview`) and the `preview_sha256` that confirms it; the change
+    without that hash answers 409 PRECONDITION_FAILED `preview_required`, and with one
+    that no longer matches it `preview_changed`. A change that only removes targets
+    needs none. `recheck_after_s` sets, for a namespace admin and sent with no other
+    change, the age of a per-item copy's access list past which a read asks the source
+    live before serving the copy, and withholds it when the source gives no answer."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -3146,14 +3251,15 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     include: list[str] | None = Field(
         None,
         description="gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, "
-        "sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged.",
+        "sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default "
+        "unchanged.",
         fail_fast=True,
     )
     config: dict[str, Any] | None = Field(
         default=None,
         description="Recording only: the whole config, replacing the stored one and checked "
         "as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, "
-        "transcripts, summaries); default unchanged.",
+        "transcripts, summaries, transcribe); default unchanged.",
     )
     mine_decisions: bool | None = Field(
         None,
@@ -3307,15 +3413,27 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     dry_run: bool = Field(
         False,
         description="With reads_as: answer reads_as_preview and the preview_sha256 that "
-        "confirms the mapping; with profile: preview the change over up to 200 stored "
-        "items. Either writes nothing.",
+        "confirms the mapping; with group_evidence: answer what the change admits and its "
+        "preview_sha256; with profile: preview the change over up to 200 stored items. "
+        "Each writes nothing.",
+    )
+    group_evidence: KnowledgeSourceGroupEvidence | None = Field(
+        None,
+        description="Namespace admins only, and on a crawl source one who also holds "
+        "org_admin or platform_admin, and on a source assigned to a worker the subject that "
+        "assigned it; sent with no other change but dry_run and preview_sha256: where the "
+        "source's group entries find their members. A change to "
+        "org, or to an authoritative directory, widens who reads the source's copies and "
+        "needs the preview_sha256 of its dry run; null leaves it as stored.",
     )
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
         description="With reads_as: the preview_sha256 of the dry run of this mapping, "
         "required when it adds a target; it holds while the source and the mapping sent are "
-        "unchanged.",
+        "unchanged. With group_evidence, when it widens: the preview_sha256 of its dry run, "
+        "which holds while the source's version and the org's designated identity source "
+        "are unchanged.",
     )
     recheck_after_s: int | None = Field(
         None,
@@ -3482,6 +3600,11 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="With profile and dry_run: what the change would do to the source's "
         "stored items; left out otherwise.",
+    )
+    group_evidence: KnowledgeSourceGroupEvidencePreview | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="With group_evidence and dry_run: what the change admits; left out otherwise.",
     )
     derivation: KnowledgeSourceDerivation | None = Field(
         default=None,
@@ -3715,6 +3838,12 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # lookup answers; none of them is known as a person. Answered with `reads_as`; None
     # where it is.
     reads_as_unchecked: list[str] | None = None
+    group_evidence: KnowledgeSourceGroupEvidenceShown | None = Field(
+        default=None,
+        description="Where the source's group entries find their members, with the org's "
+        "identity source and its freshness when they read its; null for a source whose "
+        "copies carry no access list.",
+    )
     # Whether the worker of a source assigned to a worker subject also reads its users and
     # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every
     # other source.
@@ -3859,7 +3988,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
-        description="A chat source's newest five archive import jobs, newest first; namespace "
+        description="Up to five of a chat source's archive import jobs, newest first: its "
+        "open job, a preview waiting for its confirm and those that changed last; namespace "
         "admins only, [] for anyone else.",
     )
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
@@ -3944,8 +4074,12 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
         default_factory=list, description=_MISSING_SCOPES
     )
     # Recording source read by scope: the people whose meetings it reads, exclusions
-    # removed; null otherwise.
+    # removed; null otherwise. For an account of more than one page of users, excluded
+    # people past the first page are still counted (`users_estimated`).
     users: int | None = None
+    # True when `users` may count excluded people past the account's first users page;
+    # the dashboard and the check summary say "about".
+    users_estimated: bool = False
     # github only: every repository item, with whether it is private and whether it is
     # the installation's (named by the pages of the installation's list the probe read,
     # or private); [] for other kinds.

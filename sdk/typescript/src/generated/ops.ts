@@ -40,7 +40,7 @@ export interface PersonAlias {
   state: "pending" | "verified" | "removed";
   /** admin: an org admin entered it; directory: the org's directory lists it. */
   origin: "admin" | "directory";
-  /** When the person proved it; None while pending. */
+  /** When the person proved it, or for a directory alias when the directory last listed it; None while pending. */
   proved_at?: string | null;
 }
 
@@ -4657,7 +4657,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures" | "canaries">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "grants" | "bots" | "credentials" | "governance" | "residency" | "canaries">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }
@@ -7392,6 +7392,16 @@ export interface SpeakerDerivedRow {
   summary: string;
 }
 
+export interface SpeakerOutsideRow {
+  kind: "decision" | "document" | "memory" | "shadow";
+  namespace: string;
+  key: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  basis: "quotes" | "names";
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -7403,6 +7413,10 @@ export interface ErasureSpeakerPreviewOutput {
   unchecked_namespaces?: string[];
   search_forms?: string[];
   derived_line?: string;
+  decisions_reach?: "org" | "scope";
+  outside_rows?: SpeakerOutsideRow[];
+  outside_rows_more?: number;
+  outside_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -7489,6 +7503,9 @@ export interface ErasureStatusOutput {
   held_derived?: HeldDerived[] | null;
   held_sentence?: string | null;
   derived_line?: string | null;
+  reached_namespaces?: string[] | null;
+  outside_left?: number | null;
+  outside_line?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -10390,6 +10407,8 @@ export interface DiscussionParticipant {
   name: string;
   /** The participant's email; served to namespace admins only, null for anyone else and when the store gives none. */
   email?: string | null;
+  /** This participant's person address for you (entity:<kind>/<key>); null when no record you can read holds its identifiers, too many do, or the lookup failed. */
+  person?: string | null;
 }
 
 export interface KnowledgeFacetExplain {
@@ -12579,6 +12598,7 @@ export interface KnowledgeLiveHit {
   content?: string;
   source: LiveSourceRef;
   source_class?: "external";
+  audience_label?: "personal";
 }
 
 export interface LiveSourceOutcome {
@@ -12989,7 +13009,7 @@ export interface KnowledgeSourceAddInput {
   links?: string[] | null;
   /** What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, */
   config?: Record<string, unknown> | null;
-  /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default */
+  /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio a */
   include?: string[] | null;
   /** Use shared credentials, your connected account, or approved Workspace delegation. */
   credential_mode?: "shared" | "connected" | "crawl";
@@ -13057,6 +13077,7 @@ export interface KnowledgeSourceProbe {
   /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
   missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
+  users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
 }
@@ -13176,6 +13197,7 @@ export interface KnowledgeSourceCheckOutput {
   /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
   missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
+  users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
 }
@@ -13283,12 +13305,14 @@ export interface KnowledgeSourceImportArchiveInput {
   preview_sha256?: string;
   /** The id of the source's job to stop; what it wrote stays. Nothing else may be sent with it. */
   cancel_job?: string;
+  /** The id of the source's ended job whose documents to remove: with dry_run for their count and its preview_sha256, or with confirm and that preview_sha256 to star */
+  undo_job?: string;
 }
 
 export interface KnowledgeSourceArchiveImport {
   /** The job's id, 'ai_' and 24 hex digits. */
   job_id: string;
-  /** previewing, previewed, expired, superseded, refused, queued, running, cancelling, cancelled, done, failed or stalled; a later server may add states. */
+  /** previewing, previewed, expired, superseded, refused, queued, running, cancelling, cancelled, done, failed, stalled, undo_queued, undoing or undone; a later serv */
   state: string;
   /** The code the job ended on: archive_wrong_workspace, archive_unreadable, archive_parts_missing, job_stalled or leg_failed; '' when none. */
   error?: string;
@@ -13302,6 +13326,8 @@ export interface KnowledgeSourceArchiveImport {
   confirmed_by?: string;
   /** Who cancelled the job; '' when nobody did. */
   cancelled_by?: string;
+  /** Who confirmed the job's newest undo; '' before any undo, or once a user erasure blanked it. */
+  undone_by?: string;
   /** When the dry run recorded the job, ISO UTC. */
   created_at?: string;
   /** When the preview was confirmed, ISO UTC; '' before a confirm. */
@@ -13320,6 +13346,8 @@ export interface KnowledgeSourceArchiveImport {
   counts?: ArchiveCountsOut;
   /** Channels whose skip reason at the import's end differs from the preview's, sorted; set once the import is done. */
   changed_channels?: string[];
+  /** The newest undo dry run's count and hash, and the last undo's count, figures and outcome; null before the job's first undo dry run. */
+  undo?: ArchiveUndoOut | null;
 }
 
 export interface ArchiveCountsOut {
@@ -13360,7 +13388,7 @@ export interface ArchiveChannelCountOut {
   name?: string;
   /** Why the channel imports nothing (a skip reason); '' when it imports. */
   reason?: string;
-  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, stopped, capped, overlap); '' othe */
+  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, reading, stopped, follow_capped, o */
   live_status?: string;
   /** Messages read in the channel's day files. */
   messages?: number;
@@ -13370,10 +13398,29 @@ export interface ArchiveChannelCountOut {
   days?: number;
 }
 
+export interface ArchiveUndoOut {
+  /** Documents the newest undo dry run counted: those the job wrote whose live version still carries the job. A dry run after an undo counts again, so this can diffe */
+  documents?: number;
+  /** Documents the last undo was confirmed with, which its removed, held and rewritten split once it ends; 0 before any undo. */
+  confirmed?: number;
+  /** Documents of the job removed while the last undo ran, by the undo or by any other removal; importing the archive again writes them back. */
+  removed?: number;
+  /** Documents a legal hold kept from the last undo, still live and still carrying the job. */
+  held?: number;
+  /** Confirmed documents that live sync or another path rewrote since the count, or that were removed before the last undo started. */
+  rewritten?: number;
+  /** How the last undo ended: undone; failed after five failing turns in a row, or stalled after seven days without progress, both giving the job back the state it e */
+  outcome?: string;
+  /** The hash an undo confirm sends; '' when the dry run counted nothing, once a confirm used it, or once it expired. */
+  preview_sha256?: string;
+  /** When preview_sha256 stops being accepted, ISO UTC; '' when there is none. */
+  expires_at?: string;
+}
+
 export interface KnowledgeSourceImportArchiveOutput {
   /** The source name. */
   name: string;
-  /** The job the call recorded, confirmed or stopped. */
+  /** The job the call recorded, confirmed or stopped, or whose undo it counted or queued. */
   job: KnowledgeSourceArchiveImport;
   /** When the source's next turn may start, ISO UTC; '' when none was requested. */
   starts_after?: string;
@@ -13479,6 +13526,10 @@ export interface KnowledgeSourceSync {
   store_deleted?: number | null;
   /** Recording source that follows the store: store deletions held because they are more than knowledge_source_absent_share_max of the source's copies; none is remov */
   store_deleted_held?: number | null;
+  /** Media items handed to transcription and not yet written as copies; null for a source that transcribes nothing. */
+  pending_transcription?: number | null;
+  /** A source whose copies live in its namespace's mirror (a participants audience, a mirrored Drive source): which of pending_transcription, no_extractor and transc */
+  transcription_codes?: string[] | null;
   /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
   revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;
@@ -13690,6 +13741,14 @@ export interface KnowledgeSourceIdentities {
   users_status?: string;
   /** When the next identity turn may start, ISO UTC: half the bound after read_at, later after a turn that did not end ok. */
   due_at?: string;
+  /** Whether the source is the org's identity source (org.identity_source), whose turns load the org's directory. */
+  org_identity?: boolean;
+  /** The org's identity source only: addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null for  */
+  kept_out?: number | null;
+  /** The org's identity source only: edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once */
+  depth_cut?: number | null;
+  /** The org's identity source only: edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null for any othe */
+  cycle_cut?: number | null;
 }
 
 export interface KnowledgeSourceDocument {
@@ -13704,6 +13763,13 @@ export interface KnowledgeSourceDocument {
   item_time?: string;
   /** Its turn map's precision: turn, marker or section (a page store's page, whose map holds its blocks' authors, is section); '' with no map (as for a document that */
   time_precision?: string;
+}
+
+export interface KnowledgeSourceGroupEvidenceShown {
+  mode: "source" | "org";
+  authoritative_directory?: boolean;
+  identity_source?: string[] | null;
+  identity_read_at?: string;
 }
 
 export interface KnowledgeSourceWorker {
@@ -13921,6 +13987,8 @@ export interface KnowledgeSourceInspectOutput {
   reads_as?: Record<string, string[]> | null;
   reads_as_person?: string[] | null;
   reads_as_unchecked?: string[] | null;
+  /** Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry n */
+  group_evidence?: KnowledgeSourceGroupEvidenceShown | null;
   identity_stream?: boolean;
   identity_kind?: string;
   repo?: string;
@@ -13998,7 +14066,7 @@ export interface KnowledgeSourceInspectOutput {
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
-  /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
+  /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins o */
   archive_imports?: KnowledgeSourceArchiveImport[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;
@@ -14696,6 +14764,13 @@ export interface TermsInput {
   note?: string;
 }
 
+export interface KnowledgeSourceGroupEvidence {
+  /** source: the groups the source itself reads; org: the org identity source's, matched by the directory's stable group id. org widens who reads the source's copies */
+  mode: "source" | "org";
+  /** With org: a group entry also matches a directory group by one of its addresses, for a source whose upstream names groups by the directory's addresses. */
+  authoritative_directory?: boolean;
+}
+
 export interface KnowledgeSourceUpdateInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -14715,7 +14790,7 @@ export interface KnowledgeSourceUpdateInput {
   remove_links?: string[];
   /** Crawl only: replace the explicit delegation selectors; default unchanged. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
-  /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. */
+  /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default unchanged */
   include?: string[] | null;
   /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transc */
   config?: Record<string, unknown> | null;
@@ -14781,9 +14856,11 @@ export interface KnowledgeSourceUpdateInput {
   profile?: SourceProfile | null;
   /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
   reads_as?: Record<string, string[]> | null;
-  /** With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping; with profile: preview the change over up to 200 stored items. Either wr */
+  /** With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping; with group_evidence: answer what the change admits and its preview_sha2 */
   dry_run?: boolean;
-  /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. */
+  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it;  */
+  group_evidence?: KnowledgeSourceGroupEvidence | null;
+  /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged.  */
   preview_sha256?: string;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
@@ -14895,6 +14972,24 @@ export interface PreviewBackfill {
   classes?: string[];
 }
 
+export interface KnowledgeSourceGroupEvidencePreview {
+  mode: "source" | "org";
+  authoritative_directory: boolean;
+  identity_source?: string[] | null;
+  groups?: KnowledgeSourceEvidenceGroup[];
+  groups_matched?: number;
+  preview_sha256: string;
+}
+
+export interface KnowledgeSourceEvidenceGroup {
+  entry: string;
+  group_id: string;
+  matched_by: "id" | "email";
+  items: number;
+  members: number;
+  added: number;
+}
+
 export interface KnowledgeSourceUpdateOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -14943,6 +15038,8 @@ export interface KnowledgeSourceUpdateOutput {
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
   preview?: ProfilePreview | null;
+  /** With group_evidence and dry_run: what the change admits; left out otherwise. */
+  group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
   /** The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. */
   derivation?: KnowledgeSourceDerivation | null;
 }
@@ -15255,6 +15352,10 @@ export interface KnowledgeSourceWorkerIdentityUser {
   email?: string;
   /** Whether the upstream verified `email`: only a verified address becomes a match value of the user's entity record. */
   email_verified?: boolean;
+  /** The org identity source only: the user's other addresses, which become verified aliases of the person whose account holds the verified `email`. Ignored on any o */
+  emails?: string[];
+  /** The org identity source only: false for a user the directory lists as deactivated. */
+  active?: boolean;
 }
 
 export interface KnowledgeSourceWorkerIdentityGroup {
@@ -15264,6 +15365,12 @@ export interface KnowledgeSourceWorkerIdentityGroup {
   members?: string[];
   /** Whether every member was read; a group sent incomplete admits nobody. */
   complete?: boolean;
+  /** The org identity source only: the group's display name, which no access list entry is matched by. */
+  display_name?: string;
+  /** The org identity source only: the group's own addresses, by which an access list entry is matched where the directory is declared authoritative. */
+  emails?: string[];
+  /** The org identity source only: the ids of the groups this group holds, whose members become its members within the nesting depth bound. */
+  member_groups?: string[];
 }
 
 export interface KnowledgeSourceWorkerPutIdentitiesInput {
@@ -16250,7 +16357,7 @@ export interface KnowledgeUpsertInput {
   derived_from_run?: string;
   /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
   labels?: string[] | null;
-  /** Declares that derived_from and labels name every source; refused 422 declares_derivation_required. Default false. */
+  /** From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer */
   derived_from_complete?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -17369,6 +17476,7 @@ export interface MemorySearchHit {
   next?: string;
   source_resource_id?: string;
   source_class?: string;
+  audience_label?: string;
   verified?: boolean;
   use_guidance?: UseGuidance | null;
   event?: EventFlag | null;
@@ -18029,6 +18137,7 @@ export interface CurrentMemory {
   version_text: string;
   changed_by?: string;
   changed_at?: string | null;
+  source_class?: string;
 }
 
 export interface ChangeSuggestion {
@@ -18599,6 +18708,7 @@ export interface DefinitionEntry {
   verdict?: "governed" | "lapsed" | null;
   lapse_reason?: "not_namespace_wide" | "no_term" | "gone" | "superseded" | "conflicted" | "duplicate" | "not_active" | "expired" | "ended" | "changed" | "sensitive" | null;
   lost?: LostName[];
+  source_class?: string;
 }
 
 export interface LostName {
@@ -18771,6 +18881,7 @@ export interface MemoryEvidenceItem {
   thread_id?: string;
   msg_id?: string;
   recorded?: boolean | null;
+  source_class?: string;
 }
 
 export interface MemoryEvidenceOutput {
@@ -18782,6 +18893,7 @@ export interface MemoryEvidenceOutput {
   memory_key?: string;
   memory_id?: string;
   value?: string;
+  source_class?: string;
   items?: MemoryEvidenceItem[];
   truncated?: boolean;
   cited?: number;
@@ -20084,6 +20196,7 @@ export interface MemoryMoveOutput {
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
+  source_class?: string;
   edges_carried?: CarriedEdge[];
   edges_refreshed?: CarriedEdge[];
   old_edges_kept?: boolean;
@@ -20246,7 +20359,7 @@ export interface MemorySetInput {
   derived_from_run?: string;
   /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
   labels?: string[] | null;
-  /** Declares that derived_from and labels name every source; refused 422 declares_derivation_required. Default false. */
+  /** From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer */
   derived_from_complete?: boolean;
   memory_key: string;
   memory_type?: string;
@@ -20445,6 +20558,7 @@ export interface MemoryProposal {
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
   label?: string;
+  source_class?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -20476,6 +20590,7 @@ export interface ReplacedMemory {
   value_preview?: string;
   by_edit?: boolean;
   kept_tags?: string[];
+  source_class?: string;
 }
 
 export interface ProposalPolicy {
@@ -20726,6 +20841,7 @@ export interface MemoryRecordWriteInput {
   fields: Record<string, RecordFieldInput>;
   valid_at?: string | null;
   valid_to?: string | null;
+  if_record_version?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21348,6 +21464,7 @@ export interface StackEntry {
   actor?: string;
   namespace?: string;
   event?: EventFlag | null;
+  source_class?: string;
 }
 
 export interface MemoryStackOutput {
@@ -22868,6 +22985,8 @@ export interface NamespaceRegisterInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
+  /** Label people's writes in this namespace from their run's reads too. Default unchanged (off). */
+  label_person_writes?: boolean | null;
 }
 
 export interface NamespaceRegisterOutput {
@@ -22883,6 +23002,7 @@ export interface NamespaceRegisterOutput {
   document_rules?: DocumentRulesOut | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
+  label_person_writes?: boolean | null;
 }
 
 export interface NamespaceRegisterCategoryInput {
@@ -24065,6 +24185,27 @@ export interface OrgGetInput {
   name: string;
 }
 
+export interface OrgIdentitySourceInput {
+  /** The org: the caller's own. */
+  org: string;
+}
+
+export interface OrgIdentitySourceOutput {
+  org: string;
+  /** The collection the source is registered in; null when none is designated. */
+  namespace?: string | null;
+  /** The source's name; null when none is designated. */
+  name?: string | null;
+  /** When the source's last complete identity turn under the org's key started (UTC), the time the org's memberships were read; null before the first since it was de */
+  last_complete_turn_at?: string | null;
+  /** Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. */
+  kept_out?: number | null;
+  /** Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once, so members reached only throug */
+  depth_cut?: number | null;
+  /** Edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null when none is designated. */
+  cycle_cut?: number | null;
+}
+
 export interface OrgIssuersDeleteInput {
   /** The org whose issuers these are: the caller's own. */
   org: string;
@@ -24205,6 +24346,17 @@ export interface OrgScimRevokeInput {
 export interface OrgScimRevokeOutput {
   /** How many live tokens this call revoked. */
   revoked: number;
+}
+
+export interface OrgSetIdentitySourceInput {
+  /** The org: the caller's own. */
+  org: string;
+  /** The collection the source is registered in; not sent with clear. */
+  namespace?: string;
+  /** The source's name; not sent with clear. */
+  name?: string;
+  /** Clear the designation instead. */
+  clear?: boolean;
 }
 
 export interface OrgSetModelCallsInput {
@@ -25991,6 +26143,7 @@ export interface LiveSearchHit {
   live?: true;
   source_class?: "external";
   source?: LiveSourceRef | null;
+  audience_label?: "personal";
 }
 
 export interface LiveRowHit {
@@ -26061,6 +26214,7 @@ export interface CatalogSearchHit {
   probe_state?: "ok" | "failing" | "unknown" | null;
   evidence?: "discovery";
   next?: NextCall | null;
+  audience_label?: string;
 }
 
 export interface SearchQueryOutput {
@@ -26833,19 +26987,15 @@ export interface SkillListOutput {
 }
 
 export interface SkillReviewInput {
-  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
-  audience?: string | null;
   org: string;
   namespace: string;
   name: string;
   revision: number;
   approved_sha256: string;
   action: "approve" | "publish";
-  include_per_item?: boolean | "own" | null;
 }
 
 export interface SkillReviewOutput {
-  audience?: string | null;
   revision: number;
   admin_approved: boolean;
   published: boolean;
@@ -27737,6 +27887,7 @@ export interface TrackerLinksOutput {
   record?: Record<string, unknown>;
   computed_at?: string;
   tracker_unavailable?: boolean;
+  edges?: GraphEdge[] | null;
 }
 
 export interface TrackerReleaseInput {
@@ -27789,6 +27940,35 @@ export interface TrackerSimilarOutput {
   namespaces?: string[];
 }
 
+export interface StoreSpec {
+  /** The namespaces whose documents it reads. */
+  read_namespaces: string[];
+  /** Per family (issue, change): kind and address template. */
+  kinds?: Record<string, FamilySpec> | null;
+  /** Item column -> the facet field that holds it. */
+  columns?: Record<string, string> | null;
+  /** Edge type -> the link relation that holds it. */
+  relations?: Record<string, string> | null;
+  /** Derived tables by contract name. */
+  tables?: Record<string, DerivedTable>;
+}
+
+export interface FamilySpec {
+  /** The source kind that writes them. */
+  kind: string;
+  /** The address template, e.g. github://{container}/issues/{number}. */
+  address: string;
+}
+
+export interface DerivedTable {
+  /** The family whose items the rows come from. */
+  family: "issue" | "change";
+  /** A facet field: one row per value of it. */
+  explode?: string | null;
+  /** Contract column -> facet:<field>, item:<column> or explode, each optionally followed by |upper or |lower. */
+  columns?: Record<string, string>;
+}
+
 export interface TrackerSourceNamespaceSpec {
   /** qa-<team>; standard or restricted. */
   namespace: string;
@@ -27814,18 +27994,22 @@ export interface TrackerSourceAddInput {
   org: string;
   /** Source name: 2–32 lower-case letters, digits, - or _. */
   name: string;
-  /** ClickHouse host (a URL is accepted; only the host is kept). */
-  host: string;
+  /** ClickHouse host (a URL is accepted; only the host is kept). Required for store external. */
+  host?: string;
   /** HTTPS port (8443 on ClickHouse Cloud). */
   port?: number;
   /** TLS. */
   secure?: boolean;
-  /** The database holding the contract views. */
-  database: string;
-  /** A READ-ONLY user (SELECT on the views and system.columns). */
-  user: string;
+  /** The database holding the contract views. Required for store external. */
+  database?: string;
+  /** A READ-ONLY user (SELECT on the views and system.columns). Required for store external. */
+  user?: string;
   /** Stored encrypted at rest; never returned. */
-  password: string;
+  password?: string;
+  /** external: a ClickHouse database holding the record contract; loom: Loom's own documents, facets and links of the namespaces store_spec names. */
+  store?: "external" | "loom";
+  /** For store loom: the namespaces, kinds, facet columns, relations and derived tables the binding reads; only read_namespaces is required. */
+  store_spec?: StoreSpec | null;
   /** The tracker namespaces reading this source. */
   namespaces: TrackerSourceNamespaceSpec[];
   /** Per logical table (github_issues, github_prs, edges, …): the team's table (`source`) and, per logical column, an expression over its columns — a column name, {l */
@@ -27859,6 +28043,8 @@ export interface TrackerSourceAddOutput {
   written?: boolean;
   view_templates?: Record<string, string>;
   audiences?: AudienceCheck[];
+  store?: "external" | "loom";
+  store_spec?: StoreSpec | null;
 }
 
 export interface TrackerSourceCheckInput {
@@ -27879,6 +28065,14 @@ export interface DanglingEdges {
   note?: string;
 }
 
+export interface StoreHealth {
+  items?: Record<string, number> | null;
+  ids_follow_addresses?: number | null;
+  columns?: Record<string, number> | null;
+  links?: Record<string, number> | null;
+  unreadable_namespaces?: number;
+}
+
 export interface TrackerSourceCheckOutput {
   name: string;
   database?: string;
@@ -27890,6 +28084,8 @@ export interface TrackerSourceCheckOutput {
   id_basis?: "upstream_id" | "source_id" | "";
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
+  store?: "external" | "loom";
+  health?: StoreHealth | null;
 }
 
 export interface TrackerSourceInspectInput {
@@ -28000,6 +28196,10 @@ export interface TrackerSourceSetMappingInput {
   mapping?: Record<string, unknown> | null;
   /** Check and write nothing. */
   dry_run?: boolean;
+  /** The store to switch the tracker to; a build without tracker store switching refuses it. */
+  store?: "external" | "loom" | null;
+  /** As tracker.source.add's `store_spec`; a build without tracker store switching refuses it. */
+  store_spec?: StoreSpec | null;
 }
 
 export interface TrackerSourceSetMappingOutput {
@@ -28839,6 +29039,7 @@ export type OpName =
   | "org.domain.remove"
   | "org.domain.verify"
   | "org.get"
+  | "org.identity_source"
   | "org.issuers.delete"
   | "org.issuers.get"
   | "org.issuers.set"
@@ -28847,6 +29048,7 @@ export type OpName =
   | "org.retention"
   | "org.scim.issue"
   | "org.scim.revoke"
+  | "org.set_identity_source"
   | "org.set_model_calls"
   | "org.set_retention"
   | "org.sso.delete"
@@ -29447,6 +29649,7 @@ export interface OpMap {
   "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
   "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
   "org.get": { input: OrgGetInput; output: Org };
+  "org.identity_source": { input: OrgIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.issuers.delete": { input: OrgIssuersDeleteInput; output: OrgIssuersDeleteOutput };
   "org.issuers.get": { input: OrgIssuersGetInput; output: OrgIssuersOutput };
   "org.issuers.set": { input: OrgIssuersSetInput; output: OrgIssuersOutput };
@@ -29455,6 +29658,7 @@ export interface OpMap {
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
   "org.scim.revoke": { input: OrgScimRevokeInput; output: OrgScimRevokeOutput };
+  "org.set_identity_source": { input: OrgSetIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
@@ -29875,7 +30079,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
+  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "expected_draft_sha256": "", "expected_revision": "outcome", "labels": "label_checked", "replaces": "", "audience": "audience"}, storesContent: true },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": ""} },
@@ -29965,7 +30169,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.record.conflicts", group: "memory", method: "recordConflicts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.query", group: "memory", method: "recordQuery", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"if_record_version": "", "audience": "audience"} },
   { name: "memory.redact", group: "memory", method: "redact", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "memory.reindex", group: "memory", method: "reindex", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "memory.reject", group: "memory", method: "reject", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -30023,7 +30227,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -30055,6 +30259,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "org.identity_source", group: "org", method: "identitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.delete", group: "org", method: "issuersDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "org.issuers.get", group: "org", method: "issuersGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.set", group: "org", method: "issuersSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -30063,6 +30268,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.sso.delete", group: "org", method: "ssoDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

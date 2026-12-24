@@ -98,9 +98,10 @@ class SearchHit:
     # `knowledge.get` of the whole passage; None when the server sent none.
     next: dict[str, Any] | None = None
     # Who the namespace that stores the chunk declares may read it: `public`, `internal`,
-    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`;
-    # `unknown` when the server could not read it or does not label hits. Check it before
-    # repeating the hit to other people.
+    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`, and
+    # under an audience the audience it was served for; `unknown` when the server could
+    # not read it or does not label hits. `loom.audience.within` says whether an audience
+    # may see the hit.
     audience_label: str = "unknown"
     # True when a program wrote a passage the hit cites; False when none did, or none is
     # known.
@@ -1065,10 +1066,12 @@ class KnowledgeClient:
                 return status
             left = deadline - time.monotonic()
             if left <= 0:
+                # Only a job no run has taken yet reports no stage.
+                stage = f" ({status['stage']})" if status.get("stage") else ""
                 raise TimeoutError(
-                    f"ingestion {ingestion_id} is still {status.get('state')} "
-                    f"({status.get('stage') or 'no stage'}) after {timeout_s:g}s; it goes on on "
-                    "the server, and knowledge.ingest_status follows it"
+                    f"ingestion {ingestion_id} is still {status.get('state')}{stage} after "
+                    f"{timeout_s:g}s; it continues on the server, and knowledge.ingest_status "
+                    "follows it"
                 )
             transcribing = status.get("stage") == "transcribe"
             if not transcribing:

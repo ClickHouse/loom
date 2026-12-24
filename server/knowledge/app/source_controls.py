@@ -94,6 +94,7 @@ from server.knowledge.domain.source_controls import (
     merge_blocked,
     not_governable,
     restored_sentence,
+    retention_not_governable,
     shortened,
     store_kind_refused,
     utc_instant,
@@ -156,7 +157,7 @@ def require_governable(src: KnowledgeSource) -> None:
 def require_retention_governable(src: KnowledgeSource) -> None:
     """Retention and the store check: only a source whose copies live in the namespace."""
     if not domain.served(src):
-        raise not_governable(src.name)
+        raise retention_not_governable(src)
 
 
 def require_controls_kind(src: KnowledgeSource) -> None:

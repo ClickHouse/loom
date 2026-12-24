@@ -266,6 +266,8 @@ def test_curve_counts_negatives_as_false_alarms_and_reports_none_rates() -> None
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
     def __init__(self, *, down: set[str] | None = None):
         self.down = down or set()
         self.cfg = type("C", (), {"restricted": False})()

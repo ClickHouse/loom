@@ -45,6 +45,8 @@ from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
 
 SLACK_URL = "https://slack.com/api"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = SLACK_URL
 REQUIRED_SCOPES = frozenset({"channels:history", "channels:read"})
 # Names for people, matching people by email, and the opt-out reaction; nothing that
 # reads a private channel or a direct message, or writes.
@@ -562,6 +564,7 @@ __all__ = [
     "ALLOWED_SCOPES",
     "CHANNEL_ID_RE",
     "METHOD_CLASSES",
+    "ORIGIN",
     "PRIVATE_ALLOWED_SCOPES",
     "PRIVATE_REQUIRED_SCOPES",
     "REQUIRED_SCOPES",

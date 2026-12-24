@@ -1,9 +1,10 @@
 """knowledge.source.import_archive against a server: an admin's dry run records a previewing
 job that inspect lists to the namespace's admins alone, a second waits for it, and a
 cancel stops it; a writer is refused, another writer's upload is not found, an export
-past knowledge_source_archive_max_bytes is refused with nothing written, and a confirm
-without the source's name or a preview starts nothing. Through the real HTTP router in
-this process, a copy an import wrote reads as imported with its job, inspect names who
+past knowledge_source_archive_max_bytes is refused with nothing written, a confirm
+without the source's name or a preview starts nothing, and an admin of another namespace
+reads the job's id as one that names no job. Through the real HTTP router in this
+process, a copy an import wrote reads as imported with its job, inspect names who
 confirmed the import, and a search finds the thread once."""
 
 from __future__ import annotations
@@ -144,6 +145,37 @@ def test_a_confirm_without_the_name_or_a_preview_starts_nothing(chat: Chat) -> N
     refused = chat.call(chat.writer, confirm=NAME, preview_sha256="ab" * 32)
     assert refused.status_code == 403, refused.text[:300]
     assert chat.jobs(chat.admin) == []
+
+
+def test_an_admin_of_another_namespace_reads_a_job_id_as_unknown(
+    chat: Chat, mint_test_token: Any
+) -> None:
+    """Fails when an undo or a cancel sent in another namespace, to a source of the same
+    name, reads the job, or answers its id apart from one that names no job."""
+    r = chat.call(chat.admin, dry_run=True, upload_ids=[chat.upload(chat.admin)])
+    assert r.status_code == 200, r.text[:300]
+    job_id = r.json()["job"]["job_id"]
+    other = f"chat-{uuid.uuid4().hex[:6]}"
+    run(lambda: seed_chat_source(chat.org, other, NAME))
+    subject = f"archive-admin-{uuid.uuid4().hex[:6]}"
+    admin = mint_test_token(org=chat.org, namespaces=[other], roles=["admin"], subject=subject)
+    unknown = "ai_" + "0" * 24
+
+    def missing(job: str, **body: Any) -> dict[str, Any]:
+        """The 404 for `job` in the other namespace, its id written out of the message."""
+        sent = {"org": chat.org, "namespace": other, "name": NAME, **body}
+        r = _post(chat.base, admin, OP, sent)
+        assert r.status_code == 404, r.text[:300]
+        detail = _detail(r)
+        return {**detail, "message": detail["message"].replace(job, "<id>")}
+
+    for mode in ({"dry_run": True}, {"confirm": NAME, "preview_sha256": "ab" * 32}):
+        assert missing(job_id, undo_job=job_id, **mode) == missing(
+            unknown, undo_job=unknown, **mode
+        )
+    assert missing(job_id, cancel_job=job_id) == missing(unknown, cancel_job=unknown)
+    (listed,) = chat.jobs(chat.admin)
+    assert (listed["job_id"], listed["cancelled_by"], listed["undo"]) == (job_id, "", None)
 
 
 @pytest.fixture

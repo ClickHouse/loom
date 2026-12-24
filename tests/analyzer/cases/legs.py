@@ -807,10 +807,8 @@ _STUB_KEY = {
     "embedding_model": MODEL,
     "memory_key": "k1",
 }
-# A candidate stub and its confirmation, so the selection reaches its FINAL read.
-_STUB_ROWS = rows_by_substring(
-    {"HAVING argMax(embedding_dim": [_STUB_KEY], "PREWHERE embedding_dim": [_STUB_KEY]}
-)
+# A stub key from the first statement, so the selection reaches its FINAL read.
+_STUB_ROWS = rows_by_substring({"HAVING argMax(embedding_dim": [_STUB_KEY]})
 
 
 async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1095,12 +1093,21 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind hits that name their row, behind records that cite a memory or
+    name no agent, and behind both."""
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
+    cited = "00000000-0000-0000-0000-000000000002"
+    named = SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))
+    records = [
+        SimpleNamespace(memory_key="k2", _record_parent=(cited, "a", "u", "-")),
+        SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "-")),
+    ]
+    asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     await fetch_raw_evidence(
-        org=ORG,
-        namespace=NS,
-        memory_keys=["k1", "k2"],
+        search_input=MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
+        hits={"named": [named], "record": records, "both": [named, *records]}[c["hits"]],
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,
@@ -1558,7 +1565,12 @@ def cases() -> list[Case]:
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
-        Case("deep_evidence", DE, _deep_evidence, {}),
+        Case(
+            "deep_evidence",
+            DE,
+            _deep_evidence,
+            {"hits": ("named", "record", "both"), "asked": (False, True)},
+        ),
         Case(
             "summary_sources.stored_session_digest",
             "server.memory.store.summary_sources",

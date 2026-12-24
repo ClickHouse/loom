@@ -208,11 +208,7 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
     """The scope of a links read addressed to `namespace`: it and the caller's fan-out,
     as a knowledge search reads them (an end user reads the namespace it names alone),
     with `also`, the namespaces of the items it starts from or a search served the
-    caller, each authorized already, and the extractor versions whose rows it may serve
-    strong (`link_audits.downgrade_for` over its owner namespaces)."""
-    # Imported here: the audit reads links through this module.
-    from server.knowledge.app import link_audits
-
+    caller, each authorized already."""
     split = await namespaces_to_search(
         org,
         namespace,
@@ -220,12 +216,27 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
         cap=settings.knowledge_search_max_namespaces,
         kinds=settings.knowledge_search_fanout_kinds,
     )
-    read = sorted({namespace, *split.read, *also})
+    return await _scope_of(org, sorted({namespace, *split.read, *also}), len(split.skipped))
+
+
+async def scope_over(org: str, namespaces: Iterable[str]) -> LinkScope:
+    """The scope of a links read over exactly `namespaces`, each authorized already and
+    with no fan-out: a tracker binding on Loom's store reads its own namespaces' links."""
+    return await _scope_of(org, sorted(set(namespaces)), 0)
+
+
+async def _scope_of(org: str, read: list[str], skipped: int) -> LinkScope:
+    """The scope over `read` (sorted): the mirrored sources it is admitted to, their
+    mirrors, its label scope and the extractor versions whose rows it may serve strong
+    (`link_audits.downgrade_for` over its owner namespaces)."""
+    # Imported here: the audit reads links through this module.
+    from server.knowledge.app import link_audits
+
     plan = await source_access.prepare(org, read)
     labels = await label_scope.scope(org, read)
     mirrors = tuple(sorted({mirror for mirror, _ in plan.sources}))
     downgraded = await link_audits.downgrade_for(org, _owner_namespaces(read, mirrors, labels))
-    return LinkScope(org, tuple(read), len(split.skipped), plan, mirrors, labels, downgraded)
+    return LinkScope(org, tuple(read), skipped, plan, mirrors, labels, downgraded)
 
 
 _EXTRACTOR: Final = "startsWith(asserter, 'extractor:')"
@@ -1359,7 +1370,9 @@ def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
     """`revised` for a live item whose revision is past one a link that found it names."""
     if end.state != "live":
         return end.state
-    named = [int(r) for link in links if (r := link.attributes.get("revision", "")).isdigit()]
+    # `str.isdigit` passes digits `int` refuses.
+    stated = (link.attributes.get("revision", "") for link in links)
+    named = [int(r) for r in stated if r.isascii() and r.isdigit()]
     return "revised" if any(end.revision > n for n in named) else "live"
 
 

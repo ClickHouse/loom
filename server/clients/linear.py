@@ -49,6 +49,8 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 _GRAPHQL_URL = "https://api.linear.app/graphql"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _GRAPHQL_URL
 # Nodes per page (documents, projects by short id, or the feed's issues and comments): the
 # API's own default page size.
 PAGE_SIZE = 50  # not a setting: the API's page size, the same on every deployment
@@ -1088,6 +1090,7 @@ async def search_documents(
 __all__ = [
     "ID_PAGE_SIZE",
     "MAX_ISSUE_COMMENTS",
+    "ORIGIN",
     "PAGE_PACE_S",
     "PAGE_SIZE",
     "TOKEN_URL",

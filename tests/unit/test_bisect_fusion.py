@@ -287,3 +287,78 @@ async def test_rerank_puts_the_models_pick_first(monkeypatch) -> None:
     got, info = await cbf.rerank_stage([_cand(1), _cand(2)], text="report", force=True, carried=())
     assert [c.pr_number for c in got] == [2, 1] and got[0].why[0] == "llm_rerank"
     assert info["reranked"] == 1
+
+
+def _replies(monkeypatch, text: str) -> None:
+    """The rerank model answers `text`, as a fallback of the configured model does."""
+
+    class Reply:
+        async def complete(self, **_kw):
+            return SimpleNamespace(text=text, model="the-model-that-answered")
+
+    monkeypatch.setattr("server.llm.client.get_llm_client_for_model", lambda _m: Reply())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["{}", '{"answer": "2"}', '{"ranking": "2"}'])
+async def test_a_reply_with_no_ranking_is_a_failed_rerank(monkeypatch, reply: str) -> None:
+    from server.observability import degradations
+
+    _replies(monkeypatch, reply)
+    pool = [_cand(1), _cand(2)]
+    with degradations.unit():
+        got, info = await cbf.rerank_stage(pool, text="report", force=True, carried=())
+        notes = degradations.current()
+    assert got == pool and info == {"status": "failed", "trigger": "asked"}
+    assert notes == ["llm: bisect_rerank_skipped (ValueError)"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("ranking", "reranked"), [("[]", 0), ('[{"i": 2, "p": 0.8}]', 1)])
+async def test_a_rerank_names_the_model_that_answered(
+    monkeypatch, ranking: str, reranked: int
+) -> None:
+    """An empty ranking is an answer too."""
+    from server.observability import degradations
+
+    _replies(monkeypatch, f'{{"ranking": {ranking}}}')
+    with degradations.unit():
+        _, info = await cbf.rerank_stage(
+            [_cand(1), _cand(2)], text="report", force=True, carried=()
+        )
+        assert degradations.current() == []
+    assert info["model"] == "the-model-that-answered" and info["reranked"] == reranked
+
+
+async def _reranked(monkeypatch, ranking: str) -> tuple[list[int], dict]:
+    """The order and the answer of a rerank of PRs 1 and 2 whose model replies `ranking`."""
+
+    _replies(monkeypatch, f'{{"ranking":[{ranking}]}}')
+    got, info = await cbf.rerank_stage([_cand(1), _cand(2)], text="report", force=True, carried=())
+    return [c.pr_number for c in got], info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "index", ['"\u00b2"', pytest.param('"' + "9" * 5000 + '"', id="5000 digits")]
+)
+async def test_a_ranking_entry_whose_index_is_no_ascii_number_is_skipped(
+    monkeypatch, index: str
+) -> None:
+    """Fails when an entry's `i` is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the reply would raise out of a rerank that keeps
+    its order on any failure, where an entry that names no candidate is skipped."""
+    order, info = await _reranked(monkeypatch, f'{{"i":{index},"p":0.9}},{{"i":2,"p":0.8}}')
+    assert order == [2, 1] and info["reranked"] == 1 and info["top_p"] == 0.8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("p", ['"high"', "[0.9]", "NaN", "1e999"])
+async def test_a_ranking_entry_whose_confidence_is_no_finite_number_has_none(
+    monkeypatch, p: str
+) -> None:
+    """Fails when an entry's `p` is converted unchecked: text or a list would raise out of
+    the rerank, and a non-finite number would be answered as `top_p`, where an entry with
+    no `p` has 0."""
+    order, info = await _reranked(monkeypatch, f'{{"i":2,"p":{p}}}')
+    assert order == [2, 1] and info["reranked"] == 1 and info["top_p"] == 0.0

@@ -544,6 +544,17 @@ class SpeakerScope:
         return tuple(sorted(m for m, choice in self.mirrors.items() if choice == "include"))
 
 
+def in_reach(scope: SpeakerScope, namespace: str) -> bool:
+    """Whether the erasure reaches a decision or derived row of `namespace`: an org-wide
+    admin's reaches every namespace, another's the namespaces it names and the mirrors the
+    request includes."""
+    return (
+        scope.decisions_reach == "org"
+        or namespace in scope.namespaces
+        or namespace in scope.included_mirrors
+    )
+
+
 def _strings(value: object, what: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
         raise ValueError(f"speaker scope_value: {what} must be a list of strings")
@@ -824,13 +835,24 @@ class IdentifiedHashes:
 _NONE_IDENTIFIED = IdentifiedHashes()
 
 
-def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
-    """A request's identifiers as its stored form holds them: each kind's `person_hash`
-    values, sorted and distinct."""
+def identifier_hashes(
+    org: str, emails: Iterable[str], slack_ids: Iterable[str], names: Iterable[str]
+) -> dict[str, list[str]]:
+    """A person's clear identifiers as a stored scope holds them: each kind's
+    `person_hash` values, sorted and distinct. What a request stores, and what a preview
+    finds the rows earlier erasures of the person recorded by."""
     return {
-        "emails": sorted({person_hash(org, "email", e) for e in scope.emails}),
-        "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in scope.slack_user_ids}),
-        "speaker_names": label_hashes(org, scope.speaker_names),
+        "emails": sorted({person_hash(org, "email", e) for e in emails}),
+        "slack_user_ids": sorted({person_hash(org, "slack_id", x) for x in slack_ids}),
+        "speaker_names": label_hashes(org, names),
+    }
+
+
+def hashed_identifiers(org: str, scope: SpeakerScope) -> dict[str, list[str]]:
+    """A request's identifiers as its stored form holds them (`identifier_hashes`), its
+    upstream ids too."""
+    return {
+        **identifier_hashes(org, scope.emails, scope.slack_user_ids, scope.speaker_names),
         _UPSTREAM_IDS: sorted({person_hash(org, "uid", u) for u in scope.upstream_ids}),
     }
 

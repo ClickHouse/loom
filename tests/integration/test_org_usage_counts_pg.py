@@ -409,9 +409,9 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
     with pytest.raises(QuotaExceededError):
         await _commit([_row("a", memory_id=str(a["memory_id"]))])  # back over a tombstone
     assert await _sum("o", MEMORIES) == 1
-    assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"]) == {"b"}
+    assert await pg_memory.live_keys("o", ["ns"], ["a", "b", "c"]) == {"b"}
     # The deleted key keeps its tombstone as a head; the refused one never had one.
-    assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"], deleted=True) == {"a", "b"}
+    assert await pg_memory.live_keys("o", ["ns"], ["a", "b", "c"], deleted=True) == {"a", "b"}
 
     # An erasure removes the live head and the tombstoned one; only the live one counted.
     # Its pages' refusal twin goes to ClickHouse, which this test does not reach.

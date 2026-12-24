@@ -128,7 +128,7 @@ def test_demote_writes_scaled_confidence_and_mirrors_it(monkeypatch) -> None:
         mirrored.append({**overrides, "key": row.memory_key})
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
-    monkeypatch.setattr(memory_apply, "_mirror", fake_mirror)
+    monkeypatch.setattr(memory_apply, "mirror", fake_mirror)
     ch = _FakeCH(
         [
             _row(memory_id="m1", memory_key="fact"),
@@ -180,7 +180,7 @@ def test_expire_sets_expiry_and_demote_post_action(monkeypatch) -> None:
         mirrored.append(overrides)
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
-    monkeypatch.setattr(memory_apply, "_mirror", fake_mirror)
+    monkeypatch.setattr(memory_apply, "mirror", fake_mirror)
     ch = _FakeCH([_row(memory_id="m1", memory_key="fact")], shared=[])
     counts = _run(
         rr.apply(
@@ -307,7 +307,7 @@ def _head(n: int, **cols: Any) -> Any:
 
 
 class _Store:
-    """The store under `apply` and the real `_mirror`: the heads by id, the columns
+    """The store under `apply` and the real `mirror`: the heads by id, the columns
     written to each key's memory row, and each key's embeddings re-emit (refused for
     the keys in `refuses`)."""
 
@@ -342,7 +342,7 @@ class _Store:
 
 
 def _retain(monkeypatch: pytest.MonkeyPatch, store: _Store, mode: str) -> rr.Counts:
-    """`apply` in `mode` over the store's heads, at T0, with the real `_mirror`."""
+    """`apply` in `mode` over the store's heads, at T0, with the real `mirror`."""
     from server.memory import store as memory_repo
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", store.write_versions_by_ids)
@@ -460,7 +460,7 @@ def test_the_count_is_the_rows_written_whatever_the_mirror_does(
     async def broken_mirror(row: Any, **overrides: Any) -> None:
         raise AttributeError("the mirror read a field its row lacks")
 
-    monkeypatch.setattr(memory_apply, "_mirror", broken_mirror)
+    monkeypatch.setattr(memory_apply, "mirror", broken_mirror)
     store = _Store([_head(1), _head(2)])
     counts = _retain(monkeypatch, store, mode)
     assert sorted(store.written) == ["k1", "k2"]

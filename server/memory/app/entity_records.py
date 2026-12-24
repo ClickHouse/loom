@@ -70,6 +70,8 @@ class PutResult:
     refused: Mapping[str, int]
     # values `record_input` left out of the records, by reason (`contact`, `address_invalid`)
     dropped: Mapping[str, int]
+    # the positions in the write's rows of the records refused, whatever the reason
+    refused_rows: tuple[int, ...] = ()
 
 
 async def put_records(
@@ -141,7 +143,9 @@ async def put_records(
     refused: Counter[str] = Counter()
     dropped: Counter[str] = Counter()
     distinct: dict[str, RecordInput] = {}
-    for r in rows:
+    position: dict[str, int] = {}
+    refused_rows: list[int] = []
+    for at, r in enumerate(rows):
         dropped.update(r.dropped)
         if not fits_spec(kind, spec, r):
             refused["spec_mismatch"] += 1
@@ -150,7 +154,9 @@ async def put_records(
         elif r.key in distinct:
             refused["duplicate_key"] += 1
         else:
-            distinct[r.key] = r
+            distinct[r.key], position[r.key] = r, at
+            continue
+        refused_rows.append(at)
     try:
         async with leases.cluster_lease(
             lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=_LEASE_WAIT_S
@@ -170,12 +176,14 @@ async def put_records(
         ) from None
     if foreign:
         refused["foreign_origin"] = len(foreign)
+        refused_rows += (position[key] for key in foreign)
     result = PutResult(
         written=written,
         unchanged=unchanged,
         refused_foreign_origin=tuple(foreign[:FOREIGN_NAMED_MAX]),
         refused=dict(refused),
         dropped=dict(dropped),
+        refused_rows=tuple(sorted(refused_rows)),
     )
     log.info(
         "entity records of %s/%s kind %s from %s: %d written, %d unchanged, refused %s, dropped %s",

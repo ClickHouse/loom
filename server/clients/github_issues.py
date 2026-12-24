@@ -50,6 +50,8 @@ from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
 
 API = github_feed.API
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = API
 GRAPHQL = API + "/graphql"
 PAGE_MAX_BYTES = 8 * 1024 * 1024  # not a setting: one page of 100 issues with their bodies
 # not a setting: the sizes an issue or comment page is asked in, the API's ceiling first;
@@ -1032,6 +1034,7 @@ __all__ = [
     "GRAPHQL",
     "MAX_COMMENT_PAGES",
     "METHOD_CLASSES",
+    "ORIGIN",
     "PAGE_MAX_BYTES",
     "PAGE_SIZES",
     "REPOSITORY_PAGE",

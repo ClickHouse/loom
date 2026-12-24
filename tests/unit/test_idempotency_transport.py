@@ -8,6 +8,7 @@ and a keyed write of any other op does."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,8 +18,10 @@ import server.core.idempotency as idempotency
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
 from server.core.read_envelope import AudienceInput
+from server.knowledge.app import source_publication
 from server.operations.base import Operation, Role
 from server.transport import gates
+from tests.unit.nesting_transports import IDENT, probe, wire
 
 
 class _In(BaseModel):
@@ -438,3 +441,114 @@ def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:
     replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
     assert replay == gates.Replay()
     assert reads == []
+
+
+def test_a_synthesis_never_replays(reads: list[Any]) -> None:
+    """Fails when `knowledge.synthesize` sent with a key reads the stored answer. It answers
+    from the documents its caller may read at the time of the call, so the repeat runs."""
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.synthesize"]
+    assert op.replays is False
+    inp = KnowledgeSynthesizeInput(
+        org="org-a", namespace="a", task="t", source_uris=["doc://made-up/one"]
+    )
+    target = gates.Target(org="org-a", namespace="a", named_namespace="a", register_namespace="a")
+    replay = asyncio.run(gates.idempotency_check(op, None, target, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
+class _Scoped(BaseModel):
+    org: str
+    namespace: str
+    agent: str = "-"
+
+
+class _Ran(BaseModel):
+    runs: int
+
+
+def _copy_proof() -> SimpleNamespace:
+    """A stand-in proof of one mirrored copy, whose check passes."""
+
+    async def check() -> None:
+        return None
+
+    return SimpleNamespace(mirrored=True, check=check, fresh=lambda: True)
+
+
+@pytest.mark.parametrize("keeps_proof", [True, False])
+def test_a_call_that_kept_a_proof_runs_again_when_sent_again_on_both_transports(
+    monkeypatch: pytest.MonkeyPatch, keeps_proof: bool
+) -> None:
+    """A keyed call whose handler kept the proof of a mirrored copy stores no answer over
+    HTTP or MCP, so the same call sent again with its key runs the handler and is answered
+    by it. A handler that kept no proof stores its answer, and the repeat is served it."""
+    runs: list[int] = []
+
+    async def handler(_inp: Any) -> _Ran:
+        runs.append(1)
+        if keeps_proof:
+            source_publication.retain(_copy_proof())
+        return _Ran(runs=len(runs))
+
+    op = probe("test.kept_proof", _Scoped, _Ran, handler)
+    assert op.replays and not op.read_only
+    wired = wire(monkeypatch, [op], tail=True)
+
+    first, again = wired.post(op, IDENT, "k-http"), wired.post(op, IDENT, "k-http")
+    assert first.status_code == again.status_code == 200, (first.text, again.text)
+    assert first.json() == {"runs": 1} and "X-Idempotent-Replay" not in first.headers
+    keyed = {**IDENT, "_idempotency_key": "k-mcp"}
+    results = [wired.frames(op, keyed, batch=False).json()["result"] for _ in range(2)]
+    over_mcp = [r["structuredContent"] for r in results]
+    if keeps_proof:
+        assert wired.stored == {} and len(runs) == 4
+        assert again.json() == {"runs": 2} and "X-Idempotent-Replay" not in again.headers
+        assert over_mcp == [{"runs": 3}, {"runs": 4}]
+        assert not results[1].get("_meta", {}).get("idempotentReplay")
+    else:
+        assert len(wired.stored) == 2 and len(runs) == 2  # one stored row a transport
+        assert again.json() == {"runs": 1} and again.headers["X-Idempotent-Replay"] == "true"
+        assert over_mcp == [{"runs": 2}, {"runs": 2}]
+        assert results[1]["_meta"]["idempotentReplay"] is True
+
+
+def test_a_batch_entry_that_kept_a_proof_stores_no_answer_and_the_next_entry_stores_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each entry of an MCP batch is judged by the proofs of that entry. Of two keyed tool
+    calls sent as one batch, the first, whose handler kept the proof of a mirrored copy,
+    stores no answer, and the second, whose handler kept none, stores its own. The same
+    batch sent again runs the first handler and serves the second its stored answer."""
+    runs = {"kept": 0, "none": 0}
+
+    async def keeping(_inp: Any) -> _Ran:
+        runs["kept"] += 1
+        source_publication.retain(_copy_proof())
+        return _Ran(runs=runs["kept"])
+
+    async def plain(_inp: Any) -> _Ran:
+        runs["none"] += 1
+        return _Ran(runs=runs["none"])
+
+    kept = probe("test.kept_proof", _Scoped, _Ran, keeping)
+    none = probe("test.kept_none", _Scoped, _Ran, plain)
+    wired = wire(monkeypatch, [kept, none], tail=True)
+    first = {**IDENT, "_idempotency_key": "k-proof"}
+    second = (none, {**IDENT, "_idempotency_key": "k-none"})
+
+    sent = [wired.frames(kept, first, batch=True, beside=second).json() for _ in range(2)]
+    answers = [
+        [entry["result"] for entry in sorted(batch, key=lambda e: e["id"])] for batch in sent
+    ]
+
+    assert [[r["structuredContent"] for r in batch] for batch in answers] == [
+        [{"runs": 1}, {"runs": 1}],
+        [{"runs": 2}, {"runs": 1}],
+    ]
+    assert list(wired.stored.values()) == [{"runs": 1}] and runs == {"kept": 2, "none": 1}
+    assert not answers[1][0].get("_meta", {}).get("idempotentReplay")
+    assert answers[1][1]["_meta"]["idempotentReplay"] is True

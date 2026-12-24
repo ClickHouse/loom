@@ -64,6 +64,13 @@ HELD_SENTENCE: Final = (
     "Derived documents under a legal hold, erased or kept, are cleared of the person's words "
     "when the hold is released; this receipt's residue census does not cover them until then."
 )
+# On every preview and every person receipt, beside a count of copies left outside an
+# erasure's reach: who erases them later. A namespace admin's confirmation leaves the
+# copies in other namespaces and records them, so a later preview finds them.
+OUTSIDE_LINE: Final = (
+    "An org-wide admin's confirmation erases these; otherwise they stay until an admin of "
+    "their namespace or an org-wide admin previews the person again and confirms."
+)
 
 
 def requester_view(decisions_reach: str, recorded: object) -> View:
@@ -79,6 +86,7 @@ def requester_view(decisions_reach: str, recorded: object) -> View:
 __all__ = [
     "DERIVED_LINE",
     "HELD_SENTENCE",
+    "OUTSIDE_LINE",
     "SCOPE_SENTENCES",
     "SCOPE_TAIL",
     "UNATTRIBUTED_CLAUSE",

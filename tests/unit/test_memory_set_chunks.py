@@ -33,6 +33,7 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.store import MemoryRow
 from server.memory.store.rows import build_memory_version_row, identity_key
 from server.settings import settings
+from tests.unit.memory_store import pair_read_from
 
 
 @pytest.fixture(autouse=True)
@@ -517,6 +518,7 @@ async def test_memory_delete_tombstones_the_keys_chunks(monkeypatch: pytest.Monk
 
     ch.heads[identity_key(existing)] = build_memory_version_row(existing)
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     out = await mem_handlers.handle_memory_delete(
         MemoryDeleteInput(org="test", namespace="ops-alerts", agent="sre", memory_key=_KEY)
     )
@@ -562,6 +564,7 @@ async def test_memory_delete_of_an_episodic_row_reads_no_chunks(
 
     ch.heads[identity_key(existing)] = build_memory_version_row(existing)
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     await mem_handlers.handle_memory_delete(
         MemoryDeleteInput(org="test", namespace="ops-alerts", agent="sre", memory_key=_KEY)
     )
@@ -593,6 +596,7 @@ def _wire_set(monkeypatch: pytest.MonkeyPatch, ch: _CH, embedder: Any) -> None:
         return None
 
     monkeypatch.setattr("server.memory.store.get_by_key", _none)
+    pair_read_from(monkeypatch, _none)
     monkeypatch.setattr("server.memory.store.get_by_id", _none)
 
     async def _check(**_: Any) -> ConflictResult:
@@ -713,14 +717,15 @@ async def test_memory_delete_announces_its_tombstone_when_retiring_derived_rows_
     async def _announce(changes: Any) -> None:
         announced.extend(changes)
 
-    async def _retire(*_: Any, **__: Any) -> tuple[int, int]:
-        raise RuntimeError("summary downgrade failed")
+    async def _retire(*_: Any, **__: Any) -> None:
+        raise RuntimeError("vector retire failed")
 
     ch.heads[identity_key(existing)] = build_memory_version_row(existing)
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     monkeypatch.setattr("server.memory.app.webhooks.announce", _announce)
-    monkeypatch.setattr(mem_handlers, "_retire_derived", _retire)
-    with pytest.raises(RuntimeError, match="summary downgrade"):
+    monkeypatch.setattr(mem_handlers, "_retire_followers", _retire)
+    with pytest.raises(RuntimeError, match="vector retire"):
         await mem_handlers.handle_memory_delete(
             MemoryDeleteInput(org="test", namespace="ops-alerts", agent="sre", memory_key=_KEY)
         )
@@ -848,6 +853,7 @@ async def test_memory_delete_retires_the_deleted_rows_users_chunks(
 
     ch.heads[identity_key(existing)] = build_memory_version_row(existing)
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     await mem_handlers.handle_memory_delete(
         MemoryDeleteInput(
             org="test", namespace="ops-alerts", agent="sre", user_id="u-42", memory_key=_KEY

@@ -198,8 +198,11 @@ def test_a_label_hash_is_keyed_by_the_org_and_blank_for_a_blank_label() -> None:
 
 def test_a_decision_quotes_the_person_from_eight_words_on() -> None:
     runs = sm.quote_runs(["one two three four five six seven eight nine"])
-    assert sm.quotes_person(["x one two three four five six seven eight y"], runs)
-    assert not sm.quotes_person(["one two three four five six seven"], runs)
+    assert sm.quoted_runs(["x one two three four five six seven eight y"], runs) == {
+        ("one", "two", "three", "four", "five", "six", "seven", "eight")
+    }
+    assert sm.quoted_runs(["one two three four five six seven"], runs) == frozenset()
+    assert sm.quoted_runs(["one two three four five six seven eight"], set()) == frozenset()
 
 
 def test_a_label_resembles_a_given_name() -> None:

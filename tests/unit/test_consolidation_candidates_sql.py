@@ -106,6 +106,7 @@ def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
         version=1,
         now=datetime(2024, 1, 1),
         sensitivity="",
+        label=consolidate._merged_label(cluster),
     )
 
 

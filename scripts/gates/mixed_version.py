@@ -167,6 +167,10 @@ Then it writes from each build and reads from the other, and checks:
   again, refuses another audience on that token 403 `audience_bound` (rule 683; skipped
   where N-1 carries the consent audience migration or serves no delegation, and the
   refusal where N-1 reads no audience);
+- a row a labelled write stored in the namespace's derived shadow is served by neither
+  build to a reader that holds no label set: N-1, the build a rollback boots, reads
+  the namespace's own rows alone or, as N does, the shadow under the caller's label
+  condition;
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -436,6 +440,10 @@ Then it writes from each build and reads from the other, and checks:
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
   build (needs npm);
+- a `memory.record.write` sent with `if_record_version` to a base build that does not
+  know the field is written there, which names it in `ignored_args`; N refuses the same
+  stale version with a 409 naming the record's version (skipped where N-1 knows the
+  field);
 - after the cross-boot each build answers ready;
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
@@ -1158,6 +1166,7 @@ class Scenario:
         self.keyed_update_across()
         self.held_capture_across()
         self.capture_offer_across()
+        self.record_version_across()
         self.schema_checks_wait_for_the_fleet()
         self.archive_import_waits_for_the_fleet()
         self.archive_confirm_waits_for_its_fields()
@@ -1189,6 +1198,7 @@ class Scenario:
         self.group_consent_across()
         self.consent_audiences_wait_for_the_fleet()
         self.labelled_rows_across()
+        self.labelled_row_stays_hidden()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1969,6 +1979,56 @@ class Scenario:
         self.check(
             bool(written) and written <= served,
             "N serves the facts of a capture N-1 was sent an offer time with",
+        )
+
+    def record_version_across(self) -> None:
+        """A `memory.record.write` sent with `if_record_version` to a base build that does
+        not know the field: N-1 writes the record and names the field in `ignored_args`,
+        and N refuses the version the key moved past with a 409 naming the current one.
+        Skipped where N-1 knows the field."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_records.py"
+        if models.is_file() and "if_record_version" in models.read_text():
+            print("  skip  a record version on N-1: N-1 knows if_record_version")
+            return
+        schema = f"owner_{uuid.uuid4().hex[:8]}"
+        self.call(
+            "N",
+            "memory_schema.register",
+            {
+                "org": self.org,
+                "namespace": self.ident["namespace"],
+                "name": schema,
+                "fields": [{"name": "owner", "type": "string", "required": True}],
+                "created_by": "mixed-version-gate",
+            },
+        )
+        body = {
+            **self.ident,
+            "schema_name": schema,
+            "memory_key": "record-version",
+            "fields": {"owner": {"value": "ana"}},
+        }
+        self.call("N", "memory.record.write", {**body, "if_record_version": "absent"})
+        old = self.call(
+            "N-1",
+            "memory.record.write",
+            {**body, "fields": {"owner": {"value": "bo"}}, "if_record_version": "absent"},
+        )
+        self.check(
+            "if_record_version" in (old.get("ignored_args") or []),
+            "N-1 names if_record_version in ignored_args",
+        )
+        self.check(bool(old.get("record_id")), "N-1 writes the record it was sent a version for")
+        stale = httpx.post(
+            f"{self.new.url}/v1/memory.record.write",
+            json={**body, "if_record_version": "absent"},
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        detail = stale.json().get("detail", {}) if stale.status_code == 409 else {}
+        self.check(
+            detail.get("code") == "PRECONDITION_FAILED" and bool(detail.get("current_version")),
+            "N refuses a record version the key moved past and names the current one",
         )
 
     def held_capture_across(self) -> None:
@@ -8394,6 +8454,42 @@ class Scenario:
         groups = [(r["prompt_id"], r["turns"]) for r in out["rows"]]
         want = [("p-gate" if kept else "", 1)]
         self.check(groups == want, f"N reads the turn N-1 recorded by its prompt ({groups})")
+
+    def labelled_row_stays_hidden(self) -> None:
+        """A row a labelled write stored in the namespace's derived shadow, with a label
+        set the gate's token holds none of, is served by neither build: N-1 reads the
+        namespace's own rows alone or, as N does, admits a shadow row by its label set.
+        The row is read back from the shadow first, so the check fails when none was
+        stored."""
+        from server.core.naming import shadow_of
+
+        key = f"labelled-{uuid.uuid4().hex[:8]}"
+        row = {
+            "org": self.org,
+            "ns": shadow_of(self.ident["namespace"]),
+            "agent": self.ident["agent"],
+            "key": key,
+        }
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, "
+            "memory_key, value, label_set_id) VALUES ({org:String}, {ns:String}, "
+            "{agent:String}, '-', '-', {key:String}, '\"labelled text\"', 1)",
+            row,
+        )
+        stored = sql(
+            self.ch_port,
+            "SELECT count() FROM loom.memory WHERE org = {org:String} AND namespace = "
+            "{ns:String} AND agent = {agent:String} AND memory_key = {key:String} "
+            "AND label_set_id = 1",
+            row,
+        )
+        self.check(stored == "1", f"the labelled row sits in the derived shadow ({stored})")
+        for build in self.builds:
+            self.check(
+                self.get(build, key).get("found") is False,
+                f"{build} does not serve a labelled row of the derived shadow",
+            )
 
     def newer_ledger_warns(self) -> None:
         sql(

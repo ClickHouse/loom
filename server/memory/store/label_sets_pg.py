@@ -10,6 +10,7 @@ this authority (`label_state_boot`) inserts the rows ClickHouse holds, each as i
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
@@ -71,12 +72,13 @@ SET_COLUMNS: Final = (*SET_KEY, "input_namespaces", "first_at", "actor", "remove
 REMOVAL_KEY: Final = ("org", "namespace", "removed_namespace", "incarnation", "rule")
 REMOVAL_TEXT_KEY: Final = ("org", "namespace", "removed_namespace", "rule")
 REMOVAL_COLUMNS: Final = (*REMOVAL_KEY, "est_rows", "counted_at", "cleared", "actor")
-# A set's entries travel as a jsonb array each: `unnest` flattens an array of arrays.
+# Each set's entries travel as JSON text: asyncpg makes a list of lists a 2-D array, which
+# `unnest` flattens, and the jsonb codec would encode a str twice.
 _COPY_SETS: Final = (
     f"INSERT INTO loom.label_sets ({', '.join(SET_COLUMNS)}) "
-    "SELECT org, namespace, label_set_id, ARRAY(SELECT jsonb_array_elements_text(entries)), "
-    "first_at, actor, removed "
-    "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::jsonb[], $5::timestamptz[], "
+    "SELECT org, namespace, label_set_id, "
+    "ARRAY(SELECT jsonb_array_elements_text(entries::jsonb)), first_at, actor, removed "
+    "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[], $5::timestamptz[], "
     "$6::text[], $7::boolean[]) "
     "AS r(org, namespace, label_set_id, entries, first_at, actor, removed) "
     "ON CONFLICT DO NOTHING"
@@ -99,7 +101,7 @@ async def copy_sets(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
         [str(r["org"]) for r in rows],
         [str(r["namespace"]) for r in rows],
         [pg_int64(int(r["label_set_id"])) for r in rows],
-        [[str(e) for e in r["input_namespaces"]] for r in rows],
+        [json.dumps([str(e) for e in r["input_namespaces"]]) for r in rows],
         [as_aware_utc(r["first_at"]) for r in rows],
         [str(r["actor"]) for r in rows],
         [bool(r["removed"]) for r in rows],

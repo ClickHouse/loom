@@ -964,6 +964,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.import_archive": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "knowledge.source.inspect": (
         "sdk_method",
@@ -1045,7 +1046,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.source.worker_approve": ("sdk_method",),
+    "knowledge.source.worker_approve": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_assign": (
         "sdk_method",
         "sdk_example",
@@ -1070,7 +1074,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.source.worker_profiles": ("sdk_method",),
+    "knowledge.source.worker_profiles": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_register": (
         "sdk_method",
         "dashboard",
@@ -1764,6 +1771,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.identity_source": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.issuers.delete": ("sdk_method",),
     "org.issuers.get": ("sdk_method",),
     "org.issuers.set": ("sdk_method",),
@@ -1778,6 +1789,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "org.retention": ("sdk_method",),
     "org.scim.issue": ("sdk_method",),
     "org.scim.revoke": ("sdk_method",),
+    "org.set_identity_source": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.set_model_calls": (
         "sdk_method",
         "dashboard",

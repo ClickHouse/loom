@@ -35,6 +35,9 @@ import {
   exclusionsUnreadable,
   folderIds,
   formFollowStore,
+  groupEvidenceLine,
+  NO_IDENTITY_SOURCE_LINE,
+  noIdentitySource,
   hasExclusionList,
   hasMiningSwitch,
   isRolling,
@@ -49,6 +52,7 @@ import {
   fileTypePatterns,
   fileTypesProblem,
   NO_FILE_TYPE,
+  mediaKindsNotice,
   parseFileTypes,
   kindLabel,
   databaseIds,
@@ -662,11 +666,14 @@ describe("syncCounts", () => {
     expect(
       syncCounts(sync({ status: "ok", documents_seen: 40, changed: 3, removed: 1, unconverted: 2, skipped: 1 })),
     ).toBe("40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped");
+    expect(syncCounts(sync({ status: "ok", documents_seen: 4, pending_transcription: 2 }))).toBe(
+      "4 documents listed · 0 written · 2 waiting for transcription",
+    );
   });
 
   it("explains the unconverted reasons, most first, keeping unknown ones as written", () => {
     expect(unconvertedDetail({ too_large: 1, no_extractor: 2, http_404: 1 })).toBe(
-      "file type not readable: 2; http_404: 1; over the size limit: 1",
+      "no extractor or transcriber for this file type: 2; http_404: 1; over the size limit: 1",
     );
   });
 
@@ -958,6 +965,10 @@ describe("the add form's other kinds", () => {
       `Without ${transcripts}, meetings with no cloud recording are not copied (counted as no transcript yet).`,
       `Without ${summaries}, meeting summaries are not read.`,
     ]);
+    const lacking = { missing_scopes: [{ feature: "meeting_transcripts" as const, scope: transcripts }] };
+    expect(missingScopesLines(lacking, true)).toEqual([
+      `Without ${transcripts}, meetings with no cloud recording are not copied, unless transcription from audio is on (counted as no transcript yet).`,
+    ]);
     expect(missingScopesLines({})).toEqual([]);
     // A summary scope never reads as the participants sentence.
     expect(
@@ -1044,8 +1055,20 @@ describe("the file types field", () => {
     expect(fileTypesProblem(" ,, ")).toBe("Name at least one file type.");
     expect(fileTypesProblem(FILE_TYPES.map((t) => t.pattern).join(" "))).toBe("");
     expect(FILE_TYPES_SUPPORTED).toBe(
-      "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.",
+      "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3 or *.mp4.",
     );
+    // Audio and video take every extension the server reads as them.
+    expect(parseFileTypes("*.m4a .wav mov").include).toEqual(["audio", "video"]);
+  });
+
+  // Fails when one audio or video extension turns on the transcription of every file of
+  // its kind with nothing under the field to say so.
+  it("says that one audio or video extension transcribes every file of its kind", () => {
+    expect(mediaKindsNotice(parseFileTypes("*.pdf *.wav").include)).toBe(
+      "Every audio file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.",
+    );
+    expect(mediaKindsNotice(parseFileTypes(".mov *.m4a").include)).toMatch(/^Every audio and video file is pulled/);
+    expect(mediaKindsNotice(parseFileTypes(DEFAULT_FILE_TYPES).include)).toBe("");
   });
 
   // Fails when a stored source's types, written back as patterns, read as other types,
@@ -1090,6 +1113,8 @@ describe("the file types field", () => {
       ["txt", "*.txt"],
       ["csv", "*.csv"],
       ["html", "*.html"],
+      ["audio", "*.mp3"],
+      ["video", "*.mp4"],
     ]);
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
   });
@@ -2388,5 +2413,25 @@ describe("a private channel's listing state and members read", () => {
 
   it("shows a code this build does not know as it is", () => {
     expect(containerStateWords("withheld")).toBe("withheld");
+  });
+});
+
+describe("groupEvidenceLine", () => {
+  const org = { mode: "org" as const, authoritative_directory: false, identity_source: null, identity_read_at: "" };
+  it("says where group entries find their members", () => {
+    expect(groupEvidenceLine({ ...org, mode: "source" })).toBe("Group entries admit the members this source reads.");
+    expect(groupEvidenceLine(org)).toBe("Group entries admit the members of the org directory's group by group id.");
+    expect(groupEvidenceLine({ ...org, authoritative_directory: true, identity_source: ["it", "directory"] })).toBe(
+      "Group entries admit the members of the org directory's group by group id or address, read from directory in it.",
+    );
+  });
+
+  it("tells only the place's administrator that no identity source is designated", () => {
+    expect(NO_IDENTITY_SOURCE_LINE).toBe("No identity source is designated, so group entries admit nobody.");
+    expect(noIdentitySource(org, true)).toBe(true);
+    // The server names the identity source to the administrator alone.
+    expect(noIdentitySource(org, false)).toBe(false);
+    expect(noIdentitySource({ ...org, identity_source: ["it", "directory"] }, true)).toBe(false);
+    expect(noIdentitySource({ ...org, mode: "source" }, true)).toBe(false);
   });
 });

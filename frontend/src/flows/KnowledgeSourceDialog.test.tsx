@@ -24,7 +24,9 @@ import { listTimeTitle } from "../lib/format";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import {
+  ATTENDEES_ONLY_TEXT,
   notRemovedForGoodMessage,
+  PRIVACY_WORDS,
   REMOVAL_WORDS,
   sourceAddBody,
   type AccessRule,
@@ -271,7 +273,8 @@ describe("AddSourceDialog", () => {
     expect(field).not.toHaveAttribute("aria-invalid");
 
     fireEvent.change(field, { target: { value: "*.pdf, *.zip" } });
-    const supported = "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.";
+    const supported =
+      "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3 or *.mp4.";
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(field).toHaveAccessibleDescription(
       `Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,
@@ -299,6 +302,21 @@ describe("AddSourceDialog", () => {
     expect(check).toBeEnabled();
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when one audio extension turns on the transcription of every audio file in the
+  // folders with nothing under the field to say so.
+  it("says under the field that an audio extension transcribes every audio file", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const notice = /^Every audio file is pulled, whatever its extension, and transcribed/;
+    expect(screen.queryByText(notice)).toBeNull();
+    fireEvent.change(field, { target: { value: "*.pdf, *.wav" } });
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(field).toHaveAccessibleDescription(expect.stringContaining("Every audio file is pulled"));
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    expect(screen.queryByText(notice)).toBeNull();
   });
 
   it("a type's chip adds its pattern, and Use the default file types puts them back", async () => {
@@ -852,6 +870,77 @@ describe("AddSourceDialog's kinds", () => {
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  async function choose(label: string, option: string) {
+    await userEvent.click(await screen.findByLabelText(label));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText(option));
+  }
+
+  // Fails when an account is checked before its audience is chosen, when only attendees
+  // keeps the recording links or the retention fields on or shows another sentence, or
+  // when Add goes on before the notice is ticked or without the statement in config.
+  it("adds a whole account for its attendees once the notice was given", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    expect(screen.queryByRole("textbox", { name: /^Meetings/ })).toBeNull();
+    expect(screen.getByText("Choose who reads the copies.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+    await choose("Who reads the copies", "Only attendees");
+    expect(screen.getByText(ATTENDEES_ONLY_TEXT)).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Recording links" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: PRIVACY_WORDS.deleteAutomatically })).toBeDisabled();
+    const notice = "Meetings recorded or transcribed in the meeting store by everyone in the account are copied.";
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      kind: "recording",
+      notice,
+      probe: { documents: 12, more: false, sample: [], users: 9000, users_estimated: true },
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(/reads the meetings of about 9000 people/)).toBeInTheDocument();
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "I gave this notice to the people whose meetings it reads" }));
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({
+      config: { scope: "account", audience: "participants", participants_notified: true },
+      dry_run: false,
+    });
+    expect(sentBody(1)).not.toHaveProperty("recording_links");
+    expect(sentBody(0)).not.toHaveProperty(["config", "participants_notified"]);
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when choosing everyone in the namespace turns recording links back on or drops
+  // a retention the person set, or when only attendees leaves either on.
+  it("keeps the links and retention a person set until only attendees is chosen", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    await choose("Reads", "Whole account");
+    const links = () => screen.getByRole("switch", { name: "Recording links" });
+    const retention = () => screen.getByRole("switch", { name: PRIVACY_WORDS.deleteAutomatically });
+    fireEvent.click(links());
+    fireEvent.click(retention());
+    await choose("Who reads the copies", "Everyone in the namespace");
+    expect(links()).not.toBeChecked();
+    expect(retention()).toBeChecked();
+    await choose("Who reads the copies", "Only attendees");
+    expect(links()).toBeDisabled();
+    expect(retention()).toBeDisabled();
+    await choose("Who reads the copies", "Everyone in the namespace");
+    expect(links()).toBeEnabled();
+    expect(links()).not.toBeChecked();
+    expect(retention()).toBeEnabled();
+    expect(retention()).not.toBeChecked();
   });
 
   it("sends a Zoom source's recording links, on unless turned off, and fails when they were not added", async () => {
