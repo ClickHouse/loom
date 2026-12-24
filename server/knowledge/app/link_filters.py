@@ -7,9 +7,11 @@ relations. Both read links as a links read serves them (`item_links_read.node_li
 under the one authority rule: a link counts only when the reader reads the item that
 asserts it and both its ends, so a link an unreadable item asserts neither keeps nor
 leaves out a document, and no refusal counts one. A search compiles them once, before
-any leg reads, and either filters exactly or refuses: past
+any leg reads, and refuses past a bound rather than filter part of what it names: past
 `knowledge_links_traverse_max_nodes` links of the item or candidates holding one, or
-past the candidates one `not_linked` reads, it answers 422 with the narrowing to send. A
+past the candidates one `not_linked` reads, it answers 422 with the narrowing to send.
+When the finding records cannot be read, a link with a finding at an end or owned by one
+counts for neither filter, and `degraded` names `knowledge: finding_records_unread`. A
 copy of a source past the withhold bound (`copy_freshness`) is no candidate, as no leg
 reads it; one whose stamps could not be read is, as a leg that reads them later may serve
 it. A later page of the search reads the links of the documents it serves again alone.
@@ -242,7 +244,9 @@ async def _not_linked(
     stored under a relation `skip` names. Every candidate is read before any link, so a
     search past the candidates one filter reads refuses at the cost of those reads alone;
     their links are read a page of whole candidates at a time, and more than `limit`
-    candidates holding one refuse: the filter never leaves out part of what it should."""
+    candidates holding one refuse rather than leave out part of them. When the finding
+    records cannot be read, a link with a finding at an end or owned by one counts for
+    neither filter (`findings.resolve_records`)."""
     terms = item_links_read.authority_terms(scope, nl.authority)
     held = await copy_freshness.withheld(scope.org, candidates.namespaces)
     # Only the copies of sources past the bound are left out. Stamps or withhold cards

@@ -82,7 +82,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.app.records import RecordHead
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.record_kinds import KINDS
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
@@ -469,8 +469,9 @@ async def resolve_records(
     `namespaces`, the reader's own (a mirror or a shadow holds no record), only by a
     request that reads whole namespaces, since records are keyed with no user, and only
     while it is active; none is seen when the records cannot be read, and a links read
-    then drops their links and still answers. One keyed head read and one schema read per
-    distinct schema, gathered; none without a finding address."""
+    then drops their links, still answers and names `knowledge: finding_records_unread` in
+    `degraded`. One keyed head read and one schema read per distinct schema, gathered; none
+    without a finding address."""
     refs = {a: r for a in addresses if (r := parse_finding_address(a)) is not None}
     out: dict[str, RecordNode | None] = dict.fromkeys(refs)
     readable = {a: r for a, r in refs.items() if r.namespace in namespaces}
@@ -484,6 +485,7 @@ async def resolve_records(
         )
     except Exception as e:  # noqa: BLE001 — a links read answers without the findings it cannot read
         log.warning("finding records unread, their links dropped: %s", type(e).__name__)
+        degradations.partial("knowledge", "finding_records_unread", e)
         return out
     links = {
         pair: loads_link(str(row.get("link_json") or "")) if row else None
