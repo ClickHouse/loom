@@ -549,7 +549,7 @@ def test_measure_keeps_the_traffic_class_each_server_put_the_requests_in(
     assert (a.classes, b.classes, c.classes) == ({"interactive"}, {"bench"}, {""})
 
 
-def test_report_names_a_traffic_class_other_than_an_agent_call_s() -> None:
+def test_report_names_a_traffic_class_other_than_interactive() -> None:
     base = Timings(build="aaa", walls=[1.0], classes={"interactive"})
     change = Timings(build="bbb", walls=[1.0], classes={"bench", ""})
 

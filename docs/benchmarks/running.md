@@ -1359,11 +1359,12 @@ network round trip in front of it (by default 2 ms a request and 26 ms a new con
 which reproduce the answer times measured against a ClickHouse Cloud service from its
 region), and `measure` sends the same requests to each server as the measurement reader
 `latency-bench`, in the default traffic class (`interactive`), which a call takes when no
-token claim or namespace row names one. It prints the build that answered, each stage at p50
-and at p99 (the maximum for a row of fewer than 563 values), the wall's paired difference
-from the first server with the 95% interval of its median, the hits of each answer and how
-many answers named a `degraded` reason, and the statements a request sent with how many of
-them ran one after another. Start the harness's ClickHouse on port 18471 and load it once:
+token claim, namespace row or hint in the request names another. It prints the build that
+answered, each stage at p50 and at p99 (the maximum for a row of fewer than 563 values), the
+wall's paired difference from the first server with the 95% interval of its median, the hits
+of each answer and how many answers named a `degraded` reason, and the statements a request
+sent with how many of them ran one after another. Start the harness's ClickHouse on port
+18471 and load it once:
 
 ```bash
 # a ClickHouse of the harness's own, removed once every pair is measured
