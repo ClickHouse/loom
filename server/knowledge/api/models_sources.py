@@ -52,6 +52,11 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.kinds.notion import (
+    UNSHARE_BOUND,
+    UNSHARE_BOUND_MAX_S,
+    UNSHARE_BOUND_MIN_S,
+)
 from server.knowledge.domain.link_checks import REPORT_GROUPS
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
@@ -451,7 +456,7 @@ class PreviewMatch(BaseModel):
     extractor: str
     # The text the match is in.
     field: Literal["title", "body"]
-    # Its characters in the field: start, end.
+    # Its characters in the field, as a read serves it: start, end.
     span: tuple[int, int]
     # The matched text, at most 200 characters.
     text: Annotated[str, CONTENT] = ""
@@ -473,7 +478,7 @@ class PreviewKey(BaseModel):
     kind: str
     # The key's value, case-folded as the extractor's match stores it.
     value: Annotated[str, CONTENT]
-    # The match's characters in the item's stored text: start, end.
+    # The match's characters in the text a read serves of the item: start, end.
     span: tuple[int, int]
 
 
@@ -598,11 +603,12 @@ class ProfilePreview(BaseModel):
     # output was not asserted; with a key output, keys for the key matches that give a
     # key, key_too_long and key_capped for those that give none (a value past 128
     # characters, past the item's match limit), key_hidden for the candidates in a
-    # hidden passage, counted before the exclusions, validators and repeats are checked,
-    # and key_read_in_part for the extractors whose scan stopped short; with a facet rule,
-    # facets_added, facets_removed, facets_unchanged and facets_dropped; with a strip
-    # rule, stripped (the passages it removes) and refetch (the items only a fetch makes
-    # whole); with a block rule, block_untrusted, block_invalid and block_malformed.
+    # hidden slide or sheet, the only passages the key step reads, counted before the
+    # exclusions, validators and repeats are checked, and key_read_in_part for the
+    # extractors whose scan stopped short; with a facet rule, facets_added,
+    # facets_removed, facets_unchanged and facets_dropped; with a strip rule, stripped
+    # (the passages it removes) and refetch (the items only a fetch makes whole); with a
+    # block rule, block_untrusted, block_invalid and block_malformed.
     totals: dict[str, int] = Field(default_factory=dict)
     # The rule ids an apply would add, remove and change, by profile key; `settings`
     # names the changed switches.
@@ -1062,8 +1068,23 @@ class KnowledgeSourceRepositoryState(BaseModel):
     last_synced_at: str = ""
     # Where its next listing starts: changes from this time on, ISO UTC.
     stamp: str = ""
-    # Its issues the source stores.
+    # Its issues the source stores, its pull requests included.
     documents: int = 0
+    # Its pull requests: '' while its item does not set `pulls`; missing_permission: the
+    # installation does not read pull requests, and the stored ones stay as they are;
+    # backfilling: a listing that names every item is under way, for the ones changed
+    # before they were read (`backfill_stamp`); deferred: a rate limit holds that listing
+    # until the next turn; ok: every one is read.
+    pulls_status: Literal["ok", "backfilling", "deferred", "missing_permission", ""] = ""
+    # Its pull requests the source stores, among `documents`.
+    pull_documents: int = 0
+    # Its issues stored before documents carried GitHub's node id: backfilling or
+    # deferred while a listing that names every item writes them again with it; ok once
+    # none is left; '' before a pass read the repository.
+    ids_status: Literal["ok", "backfilling", "deferred", ""] = ""
+    # With `pulls_status` or `ids_status` backfilling or deferred: where the listing that
+    # names every item goes on from, ISO UTC; '' at its start.
+    backfill_stamp: str = ""
 
 
 class KnowledgeSourceTraversal(BaseModel):
@@ -1101,6 +1122,29 @@ class KnowledgeSourceTraversal(BaseModel):
     # Pages found where they sit could not be told, kept unwritten until a later read of
     # their parent tells.
     ancestry_unknown: int = 0
+
+
+class KnowledgeSourceUnshare(BaseModel):
+    """A `notion` source's id pass against its unshare bound, as its sync turns left it: times
+    and counts, no page id (docs/features/knowledge.md#a-page-stores-unshare-bound)."""
+
+    # The source's unshare bound, in seconds (`kind_options.unshare_bound_s`).
+    bound_s: int = 0
+    # When the last id pass ended, ISO UTC, and how many seconds ago; '' and null before one.
+    last_pass_at: str = ""
+    pass_age_s: int | None = None
+    # The page ids the last id pass's search returned: every page the integration shares.
+    listed: int = 0
+    # The pages the source stores, and the smallest bound it holds, in seconds, as its last
+    # turn counted them.
+    pages: int = 0
+    smallest_bound_s: int = 0
+    # What sets `smallest_bound_s`: the sync turns (`turns`) or the rate budget (`rate`).
+    binds: Literal["turns", "rate"] = "turns"
+    # Stored pages left to a later pass, those whose lookup failed among them.
+    deferred: int = 0
+    # Pages retired past the bound, every pass counted.
+    missed: int = 0
 
 
 # The longest detail of one checklist line, and the most lines a check answers.
@@ -1720,6 +1764,7 @@ class KnowledgeSourceSync(BaseModel):
         default_factory=dict,
         description="The links the last sync pass did not store because the namespace's "
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
+        "derived_relation (a derived rule's name, under which no link is stored), "
         "endpoint_type or self_link. Empty when none was.",
     )
     facets_written: int = Field(
@@ -1780,6 +1825,14 @@ class KnowledgeSourceSync(BaseModel):
         description="notion with a workspace item only: where its reading of the workspace "
         "stands, the generation, its phase and counters. Null for other sources and before "
         "the first pass.",
+    )
+    unshare: KnowledgeSourceUnshare | None = Field(
+        default=None,
+        description="notion holding its own token only: its id pass against its unshare "
+        "bound, when the last one ended, the page ids it listed, the pages the source "
+        "stores, the smallest bound it holds for them and what sets it, and the pages left "
+        "to a later pass. Null for other sources, for one this build does not serve and "
+        "before the source's first turn.",
     )
     held_now: int | None = Field(
         default=None,
@@ -2119,6 +2172,17 @@ class KnowledgeSourceKindOptions(ClosedModel):
         description="github: a person states that the namespace's readers are the intended "
         "audience of the source's private repositories, required when the probe finds one "
         "it does not cover; refused over MCP (a person gives it).",
+    )
+    unshare_bound_s: int | None = Field(
+        default=None,
+        ge=UNSHARE_BOUND_MIN_S,
+        le=UNSHARE_BOUND_MAX_S,
+        description="notion only: the longest, in seconds, a page unshared from the "
+        f"integration is still served, {UNSHARE_BOUND_MIN_S:,} to {UNSHARE_BOUND_MAX_S:,}; "
+        "one below the smallest its sync turns and rate budget hold is refused (reason "
+        "cadence_unmeetable, naming it in smallest_s). "
+        f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "
+        "keeps the stored value on update.",
     )
 
 
@@ -2525,8 +2589,11 @@ _ITEMS_DESCRIPTION = (
     f"github: {{type: repository, owner, name (or id `<owner>/<name>` alone), and any of "
     f"ignore_labels, ignore_issue_authors and ignore_comment_authors: lists of at most "
     f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
-    f"without case}}: an issue with an ignored label or author is not written, and an "
-    f"ignored commenter's comments are left out; "
+    f"without case, and pulls (default false: true also writes its pull requests, which "
+    f"the installation's pull_requests read permission must cover)}}: an issue with an "
+    f"ignored label or author is not written, and an ignored commenter's comments are "
+    f"left out; an added item replaces the held item of its repository, so send the whole "
+    f"held item with the field changed; "
     f"notion: {{type: page | database, id}}, or one {{type: workspace}} (every page and "
     f"data-source row shared with the integration, on a shared source and never beside "
     f"pages or databases) with {{type: exclude_data_source, id (a data source's id or a "

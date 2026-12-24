@@ -132,6 +132,26 @@ if errors.As(err, &e) && e.Code == loom.CodeNotApplied {
 }
 ```
 
+`Detail` returns the `detail` object of a refusal as `json.RawMessage`, for the fields a code adds beside those `*loom.Error` holds. It is `nil` for a redirect and for an answer whose `detail` is missing or is not an object. The object can repeat text of the request, so keep it out of logs; `Error()` does not print it.
+
+An agent refused on a pinned (`PINNED_CONFLICT`) or protected (`LOCKED`) memory gets a `next` there: the `memory.suggest_change` call that [asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change). A text over 16,000 characters is left out of `next`: set it as `Value` before you send. A change a person already rejected has `rejected_on` and no `next`. Show `next` to a person, or send `next.op` with `next.arguments`:
+
+```go
+_, err := client.Set(ctx, "release_window", "Releases go out on Friday.", nil)
+var e *loom.Error
+if errors.As(err, &e) {
+	var refusal struct {
+		Next *struct {
+			Op        string                        `json:"op"`
+			Arguments loom.MemorySuggestChangeInput `json:"arguments"`
+		} `json:"next"`
+	}
+	if json.Unmarshal(e.Detail(), &refusal) == nil && refusal.Next != nil && refusal.Next.Op == "memory.suggest_change" {
+		_, err = client.Memory.SuggestChange(ctx, loom.WithInput(refusal.Next.Arguments))
+	}
+}
+```
+
 The default policy permits three ordinary attempts, with jittered backoff starting at 100 ms and capped at 5 seconds. Ordinary retry waits and HTTP 429 waits have separate 15-second total budgets. A 429 does not consume an ordinary attempt. Each 429 wait is at most 5 seconds. These budgets exclude request execution time; a context deadline bounds the whole call.
 
 Failed connections can be retried before a request is sent. After an ambiguous failure, automatic retries are limited to idempotent operations that are not read-only, such as `Set`. Each such call generates one idempotency key and reuses its body and request ID across attempts. Reads and append operations are not resent after an ambiguous failure by default. `RetryTimeoutAlways` explicitly permits these resends and can duplicate writes.

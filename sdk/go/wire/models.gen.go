@@ -670,25 +670,26 @@ type AudienceCheck struct {
 
 // AuditListInput is the request to audit.list.
 type AuditListInput struct {
-	ReplyChars      Optional[int64]    `json:"reply_chars,omitempty"`
-	ReplyOffset     Optional[int64]    `json:"reply_offset,omitempty"`
-	ReplyItemOffset Optional[int64]    `json:"reply_item_offset,omitempty"`
-	ReplySet        Optional[string]   `json:"reply_set,omitempty"`
-	Org             string             `json:"org"`
-	Namespace       Optional[string]   `json:"namespace,omitempty"`
-	EventType       Optional[string]   `json:"event_type,omitempty"`
-	Actor           Optional[[]string] `json:"actor,omitempty"`
-	Since           Optional[string]   `json:"since,omitempty"`
-	Until           Optional[string]   `json:"until,omitempty"`
-	Limit           *int64             `json:"limit,omitempty"`
-	Cursor          Optional[string]   `json:"cursor,omitempty"`
-	Fields          Optional[[]string] `json:"fields,omitempty"`
-	Document        Optional[string]   `json:"document,omitempty"`
-	DocumentSource  Optional[string]   `json:"document_source,omitempty"`
-	DocumentDay     Optional[string]   `json:"document_day,omitempty"`
-	TermKind        Optional[string]   `json:"term_kind,omitempty"`
-	TermName        Optional[string]   `json:"term_name,omitempty"`
-	MirrorPurges    *bool              `json:"mirror_purges,omitempty"`
+	ReplyChars        Optional[int64]    `json:"reply_chars,omitempty"`
+	ReplyOffset       Optional[int64]    `json:"reply_offset,omitempty"`
+	ReplyItemOffset   Optional[int64]    `json:"reply_item_offset,omitempty"`
+	ReplySet          Optional[string]   `json:"reply_set,omitempty"`
+	Org               string             `json:"org"`
+	Namespace         Optional[string]   `json:"namespace,omitempty"`
+	EventType         Optional[string]   `json:"event_type,omitempty"`
+	ResolverMemoryIds Optional[[]string] `json:"resolver_memory_ids,omitempty"`
+	Actor             Optional[[]string] `json:"actor,omitempty"`
+	Since             Optional[string]   `json:"since,omitempty"`
+	Until             Optional[string]   `json:"until,omitempty"`
+	Limit             *int64             `json:"limit,omitempty"`
+	Cursor            Optional[string]   `json:"cursor,omitempty"`
+	Fields            Optional[[]string] `json:"fields,omitempty"`
+	Document          Optional[string]   `json:"document,omitempty"`
+	DocumentSource    Optional[string]   `json:"document_source,omitempty"`
+	DocumentDay       Optional[string]   `json:"document_day,omitempty"`
+	TermKind          Optional[string]   `json:"term_kind,omitempty"`
+	TermName          Optional[string]   `json:"term_name,omitempty"`
+	MirrorPurges      *bool              `json:"mirror_purges,omitempty"`
 }
 
 // AuditListOutput is the response from audit.list.
@@ -795,6 +796,14 @@ type BacklinkVersion struct {
 	Version   int64   `json:"version"`
 	Status    *string `json:"status,omitempty"`
 	CreatedAt *string `json:"created_at,omitempty"`
+}
+
+// BindingIn is a model used by Loom operations.
+type BindingIn struct {
+	Path   string           `json:"path"`
+	Param  Optional[string] `json:"param,omitempty"`
+	Part   Optional[string] `json:"part,omitempty"`
+	Select Optional[string] `json:"select,omitempty"`
 }
 
 // BlacklistAddInput is the request to blacklist.add.
@@ -1318,6 +1327,7 @@ type CatalogCard struct {
 	Rate          Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
 	Cost30D       Optional[CostView]            `json:"cost_30d,omitempty"`
 	Live          Optional[LiveCardView]        `json:"live,omitempty"`
+	Composite     Optional[CompositeCardView]   `json:"composite,omitempty"`
 	ModeAdvice    Optional[ModeAdvice]          `json:"mode_advice,omitempty"`
 	Continued     *bool                         `json:"continued,omitempty"`
 }
@@ -3509,6 +3519,7 @@ type CodeLesson struct {
 	MemoryKey               *string                       `json:"memory_key,omitempty"`
 	Namespace               *string                       `json:"namespace,omitempty"`
 	Excerpt                 *string                       `json:"excerpt,omitempty"`
+	SourceClass             *string                       `json:"source_class,omitempty"`
 	CodeState               *string                       `json:"code_state,omitempty"`
 	Path                    *string                       `json:"path,omitempty"`
 	ChangedSince            *string                       `json:"changed_since,omitempty"`
@@ -5462,6 +5473,121 @@ type ComplianceExportOutput struct {
 	Stream         StreamPlan         `json:"stream"`
 }
 
+// CompositeApproveInput is a model used by Loom operations.
+type CompositeApproveInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Digest    string `json:"digest"`
+}
+
+// CompositeApproveOutput is a model used by Loom operations.
+type CompositeApproveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Name        string             `json:"name"`
+	Digest      string             `json:"digest"`
+	State       string             `json:"state"`
+	Changed     bool               `json:"changed"`
+	Superseded  Optional[string]   `json:"superseded,omitempty"`
+}
+
+// CompositeCardView is a model used by Loom operations.
+type CompositeCardView struct {
+	Digest  string                      `json:"digest"`
+	Params  *map[string]json.RawMessage `json:"params,omitempty"`
+	Example *map[string]json.RawMessage `json:"example,omitempty"`
+	Parts   *[]map[string]string        `json:"parts,omitempty"`
+}
+
+// CompositeEntry is a model used by Loom operations.
+type CompositeEntry struct {
+	Name        string                     `json:"name"`
+	Digest      string                     `json:"digest"`
+	State       string                     `json:"state"`
+	Description string                     `json:"description"`
+	Params      []ParamView                `json:"params"`
+	Parts       []json.RawMessage          `json:"parts"`
+	Waves       [][]string                 `json:"waves"`
+	Example     map[string]json.RawMessage `json:"example"`
+	ApprovedAt  Optional[string]           `json:"approved_at,omitempty"`
+	SetAt       Optional[string]           `json:"set_at,omitempty"`
+	Lint        Optional[[]LintView]       `json:"lint,omitempty"`
+}
+
+// CompositeListInput is a model used by Loom operations.
+type CompositeListInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Name            Optional[string] `json:"name,omitempty"`
+	IncludePending  *bool            `json:"include_pending,omitempty"`
+}
+
+// CompositeListOutput is a model used by Loom operations.
+type CompositeListOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	Composites            *[]CompositeEntry  `json:"composites,omitempty"`
+}
+
+// CompositeRemoveInput is a model used by Loom operations.
+type CompositeRemoveInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Digest    Optional[string] `json:"digest,omitempty"`
+}
+
+// CompositeRemoveOutput is a model used by Loom operations.
+type CompositeRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Name        string             `json:"name"`
+	Removed     []string           `json:"removed"`
+}
+
+// CompositeSetInput is a model used by Loom operations.
+type CompositeSetInput struct {
+	Org         string     `json:"org"`
+	Namespace   string     `json:"namespace"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	Params      *[]ParamIn `json:"params,omitempty"`
+	Parts       []PartIn   `json:"parts"`
+	DryRun      *bool      `json:"dry_run,omitempty"`
+}
+
+// CompositeSetOutput is a model used by Loom operations.
+type CompositeSetOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Name        string             `json:"name"`
+	Digest      string             `json:"digest"`
+	State       *string            `json:"state"`
+	Stored      bool               `json:"stored"`
+	Parts       []PartCheck        `json:"parts"`
+	Waves       [][]string         `json:"waves"`
+	Lint        []LintView         `json:"lint"`
+}
+
 // ConfirmIn is a model used by Loom operations.
 type ConfirmIn struct {
 	Section      string                 `json:"section"`
@@ -5659,6 +5785,7 @@ type ConflictsListOutput struct {
 	Audience          Optional[string]          `json:"audience,omitempty"`
 	Rows              []ConflictRow             `json:"rows"`
 	NextBeforeVersion Optional[uint64]          `json:"next_before_version,omitempty"`
+	NextVersionCursor Optional[string]          `json:"next_version_cursor,omitempty"`
 	Total             Optional[int64]           `json:"total,omitempty"`
 	OpenConflicts     Optional[int64]           `json:"open_conflicts,omitempty"`
 	Proposals         Optional[int64]           `json:"proposals,omitempty"`
@@ -8010,11 +8137,13 @@ type DeclaredDataSet struct {
 
 // DedupCluster is a model used by Loom operations.
 type DedupCluster struct {
-	CanonicalID    string            `json:"canonical_id"`
-	CanonicalKey   *string           `json:"canonical_key,omitempty"`
-	CanonicalAgent *string           `json:"canonical_agent,omitempty"`
-	DupCount       int64             `json:"dup_count"`
-	Duplicates     *[]DedupDuplicate `json:"duplicates,omitempty"`
+	CanonicalID        string            `json:"canonical_id"`
+	CanonicalKey       *string           `json:"canonical_key,omitempty"`
+	CanonicalAgent     *string           `json:"canonical_agent,omitempty"`
+	CanonicalCreatedAt Optional[string]  `json:"canonical_created_at,omitempty"`
+	BulkRevision       *string           `json:"bulk_revision,omitempty"`
+	DupCount           int64             `json:"dup_count"`
+	Duplicates         *[]DedupDuplicate `json:"duplicates,omitempty"`
 }
 
 // DedupCollapsePair is a model used by Loom operations.
@@ -8271,6 +8400,12 @@ type DerivedFromOut struct {
 	RevisionNow *int64  `json:"revision_now,omitempty"`
 }
 
+// DerivedIn is a model used by Loom operations.
+type DerivedIn struct {
+	Path    []DerivedStepIn `json:"path"`
+	Project *string         `json:"project,omitempty"`
+}
+
 // DerivedIntoOut is a model used by Loom operations.
 type DerivedIntoOut struct {
 	Namespace string `json:"namespace"`
@@ -8285,6 +8420,20 @@ type DerivedRule struct {
 	Kind   string   `json:"kind"`
 	Op     string   `json:"op"`
 	Inputs []string `json:"inputs"`
+}
+
+// DerivedStepIn is a model used by Loom operations.
+type DerivedStepIn struct {
+	Relation  string  `json:"relation"`
+	Direction *string `json:"direction,omitempty"`
+	Optional  *bool   `json:"optional,omitempty"`
+}
+
+// DerivedWarning is a model used by Loom operations.
+type DerivedWarning struct {
+	Rule     string  `json:"rule"`
+	Reason   string  `json:"reason"`
+	Relation *string `json:"relation,omitempty"`
 }
 
 // DiagramNode is a model used by Loom operations.
@@ -9690,6 +9839,12 @@ type FetchItemOut struct {
 	Deferred         *bool                                `json:"deferred,omitempty"`
 }
 
+// FieldError is a model used by Loom operations.
+type FieldError struct {
+	Loc string `json:"loc"`
+	Msg string `json:"msg"`
+}
+
 // FieldRule is a model used by Loom operations.
 type FieldRule struct {
 	Kind string `json:"kind"`
@@ -10003,10 +10158,11 @@ type GrantsUnshareAgentOutput struct {
 
 // Graph is a model used by Loom operations.
 type Graph struct {
-	Nodes     []GraphNode        `json:"nodes"`
-	Edges     []GraphEdge        `json:"edges"`
-	Truncated *bool              `json:"truncated,omitempty"`
-	Cut       Optional[GraphCut] `json:"cut,omitempty"`
+	Nodes           []GraphNode                `json:"nodes"`
+	Edges           []GraphEdge                `json:"edges"`
+	Truncated       *bool                      `json:"truncated,omitempty"`
+	Cut             Optional[GraphCut]         `json:"cut,omitempty"`
+	DerivedWarnings Optional[[]DerivedWarning] `json:"derived_warnings,omitempty"`
 }
 
 // GraphCut is a model used by Loom operations.
@@ -10017,17 +10173,20 @@ type GraphCut struct {
 
 // GraphEdge is a model used by Loom operations.
 type GraphEdge struct {
-	From       string                     `json:"from"`
-	To         string                     `json:"to"`
-	Relation   string                     `json:"relation"`
-	Direction  string                     `json:"direction"`
-	Authority  string                     `json:"authority"`
-	Basis      string                     `json:"basis"`
-	Asserters  []string                   `json:"asserters"`
-	Attributes *map[string]string         `json:"attributes,omitempty"`
-	Validity   *Validity                  `json:"validity,omitempty"`
-	Hop        int64                      `json:"hop"`
-	Entity     Optional[EntityResolution] `json:"entity,omitempty"`
+	From       string                        `json:"from"`
+	To         string                        `json:"to"`
+	Relation   string                        `json:"relation"`
+	Direction  string                        `json:"direction"`
+	Authority  string                        `json:"authority"`
+	Basis      string                        `json:"basis"`
+	Asserters  []string                      `json:"asserters"`
+	Attributes *map[string]string            `json:"attributes,omitempty"`
+	Validity   *Validity                     `json:"validity,omitempty"`
+	Hop        int64                         `json:"hop"`
+	Entity     Optional[EntityResolution]    `json:"entity,omitempty"`
+	Derived    Optional[bool]                `json:"derived,omitempty"`
+	Via        Optional[[]string]            `json:"via,omitempty"`
+	Projected  Optional[map[string][]string] `json:"projected,omitempty"`
 }
 
 // GraphNode is a model used by Loom operations.
@@ -11379,6 +11538,30 @@ type KnowledgeCitationsCheckOutput struct {
 	Note          string             `json:"note"`
 }
 
+// KnowledgeCompositeApproveInput is the request to knowledge.composite.approve.
+type KnowledgeCompositeApproveInput = CompositeApproveInput
+
+// KnowledgeCompositeApproveOutput is the response from knowledge.composite.approve.
+type KnowledgeCompositeApproveOutput = CompositeApproveOutput
+
+// KnowledgeCompositeListInput is the request to knowledge.composite.list.
+type KnowledgeCompositeListInput = CompositeListInput
+
+// KnowledgeCompositeListOutput is the response from knowledge.composite.list.
+type KnowledgeCompositeListOutput = CompositeListOutput
+
+// KnowledgeCompositeRemoveInput is the request to knowledge.composite.remove.
+type KnowledgeCompositeRemoveInput = CompositeRemoveInput
+
+// KnowledgeCompositeRemoveOutput is the response from knowledge.composite.remove.
+type KnowledgeCompositeRemoveOutput = CompositeRemoveOutput
+
+// KnowledgeCompositeSetInput is the request to knowledge.composite.set.
+type KnowledgeCompositeSetInput = CompositeSetInput
+
+// KnowledgeCompositeSetOutput is the response from knowledge.composite.set.
+type KnowledgeCompositeSetOutput = CompositeSetOutput
+
 // KnowledgeCorrectionsApplyInput is the request to knowledge.corrections.apply.
 type KnowledgeCorrectionsApplyInput struct {
 	Audience       Optional[string] `json:"audience,omitempty"`
@@ -12295,6 +12478,7 @@ type KnowledgeLegalHoldUpdateOutput struct {
 
 // KnowledgeLinksAuditInput is the request to knowledge.links.audit.
 type KnowledgeLinksAuditInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
 	Org            string           `json:"org"`
 	Namespace      string           `json:"namespace"`
 	Action         *string          `json:"action,omitempty"`
@@ -12314,6 +12498,7 @@ type KnowledgeLinksAuditOutput struct {
 	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored     *bool              `json:"mirrored,omitempty"`
 	Degraded     *[]string          `json:"degraded,omitempty"`
+	Audience     Optional[string]   `json:"audience,omitempty"`
 	Source       string             `json:"source"`
 	Extractor    string             `json:"extractor"`
 	Version      int64              `json:"version"`
@@ -13529,6 +13714,7 @@ type KnowledgeSourceKindOptions struct {
 	PrivateChannels             Optional[KnowledgeSourcePrivateAccess] `json:"private_channels,omitempty"`
 	AudienceAttested            Optional[bool]                         `json:"audience_attested,omitempty"`
 	PrivateRepositoriesAttested Optional[bool]                         `json:"private_repositories_attested,omitempty"`
+	UnshareBoundS               Optional[int64]                        `json:"unshare_bound_s,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -13737,15 +13923,19 @@ type KnowledgeSourceRepository struct {
 
 // KnowledgeSourceRepositoryState is a model used by Loom operations.
 type KnowledgeSourceRepositoryState struct {
-	Repository   string  `json:"repository"`
-	Status       *string `json:"status,omitempty"`
-	Reason       *string `json:"reason,omitempty"`
-	StuckSince   *string `json:"stuck_since,omitempty"`
-	StuckSize    *int64  `json:"stuck_size,omitempty"`
-	ResetAt      *string `json:"reset_at,omitempty"`
-	LastSyncedAt *string `json:"last_synced_at,omitempty"`
-	Stamp        *string `json:"stamp,omitempty"`
-	Documents    *int64  `json:"documents,omitempty"`
+	Repository    string  `json:"repository"`
+	Status        *string `json:"status,omitempty"`
+	Reason        *string `json:"reason,omitempty"`
+	StuckSince    *string `json:"stuck_since,omitempty"`
+	StuckSize     *int64  `json:"stuck_size,omitempty"`
+	ResetAt       *string `json:"reset_at,omitempty"`
+	LastSyncedAt  *string `json:"last_synced_at,omitempty"`
+	Stamp         *string `json:"stamp,omitempty"`
+	Documents     *int64  `json:"documents,omitempty"`
+	PullsStatus   *string `json:"pulls_status,omitempty"`
+	PullDocuments *int64  `json:"pull_documents,omitempty"`
+	IdsStatus     *string `json:"ids_status,omitempty"`
+	BackfillStamp *string `json:"backfill_stamp,omitempty"`
 }
 
 // KnowledgeSourceRevocation is a model used by Loom operations.
@@ -13925,6 +14115,7 @@ type KnowledgeSourceSync struct {
 	ChecksHeldTotal               *int64                              `json:"checks_held_total,omitempty"`
 	Repositories                  *[]KnowledgeSourceRepositoryState   `json:"repositories,omitempty"`
 	Traversal                     Optional[KnowledgeSourceTraversal]  `json:"traversal,omitempty"`
+	Unshare                       Optional[KnowledgeSourceUnshare]    `json:"unshare,omitempty"`
 	HeldNow                       Optional[int64]                     `json:"held_now,omitempty"`
 	DependencyHold                Optional[DependencyHoldOut]         `json:"dependency_hold,omitempty"`
 	Disabled                      Optional[KnowledgeSourceDisabled]   `json:"disabled,omitempty"`
@@ -14009,6 +14200,19 @@ type KnowledgeSourceUnresolved struct {
 	Truncated    *bool              `json:"truncated,omitempty"`
 	CheckedAt    Optional[string]   `json:"checked_at,omitempty"`
 	Complete     *bool              `json:"complete,omitempty"`
+}
+
+// KnowledgeSourceUnshare is a model used by Loom operations.
+type KnowledgeSourceUnshare struct {
+	BoundS         *int64          `json:"bound_s,omitempty"`
+	LastPassAt     *string         `json:"last_pass_at,omitempty"`
+	PassAgeS       Optional[int64] `json:"pass_age_s,omitempty"`
+	Listed         *int64          `json:"listed,omitempty"`
+	Pages          *int64          `json:"pages,omitempty"`
+	SmallestBoundS *int64          `json:"smallest_bound_s,omitempty"`
+	Binds          *string         `json:"binds,omitempty"`
+	Deferred       *int64          `json:"deferred,omitempty"`
+	Missed         *int64          `json:"missed,omitempty"`
 }
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
@@ -15214,6 +15418,14 @@ type LinksRequest struct {
 	AsOf      Optional[string]   `json:"as_of,omitempty"`
 	Derived   *bool              `json:"derived,omitempty"`
 	Cursor    Optional[string]   `json:"cursor,omitempty"`
+}
+
+// LintView is a model used by Loom operations.
+type LintView struct {
+	Rule   string `json:"rule"`
+	Action string `json:"action"`
+	Field  string `json:"field"`
+	Detail string `json:"detail"`
 }
 
 // ListingDecision is a model used by Loom operations.
@@ -20812,15 +21024,16 @@ type NamespaceListOntologyInput struct {
 
 // NamespaceListOntologyOutput is the response from namespace.list_ontology.
 type NamespaceListOntologyOutput struct {
-	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                        `json:"mirrored,omitempty"`
-	Degraded    *[]string                    `json:"degraded,omitempty"`
-	Audience    Optional[string]             `json:"audience,omitempty"`
-	Entries     []OntologyEntry              `json:"entries"`
-	Org         string                       `json:"org"`
-	Namespace   string                       `json:"namespace"`
-	Delivery    Optional[VocabularyDelivery] `json:"delivery,omitempty"`
+	IgnoredArgs    *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                        `json:"mirrored,omitempty"`
+	Degraded       *[]string                    `json:"degraded,omitempty"`
+	Audience       Optional[string]             `json:"audience,omitempty"`
+	Entries        []OntologyEntry              `json:"entries"`
+	Org            string                       `json:"org"`
+	Namespace      string                       `json:"namespace"`
+	DerivedMaxPath Optional[int64]              `json:"derived_max_path,omitempty"`
+	Delivery       Optional[VocabularyDelivery] `json:"delivery,omitempty"`
 }
 
 // NamespaceListOutput is the response from namespace.list.
@@ -20956,6 +21169,7 @@ type NamespaceRegisterOntologyInput struct {
 	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
 	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
 	Entity         Optional[EntitySpec]            `json:"entity,omitempty"`
+	Derived        Optional[DerivedIn]             `json:"derived,omitempty"`
 	IfMatchSHA256  Optional[string]                `json:"if_match_sha256,omitempty"`
 	IncludePerItem json.RawMessage                 `json:"include_per_item,omitempty"`
 }
@@ -21512,35 +21726,49 @@ type ObserveRecordOutput struct {
 	SkippedReason  *string            `json:"skipped_reason,omitempty"`
 }
 
+// OntologyDerivedRule is a model used by Loom operations.
+type OntologyDerivedRule struct {
+	Path    []OntologyDerivedStep `json:"path"`
+	Project *string               `json:"project,omitempty"`
+}
+
+// OntologyDerivedStep is a model used by Loom operations.
+type OntologyDerivedStep struct {
+	Relation  string `json:"relation"`
+	Direction string `json:"direction"`
+	Optional  *bool  `json:"optional,omitempty"`
+}
+
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry struct {
-	Kind             string               `json:"kind"`
-	Name             string               `json:"name"`
-	Status           string               `json:"status"`
-	Description      string               `json:"description"`
-	Cardinality      *string              `json:"cardinality,omitempty"`
-	CreatedBy        string               `json:"created_by"`
-	UpdatedAt        string               `json:"updated_at"`
-	Inverse          *string              `json:"inverse,omitempty"`
-	Direction        *string              `json:"direction,omitempty"`
-	AuthorityClass   *string              `json:"authority_class,omitempty"`
-	FromTypes        *[]string            `json:"from_types,omitempty"`
-	ToTypes          *[]string            `json:"to_types,omitempty"`
-	Attributes       *[]RelationAttribute `json:"attributes,omitempty"`
-	Aliases          *[]string            `json:"aliases,omitempty"`
-	Origin           *string              `json:"origin,omitempty"`
-	UsageNotes       *string              `json:"usage_notes,omitempty"`
-	CodeRefs         *[]string            `json:"code_refs,omitempty"`
-	CodeRefsDeclared *[]string            `json:"code_refs_declared,omitempty"`
-	CodeRefsHidden   *int64               `json:"code_refs_hidden,omitempty"`
-	Transitive       *bool                `json:"transitive,omitempty"`
-	Refs             *[]OntologyRef       `json:"refs,omitempty"`
-	PossiblyStale    *bool                `json:"possibly_stale,omitempty"`
-	StaleHidden      *bool                `json:"stale_hidden,omitempty"`
-	Rejected         *bool                `json:"rejected,omitempty"`
-	Delivered        *bool                `json:"delivered,omitempty"`
-	Entity           Optional[EntitySpec] `json:"entity,omitempty"`
-	SHA256           *string              `json:"sha256,omitempty"`
+	Kind             string                        `json:"kind"`
+	Name             string                        `json:"name"`
+	Status           string                        `json:"status"`
+	Description      string                        `json:"description"`
+	Cardinality      *string                       `json:"cardinality,omitempty"`
+	CreatedBy        string                        `json:"created_by"`
+	UpdatedAt        string                        `json:"updated_at"`
+	Inverse          *string                       `json:"inverse,omitempty"`
+	Direction        *string                       `json:"direction,omitempty"`
+	AuthorityClass   *string                       `json:"authority_class,omitempty"`
+	FromTypes        *[]string                     `json:"from_types,omitempty"`
+	ToTypes          *[]string                     `json:"to_types,omitempty"`
+	Attributes       *[]RelationAttribute          `json:"attributes,omitempty"`
+	Aliases          *[]string                     `json:"aliases,omitempty"`
+	Origin           *string                       `json:"origin,omitempty"`
+	UsageNotes       *string                       `json:"usage_notes,omitempty"`
+	CodeRefs         *[]string                     `json:"code_refs,omitempty"`
+	CodeRefsDeclared *[]string                     `json:"code_refs_declared,omitempty"`
+	CodeRefsHidden   *int64                        `json:"code_refs_hidden,omitempty"`
+	Transitive       *bool                         `json:"transitive,omitempty"`
+	Refs             *[]OntologyRef                `json:"refs,omitempty"`
+	PossiblyStale    *bool                         `json:"possibly_stale,omitempty"`
+	StaleHidden      *bool                         `json:"stale_hidden,omitempty"`
+	Rejected         *bool                         `json:"rejected,omitempty"`
+	Delivered        *bool                         `json:"delivered,omitempty"`
+	Entity           Optional[EntitySpec]          `json:"entity,omitempty"`
+	Derived          Optional[OntologyDerivedRule] `json:"derived,omitempty"`
+	SHA256           *string                       `json:"sha256,omitempty"`
 }
 
 // OntologyNote is a model used by Loom operations.
@@ -22425,6 +22653,51 @@ type PairEvidenceView struct {
 	CoMentions *int64    `json:"co_mentions,omitempty"`
 }
 
+// ParamIn is a model used by Loom operations.
+type ParamIn struct {
+	Name        string          `json:"name"`
+	Type        string          `json:"type"`
+	Required    *bool           `json:"required,omitempty"`
+	Default     json.RawMessage `json:"default,omitempty"`
+	Description *string         `json:"description,omitempty"`
+}
+
+// ParamView is a model used by Loom operations.
+type ParamView struct {
+	Name        string          `json:"name"`
+	Type        string          `json:"type"`
+	Required    bool            `json:"required"`
+	Default     json.RawMessage `json:"default,omitempty"`
+	Description *string         `json:"description,omitempty"`
+}
+
+// PartCheck is a model used by Loom operations.
+type PartCheck struct {
+	ID     string        `json:"id"`
+	Kind   string        `json:"kind"`
+	Op     string        `json:"op"`
+	Valid  bool          `json:"valid"`
+	Errors *[]FieldError `json:"errors,omitempty"`
+}
+
+// PartDetail is a model used by Loom operations.
+type PartDetail struct {
+	ID        string                     `json:"id"`
+	Kind      string                     `json:"kind"`
+	Op        string                     `json:"op"`
+	Namespace string                     `json:"namespace"`
+	Request   map[string]json.RawMessage `json:"request"`
+	Bindings  []map[string]string        `json:"bindings"`
+}
+
+// PartIn is a model used by Loom operations.
+type PartIn struct {
+	ID       string                      `json:"id"`
+	Kind     string                      `json:"kind"`
+	Request  *map[string]json.RawMessage `json:"request,omitempty"`
+	Bindings *[]BindingIn                `json:"bindings,omitempty"`
+}
+
 // PartOut is a model used by Loom operations.
 type PartOut struct {
 	Key            string                    `json:"key"`
@@ -22448,6 +22721,12 @@ type PartOut struct {
 	Source         Optional[DerivedFromOut]  `json:"source,omitempty"`
 	Decision       Optional[DecisionPartOut] `json:"decision,omitempty"`
 	Note           *string                   `json:"note,omitempty"`
+}
+
+// PartSummary is a model used by Loom operations.
+type PartSummary struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
 }
 
 // PathEdge is a model used by Loom operations.

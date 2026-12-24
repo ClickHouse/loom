@@ -224,6 +224,7 @@ class _World:
                 "searchable": "1" if d.get("chunks", True) else "",
                 "derived_at": d["metadata"].get("derived_at", ""),
                 "source_container": d["metadata"].get("source_container", ""),
+                "document_id": d["metadata"].get("source_document_id", ""),
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR

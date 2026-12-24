@@ -20,6 +20,9 @@ stored. It reads those rows from ClickHouse (`store.read_layers`), never from th
 snapshot, and refuses a spelling another verb of the namespace already claims in stored
 form. Each entry carries a digest of its stored fields (`ontology_hash`): a save sent with
 `if_match_sha256` over a term changed since it was read is refused naming who changed it.
+
+A relation verb may instead be a derived rule (`derived`), a relation computed at read
+from a path of stored ones (`server/knowledge/domain/derived_rules.py`).
 """
 
 from __future__ import annotations
@@ -54,6 +57,8 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
     VocabularyDelivery,
+    _OntologyDerivedRule,
+    _OntologyDerivedStep,
     _OntologyEntry,
     _OntologyRef,
     _RelationAttribute,
@@ -79,6 +84,7 @@ from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import ontology as store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
+from server.knowledge.domain import derived_rules, facet_counts
 from server.knowledge.domain.addresses import KIND_RE
 from server.memory.domain.entity_kinds import (
     ENTITY_RECORDS_MIGRATION,
@@ -179,6 +185,22 @@ _TEXT = {
         "knowledge_relations_max ({max}) allows. Retire one, or ask an operator to raise "
         "the limit."
     ),
+    "derived_relation_fields": (
+        "Not registered: a derived rule takes no inverse, direction, authority_class, "
+        "from_types, to_types, attributes or aliases."
+    ),
+    "relation_kind_change_to_derived": (
+        "Not registered: {name} is a stored relation and cannot become a derived rule; "
+        "tombstone it first."
+    ),
+    "relation_kind_change_to_stored": (
+        "Not registered: {name} is a derived rule and cannot become a stored relation; "
+        "tombstone it first."
+    ),
+    "unknown_facet": (
+        "Not registered: derived.project names no facet field a source of this namespace "
+        "declares: {field}. Declared: {fields}."
+    ),
     "relation_spelling_taken": (
         "Not registered: {spelling} would be stored as the same verb as {holder}; choose "
         "another spelling."
@@ -226,6 +248,12 @@ async def require_registry_fleet() -> None:
     await machines.require_fleet(get_client(), relations.RELATION_REGISTRY_MIGRATION)
 
 
+async def require_derived_fleet() -> None:
+    """A derived rule is stored only once every live replica runs its migration: an older
+    build's register would rewrite the row as a plain relation."""
+    await machines.require_fleet(get_client(), derived_rules.DERIVED_RULES_MIGRATION)
+
+
 async def handle_namespace_register_ontology(
     input: NamespaceRegisterOntologyInput,
 ) -> NamespaceRegisterOntologyOutput:
@@ -238,6 +266,8 @@ async def handle_namespace_register_ontology(
     _check_entity(input)
     if sent and input.kind == "relation_verb":
         await require_registry_fleet()
+    if input.derived is not None:
+        await require_derived_fleet()
     if input.entity is not None:
         # Uncached: an older build's register would write the row without the spec.
         await machines.require_fleet(get_client(), ENTITY_RECORDS_MIGRATION)
@@ -276,7 +306,13 @@ async def _guarded_write(
         stored = layers.stored(input.kind, input.name)
         live = await _live_rows(org, ns, stored)
     _check_description(input, stored)
-    candidate = _candidate(input, stored, sent) if relation else RelationDef(input.name)
+    candidate = RelationDef(input.name)
+    if relation:
+        candidate = (
+            _candidate(input, stored, sent)
+            if input.derived is None
+            else await _derived_candidate(input, stored, layers.defs)
+        )
     refs = await _final_refs(input, stored, live)
     row = _row(input, stored, candidate, refs.final, actor)
     if stored is not None and _same(stored, row):
@@ -507,8 +543,10 @@ def _refuse_misplaced(input: NamespaceRegisterOntologyInput, sent: Mapping[str, 
     if input.aliases is not None and input.kind == "attribute":
         raise ValidationError(_TEXT["aliases_on_attribute"], reason="aliases_on_attribute")
     allowed = "aliases" if input.kind == "entity_type" else ""
-    if input.kind != "relation_verb" and set(sent) - {allowed}:
+    if input.kind != "relation_verb" and (set(sent) - {allowed} or input.derived is not None):
         raise ValidationError(_TEXT["relation_fields_on_kind"], reason="relation_fields_on_kind")
+    if input.derived is not None and sent:
+        raise ValidationError(_TEXT["derived_relation_fields"], reason="derived_relation_fields")
 
 
 @dataclass(frozen=True)
@@ -551,6 +589,7 @@ def _hashed(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> dic
         "attributes": _parsed(row.get("attributes")),
         "aliases": list(row.get("aliases") or ()),
         "entity": _parsed(row.get("entity_spec")),
+        "derived": _parsed(row.get("derived_json")),
         "code_refs": list(refs),
         "code_refs_hidden": hidden,
     }
@@ -1011,7 +1050,8 @@ def _candidate(
     replaces its own over the fields the list serves for the name: the stored entry's, or
     the seed's when the entry follows it or the namespace has none, which this call then
     copies. A stored entry this build cannot read is replaced only by a call that sends
-    all seven relation fields."""
+    all seven relation fields. A stored derived rule is kept when no field is sent;
+    sending one refuses unless the rule is retired, which it then replaces."""
     base = RelationDef(input.name)
     if stored is not None:
         parsed = relations.from_row(stored)
@@ -1021,7 +1061,10 @@ def _candidate(
             )
         base = parsed or base
     if sent:
-        base = relations.inherited(base)
+        if base.derived and base.status != "tombstoned":
+            text = _TEXT["relation_kind_change_to_stored"].format(name=input.name)
+            raise ValidationError(text, reason="relation_kind_change", field=next(iter(sent)))
+        base = relations.inherited(replace(base, derived=""))
     changed: dict[str, Any] = {}
     for name, value in sent.items():
         if name == "direction":
@@ -1039,6 +1082,64 @@ def _candidate(
         cardinality=input.cardinality,
         **changed,
     )
+
+
+async def _derived_candidate(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    defs: list[RelationDef],
+) -> RelationDef:
+    """The derived rule this call stores, with no relation fields, under the call's name,
+    status, description and cardinality. A live relation of the name, or a seed one the
+    namespace never stored, is a stored relation and refuses; so does a path
+    `derived_rules.parse` refuses over the seed and the relations `defs` but its own, and
+    a facet to project that no source of the namespace declares."""
+    derived = input.derived
+    assert derived is not None
+    live = stored is not None and stored["status"] != "tombstoned"
+    if (live and not (stored or {}).get("derived_json")) or (
+        stored is None and relations.seed_entry(input.name) is not None
+    ):
+        text = _TEXT["relation_kind_change_to_derived"].format(name=input.name)
+        raise ValidationError(text, reason="relation_kind_change", field="derived")
+    steps = [derived_rules.Step(s.relation, s.direction, s.optional) for s in derived.path]
+    rule = derived_rules.parse(
+        input.name,
+        steps,
+        derived.project,
+        relations.index([d for d in defs if d.name != input.name]),
+        max_path=settings.knowledge_derived_rule_max_path,
+    )
+    if rule.project:
+        await _check_project(input.org, input.namespace, rule.project)
+    return RelationDef(
+        input.name,
+        status=input.status,
+        description=input.description,
+        cardinality=input.cardinality,
+        derived=derived_rules.to_json(rule),
+    )
+
+
+async def _check_project(org: str, namespace: str, field: str) -> None:
+    """Refuses a facet to project that no source of the namespace declares, so a
+    misspelt one is refused here rather than projecting nothing. The refusal names the
+    declared fields in `declared` and `declared_more`, as a search's does."""
+    # Imported where it is called: it reaches the document write path, which loads this
+    # module's relation registry.
+    from server.knowledge.app import facet_reads
+
+    declared = await facet_reads.declared(org, [namespace])
+    if field not in declared:
+        shown, more = facet_counts.declared_named(declared)
+        text = _TEXT["unknown_facet"].format(field=field, fields=", ".join(shown) or "none")
+        raise ValidationError(
+            text,
+            reason="unknown_facet",
+            field="derived.project",
+            declared=shown,
+            declared_more=more,
+        )
 
 
 def _check_definition(
@@ -1189,6 +1290,7 @@ def _columns(rel: RelationDef) -> dict[str, Any]:
         "to_types": list(dict.fromkeys(rel.to_types)),
         "attributes": relations.attributes_json(rel.attributes),
         "aliases": list(dict.fromkeys(rel.aliases)),
+        "derived_json": rel.derived,
     }
 
 
@@ -1216,7 +1318,9 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
 
 
 def _relation_wire(rel: RelationDef) -> dict[str, Any]:
-    """The relation fields as an entry serves them, the attributes as objects."""
+    """The relation fields as an entry serves them, the attributes as objects, and a
+    derived rule's path; none for a rule this build cannot read."""
+    rule = derived_rules.from_json(rel.name, rel.derived) if rel.derived else None
     return {
         "inverse": rel.inverse,
         "direction": relations.direction_text(rel.direction),
@@ -1228,7 +1332,16 @@ def _relation_wire(rel: RelationDef) -> dict[str, Any]:
             for a in rel.attributes
         ],
         "aliases": list(rel.aliases),
+        "derived": None if rule is None else _derived_wire(rule),
     }
+
+
+def _derived_wire(rule: derived_rules.DerivedRule) -> _OntologyDerivedRule:
+    steps = [
+        _OntologyDerivedStep(relation=s.relation, direction=s.direction, optional=s.optional)
+        for s in rule.path
+    ]
+    return _OntologyDerivedRule(path=steps, project=rule.project)
 
 
 def shown_refs(refs: Iterable[str], view: RefView) -> tuple[list[str], list[str]]:
@@ -1450,6 +1563,7 @@ async def handle_namespace_list_ontology(
         entries=entries,
         org=input.org,
         namespace=input.namespace,
+        derived_max_path=settings.knowledge_derived_rule_max_path,
         delivery=VocabularyDelivery(
             enabled=delivery.enabled, deliverable=delivery.deliverable, capped=delivery.capped
         )
@@ -1515,6 +1629,8 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "code_refs_sha256": sha256("\n".join([*declared, f"hidden={hidden}"]).encode()).hexdigest(),
         "transitive": bool(entry.get("transitive")),
         "entity_sha256": _spec_digest(entry.get("entity")),
+        # relation and facet names only, as stored
+        "derived": _canonical(entry["derived"]) if entry.get("derived") else "",
     }
 
 
@@ -1522,7 +1638,11 @@ def _spec_digest(spec: Mapping[str, Any] | None) -> str:
     """The sha256 of an entity spec's canonical JSON; '' for none."""
     if spec is None:
         return ""
-    return sha256(json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return sha256(_canonical(spec).encode()).hexdigest()
+
+
+def _canonical(value: Mapping[str, Any]) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 class OntologyEntry(NamedTuple):
@@ -1537,12 +1657,13 @@ RelationState = Literal["pending", "retired"]
 
 @dataclass(frozen=True, slots=True)
 class OntologySnapshot:
-    # accepted entries of every kind, the seed left out: what load_ontology answers
+    # accepted entries of every kind, the seed and derived rules left out: what
+    # load_ontology answers
     entries: tuple[OntologyEntry, ...]
     # the seed merged under the namespace's relation verbs, pending and retired ones kept
     relations: RelationIndex
-    # the namespace's accepted relation verbs in their stored form; a seed relation only
-    # under a namespace entry of its name
+    # the namespace's accepted relation verbs in their stored form, derived rules left
+    # out; a seed relation only under a namespace entry of its name
     relation_map: RelationMap
     # the accepted entity types whose spec this build reads: the namespace's entity kinds
     entity_kinds: Mapping[str, EntitySpec] = field(default_factory=dict)
@@ -1604,7 +1725,8 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
         rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
     defs, unreadable = _relation_defs(rows)
     index = relations.index(defs, unreadable=unreadable)
-    own = [d for d in index.relations.values() if d.origin == "namespace"]
+    # A derived rule's name computes links at read: it is no memory verb.
+    own = [d for d in index.relations.values() if d.origin == "namespace" and not d.derived]
     snapshot = OntologySnapshot(
         entries=tuple(
             OntologyEntry(
@@ -1614,7 +1736,7 @@ async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
                 str(r.get("cardinality") or ""),
             )
             for r in rows
-            if r["status"] == "accepted"
+            if r["status"] == "accepted" and not r.get("derived_json")
         ),
         relations=index,
         relation_map=_relation_map(org, namespace, own),
@@ -1705,8 +1827,9 @@ def _entity_kinds(
 
 async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
     """The namespace's accepted ontology entries, by kind and name; empty on a cold
-    namespace. Seed relations are not entries: the memory extraction prompt, the triple
-    writer and the typed facts reads see only what the namespace registered."""
+    namespace. Seed relations and derived rules are not entries: the memory extraction
+    prompt, the triple writer and the typed facts reads see only the verbs and types the
+    namespace registered."""
     return (await load_snapshot(org, namespace)).entries
 
 

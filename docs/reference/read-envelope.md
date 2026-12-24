@@ -487,9 +487,11 @@ written again. `synced_from.synced_at` is a string, `""` when unknown, never `nu
 | `meaning` | the query's meaning, in the vector leg                                                                                |
 | `key`     | an identifier the query names, in the exact-key leg                                                                   |
 | `title`   | the item's title; no leg of `knowledge.search` reports it                                                             |
+| `filter`  | only the request's filters: a hit of a listing by date whose query holds no word and that sends no `contains`         |
 
 A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
-kind, and a search ordered by date lists `words` when its query has words.
+kind, and a search ordered by date lists `words` when its query has words, else `literal`
+under `contains` and `filter` without it.
 
 `ranked_by` is `fusion` for a hit in the fused order, `rerank:<reranker>` for one the
 reranker ordered, and `null` on a search ordered by date (`order: "recent"`). A reranker

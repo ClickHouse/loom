@@ -357,6 +357,7 @@ def test_a_repository_a_cut_installation_list_misses_is_looked_up(
         (_repo(API, ignore_labels=["bug", 7]), "each entry a string of 1 to 256"),
         (_repo(API, ignore_labels="bug"), "at most 50 entries"),
         (_repo(API, description="the API"), "description"),
+        (_repo(API, pulls="yes"), "pulls: true or false"),
     ],
 )
 def test_a_repository_item_that_is_not_one_is_refused_before_any_request(

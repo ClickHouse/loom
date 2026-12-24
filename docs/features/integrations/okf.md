@@ -311,6 +311,13 @@ not change it: each run can export to a fresh directory.
 The bundle's `evidence/` and `digests/` are written back through `memory.import_evidence`
 (`--no-evidence` skips them) and re-embedded by the importing server on every import,
 changed or not: a scheduled import passes `--no-evidence`.
+A raw chunk is stored with the mark a concept carries in its `source_trace`, as its
+`source_url`: `okf:<path inside the bundle>`, such as `okf:evidence/sess-a/00000.md`.
+The mark takes the place of the `source_url` the chunk's file holds, so the copy does not
+keep the value the chunk had where it was written, and an export of the importing Loom
+writes the mark in the chunk's file. Every import writes every chunk of its bundle, so a
+bundle that comes back to the namespace it was exported from marks that namespace's own
+chunks too: pass `--no-evidence` to leave them as they were written.
 A chunk or digest whose text reads as high (a credential, card number, SSN or stated
 PIN), or a chunk that holds part of one cut at a chunk boundary, is written without a
 vector and is not searchable

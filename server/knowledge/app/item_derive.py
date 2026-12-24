@@ -65,6 +65,7 @@ from server.knowledge.domain.item_derive import (
     BUSY,
     REFETCH_PENDING,
     RETRY_KEPT,
+    TEXT_CHECK_ITEMS,
     AliasOrgRow,
     Control,
     DeriveState,
@@ -72,6 +73,8 @@ from server.knowledge.domain.item_derive import (
     behind,
     due,
     repair_due,
+    text_check_due,
+    text_check_from,
     wire_state,
 )
 from server.knowledge.domain.item_links import AliasReason, LiveAlias
@@ -85,6 +88,7 @@ from server.knowledge.domain.source_profile import (
     needs_refetch,
     strip_entries,
     stripped_by,
+    with_text,
 )
 from server.knowledge.domain.sources import (
     DERIVE_ALIAS_REPAIR_KEY,
@@ -208,10 +212,17 @@ def _cursor_of(src: KnowledgeSource) -> str:
     return source_key(src.org, src.namespace, src.name)
 
 
-def _wanted(stored: StoredProfile) -> dict[str, str]:
-    """The class digests this build applies under `stored`: the derive's and the write
-    path's (`item_links_write.applied_classes`)."""
-    return class_digests(stored.profile, item_links_write.applied_classes())
+def _wanted(stored: StoredProfile, kind: str, served_text_open: bool) -> dict[str, str]:
+    """The class digests this build applies under `stored`, a source of `kind`'s, with
+    the kind's default facet rules (`source_profile.with_kind_defaults`), as the derive
+    applies it: the derive's and the write path's (`item_links_write.applied_classes`),
+    with the `text` part once every replica derives from the text a read serves
+    (`served_text_open`: `item_links_write.served_open`). A lap that targets that part is
+    foreign to a process whose answer still reads closed (`domain.item_derive.due`), so
+    only a process that compares it walks the lap."""
+    applied = source_profile.with_kind_defaults(stored, kind).profile
+    digests = class_digests(applied, item_links_write.applied_classes())
+    return with_text(digests, served_text_open)
 
 
 async def run_pass(*, deadline_s: float) -> DerivePassResult:
@@ -253,8 +264,9 @@ async def run_pass(*, deadline_s: float) -> DerivePassResult:
 async def _with_work(
     found: Sequence[KnowledgeSource], rows: _Rows, result: DerivePassResult
 ) -> list[_Work]:
-    """The sources of `found` with page work or a repair due, from where the last pass
-    stopped: their profiles read in one statement an org, never one a source."""
+    """The sources of `found` with page work, a repair or a served-text check due, from
+    where the last pass stopped: their profiles read in one statement an org, never one a
+    source."""
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for s in found:
         by_org[s.org].append(s)
@@ -266,16 +278,17 @@ async def _with_work(
             result.failed += len(srcs)
             result.errors.append(f"{org}: profiles: {type(e).__name__}")
     now = time.time()
+    served_text_open = await item_links_write.served_open()
     work = []
     for s in found:
         if (stored := profiles.get(s.source_id)) is None:
             continue
         key, control_key = item_derive_keys(s)
-        wanted = _wanted(stored)
+        wanted = _wanted(stored, s.kind, served_text_open)
         state = DeriveState.of(rows.of(s, key), s.source_id)
         control = Control.of(rows.of(s, control_key), s.source_id)
         d = due(state, control, stored.version, wanted, now)
-        if d.work or repair_due(d.state, now):
+        if d.work or repair_due(d.state, now) or text_check_due(d.state, wanted, now):
             work.append(_Work(s, stored, wanted))
     return rotate_to(work, pass_context.resume_cursor(), key=lambda w: _cursor_of(w.src))
 
@@ -370,7 +383,9 @@ async def _source_lease(src: KnowledgeSource) -> AsyncIterator[None]:
 async def _source_page(w: _Work, figures: Tally, exhausted: Callable[[], bool]) -> bool:
     """One page of the source's lap, or its repair check, with its state and control rows
     read again under the lease, whose holder alone writes the state; the state filed when
-    it changed. Whether the lap has more page work."""
+    it changed. An idle source's check for items a build that derives from the stored
+    text derived (`_Page.unstamped`) starts a catch-up lap when it finds one. Whether the
+    lap has more page work."""
     src = w.src
     namespace, tag = home(src)
     key, control_key = item_derive_keys(src)
@@ -380,9 +395,12 @@ async def _source_page(w: _Work, figures: Tally, exhausted: Callable[[], bool]) 
     control = Control.of(held.get((namespace, control_key), {}), src.source_id)
     now = time.time()
     st, work, started = due(was, control, w.profile.version, w.wanted, now)
+    page = _Page(namespace, tag, w, st, figures)
+    if not work and text_check_due(st, w.wanted, now) and await page.unstamped(now):
+        st.start(Phase.CATCH_UP, w.profile.version, w.wanted, now)
+        work = started = True
     if started:
         st.total = await store.live_count(src.org, namespace, tag)
-    page = _Page(namespace, tag, w, st, figures)
     lost = sum(st.unprocessed.values())
     more = False
     if work:
@@ -753,6 +771,46 @@ class _Page:
         if st.swept and not st.retry:
             st.finish(time.time())
 
+    async def unstamped(self, now: float) -> bool:
+        """Whether a build that derives from the stored text derived an item of the
+        source, as one does after a rollback below the gate: no lap finds it, since the
+        lap's target holds the `text` part already. A read, with no FINAL, of up to
+        TEXT_CHECK_ITEMS record versions without the part past `text_check_from`, by
+        (version, address), then of the live keys and newest records of the items they
+        name, as a lap's page reads them: an item behind there that the last lap did not
+        give up on starts a catch-up lap. A full page with none, of versions a later
+        one replaced or of items given up on, leaves the next pass to read past it
+        (`DeriveState.text_read`). A failed check waits its hour as one that ended, so
+        the repair still runs; it logs the source, never an address."""
+        st, src = self.st, self.work.src
+        try:
+            with sequential_reads():
+                found = await item_links_write.unstamped_since(
+                    src, self.namespace, text_check_from(st), limit=TEXT_CHECK_ITEMS
+                )
+                behind_any = bool(found) and await self._behind_among([u for u, _v in found])
+        except Exception as e:  # noqa: BLE001 — a failed check must not hold the repair
+            st.text_checked_at = now
+            if not mirror_synced(src):
+                log.warning(
+                    "%s: %s: the served-text check failed: %s",
+                    WORKER,
+                    _cursor_of(src),
+                    error_summary(e),
+                )
+            return False
+        full = len(found) >= TEXT_CHECK_ITEMS and not behind_any
+        st.text_read(now, (found[-1][1], found[-1][0]) if full else None)
+        return behind_any
+
+    async def _behind_among(self, uris: Sequence[str]) -> bool:
+        """Whether one of `uris` is a live item behind at its newest record that the
+        last lap did not give up on (`_due`)."""
+        org, ns = self.work.src.org, self.namespace
+        live = await store.keys_at(org, ns, self.tag, sorted(set(uris)))
+        recs = await item_links_store.derivation_records(org, ns, [k.source_uri for k in live])
+        return any(self._due(k, recs) for k in live)
+
     async def repair(self, now: float) -> None:
         """An idle source's check for derives a failed wave left `pending`, a deleted
         item's included: a read of them all starts only when a document of the source
@@ -1110,6 +1168,7 @@ async def current_states(
     with sequential_reads():
         held = await store.read_keyed(org, keys)
     now = time.time()
+    served_text_open = await item_links_write.served_open()
     out = {}
     for s in known:
         if (at := homes.get(s.name)) is None:
@@ -1118,7 +1177,8 @@ async def current_states(
         stored = profiles[s.name]
         state = DeriveState.of(held.get((at, key), {}), s.source_id)
         control = Control.of(held.get((at, control_key), {}), s.source_id)
-        out[s.name] = (at, due(state, control, stored.version, _wanted(stored), now).state)
+        wanted = _wanted(stored, s.kind, served_text_open)
+        out[s.name] = (at, due(state, control, stored.version, wanted, now).state)
     return out
 
 
@@ -1160,6 +1220,7 @@ async def set_derivation(
     control = Control(src.source_id, action, state.profile_version, writer_actor(), time.time())
     _key, control_key = item_derive_keys(src)
     await source_store.write_backfill_state(src.org, at, control_key, control.stored())
-    applied = due(state, control, stored.version, _wanted(stored), time.time()).state
+    wanted = _wanted(stored, src.kind, await item_links_write.served_open())
+    applied = due(state, control, stored.version, wanted, time.time()).state
     # Counts only for a source every reader of its namespace is shown, as inspect answers.
     return shown(applied, counts=served(src))

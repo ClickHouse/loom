@@ -19,7 +19,8 @@ A redacted version, a withheld one and the record of a delete hold no text to re
 A version is written back only over the row it is a version of: when several agents,
 users or sessions hold the key, `--agent`, `--user-id` and `--session-id` name the row.
 A `read_only` lock refuses the write until an administrator of the namespace unlocks
-the key.
+the key. An agent refused because only a person may change the memory is given the
+command that asks a person for the change.
 
 A memory that instruction files carry is listed with each file (`in file:`); the next
 instructions plan rewrites its line there.
@@ -283,7 +284,9 @@ async def _write(
                 f"the current text of {args.key!r} changed since it was read, so nothing "
                 "was restored; run the command without --apply to read it again"
             ) from None
-        if e.code == "LOCKED":
+        # A memory only a person changes answers LOCKED too, and names no lock: that refusal
+        # is raised for `report`, which prints the command that asks a person.
+        if e.code == "LOCKED" and e.detail.get("lock_mode"):
             raise _Refused(_lock_lines(args.key, e.detail)) from None
         raise
     return answer

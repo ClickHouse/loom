@@ -36,6 +36,7 @@ from tests.unit.source_profile_world import profile_world as profile_world  # th
 from tests.unit.test_item_links_write import NS, ORG, PERSON, Store, doc, stored
 from tests.unit.test_item_links_write import links as links  # the fixture
 from tests.unit.test_source_profile import _sampling, _ticket
+from tests.unit.test_source_profile_extractors import _hiding
 
 TEAM: dict[str, Any] = {
     "id": "team",
@@ -502,6 +503,33 @@ async def test_a_derive_writes_each_facet_row_and_an_unchanged_item_writes_none(
     assert "facets" not in links.since(mark)
 
 
+async def test_a_github_copy_takes_its_kind_s_default_facets_after_the_source_s_own_field(
+    links: Store,
+) -> None:
+    """The kind's default rules (`github.DEFAULT_PROFILE`) apply with the source's own; one
+    whose field the source states is the source's to fill."""
+    state = {
+        "id": "review-state",
+        "field": "state",
+        "type": "keyword",
+        "rule": {"kind": "field", "path": "source_status"},
+    }
+    facts = {"source_change_state": "merged", "source_base_ref": "main", "team": "billing"}
+    row = _ticket_doc(source_kind="github", source_status="current", **facts)
+    _store_profile(links, _profile(facets=[TEAM, state]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {
+        "base_ref": ["main"],
+        "state": ["current"],
+        "team": ["Billing"],
+    }
+    # A copy of another kind takes none of them.
+    other = _ticket_doc(source_kind="gdrive", **facts)
+    other = other.model_copy(update={"source_uri": "https://tracker.example.com/acme/42"})
+    await item_links_write.on_wave([stored(other)])
+    assert links.live_facet_values(other.source_uri) == {"team": ["Billing"]}
+
+
 async def test_a_value_a_rule_no_longer_gives_is_tombstoned_and_a_drop_counted(
     links: Store,
 ) -> None:
@@ -645,30 +673,123 @@ async def test_a_preview_counts_a_template_that_matched_nothing_apart_from_its_d
     assert got.totals["facets_dropped"] == 1
 
 
+# A capture whose value shows and whose match starts in the passage before it.
+OWNER: dict[str, Any] = {
+    "id": "owner",
+    "field": "owner",
+    "type": "keyword",
+    "rule": {"kind": "capture", "pattern": r"CODE\] (?P<value>\w+)"},
+}
+CODE_PASSAGE = "[small print: CODE]"
+
+
 async def test_a_preview_reads_no_facet_value_off_a_hidden_passage(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A defect: a capture whose value shows but whose match starts in a hidden passage
     lists the value, telling the caller how the passage ends. The preview plans the text
     a read serves, so the match does not exist there."""
-    passage = "[small print: CODE]"
-    row = _ticket("https://tracker.example.com/acme/41", f"Owner {passage} Alpha")
-    start = row.content.index(passage)
-    span = hidden_text.HiddenSpan(
-        hidden_text.passage_sha256(passage), "markup_comment", "", start, start + len(passage)
-    )
-    hidden = hidden_text.spans_json([span], checked=True)
-    _sampling(monkeypatch, [row.model_copy(update={"hidden_json": hidden, "hidden_checked": 1})])
+    row = _ticket("https://tracker.example.com/acme/41", f"Owner {CODE_PASSAGE} Alpha")
+    _sampling(monkeypatch, [_hiding(row, CODE_PASSAGE)])
+    got = await source_profile.preview(SOURCE, _profile(facets=[OWNER]))
+    assert not any(i.facets for i in got.items)
+    assert got.totals["facets_added"] == 0
+    assert "Alpha" not in got.model_dump_json()
+
+
+async def test_a_derive_reads_no_facet_value_off_a_hidden_passage_and_stores_spans_as_stored(
+    links: Store,
+) -> None:
+    """A defect: the write stores a value whose match starts in a passage a read leaves
+    out, so `knowledge.get` serves a value that tells how the passage ends. The rules read
+    the text a read serves, and a value's span is stored as offsets into the stored text,
+    as a read of the values places it."""
+    text = f"Owner {CODE_PASSAGE} Alpha. Seen SEV-2."
+    row = _hiding(_ticket_doc(content=text), CODE_PASSAGE)
+    _store_profile(links, _profile(facets=[OWNER, SEV]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {"severity": ["2"]}
+    (sev,) = links.facets
+    at = text.index("SEV-2") + len("SEV-")
+    assert json.loads(sev["explain"]) == {"input": "text", "span": [at, at + 1]}
+    # A person shows the passage: the next derive reads it, as a read now serves it.
+    shown = row.model_copy(update={"hidden_visible": [hidden_text.passage_sha256(CODE_PASSAGE)]})
+    await item_links_write.on_wave([stored(shown.model_copy(update={"revision": 2}))])
+    assert links.live_facet_values(row.source_uri) == {"owner": ["Alpha"], "severity": ["2"]}
+
+
+async def test_no_facet_value_spans_the_place_a_passage_was_cut(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A value read across the place a passage was cut has a stored span over the
+    passage, which no read that leaves the passage out serves. A defect: the derive
+    stores it and the dry run lists it as added, while `knowledge.get` drops it. Neither
+    gives it; a value beside the cut, and one past it, are given."""
     owner = {
         "id": "owner",
         "field": "owner",
         "type": "keyword",
-        "rule": {"kind": "capture", "pattern": r"CODE\] (?P<value>\w+)"},
+        "multi": True,
+        "rule": {"kind": "capture", "pattern": r"Owner (?P<value>\w+)", "first": False},
     }
+    cut, beside = "[x: one]", "[x: two]"
+    text = f"Owner Al{cut}pha. Owner {beside}Beta. Owner Gamma."
+    uri = "https://tracker.example.com/acme/41"
+    _sampling(monkeypatch, [_hiding(_ticket(uri, text), cut, beside)])
     got = await source_profile.preview(SOURCE, _profile(facets=[owner]))
-    assert not any(i.facets for i in got.items)
-    assert got.totals["facets_added"] == 0
-    assert "Alpha" not in got.model_dump_json()
+    listed = [(f.value, f.change) for i in got.items for f in i.facets or ()]
+    assert listed == [("Beta", "added"), ("Gamma", "added")]
+    assert got.totals["facets_added"] == 2
+    row = _hiding(_ticket_doc(content=text), cut, beside)
+    _store_profile(links, _profile(facets=[owner]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {"owner": ["Beta", "Gamma"]}
+
+
+async def test_a_facet_value_that_ends_where_a_passage_was_cut_is_kept_before_it(
+    links: Store,
+) -> None:
+    """A value whose served span ends at the place a passage was cut reads no text of
+    the passage: it is given, and its stored span ends where the passage starts. A
+    defect: the join at its end drops it, or its end maps past the passage, so
+    `knowledge.get` judges it against a cut it does not touch."""
+    owner = {
+        "id": "owner",
+        "field": "owner",
+        "type": "keyword",
+        "rule": {"kind": "capture", "pattern": r"Owner (?P<value>\w+)"},
+    }
+    cut = "[x: one]"
+    text = f"Owner Alpha{cut}. Seen."
+    row = _hiding(_ticket_doc(content=text), cut)
+    _store_profile(links, _profile(facets=[owner]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {"owner": ["Alpha"]}
+    (written,) = [f for f in links.facets if f["field"] == "owner"]
+    at = text.index("Alpha")
+    assert json.loads(written["explain"]) == {"input": "text", "span": [at, text.index(cut)]}
+
+
+async def test_a_derived_values_sources_keep_their_spans_in_the_stored_text(
+    links: Store,
+) -> None:
+    """A defect: a derived value's sources keep their offsets into the text a read serves,
+    so `knowledge.get` places them, and judges them against its cuts, at another place
+    than the value they copy."""
+    text = f"Owner {CODE_PASSAGE} Alpha. Seen SEV-2."
+    row = _hiding(_ticket_doc(content=text), CODE_PASSAGE)
+    copy = {
+        "id": "sev_copy",
+        "field": "sev_copy",
+        "type": "keyword",
+        "rule": {"kind": "derived", "op": "first_of", "inputs": ["severity"]},
+    }
+    _store_profile(links, _profile(facets=[SEV, copy]))
+    await item_links_write.on_wave([stored(row)])
+    at = text.index("SEV-2") + len("SEV-")
+    explains = {f["field"]: json.loads(f["explain"]) for f in links.facets}
+    assert explains["severity"]["span"] == [at, at + 1]
+    assert explains["sev_copy"]["sources"] == [{"input": "text", "span": [at, at + 1]}]
 
 
 async def test_a_preview_without_facet_rules_answers_no_facets(

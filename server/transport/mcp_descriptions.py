@@ -115,8 +115,8 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 # same for every caller.
 CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_search", "query"): (
-        "Words or a question; empty lists documents newest first and then needs contains or "
-        "a filter."
+        "Words or a question; leave empty to list items matching contains or a filter, newest "
+        "first."
     ),
     ("loom_search", "top_k"): (
         "Most hits per section, default 5; a value past the deployment's maximum is served "
@@ -221,7 +221,8 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
     ("loom_fetch", "links"): (
-        "Walk the document's links into graph: depth (1 by default), relations, direction, limit."
+        "Walk links into graph: depth (1 by default), relations, direction, limit; derived: "
+        "links the namespace's rules compute."
     ),
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
@@ -3239,6 +3240,14 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "fails with the cap it hit; add a time or key filter. Show the statement its "
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
+    ),
+    # Cited as insights.query is: the statement the plan ran, matched as written.
+    "knowledge.query": (
+        "Count or summarise documents by their facets with a typed plan, no SQL: "
+        "`datasets` with a facets dataset, then `group_by` and `aggregates`. The result's "
+        "`receipt.sql` is the statement it ran: show it in the answer in a fenced sql "
+        "block, which is its citation. `truncated` true means more groups matched than "
+        "were returned."
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "

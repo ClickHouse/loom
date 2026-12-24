@@ -33,6 +33,13 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
 | Other served claims, including authored claims without review and process-verified claims            | `validate_lead`        |
 
+A procedure's lifecycle is read from its stored body. When the body of the revision a read
+serves cannot be read, because reading it fails or a newer revision replaced it after the
+row was read, `lifecycle.procedure_status` is `unknown`, which counts as unavailable
+required evidence: a quarantined procedure loses `inspect_only` and no procedure reads
+`follow_if_applicable`. A body that fails to read is also noted in `degraded`, as
+`use_guidance: procedure_state_unknown`.
+
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
