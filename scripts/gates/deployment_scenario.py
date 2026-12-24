@@ -8,7 +8,14 @@ expectations file; `verify` reads every item back through the build that serves 
 then writes once more, so a deployment that reads but cannot write fails.
 
     deployment_scenario.py seed   --url URL --token-file F --org ORG --tag a --out exp.json
+    deployment_scenario.py label  --url URL --token-file F --expect exp.json \
+                                  --namespace notes --label-from team
     deployment_scenario.py verify --url URL --token-file F --expect exp.json [--expect ...]
+
+`label` writes, through the build that serves now, a memory into `--namespace` derived
+from `--label-from`, and adds it to the expectations file in place. It fails unless the
+build stored the memory in the namespace's derived shadow, labelled with `--label-from`,
+and reads it back: a deployment a release seeded takes its shadow from it.
 
 `--tag` makes each installation's values its own, so the expectations of several seeded
 installations can all be verified on the deployment they were merged into. `verify`
@@ -346,13 +353,27 @@ def seed(
     return exp
 
 
-def add_labelled(api: Api, exp: dict[str, Any], ns: str, source: str) -> None:
+class Unlabelled(Exception):
+    """A derived memory the build did not store labelled, or does not read back."""
+
+
+def add_labelled(
+    api: Api, exp: dict[str, Any], ns: str, source: str, *, required: bool = False
+) -> None:
     """Write into `ns` of the seeded org a memory derived from `source`, and add it to what
-    `exp` expects there."""
+    `exp` expects there. With `required`, raise `Unlabelled` unless its label names
+    `source` and it reads back by naming `ns`."""
     n = exp["namespaces"][ns]
-    held = n.setdefault("labelled", [])
+    held = n.get("labelled", [])
     base = {"org": exp["org"], "namespace": ns}
-    held.append(_labelled(api, base, n["agent"], exp["tag"], source, len(held)))
+    key, value, names = _labelled(api, base, n["agent"], exp["tag"], source, len(held))
+    if required:
+        if source not in names:
+            raise Unlabelled(f"{key} in {exp['org']}/{ns} is stored with label {names}")
+        got = api.call("memory.get", {**base, "agent": n["agent"], "memory_key": key})
+        if value not in _text(got):
+            raise Unlabelled(f"{key} in {exp['org']}/{ns} does not read back: {_text(got)[:300]}")
+    n["labelled"] = [*held, [key, value, names]]
 
 
 def _labelled(
@@ -642,7 +663,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "label":
         with open(args.expect) as f:
             exp = json.load(f)
-        add_labelled(api, exp, args.namespace, args.label_from)
+        try:
+            add_labelled(api, exp, args.namespace, args.label_from, required=True)
+        except Unlabelled as e:
+            print(f"label: {e}")
+            return 1
         with open(args.expect, "w") as f:
             json.dump(exp, f, indent=2)
         return 0

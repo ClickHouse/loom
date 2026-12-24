@@ -2508,7 +2508,8 @@ class _Deployment(deployment_scenario.Api):
     under its key with its versions, every other write as it was sent, which each listing,
     search and other read answers. A memory written in a run that read another namespace
     is kept in its namespace's derived shadow, which a keyed read of the namespace reads
-    and a listing or search does not, as for a reader who holds every namespace."""
+    and a listing or search does not, as for a reader who holds every namespace; with
+    `labels` off, as on a release without labels, it is kept in the namespace."""
 
     def __init__(self) -> None:
         super().__init__("http://loom.test", "")
@@ -2518,6 +2519,7 @@ class _Deployment(deployment_scenario.Api):
         # its run and that run's reads.
         self.read_in_run: dict[str, set[tuple[str, str]]] = {}
         self.after: list[tuple[tuple[str, str], str, set[tuple[str, str]]]] = []
+        self.labels = True
         self._ids = itertools.count(1)
 
     def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
@@ -2532,7 +2534,8 @@ class _Deployment(deployment_scenario.Api):
         if op == "memory.set" and body["memory_key"].startswith("after-"):
             self.after.append((scope, run, set(self.read_in_run.get(run, ()))))
         if op in ("memory.set", "memory.pin"):
-            names = sorted(n for o, n in self.read_in_run.get(run, ()) if (o, n) != scope)
+            read = self.read_in_run.get(run, set()) if self.labels else set()
+            names = sorted(n for o, n in read if (o, n) != scope)
             if names:
                 key = (scope[0], f"{scope[1]}~derived", *key[2:])
             row = self.memories.setdefault(
@@ -2631,15 +2634,42 @@ def test_a_memory_derived_from_another_namespace_reads_back_from_its_shadow() ->
 
 
 def test_a_derived_memory_added_after_the_seed_reads_back_beside_the_seed_s_own() -> None:
-    """A deployment a release seeded takes its derived memory from this build after its
-    upgrade (`scenario label`): the expectation keeps both, each under its own key."""
-    deployment, expected = _seeded(("team", "notes"), label_from="team")
-    deployment_scenario.add_labelled(deployment, expected, "notes", "team")
+    """A deployment a release seeded holds its derived memory in the namespace itself and
+    takes one in the shadow from this build after its upgrade (`scenario label`): the
+    expectation keeps both, each under its own key."""
+    deployment = _Deployment()
+    deployment.labels = False
+    expected = deployment_scenario.seed(
+        deployment,
+        org="acme",
+        tag="a",
+        namespaces=["team", "notes"],
+        owner="owner@example.com",
+        label_from="team",
+    )
+    deployment.labels = True
+    deployment_scenario.add_labelled(deployment, expected, "notes", "team", required=True)
     held = expected["namespaces"]["notes"]["labelled"]
-    assert [key for key, _, _ in held] == ["labelled-a-0", "labelled-a-1"]
+    assert [(key, names) for key, _, names in held] == [
+        ("labelled-a-0", []),
+        ("labelled-a-1", ["team"]),
+    ]
+    assert ("acme", "notes", "agent-a", "labelled-a-0") in deployment.memories
+    assert ("acme", "notes~derived", "agent-a", "labelled-a-1") in deployment.memories
     report = deployment_scenario.Report()
     deployment_scenario.verify(deployment, expected, {}, report)
     assert (report.failures, report.passed) == ([], 2 * 18 + 2)
+
+
+def test_a_derived_memory_this_build_stores_unlabelled_fails_the_label_step() -> None:
+    """`scenario label` runs on this build with sign-in on, where the memory must land in
+    the shadow: one stored in the namespace itself would leave every later move without a
+    shadow to carry."""
+    deployment, expected = _seeded(("team", "notes"))
+    deployment.labels = False
+    with pytest.raises(deployment_scenario.Unlabelled, match=r"labelled-a-0 .* label \[\]"):
+        deployment_scenario.add_labelled(deployment, expected, "notes", "team", required=True)
+    assert "labelled" not in expected["namespaces"]["notes"]
 
 
 def test_the_label_command_adds_the_derived_memory_to_the_expectation_file(
@@ -2654,6 +2684,11 @@ def test_the_label_command_adds_the_derived_memory_to_the_expectation_file(
     assert deployment_scenario.main(["label", *args, "--label-from", "team"]) == 0
     [[key, _, names]] = json.loads(path.read_text())["namespaces"]["notes"]["labelled"]
     assert (key, names) == ("labelled-a-0", ["team"])
+    # A write the build stored unlabelled fails the step and leaves the file as it was.
+    deployment.labels = False
+    before = path.read_text()
+    assert deployment_scenario.main(["label", *args, "--label-from", "team"]) == 1
+    assert path.read_text() == before
 
 
 def test_a_merged_source_holds_no_derived_memory() -> None:
