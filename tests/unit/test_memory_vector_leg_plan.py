@@ -1,13 +1,17 @@
 """How a memory search's fact statement ranks a scope by its vector method
 (`memory_vector_leg`), through fakes of the state, the graph read and ClickHouse.
 
-A defect these fail on: a scope whose method is not `hnsw` whose statement changes; a
-graph read for a past record time, a mode that ranks by more than the distance, a
-widened status or type, a readable shadow, an unbuilt, unvouched or failing graph, a
-page past the candidate ceiling or rows past the rescoring bound; filters that keep a
-small share of the scope read through the graph, or a share counted on every search;
-a graph's keys ranked from the codes or outside the identity `PREWHERE`; a short page
-of a graph that had more to give served as it is; and a report that names none of it.
+A defect these fail on: a scope whose method is not `hnsw` whose statement changes, or
+a scan named otherwise than the statement reads it; a graph read for a past record
+time, a mode that ranks by more than the distance, a widened status or type, a readable
+shadow, an unbuilt, unvouched or failing graph, a page past the candidate ceiling or
+rows past the rescoring bound; filters or label removals that keep a small share of the
+scope read through the graph, removals named as filters, or a share counted again for
+a search that sends the same filters with another query; a read off the key axis that
+asks for no more candidates; a graph's keys ranked from the codes, outside the identity
+`PREWHERE`, by the value distance on the key axis, or sent with a statement that does
+not name them; a short page of a graph that had more to give served as it is; and a
+report that names none of it.
 """
 
 from __future__ import annotations
@@ -16,8 +20,12 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.knowledge.app import vector_index_read
+from server.knowledge.app.vector_index_read import LegPlan
 from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.app.retrieval import vector_search
 from server.memory.app.retrieval.fact_rank import _FactRankTerms
@@ -28,6 +36,9 @@ from server.settings import settings
 
 ORG, NS = "acme", "team"
 KEYS = [("_shared", "-", "-", "deploy_window"), ("_shared", "-", "-", "release_day")]
+# A label scope whose removals the caller does not hold: they leave rows of the
+# namespace itself out.
+REMOVALS = label_scope.LabelScope(targets=(NS,), unheld={NS: ("restricted",)})
 
 
 def _q(**over: Any) -> SearchQuery:
@@ -56,29 +67,39 @@ class _Verified:
 
 
 class _CH:
-    """Answers the filter count with `kept` of `n` rows and every other read with
-    `rows`, recording each statement."""
+    """Answers the filter count with `readable` and `kept` of `n` rows and every other
+    read with `rows`, recording each statement."""
 
-    def __init__(self, kept: int = 0, n: int = 0, rows: list[list[dict]] | None = None) -> None:
+    def __init__(
+        self,
+        kept: int = 0,
+        n: int = 0,
+        rows: list[list[dict]] | None = None,
+        readable: int | None = None,
+    ) -> None:
         self.kept, self.n = kept, n
+        self.readable = n if readable is None else readable
         self.rows = list(rows or [])
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {}), dict(kw.get("settings") or {})))
-        if "countIf(" in sql:
-            return [{"kept": self.kept, "n": self.n}]
+        if " AS kept, " in sql:
+            return [{"readable": self.readable, "kept": self.kept, "n": self.n}]
         return self.rows.pop(0) if self.rows else []
 
     def counts(self) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
-        return [c for c in self.calls if "countIf(" in c[0]]
+        return [c for c in self.calls if " AS kept, " in c[0]]
 
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch):
     """A namespace whose method row says `hnsw`, its build `ready` and vouched for, and a
-    graph that proposes `KEYS`, each from two rows, out of `count` asked."""
+    graph that proposes `KEYS`, each from two rows, out of `count` asked. The fact
+    statement reads the codes first: the last reading of the table found no patch
+    part."""
     leg.reset_skips()
+    patch_parts.set_reading(0)
     held: dict[str, Any] = {
         "values": {("team", "method"): "hnsw", ("team", "build"): vi.READY},
         "verified": _Verified(),
@@ -106,13 +127,16 @@ def world(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(index_state, "verified_states", verified_states)
     monkeypatch.setattr(leg.repo, "candidates", candidates)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     yield held
     leg.reset_skips()
 
 
-async def _plan(q: SearchQuery, ch: _CH | None = None) -> leg.MemoryLegPlan:
+async def _plan(
+    q: SearchQuery, ch: _CH | None = None, *, key_axis: bool = True
+) -> leg.MemoryLegPlan:
     where, params = _build_where(q)
-    return await leg.plan_leg(q, where, params, ch=ch or _CH())  # type: ignore[arg-type]
+    return await leg.plan_leg(q, where, params, key_axis=key_axis, ch=ch or _CH())  # type: ignore[arg-type]
 
 
 async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, Any]) -> None:
@@ -126,13 +150,24 @@ async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, An
     assert read["seconds"] == vi.SEARCH_READ_SECONDS
 
 
+async def test_off_the_key_axis_the_graph_is_asked_for_twice_the_candidates(
+    world: dict[str, Any],
+) -> None:
+    """Off the key axis the statement ranks by the value distance alone, and the key
+    rows among the candidates rank nothing."""
+    plan = await _plan(_q(), key_axis=False)
+    assert plan.leg.method == "hnsw"
+    assert world["reads"][0]["count"] == 2 * vi.candidate_count(fact_limit(_q()))
+
+
 @pytest.mark.parametrize(
     ("values", "default", "method", "skipped"),
     [
         ({}, "codes_first", "codes_first", None),
         ({}, "exact", "exact", None),
         ({}, "hnsw", "codes_first", None),  # a class default no build begins for
-        ({("team", "method"): "exact"}, "codes_first", "exact", None),
+        # The fact statement follows the class default, not a scope's `exact` row.
+        ({("team", "method"): "exact"}, "codes_first", "codes_first", None),
         (
             {("team", "method"): vi.BRUTE_FORCE, ("team", "build"): vi.READY},
             "codes_first",
@@ -143,7 +178,7 @@ async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, An
     ],
     ids=["default", "exact-default", "hnsw-default", "exact-row", "cleared", "building"],
 )
-async def test_a_scope_no_graph_serves_is_scanned_by_its_method(
+async def test_a_scope_no_graph_serves_is_scanned_as_the_statement_reads(
     world: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     values: dict,
@@ -156,6 +191,14 @@ async def test_a_scope_no_graph_serves_is_scanned_by_its_method(
     plan = await _plan(_q())
     assert (plan.leg.method, plan.scan, plan.leg.skipped) == (method, method, skipped)
     assert plan.fact_keys is None and world["reads"] == []
+
+
+async def test_a_table_with_a_patch_part_is_named_the_exact_scan(world: dict[str, Any]) -> None:
+    """The codes are off while the table holds a patch part: the statement reads full
+    precision, and the leg names it so."""
+    patch_parts.set_reading(1)
+    world["values"] = {}
+    assert (await _plan(_q())).leg.method == "exact"
 
 
 @pytest.mark.parametrize(
@@ -216,9 +259,11 @@ async def test_filters_that_keep_a_small_share_are_scanned(
     plan = await _plan(_q(user_id="u1"), ch)
     assert (plan.leg.method, plan.leg.skipped) == ("codes_first", vi.SKIP_FILTERED)
     ((sql, params, _),) = ch.counts()
-    assert "countIf(e.user_id = {user_id:String})" in sql
+    assert "SELECT count() AS readable, countIf(e.user_id = {user_id:String}) AS kept" in sql
     assert "FROM loom.memory_embeddings AS e FINAL PREWHERE e.org = {org:String}" in sql
-    assert params["user_id"] == "u1" and "q" not in params
+    assert params["user_id"] == "u1"
+    # The count binds what its terms name, and nothing a search ranks by.
+    assert not {"q", "top_k", "internal_limit"} & params.keys()
     stop = f"max_execution_time = {leg.SHARE_COUNT_SECONDS}, timeout_overflow_mode = 'break'"
     assert stop in sql
     # The count is kept: the same filters send none again.
@@ -239,12 +284,49 @@ async def test_filters_that_keep_enough_ask_for_more_candidates(
     assert world["reads"][0]["count"] == min(base * 2, settings.vector_index_candidate_ceiling)
 
 
+@pytest.mark.parametrize(
+    ("over", "readable", "kept", "method", "skipped", "fallback"),
+    [
+        ({}, 5, 5, "codes_first", vi.SKIP_PERMISSION, None),
+        ({}, 50, 50, "hnsw", None, vi.SKIP_PERMISSION),
+        ({"user_id": "u1"}, 5, 5, "codes_first", vi.SKIP_PERMISSION, None),
+        ({"user_id": "u1"}, 50, 5, "codes_first", vi.SKIP_FILTERED, None),
+        ({"user_id": "u1"}, 50, 40, "hnsw", None, vi.SKIP_FILTERED),
+    ],
+    ids=["removals-few", "removals-enough", "both-few-readable", "both-few-kept", "both-enough"],
+)
+async def test_label_removals_are_counted_apart_and_named_permission(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    over: dict[str, Any],
+    readable: int,
+    kept: int,
+    method: str,
+    skipped: str | None,
+    fallback: str | None,
+) -> None:
+    """The namespace term of a request that does not hold every removal leaves rows of
+    the namespace out: one count weighs it alone and with the filters, and a share the
+    removals alone leave too small, or a short page under them alone, is `permission`."""
+    monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
+    ch = _CH(readable=readable, kept=kept, n=100)
+    q = _q(label=REMOVALS, **over)
+    plan = await _plan(q, ch)
+    assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == (method, skipped, fallback)
+    narrowing = leg._narrowing(q, _build_where(q)[0])
+    assert narrowing.removals is not None and narrowing.removals not in narrowing.filters
+    ((sql, params, _),) = ch.counts()
+    assert f"SELECT countIf({narrowing.removals}) AS readable, " in sql
+    assert f"countIf({' AND '.join(narrowing.terms())}) AS kept" in sql
+    assert params["ls_u0"] == ["restricted"]
+
+
 async def test_the_terms_every_search_carries_are_no_filter(world: dict[str, Any]) -> None:
     """The identity, the model, the index's own row terms, the clock's and the plain
     namespace term: no count, and a graph read of the base count."""
     q = _q()
     where, _ = _build_where(q)
-    assert leg._filters(q, where) == []
+    assert leg._narrowing(q, where) == leg.Narrowing([], None)
     ch = _CH()
     plan = await _plan(q, ch)
     assert plan.leg.method == "hnsw" and ch.counts() == []
@@ -261,23 +343,28 @@ def _terms() -> _FactRankTerms:
     return t
 
 
+@pytest.mark.parametrize("key_axis", [False, True])
 async def test_the_keys_are_ranked_exactly_inside_the_identity_prewhere(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, key_axis: bool
 ) -> None:
+    """The keyed statement reads no codes and orders by the distance the graph proposed
+    its keys by, the nearer of the two axes on the key axis; the keys are its reader's
+    to bind. The scan keeps the bare value distance the codes need."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     q = _q()
     where, params = _build_where(q)
-    sql = await _fact_leg_sql(q, _CH(), where, params, _terms(), False, candidates=KEYS)  # type: ignore[arg-type]
+    sql = await _fact_leg_sql(q, _CH(), where, params, _terms(), key_axis, keyed=True)  # type: ignore[arg-type]
     prewhere = sql.split("PREWHERE", 1)[1].split("WHERE", 1)[0]
     assert "(e.agent, e.user_id, e.session_id, e.memory_key) IN {fact_keys:" in prewhere
-    assert params["fact_keys"] == KEYS
+    assert "fact_keys" not in params
     assert "vector_search_use_quantized_codes" not in sql
-    assert "LIMIT {internal_limit:UInt32}" in sql
+    assert "ORDER BY distance ASC" in sql and "LIMIT {internal_limit:UInt32}" in sql
+    assert ("e.memory_key_embedding" in sql) is key_axis
+    scan = await _fact_leg_sql(q, _CH(), where, params, _terms(), key_axis)  # type: ignore[arg-type]
+    assert "ORDER BY value_distance ASC" in scan and "fact_keys" not in scan
 
 
 def _plan_of(full: bool, fallback: str | None = None) -> leg.MemoryLegPlan:
-    from server.knowledge.app.vector_index_read import LegPlan
-
     return leg.MemoryLegPlan(
         LegPlan(NS, "hnsw", count=480, fallback=fallback), "codes_first", tuple(KEYS), full
     )
@@ -288,6 +375,7 @@ def _plan_of(full: bool, fallback: str | None = None) -> leg.MemoryLegPlan:
     [
         (True, None, 1, 2, "codes_first", vi.SKIP_FAILED),
         (True, vi.SKIP_FILTERED, 1, 2, "codes_first", vi.SKIP_FILTERED),
+        (True, vi.SKIP_PERMISSION, 1, 2, "codes_first", vi.SKIP_PERMISSION),
         (False, None, 1, 1, "hnsw", None),  # the graph gave every row it holds
         (True, None, 3, 1, "hnsw", None),
     ],
@@ -295,18 +383,21 @@ def _plan_of(full: bool, fallback: str | None = None) -> leg.MemoryLegPlan:
 async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
     full: bool, fallback: str | None, rows: int, reads: int, method: str, skipped: str | None
 ) -> None:
-    sent: list[str] = []
+    sent: list[tuple[str, dict[str, Any]]] = []
 
-    async def read(sql: str) -> list[dict[str, Any]]:
-        sent.append(sql)
+    async def read(sql: str, own: Any) -> list[dict[str, Any]]:
+        sent.append((sql, dict(own)))
         return [{"memory_key": "k"}] * (rows if sql == "graph" else 3)
 
     async def scan_sql() -> str:
         return "scan"
 
-    with leg.reporting() as report:
+    with vector_index_read.reporting() as report:
         got = await leg.fact_rows(_plan_of(full, fallback), read, "graph", scan_sql, limit=3)
     assert len(sent) == reads and len(got) == (3 if reads == 2 else rows)
+    # The keys go with the keyed statement alone.
+    assert sent[0] == ("graph", {"fact_keys": KEYS})
+    assert all(own == {} for _, own in sent[1:])
     assert report.ranked == {NS: method}
     assert report.skipped == ({NS: skipped} if skipped else {})
     assert [v.model_dump(exclude_none=True) for v in report.legs()] == [
@@ -317,10 +408,34 @@ async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
 async def test_a_search_ranks_the_graphs_keys_and_reports_it(world: dict[str, Any]) -> None:
     hit = {"memory_key": "deploy_window", "memory_type": "preference", "content_excerpt": "x"}
     ch = _CH(rows=[[{**hit, "distance": 0.2, "rank_score": 0.8}]])
-    with leg.reporting() as report:
+    with vector_index_read.reporting() as report:
         await vector_search(_q(execution_planes=["fact"]), ch=ch)  # type: ignore[arg-type]
     fact = [c for c in ch.calls if "loom.memory_embeddings AS e" in c[0]]
     assert len(fact) == 1
     sql, params, _ = fact[0]
     assert "IN {fact_keys:" in sql and params["fact_keys"] == KEYS
+    assert [c for c in ch.calls if "fact_keys" in c[1]] == fact
     assert report.ranked == {NS: "hnsw"} and report.skipped == {}
+
+
+async def test_searches_with_the_same_filters_and_other_queries_count_once(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count weighs the filters alone: the query text, its tokens and the vector
+    that the rank terms of the default mode bind name no part of it, so a search with
+    the same filters and another query plans from the kept share."""
+    monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
+    ch = _CH(kept=50, n=100)
+    for text, vector in (("when is the deploy window", 0.1), ("release day plans", 0.3)):
+        q = _q(
+            user_id="u1",
+            query_text=text,
+            query_vec=[vector] * 8,
+            search_mode="rrf",
+            execution_planes=["fact", "lexical"],
+            key_axis=True,
+        )
+        with vector_index_read.reporting() as report:
+            await vector_search(q, ch=ch)  # type: ignore[arg-type]
+        assert report.ranked == {NS: "hnsw"}
+    assert len(ch.counts()) == 1

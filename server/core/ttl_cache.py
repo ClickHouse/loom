@@ -215,6 +215,8 @@ CACHE_NAMES = frozenset(
         "memory.decision_schema_fields",
         "memory.definition_names",
         "memory.facts_walks",
+        "memory.index_filter_shares",
+        "memory.index_skips",
         "memory.instruction_refs_org",
         "memory.instruction_refs_present",
         "memory.key_axis_shares",

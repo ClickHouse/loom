@@ -593,6 +593,16 @@ def candidate_count(limit: int) -> int:
     return max(CANDIDATE_FLOOR, math.ceil(limit * settings.vector_hnsw_rescore_multiplier))
 
 
+def postfilter_count(base: int) -> int:
+    """The candidates of a graph read under filters, or under label removals that hide
+    rows: `vector_filter_fetch_multiplier` times `base`, at most
+    `vector_index_candidate_ceiling`."""
+    from server.settings import settings
+
+    want = math.ceil(base * settings.vector_filter_fetch_multiplier)
+    return min(want, settings.vector_index_candidate_ceiling)
+
+
 def rescored_by(estimate: int, candidates: int) -> float:
     """The rows a read of `candidates` candidates fetches at full precision, at most,
     from indexes whose builds recorded `estimate` for `CANDIDATE_COUNT` candidates.

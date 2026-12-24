@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
@@ -37,10 +36,8 @@ from server.core import instances
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_writes import partition_blocks
-from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import STAMP_COLUMNS
-from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import staging
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.budget import switched_off
@@ -64,8 +61,6 @@ from server.memory.domain.vector_index import (
     index_rows,
     partition,
 )
-
-log = logging.getLogger(__name__)
 
 INDEX_INSERT_SETTINGS: dict[str, Any] = {
     "async_insert": 0,
@@ -233,12 +228,27 @@ SAMPLE_ONE = f"{_sample(_INDEX)} LIMIT 1"
 SAMPLE_ONE_STAGING = f"{_sample(_STAGING)} LIMIT 1"
 # The spread holds both legs in proportion to their rows, and at least
 # `SAMPLE_PER_LEG` rows of each leg the table holds: the check scores each leg apart.
+# Each branch is a bounded sort, the first rows of a leg and the first `n` of the table
+# by the hash of the key, so no statement sorts the partition whole; a key two branches
+# drew, or one the table holds twice, is kept once, at its first place.
 SAMPLE_PER_LEG: Final = 10
+
+
+def _spread(where: str, limit: str, rest: int) -> str:
+    return (
+        f"SELECT {_NAMED_KEY}, spread, {rest} AS rest FROM (SELECT {_KEY_SELECT}, "
+        f"cityHash64({_KEY}) AS spread FROM {_STAGING} WHERE {_OF_INDEX}{where} "
+        f"ORDER BY spread, {_NAMED_KEY} LIMIT {limit})"
+    )
+
+
+_FIRST_OF_EACH_LEG = " UNION ALL ".join(
+    _spread(f" AND leg = '{leg}'", str(SAMPLE_PER_LEG), 0) for leg in LEGS
+)
 SAMPLE_STAGING = (
-    f"SELECT {_NAMED_KEY} FROM (SELECT {_KEY_SELECT}, cityHash64({_KEY}) AS spread, "
-    "row_number() OVER (PARTITION BY leg ORDER BY spread, "
-    f"{_KEY}) AS nth FROM {_STAGING} WHERE {_OF_INDEX}) "
-    f"ORDER BY nth > {SAMPLE_PER_LEG}, spread, {_NAMED_KEY} LIMIT {{n:UInt32}}"
+    f"SELECT {_NAMED_KEY} FROM ({_FIRST_OF_EACH_LEG} UNION ALL "
+    f"{_spread('', '{n:UInt32}', 1)}) ORDER BY rest, spread, {_NAMED_KEY} "
+    f"LIMIT 1 BY {_NAMED_KEY} LIMIT {{n:UInt32}}"
 )
 HELD_KEYS_STAGING = (
     f"SELECT uniqExact({_KEY}) AS n FROM {_STAGING} WHERE {_OF_INDEX} "
@@ -341,7 +351,7 @@ _BUILD_READS: Final = {
     ),
 }
 # The namespaces whose `method` row says `hnsw` in the index worker's own name
-# (`actor`): the rows the largest-first selection of an earlier release wrote, which no
+# (`actor`): the rows a build of the index that chose its own namespaces wrote, which no
 # admin chose. An admin's row carries the admin's actor.
 SELECTED = (
     "SELECT org, namespace FROM loom.memory_vector_state FINAL "
@@ -396,7 +406,7 @@ async def write_index_rows(
     if not targets:
         return
     client = ch or _default_client()
-    keys = await key_leg(client)
+    keys = await key_leg()
     out: list[dict[str, Any]] = []
     for org, of_org in targets.items():
         out += index_rows((r for r in rows if r["org"] == org), targets=of_org, key_leg=keys)
@@ -404,29 +414,12 @@ async def write_index_rows(
         await insert_index_rows(out, ch=client)
 
 
-# Whether every live process runs `KEY_LEG_MIGRATION`, kept `KEY_LEG_CACHE_SECONDS`.
-# not a setting: how long a process may lag the end of a rollout, as the fleet gate's.
-KEY_LEG_CACHE_SECONDS: Final = 30.0
-_key_leg: TtlCache[int, bool] = TtlCache(
-    KEY_LEG_CACHE_SECONDS, name="memory.vector_key_leg", maxsize=1
-)
-
-
-async def key_leg(ch: _CHClient) -> bool:
-    """Whether a version's key row may be written: no live process of any deployment
-    sharing the store runs a schema below the key leg's migration. A beat that cannot be
-    read writes no key row, and is kept for no later call; a walk copies the rows a
-    write left out."""
-    ready = _key_leg.get(KEY_LEG_MIGRATION)
-    if ready is None:
-        try:
-            _age_ms, below_live = await instances.read_below(ch, KEY_LEG_MIGRATION)
-        except Exception as e:  # noqa: BLE001 — an unread fleet writes the value rows alone, never fails the write
-            log.warning("memory vector key leg: the fleet is unread: %s", error_summary(e))
-            return False
-        ready = not below_live
-        _key_leg.put(KEY_LEG_MIGRATION, ready)
-    return ready
+async def key_leg() -> bool:
+    """Whether a version's key row may be written: every live process of every
+    deployment sharing the store runs the key leg's migration (`instances.fleet_at_cached`).
+    A fleet that cannot be read writes no key row; a walk copies the rows a write left
+    out."""
+    return await instances.fleet_at_cached(KEY_LEG_MIGRATION)
 
 
 # --- The index build ---
@@ -481,7 +474,7 @@ async def missing(
     servable head's value row, and its key row once every live process runs the key
     leg's migration."""
     client = ch or _default_client()
-    sql = _BUILD_READS[staged].missing if await key_leg(client) else _VALUE_WALK[staged][0]
+    sql = _BUILD_READS[staged].missing if await key_leg() else _VALUE_WALK[staged][0]
     rows = await client.query_all(
         sql, _range_params(org, namespace, model, dim, after, upto), settings=SOURCE_SETTINGS
     )
@@ -505,7 +498,7 @@ async def fill(
     the part is written without its graph. The statement runs at the `background`
     traffic class's priority, below every read a request makes."""
     client = ch or _default_client()
-    sql = _BUILD_READS[staged].fill if await key_leg(client) else _VALUE_WALK[staged][1]
+    sql = _BUILD_READS[staged].fill if await key_leg() else _VALUE_WALK[staged][1]
     with statement_timeout(FILL_SECONDS):
         await client.execute(
             sql,
@@ -617,9 +610,9 @@ async def stored_key(
 async def staging_sample(
     org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
 ) -> list[Key]:
-    """The keys of up to `vectors` stored vectors of the staging table, spread by the
-    hash of the key: both legs in proportion, and at least `SAMPLE_PER_LEG` of each the
-    table holds."""
+    """The keys of up to `vectors` stored vectors of the staging table, each once,
+    spread by the hash of the key: both legs in proportion, and at least
+    `SAMPLE_PER_LEG` of each the table holds."""
     rows = await (ch or _default_client()).query_all(
         SAMPLE_STAGING, params={"org": org, "ns": namespace, "model": model, "n": vectors}
     )

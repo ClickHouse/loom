@@ -14,10 +14,9 @@ from server.core.ch import sequential_reads
 from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
-from server.knowledge.app.vector_index_read import Report
+from server.knowledge.app import vector_index_read
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import scan_ceiling, serve_line
-from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.search import (
     date_window,
     overlay,
@@ -207,7 +206,7 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
-    with memory_vector_leg.reporting() as vectors:
+    with vector_index_read.reporting() as vectors:
         out = await handle_memory_search(input)
     hits = [*out.results, *(out.taken_up_results or [])]
     if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
@@ -219,7 +218,9 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
 
 
 def _coverage(
-    input: MemorySearchInput, out: MemorySearchOutput, vectors: Report | None = None
+    input: MemorySearchInput,
+    out: MemorySearchOutput,
+    vectors: vector_index_read.Report | None = None,
 ) -> Coverage:
     """The coverage (`input.coverage`) of a memory.search answer: its memory leg searched,
     or partly searched with the readable namespaces left unread, past the fan-out's limit
@@ -228,7 +229,7 @@ def _coverage(
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
     The namespaces the request withheld for their default label are counted
     (`reach.withheld_counts`), and how the fact statement ranked each namespace it read
-    (`memory_vector_leg.reporting`, `vectors`) is its leg's `vector`. Every path that
+    (`memory_vector_leg.record`, `vectors`) is its leg's `vector`. Every path that
     answers the op (a search, a parked page) passes here."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"

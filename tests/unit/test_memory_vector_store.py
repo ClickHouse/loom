@@ -198,8 +198,15 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     assert [(r["memory_key"], int(r["version"])) for r in exact] == [("near", 1), ("far", 1)]
     stored = ch.run(repo.CANDIDATES_OF_STORED, **of, c=160)
     assert {r["scope_name"] for r in stored} == {"private"}
+    # The sample draws each staged key once, the own key's dead row beside its head too.
     sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", n=30)
-    assert len(sampled) == 5 and {r["scope_name"] for r in sampled} == {"private", "shared"}
+    keys = [(r["scope_name"], r["memory_key"]) for r in sampled]
+    assert sorted(keys) == [
+        ("private", "far"),
+        ("private", "near"),
+        ("private", "own"),
+        ("shared", "promoted"),
+    ]
     held = ch.run(
         repo.HELD_KEYS_STAGING,
         org="o",

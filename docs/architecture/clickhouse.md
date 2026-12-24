@@ -1917,9 +1917,13 @@ copy of a vector: the version's value vector (`leg` `value`), or its key vector 
 Every version is its own row, so the table needs no `FINAL`.
 
 **Two legs.** A version whose key vector has the build's width gets a key row beside its
-value row, so a query near a memory's key finds it as the fact statement's key axis
-does. The key rows are written once no process below migration 396 is live
-([rolling upgrades](rolling-upgrades.md)); until then the index holds value rows alone.
+value row. A search on the key axis ranks a memory by the nearer of its value and key
+distances; the graph folds a key's two rows into one candidate at that distance, and
+the keyed read orders its candidates by it, so a memory near the query by its key alone
+is among the rows the statement returns. Off the key axis the key rows rank
+nothing, and the read asks the graph for twice the candidates. The key rows are written
+once every live process runs migration 396 (`instances.fleet_at_cached`,
+[rolling upgrades](rolling-upgrades.md)); until then the index holds value rows alone.
 The recall check samples both legs, at least ten rows of each the staging table holds,
 scores each one against the exact scan of its own source column, and passes a graph
 only when each leg reaches the floor; the `build` row keeps each leg's recall under
@@ -1985,7 +1989,7 @@ no change in the index: the audit counts the copy dead.
 
 **Which namespaces get an index.** A namespace whose `method` row says `hnsw`; the
 worker `memory_vector_index` writes no such row, and writes `brute_force` over each
-one an earlier release's selection wrote in its name
+one written in its name by a build of the memory index that chose its own namespaces
 ([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). Its build takes a build slot and
 counts against the same memory budget as the document index's, since both index tables
 share ClickHouse's index cache, and the partitions are bounded by what that budget

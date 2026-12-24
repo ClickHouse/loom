@@ -263,13 +263,6 @@ def _graph_count(q: search.HybridSearchQuery) -> int | None:
     return None if count > settings.vector_index_candidate_ceiling else count
 
 
-def _postfilter_count(base: int) -> int:
-    """The candidates of a graph read under filters, or under removals that hide rows:
-    `vector_filter_fetch_multiplier` times `base`, at most the ceiling."""
-    want = math.ceil(base * settings.vector_filter_fetch_multiplier)
-    return min(want, settings.vector_index_candidate_ceiling)
-
-
 def _rescored(legs: Iterable[LegPlan], count: int = 0) -> float:
     """The rows reads of `legs` rescore at full precision, each at its own count, or at
     `count` when one is given. The builds recorded their estimates for their own count."""
@@ -357,7 +350,7 @@ async def _graph_legs(
     out += [leg for leg in legs if leg.method != "hnsw"]
     if _rescored(read) >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
-    post_count = _postfilter_count(base)
+    post_count = vi.postfilter_count(base)
     cut_reads = sum(leg.count == post_count for leg in read if leg.fallback)
     if cut_reads and post_count == settings.vector_index_candidate_ceiling:
         log.debug(
@@ -445,7 +438,7 @@ async def _leg(
     return LegPlan(
         namespace,
         "hnsw",
-        count=_postfilter_count(base) if filters or share < 1.0 else base,
+        count=vi.postfilter_count(base) if filters or share < 1.0 else base,
         fallback=vi.SKIP_FILTERED if filters else vi.SKIP_PERMISSION,
         share=share,
         rows=rows,
@@ -517,12 +510,14 @@ async def default_search_skip(
     return leg.skipped or vi.SKIP_BUILDING
 
 
-def record(plan: Plan) -> None:
+def record(plan: Plan, *, op: str = "knowledge") -> None:
     """Record how a vector leg was ranked, in the request's report: the path of each
     namespace and the reason of each ranked otherwise than by its method. A skip that is
-    no part of how the method works is named in `degraded`, without counting against a
-    provider: one namespace's index does not mark the deployment. Nothing outside
-    `reporting()`."""
+    no part of how the method works is named in `degraded` under `op`, without counting
+    against a provider: one namespace's index does not mark the deployment. Nothing
+    outside `reporting()`. Memory search's fact leg records here too
+    (`memory_vector_leg.record`): no request runs a document leg and a memory leg under
+    one report."""
     report = _report.get()
     if report is None:
         return
@@ -534,7 +529,7 @@ def record(plan: Plan) -> None:
             report.skipped.pop(leg.namespace, None)
     skipped = {leg.skipped for leg in plan.legs}
     for reason in sorted(vi.NOTED_SKIPS.intersection(skipped)):
-        degradations.partial("knowledge", "vector_index_fallback", reason)
+        degradations.partial(op, "vector_index_fallback", reason)
 
 
 class GraphPage(NamedTuple):

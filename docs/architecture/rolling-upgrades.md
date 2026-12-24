@@ -10714,7 +10714,7 @@ in ClickHouse as before.
      to 200,000 of a repository's selected files documents
      (`repo_documents.MAX_DOCUMENTS`), and a repository of more than 50,000 selected
      files has the rest written and embedded once. A pass whose fleet cannot be read
-     (`machines.fleet_state` answers None) selects, writes and retires nothing and
+     (`instances.fleet_state` answers None) selects, writes and retires nothing and
      records no head, so the next pass compares again. N's reads of the stored copies
      change their statements only, on the same tables. Rolled back, N-1 reads a source N
      filled past 50,000 at its own paged read's cost and writes no new document to it,
@@ -11336,7 +11336,7 @@ in ClickHouse as before.
      `knowledge.catalog`; the `ops.incidents` kind `source_contract`): N writes a
      source's item, count and clocks rows from the governance pass and at the end of a
      mirrored source's sync turn, and writes nothing until every live replica runs
-     migration 301 (`machines.fleet_state(client, STATS_MIGRATION)`,
+     migration 301 (`instances.fleet_state(client, STATS_MIGRATION)`,
      `catalog_stats.require_stats_fleet`): N-1's namespace erasure has no statement for
      the table, so a row written beside it could outlive the namespace's erasure.
      Heartbeats that cannot be read write nothing too, and the pass notes them as a
@@ -13013,8 +13013,9 @@ in ClickHouse as before.
      its key vector, and its build's fill and recall check take both legs. N-1 knows no
      `leg`: its recall check would take a key row for a neighbour of a value vector, and
      its counts a key row for a second row of its key. So N writes no key row, at a write
-     or in a fill, while `loom.instances` holds a live process below migration 396, as
-     one read of the heartbeats kept 30 seconds says; an unread fleet writes none. Once
+     or in a fill, until every live process runs migration 396, as one read of the
+     heartbeats kept 30 seconds says (`instances.fleet_at_cached`); an unread fleet
+     writes none. Once
      N-1 is gone, each ready index's next audit copies the key rows the writes left out.
      N's memory search reads a scope's graph where its `method` row says `hnsw` and N-1
      scans it: both serve the scope's live heads under the same rank expression, the

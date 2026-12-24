@@ -1802,18 +1802,23 @@ term plus a tag boost can exceed the gap between a good and a mediocre match.
 The fact statement ranks a scope by the namespace's memory vector method
 (`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): its memory
 `method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
-are ranked by the scan of `memory_embeddings`. A scope whose method row says `hnsw` and
-whose graph is ready and vouched for is ranked from its graph in
+are ranked by the scan of `memory_embeddings`, which reads the codes first by the class
+default and the table's patch parts (`patch_parts.fact_codes_first`); coverage names the
+scan as the statement reads it. A scope whose method row says `hnsw` and whose graph is
+ready and vouched for is ranked from its graph in
 [`memory_vectors`](clickhouse.md#the-memory-vector-index):
 
 1. The graph read takes the nearest rows of the scope's partition, of either leg (a
    memory's value vector and its key vector), `vector_hnsw_rescore_multiplier` per row
-   of the fact statement's page, and folds them into one candidate per memory key.
+   of the fact statement's page, twice that off the key axis, and folds them into one
+   candidate per memory key at the nearer of its rows' distances.
 2. The fact statement ranks those keys' rows of `memory_embeddings FINAL`, the keys in
    its identity `PREWHERE`, with the scan's rank expression and every term of the
-   request. So only a key's live head is served: a key an old version proposed is
-   ranked by its head, or left out when it has none, and filters and label removals the
-   graph cannot see still decide.
+   request, and orders them by `distance`: on the key axis the nearer of a key's value
+   and key distances, the distance the graph proposed them by. So only a key's live
+   head is served: a key an old version proposed is ranked by its head, or left out
+   when it has none, and filters and label removals the graph cannot see still decide.
+   The keys are bound to that statement alone.
 3. A page shorter than the statement's limit, from a graph that gave every candidate it
    was asked for, is read again by the scan.
 
@@ -1823,12 +1828,17 @@ more than the vector distance, it widens the statuses or types, or it reads a re
 shadow (`filtered`); when the graph is not built (`building`), nothing vouches for it
 (`unverified`) or a read of it failed in the last 30 seconds (`failed`); when its
 candidates pass `vector_index_candidate_ceiling` (`page_size`) or the rows they rescore
-pass the bound (`merging`); and when the request's filters keep less than
-`vector_filter_postfilter_min_share` of the scope's rows, by a count that stops after a
-quarter second and is kept a minute (`filtered`). Under filters that keep more, the read
-asks for `vector_filter_fetch_multiplier` times the candidates. `unverified` and `failed`
-are also noted in `degraded`. A scope whose `hnsw` is the class default, with no method
-row, has no graph and is ranked by the scan with no reason.
+pass the bound (`merging`); when the label removals the request does not hold keep less
+than `vector_filter_postfilter_min_share` of the scope's rows (`permission`); and when
+the request's filters, with those removals, keep less than that (`filtered`). One count
+weighs both, stops after a quarter second and is kept a minute for the searches that
+send the same filters, whatever their query. Under filters or removals that keep more,
+the read asks for `vector_filter_fetch_multiplier` times the candidates, and a short
+page falls to the scan named `filtered`, or `permission` under the removals alone.
+`unverified` and `failed` are also noted in `degraded`. A scope whose `hnsw` is the
+class default, with no method row, has no graph and is ranked by the scan with no
+reason. A search at a past record time runs its own statement over the versions held
+then and reads no graph.
 
 ### Raw turns beside memories
 

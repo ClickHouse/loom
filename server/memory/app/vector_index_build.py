@@ -4,8 +4,8 @@
 log and the worker's pass context as its hooks.
 
 A namespace gets an index when its `method` row says `hnsw`; nothing here writes that
-row, but for the rows an earlier release's largest-first selection wrote in the
-worker's own name, which `clear_selection` turns back to the scan. Its build
+row, but for the rows a build of the index that chose its own namespaces wrote in the
+worker's name, which `clear_selection` turns back to the scan. Its build
 waits for a build slot and for room in the vector index memory budget
 (`server/core/vectors/index/budget.py`), as every index's does, and every index is
 turned off while that budget is 0: the build then drops every partition. The index
@@ -63,11 +63,12 @@ _selection_cleared = False
 
 async def clear_selection() -> int:
     """Write `brute_force`, the scan, over every memory `method` row that says `hnsw` in
-    the index worker's own name: the rows the largest-first selection of an earlier
-    release wrote. Memory searches read the graph of a namespace whose method is
-    `hnsw`, so a namespace nobody chose would otherwise move to it; the build turns its
-    index off and drops its partitions instead, once every search has read the row. An
-    admin's `hnsw` row carries the admin's actor and stays. How many rows it wrote."""
+    the index worker's own name: the rows a build of the index that chose its own
+    namespaces, the largest ones, wrote. Memory searches read the graph of a namespace
+    whose method is `hnsw`, so a namespace nobody chose would otherwise move to it; the
+    build turns its index off and drops its partitions instead, once every search has
+    read the row. An admin's `hnsw` row carries the admin's actor and stays. How many
+    rows it wrote."""
     global _selection_cleared
     if _selection_cleared:
         return 0

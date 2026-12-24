@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.memory.domain.vector_index import COPIED_COLUMNS, MEMORY_INDEX
@@ -112,7 +113,7 @@ def install(monkeypatch: pytest.MonkeyPatch):
         index_state.reset_cache()
         monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
-        async def fleet(_ch: Any) -> bool:
+        async def fleet() -> bool:
             return key_leg
 
         monkeypatch.setattr(repo, "key_leg", fleet)
@@ -172,24 +173,25 @@ async def test_no_key_row_while_a_process_below_the_key_leg_is_live(install: Any
     assert [r["leg"] for r in ch.rows("loom.memory_vectors")] == ["value"]
 
 
-async def test_an_unread_fleet_writes_no_key_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The gate itself: a heartbeat read that fails answers no key row and is not
-    kept, so the next write asks again."""
-    repo._key_leg.clear()
+async def test_the_key_leg_waits_for_the_fleet_and_an_unread_one_writes_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate is the fleet gate of the key leg's migration: a heartbeat read that
+    fails answers no key row and is not kept, so the next write asks again."""
+    instances._fleet.clear()
     calls: list[int] = []
 
-    async def read_below(_ch: Any, migration: int) -> tuple[int, bool]:
+    async def fleet_state(_ch: Any, migration: int) -> bool | None:
         calls.append(migration)
-        if len(calls) == 1:
-            raise RuntimeError("down")
-        return 0, False
+        return None if len(calls) == 1 else True
 
-    monkeypatch.setattr(repo.instances, "read_below", read_below)
-    assert await repo.key_leg(object()) is False  # type: ignore[arg-type]
-    assert await repo.key_leg(object()) is True  # type: ignore[arg-type]
-    assert await repo.key_leg(object()) is True  # type: ignore[arg-type]
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "get_client", lambda: object())
+    assert await repo.key_leg() is False
+    assert await repo.key_leg() is True
+    assert await repo.key_leg() is True
     assert calls == [repo.KEY_LEG_MIGRATION] * 2
-    repo._key_leg.clear()
+    instances._fleet.clear()
 
 
 @pytest.mark.parametrize(

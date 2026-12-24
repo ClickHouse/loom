@@ -249,7 +249,7 @@ async def _set_chunk_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 # proposes two keys, so the fact statement ranks them inside its identity PREWHERE.
 _GRAPH_ROWS = rows_by_substring(
     {
-        "countIf(": [{"kept": 1, "n": 1}],
+        " AS kept, ": [{"readable": 1, "kept": 1, "n": 1}],
         "count() AS n FROM (SELECT agent": [
             {"agent": AGENT, "user_id": "u", "session_id": "s", "memory_key": k, "n": 1}
             for k in ("k1", "k2")

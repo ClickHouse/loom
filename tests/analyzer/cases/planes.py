@@ -1013,6 +1013,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     of the staging table, its parts, the graphs' mutation and its state, the swap, the
     reads of a stored vector's candidates of each leg, the read that loads the graphs, a
     search's candidates and the read of the selection rows."""
+    from server.core import instances
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
@@ -1032,13 +1033,13 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
-    V._key_leg.put(V.KEY_LEG_MIGRATION, c["key_leg"])
+    instances._fleet.put(V.KEY_LEG_MIGRATION, c["key_leg"])
     for staged in (False, True):
         await V.missing(ORG, NS, **span, staged=staged, ch=ch)
         await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
         await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
         await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
-    V._key_leg.clear()
+    instances._fleet.clear()
     await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
     await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)

@@ -6,7 +6,7 @@ side legs run concurrently, then the hits are merged, fused and finished.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from clickhouse_connect.driver.external import ExternalData
@@ -162,8 +162,8 @@ def _fact_rows_task(
     the overlay merged into its rows (`gap_leg.overlaid`), and the reinforcement fold
     riding inside."""
 
-    def read(sql: str) -> Awaitable[list[dict[str, Any]]]:
-        return _query_all_retrying_empty_block(ch, sql, params)
+    def read(sql: str, own: Mapping[str, Any]) -> Awaitable[list[dict[str, Any]]]:
+        return _query_all_retrying_empty_block(ch, sql, {**params, **own} if own else params)
 
     fact_rows_task = _spanned(
         "ch.query.memory_embeddings.ann",
@@ -466,8 +466,9 @@ async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
 
     key_axis = await resolve_key_axis(q, ch=ch)
     # The scope's method picks the read: its scan, or the keys its graph proposes.
-    plan = await memory_vector_leg.plan_leg(q, where, params, ch=ch)
-    fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis, candidates=plan.fact_keys)
+    plan = await memory_vector_leg.plan_leg(q, where, params, key_axis=key_axis, ch=ch)
+    keyed = plan.fact_keys is not None
+    fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis, keyed=keyed)
 
     def scan_sql() -> Awaitable[str]:
         return _fact_leg_sql(q, ch, where, params, t, key_axis)
