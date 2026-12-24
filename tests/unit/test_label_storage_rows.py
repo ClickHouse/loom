@@ -368,7 +368,14 @@ async def test_a_labelled_write_that_merges_into_a_target_row_adds_nothing_to_it
     monkeypatch.setattr(set_commit, "_peer_in_read_scope", lambda peer: True)
     monkeypatch.setattr(set_commit, "project_stated_relations", project)
     body = _body(label, relations=[("team", "owns", "billing")])
-    w = SimpleNamespace(input=body, retyped_from="", version=1, new_sha="h", memory_id="new")
+    w = SimpleNamespace(
+        input=body,
+        retyped_from="",
+        version=1,
+        new_sha="h",
+        memory_id="new",
+        stored_apart=label is not None,
+    )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])  # type: ignore[arg-type]
     assert out.conflict_verdict == "merge"

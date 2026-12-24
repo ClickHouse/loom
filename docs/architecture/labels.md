@@ -518,13 +518,16 @@ hold it live: a sequentially consistent read checks first, and under Postgres th
 reports whether it stored a row. A process remembers for an hour each set it stored or
 found live, and each entry it stored while its copy of the summary holds it live, and
 checks or writes none of them again in that time; an entry's estimate is never lowered. A
+set or an entry made live again keeps what its row held but `removed` or `cleared`: when
+it was first stored or counted, and by whom, under either authority. A
 label set stored or made live again moves the org's `label_sets` watermark, and a removal
 entry stored, made live again, or found live where this process's summary lacked it moves
 the `label_removals` watermark, so every process reads the sets and the summary again.
 Both inserts run to their end: when either fails the write is refused 503
 `derivation_pending` and nothing of it is stored, and a set or an entry stored beside the
 other's failure still moves its watermark, since the retry finds it live and stores
-nothing; an entry whose row was not stored only adds a predicate. A
+nothing. A set whose own insert failed moves it too, since the insert may have landed
+before its answer was lost; an entry whose row was not stored only adds a predicate. A
 write stores them once it is judged, right before its row: a `memory.set` or `memory.pin`
 after its review, quota, precondition, blacklist and conflict check, a `knowledge.upsert`
 once the write is judged and prepared, so a refused write leaves none.
@@ -626,7 +629,10 @@ the request may read there; on a target or shadow, every removal of the target's
 On a capped shadow, whose statements judge its sets in SQL, a set the loader did not read
 records every entry the request held there, which that set is made of. A reply whose
 handler noted no row records, for each shadow the request's label scopes admitted, every
-set the request reads there, which over-records and never under-records.
+set the request reads there, which over-records and never under-records. A reply whose
+answer holds no row records none of them: a `memory.get` or `knowledge.get` that found
+nothing, a `memory.search` or `knowledge.search` with no hit, an empty `memory.history`
+page or `memory.timeline`.
 Each such fallback is counted (`loom.run.reads_label_fallback{kind}`, `shadow` or
 `target`), so a read path that does not select the columns shows there. A set or summary
 that cannot be read refuses the record, which fails closed as any record does.

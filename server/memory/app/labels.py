@@ -558,11 +558,12 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
     waited inserts (Postgres under its authority). A row is never stored without its
     entries; an entry whose row is not stored only adds a predicate. A label set the
     shadow holds live, or a removal entry the summary holds and no count cleared, is not
-    written again, and an estimate is never lowered. A label set stored or made live again
-    moves the org's label set watermark, and a removal entry stored, or held live where
-    this process's summary lacks it, moves its removal watermark, so every process reads
-    them again. Raises `DerivationPendingError` when the target's label state cannot be
-    read or a write fails: nothing of the write is stored, and the caller retries."""
+    written again, and an estimate is never lowered. A label set stored or made live again,
+    or whose insert failed and so may have landed, moves the org's label set watermark,
+    and a removal entry stored, or held live where this process's summary lacks it, moves
+    its removal watermark, so every process reads them again. Raises
+    `DerivationPendingError` when the target's label state cannot be read or a write
+    fails: nothing of the write is stored, and the caller retries."""
     if not label.entries and not label.reach_removed:
         return
     shadow = naming.shadow_of(target)
@@ -594,7 +595,8 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
         lacked = live is not None and any(k not in live for k in new_keys)
         if done[0] is True or (stored and lacked):
             await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
-        if new_set and done[1] is True:
+        # A set insert that failed may have landed, and its retry would find the set live.
+        if new_set and done[1] is not False:
             await grant_cache.changed(org, kind=namespace_labels.SETS)
             namespace_labels.drop_shadow_sets(org, shadow)
         for result in done:
@@ -610,29 +612,26 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
 
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:
     """Store the set of `label` under `shadow` unless the shadow holds it live; whether it
-    was stored or made live again."""
+    was stored or made live again, keeping what the shadow held of it but `removed`."""
     set_id, entries = label.label_set_id, label.entries
     if pg.enabled():
         return await label_sets_pg.insert_set(org, shadow, set_id, entries, actor=actor)
-    if await label_sets.set_live(org, shadow, set_id):
+    held = await label_sets.stored_set(org, shadow, set_id)
+    if held is not None and not held["removed"]:
         return False
-    await label_sets.insert_set(org, shadow, set_id, entries, actor=actor)
+    await label_sets.insert_set(org, shadow, set_id, entries, actor=actor, held=held)
     return True
 
 
 async def _write_removals(org: str, target: str, keys: list[RemovalKey], actor: str) -> bool:
     """Store the entries of `keys` the summary lacks or holds cleared; whether one was. An
-    entry written again keeps the estimate the summary held."""
+    entry written again keeps what the summary held of it but `cleared`."""
     if not keys:
         return False
     if pg.enabled():
         return await label_sets_pg.insert_removals(org, target, keys, actor=actor)
     held = await label_sets.removal_entries(org, target, keys)
-    stale: list[tuple[RemovalKey, int]] = []
-    for k in keys:
-        est_rows, cleared = held.get(k, (0, True))  # an absent entry is written as a cleared one
-        if cleared:
-            stale.append((k, est_rows))
+    stale = [(k, held.get(k)) for k in keys if k not in held or held[k].cleared]
     await label_sets.insert_removals(org, target, stale, actor=actor)
     return bool(stale)
 

@@ -6,6 +6,7 @@ summary holds it live, and nothing cached when one fails."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,25 +17,34 @@ from server.core import ch, grant_cache, set_ids
 from server.core.errors import DerivationPendingError
 from server.memory.app import labels
 from server.memory.domain.labels import LabelSet
+from server.memory.store import label_sets
+from tests.unit.schema_ddl import column_names
 
 ORG = "acme"
 WAITED = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+NOW = datetime(2026, 3, 2, 9, 30)
+# When the row a write stores again was first stored, or counted.
+EARLIER = datetime(2026, 1, 5, 8, 0)
 
 
 class _CH:
     """Records inserts with their settings and answers the removal entry read (`held`) and
     the label set read (`sets`, the `(shadow, label_set_id)` held live, each set stored
-    included). The summary this process reads (`live`) holds every entry stored or held
-    live, but those a count cleared (`cleared`); a summary read before them (`lagging`)
-    holds none; one past the cap (`capped`) is None."""
+    included; `removed`, those held removed). The summary this process reads (`live`)
+    holds every entry stored or held live, but those a count cleared (`cleared`); a
+    summary read before them (`lagging`) holds none; one past the cap (`capped`) is None.
+    An insert into a table of `fail` stores nothing; one into a table of `lost` is stored
+    and its answer lost: both raise."""
 
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.held: list[dict[str, Any]] = []
         self.reads: list[dict[str, Any]] = []
         self.sets: set[tuple[str, int]] = set()
+        self.removed: set[tuple[str, int]] = set()
         self.set_reads: list[dict[str, Any]] = []
         self.fail: set[str] = set()
+        self.lost: set[str] = set()
         self.cleared: set[tuple[str, int, str]] = set()
         self.lagging = self.capped = False
 
@@ -46,6 +56,8 @@ class _CH:
         self.inserts.append((table, rows, dict(settings or {})))
         if table == "loom.label_sets":
             self.sets.update((r["namespace"], r["label_set_id"]) for r in rows)
+        if table in self.lost:
+            raise RuntimeError("timed out waiting for the quorum")
 
     def live(self) -> frozenset[tuple[str, int, str]] | None:
         if self.capped:
@@ -60,7 +72,11 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         if "loom.label_sets" in sql:
             self.set_reads.append(params)
-            return [{"1": 1}] if (params["shadow"], params["label_set_id"]) in self.sets else []
+            key = (params["shadow"], params["label_set_id"])
+            held = {"first_at": EARLIER, "actor": "sa:first"}
+            if key in self.sets:
+                return [{**held, "removed": 0}]
+            return [{**held, "removed": 1}] if key in self.removed else []
         self.reads.append(params)
         return self.held
 
@@ -85,6 +101,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
         return client.live()
 
     monkeypatch.setattr(ch, "get_client", lambda: client)
+    monkeypatch.setattr(label_sets, "naive_utc_now_ms", lambda: NOW)
     monkeypatch.setattr(grant_cache, "changed", changed)
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "live_removals", live_removals)
@@ -112,18 +129,43 @@ async def test_a_set_and_a_removal_are_each_one_waited_insert(store: _CH) -> Non
         "namespace": "c~derived",
         "label_set_id": label.label_set_id,
         "input_namespaces": ["r1#0", "r2#3"],
+        "first_at": NOW,
         "actor": "sa:x",
         "removed": 0,
     }
     (removal,) = next(rows for t, rows, _ in store.inserts if t == "loom.label_removals")
-    assert (removal["namespace"], removal["removed_namespace"], removal["incarnation"]) == (
-        "c",
-        "e1",
-        0,
-    )
-    assert (removal["rule"], removal["est_rows"], removal["cleared"]) == ("everyone", 0, 0)
+    assert removal == {
+        "org": ORG,
+        "namespace": "c",
+        "removed_namespace": "e1",
+        "incarnation": 0,
+        "rule": "everyone",
+        "est_rows": 0,
+        "counted_at": NOW,
+        "cleared": 0,
+        "actor": "sa:x",
+    }
     moved = [(ORG, "label_removals"), (ORG, "label_sets")]
     assert store.moved == moved  # type: ignore[attr-defined]
+
+
+async def test_each_insert_carries_every_column_but_the_version(store: _CH) -> None:
+    """A key written again replaces its row whole under FINAL: a column the insert left out
+    would land its default over what the row held."""
+    await labels.record_write(ORG, "c", _label(("r1#0",), ("e1#0:everyone",)), actor="sa:x")
+    for table, (row,), _ in store.inserts:
+        schema = set(column_names(table.removeprefix("loom."), materialized=False))
+        assert set(row) == schema - {"version"}, (table, set(row) ^ schema)
+
+
+async def test_a_removed_set_made_live_again_keeps_its_first_write(store: _CH) -> None:
+    """As the Postgres authority keeps them: only `removed` changes."""
+    label = _label(("r1#0",))
+    store.removed = {("c~derived", label.label_set_id)}
+    await labels.record_write(ORG, "c", label, actor="sa:x")
+    ((table, (row,), _),) = store.inserts
+    assert table == "loom.label_sets"
+    assert (row["removed"], row["first_at"], row["actor"]) == (0, EARLIER, "sa:first")
 
 
 async def test_a_known_set_or_entry_is_not_written_again(store: _CH) -> None:
@@ -219,8 +261,32 @@ async def test_an_entry_stored_beside_a_set_that_failed_is_announced(store: _CH)
     with pytest.raises(DerivationPendingError):
         await labels.record_write(ORG, "c", label, actor="sa:x")
     assert store.tables() == ["loom.label_removals"]
-    assert store.moved == [(ORG, "label_removals")]  # type: ignore[attr-defined]
+    # The set's insert may have landed before it failed: it is announced too.
+    moved = [(ORG, "label_removals"), (ORG, "label_sets")]
+    assert store.moved == moved  # type: ignore[attr-defined]
     assert len(labels._known_sets) == 0 and len(labels._known_removals) == 0
+
+
+async def test_a_set_stored_with_its_answer_lost_is_announced(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The insert landed and its answer was lost: the retry finds the set live and stores
+    nothing, so the write that failed moves its watermark and drops this process's sets of
+    the shadow, or no reader entitled to the row the retry stores would see it until the
+    cache lapsed."""
+    dropped: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        labels.namespace_labels, "drop_shadow_sets", lambda org, s: dropped.append((org, s))
+    )
+    store.lost = {"loom.label_sets"}
+    label = _label(("r1#0",))
+    with pytest.raises(DerivationPendingError):
+        await labels.record_write(ORG, "c", label, actor="sa:x")
+    assert store.moved == [(ORG, "label_sets")]  # type: ignore[attr-defined]
+    assert dropped == [(ORG, "c~derived")] and len(labels._known_sets) == 0
+    store.lost = set()
+    await labels.record_write(ORG, "c", label, actor="sa:x")
+    assert store.tables() == ["loom.label_sets"]  # found live: stored once
 
 
 async def test_a_set_stored_beside_a_removal_that_failed_is_announced(
@@ -266,7 +332,9 @@ def _held(*, est_rows: int = 9, cleared: int = 0) -> dict[str, Any]:
         "incarnation": 0,
         "rule": "everyone",
         "est_rows": est_rows,
+        "counted_at": EARLIER,
         "cleared": cleared,
+        "actor": "sa:first",
     }
 
 
@@ -278,12 +346,15 @@ async def test_an_entry_the_summary_holds_live_is_only_cached(store: _CH) -> Non
     assert len(store.reads) == 1
 
 
-async def test_a_cleared_entry_is_written_again_live_keeping_its_estimate(store: _CH) -> None:
+async def test_a_cleared_entry_is_written_again_live_keeping_what_it_held(store: _CH) -> None:
+    """Its estimate, when that was counted and who stored it, as the Postgres authority
+    keeps them."""
     store.held = [_held(est_rows=7, cleared=1)]
     await labels.record_write(ORG, "c", _label((), ("e1#0:everyone",)), actor="sa:x")
     ((table, (row,), _),) = store.inserts
     assert table == "loom.label_removals"
-    assert (row["est_rows"], row["cleared"]) == (7, 0)
+    assert (row["est_rows"], row["counted_at"], row["actor"]) == (7, EARLIER, "sa:first")
+    assert row["cleared"] == 0
 
 
 async def test_a_failure_is_derivation_pending_and_caches_nothing(store: _CH) -> None:
@@ -293,7 +364,8 @@ async def test_a_failure_is_derivation_pending_and_caches_nothing(store: _CH) ->
         await labels.record_write(ORG, "c", label, actor="sa:x")
     assert e.value.extra["reason"] == "derivation_pending"
     assert len(labels._known_sets) == 0 and len(labels._known_removals) == 0
-    assert store.moved == []  # type: ignore[attr-defined]
+    # The set's insert may have landed; a removal's retry announces it (`lacked`).
+    assert store.moved == [(ORG, "label_sets")]  # type: ignore[attr-defined]
     store.fail = set()
     await labels.record_write(ORG, "c", label, actor="sa:x")
     assert store.tables() == ["loom.label_removals", "loom.label_sets"]

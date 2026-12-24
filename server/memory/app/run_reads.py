@@ -401,11 +401,32 @@ async def _record_served(
         return
     if replay:
         await _replayed(rec.org, served, names)
-    elif not served.namespaces:
+    elif not served.namespaces and not _served_none(op, answer):
         # A handler that noted no row may still have served one of each shadow its label
         # scopes let in: every set the request reads there.
         served.fallback_shadows.update(served.admitted)
     await _record(rec, op, names, served)
+
+
+# The answer fields that hold every row a reply of these content ops serves: a keyed
+# read's `found`, the items of a search, a history or a timeline. An answer whose fields
+# are all empty served no row (`_served_none`).
+_SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
+    "memory.get": ("found",),
+    "memory.search": ("results", "taken_up_results", "private_results"),
+    "memory.history": ("rows",),
+    "memory.timeline": ("events",),
+    "knowledge.get": ("found",),
+    "knowledge.search": ("results", "rows", "facet_counts", "glossary"),
+}
+
+
+def _served_none(op: Operation, answer: Any) -> bool:
+    """Whether `answer` says its reply served no row: each field of it that holds the rows
+    a reply of `op` serves is empty (`_SERVED_IN`). False for any other op, and for an
+    answer without those fields."""
+    fields = _SERVED_IN.get(op.name)
+    return fields is not None and not any(getattr(answer, f, True) for f in fields)
 
 
 async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:

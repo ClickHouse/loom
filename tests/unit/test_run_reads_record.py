@@ -23,6 +23,8 @@ from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeTooLargeError
 from server.core.request_work import Served
 from server.identity.app import account_admin
+from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app import read_receipts, run_reads
 from server.memory.store.rows import MemoryRow
 from server.observability import metrics, run_context
@@ -1449,16 +1451,36 @@ async def test_a_reply_whose_handler_noted_no_row_records_each_admitted_shadows_
 ) -> None:
     # A read that serves a shadow's rows without noting them (the gate's namespace alone
     # would be recorded) records every set its scope admitted there, never fewer.
+    listed = OPERATIONS_BY_NAME["memory.list"]
     SETS["team~derived"] = ((41, ("r1#0",)), (42, ("r2#3",)), (43, ("r9#0",)))
-    await _record(_bot(), _noted(admitted={"team~derived": (41, 42)}))
+    await _record(_bot(), _noted(admitted={"team~derived": (41, 42)}), op=listed)
     assert _recorded(store) == [("r1", 0), ("r2", 3), ("team", 0)]
     assert FALLBACKS == ["shadow"]
     store.inserts.clear()
     run_reads._seen.clear()
     FALLBACKS.clear()
     # A handler that noted its rows records what they carry alone.
-    await _record(_bot(), _noted(("team", 0, []), admitted={"team~derived": (41, 42)}))
+    noted = _noted(("team", 0, []), admitted={"team~derived": (41, 42)})
+    await _record(_bot(), noted, op=listed)
     assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+async def test_a_reply_whose_answer_holds_no_row_records_no_shadows_sets(store: _CH) -> None:
+    # A keyed read that found nothing and a search with no hit served no row of the shadow
+    # their label scopes admitted: each records the namespace it read alone.
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    admitted = {"team~derived": (41,)}
+    miss = MemoryGetOutput(found=False)
+    await _record(
+        _bot(), _noted(admitted=admitted), op=OPERATIONS_BY_NAME["memory.get"], answer=miss
+    )
+    hitless = MemorySearchOutput(results=[], embedding_model="m")
+    await _record(_bot(), _noted(admitted=admitted), answer=hitless)
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+    # A hit its handler did not note may be the shadow's: every set read there is recorded.
+    hit = MemorySearchOutput.model_construct(results=[SimpleNamespace()])
+    await _record(_bot(), _noted(admitted=admitted), answer=hit)
+    assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
 
 
 async def test_a_row_of_a_capped_shadow_records_every_entry_its_statement_could_admit(

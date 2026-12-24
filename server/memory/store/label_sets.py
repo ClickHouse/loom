@@ -9,10 +9,12 @@ as decision statements. `label_sets_pg` keeps both under the Postgres memory aut
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Final
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import Any, Final, NamedTuple
 
 from server.core import ch
+from server.core.datetimes import naive_utc_now_ms
 
 SETS: Final = "loom.label_sets"
 REMOVALS: Final = "loom.label_removals"
@@ -22,15 +24,15 @@ _WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, 
 RemovalKey = tuple[str, int, str]
 # not a setting: the entries one write's label may carry is far below it
 _ENTRIES_MAX: Final = 1_000
-_SET_LIVE_SQL: Final = f"""
-SELECT 1
+_SET_SQL: Final = f"""
+SELECT removed, first_at, actor
 FROM {SETS} FINAL
 WHERE org = {{org:String}} AND namespace = {{shadow:String}}
-  AND label_set_id = {{label_set_id:UInt64}} AND removed = 0
+  AND label_set_id = {{label_set_id:UInt64}}
 LIMIT 1
 """
 _ENTRIES_SQL: Final = f"""
-SELECT removed_namespace, incarnation, rule, est_rows, cleared
+SELECT removed_namespace, incarnation, rule, est_rows, counted_at, cleared, actor
 FROM {REMOVALS} FINAL
 WHERE org = {{org:String}} AND namespace = {{target:String}}
   AND (removed_namespace, incarnation, rule) IN {{keys:Array(Tuple(String, UInt64, String))}}
@@ -38,37 +40,58 @@ LIMIT {_ENTRIES_MAX}
 """
 
 
+class HeldRemoval(NamedTuple):
+    """A removal entry the summary holds: its planning estimate, when that was counted,
+    whether a verifying count cleared it, and who stored it."""
+
+    est_rows: int
+    counted_at: datetime
+    cleared: bool
+    actor: str
+
+
+async def stored_set(org: str, shadow: str, label_set_id: int) -> Mapping[str, Any] | None:
+    """The row of `label_set_id` `shadow` holds, live or removed (`removed`, `first_at`,
+    `actor`), read with sequential consistency; None when it holds none."""
+    with ch.query_tag("labels.stored_set"), ch.sequential_reads():
+        rows = await ch.get_client().query_all(
+            _SET_SQL,
+            {"org": org, "shadow": shadow, "label_set_id": label_set_id},
+            settings=ch.decision_settings(),
+        )
+    return rows[0] if rows else None
+
+
 async def insert_set(
-    org: str, shadow: str, label_set_id: int, entries: Sequence[str], *, actor: str
+    org: str,
+    shadow: str,
+    label_set_id: int,
+    entries: Sequence[str],
+    *,
+    actor: str,
+    held: Mapping[str, Any] | None,
 ) -> None:
-    """Store one label set of `shadow`: the entries `label_set_id` stands for, live."""
+    """Store one label set of `shadow`, live, with every column but the table's version. A
+    set made live again keeps the `first_at` and `actor` of the row it replaces (`held`),
+    as the Postgres authority keeps them. Two writers that store a new set at once each
+    stamp their own, and the newer row stays: the set is the same."""
     row = {
         "org": org,
         "namespace": shadow,
         "label_set_id": label_set_id,
         "input_namespaces": list(entries),
-        "actor": actor,
+        "first_at": held["first_at"] if held else naive_utc_now_ms(),
+        "actor": held["actor"] if held else actor,
         "removed": 0,
     }
     await ch.get_client().insert(SETS, [row], settings=dict(_WRITE_SETTINGS))
 
 
-async def set_live(org: str, shadow: str, label_set_id: int) -> bool:
-    """Whether `shadow` holds `label_set_id` live, read with sequential consistency."""
-    with ch.query_tag("labels.set_live"), ch.sequential_reads():
-        rows = await ch.get_client().query_all(
-            _SET_LIVE_SQL,
-            {"org": org, "shadow": shadow, "label_set_id": label_set_id},
-            settings=ch.decision_settings(),
-        )
-    return bool(rows)
-
-
 async def removal_entries(
     org: str, target: str, keys: Sequence[RemovalKey]
-) -> dict[RemovalKey, tuple[int, bool]]:
-    """Each of `keys` the target's removal summary holds, with its planning estimate and
-    whether a verifying count cleared it, read with sequential consistency."""
+) -> dict[RemovalKey, HeldRemoval]:
+    """Each of `keys` the target's removal summary holds, live or cleared, read with
+    sequential consistency."""
     if not keys:
         return {}
     with ch.query_tag("labels.removal_entries"), ch.sequential_reads():
@@ -78,18 +101,20 @@ async def removal_entries(
             settings=ch.decision_settings(),
         )
     return {
-        (str(r["removed_namespace"]), int(r["incarnation"]), str(r["rule"])): (
-            int(r["est_rows"] or 0),
-            bool(r["cleared"]),
+        (str(r["removed_namespace"]), int(r["incarnation"]), str(r["rule"])): HeldRemoval(
+            int(r["est_rows"] or 0), r["counted_at"], bool(r["cleared"]), str(r["actor"])
         )
         for r in rows
     }
 
 
 async def insert_removals(
-    org: str, target: str, entries: Sequence[tuple[RemovalKey, int]], *, actor: str
+    org: str, target: str, entries: Sequence[tuple[RemovalKey, HeldRemoval | None]], *, actor: str
 ) -> None:
-    """Store removal entries of `target`, each live with the estimate it already held."""
+    """Store removal entries of `target`, live, with every column but the table's version.
+    An entry made live again keeps the estimate, count time and actor of the row it
+    replaces, as the Postgres authority keeps them; a new one has no estimate yet."""
+    now = naive_utc_now_ms()
     rows: list[dict[str, Any]] = [
         {
             "org": org,
@@ -97,11 +122,12 @@ async def insert_removals(
             "removed_namespace": namespace,
             "incarnation": incarnation,
             "rule": rule,
-            "est_rows": est_rows,
+            "est_rows": held.est_rows if held else 0,
+            "counted_at": held.counted_at if held else now,
             "cleared": 0,
-            "actor": actor,
+            "actor": held.actor if held else actor,
         }
-        for (namespace, incarnation, rule), est_rows in entries
+        for (namespace, incarnation, rule), held in entries
     ]
     if rows:
         await ch.get_client().insert(REMOVALS, rows, settings=dict(_WRITE_SETTINGS))

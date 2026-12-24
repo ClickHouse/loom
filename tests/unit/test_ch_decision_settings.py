@@ -2214,7 +2214,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A shadow's label sets decide which of its rows a read admits.
     "label sets of a shadow": lambda c: _label_sets_read(),
     # A labelled write stores its label set unless the shadow holds it live.
-    "label set of a labelled write": lambda c: label_sets.set_live("acme", "c~derived", 1),
+    "label set of a labelled write": lambda c: label_sets.stored_set("acme", "c~derived", 1),
     # A labelled write stores a removal entry again unless the summary holds it live.
     "removal entries of a labelled write": lambda c: label_sets.removal_entries(
         "acme", "c", [("e1", 0, "everyone")]

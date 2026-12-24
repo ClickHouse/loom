@@ -1131,7 +1131,7 @@ async def _set_merge(
     # may not read what the write was derived from.
     own_row = existing if existing is not None and _writers_own(existing, input) else None
     merged_into_key = _merged_into_key(existing, input)
-    apart = bool(_label_set_id(input))  # its label names a namespace (`_SetWrite.stored_apart`)
+    apart = w.stored_apart
     unlinked = ""
     if input.relations and apart:
         unlinked = UNLINKED_APART

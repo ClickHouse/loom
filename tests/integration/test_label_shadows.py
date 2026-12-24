@@ -85,7 +85,8 @@ async def test_a_labelled_write_stores_its_set_and_removal_once(client: Any) -> 
     assert await _count(client, "loom.label_sets", org) == 1
     assert await _count(client, "loom.label_removals", org) == 1
     held = await label_sets.removal_entries(org, "c", [("e1", 0, "everyone")])
-    assert held == {("e1", 0, "everyone"): (0, False)}
+    entry = held[("e1", 0, "everyone")]
+    assert (entry.est_rows, entry.cleared, entry.actor) == (0, False, "sa:x")
     version = "SELECT version FROM loom.label_sets FINAL WHERE org = {org:String}"
     stored = await client.query_all(version, {"org": org})
     labels._known_sets.clear()
