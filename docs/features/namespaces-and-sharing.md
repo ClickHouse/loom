@@ -1180,15 +1180,17 @@ pending [link and kind suggestions](memory/link-suggestions.md) that a writer ac
 rejects with `memory.suggestion_decide`
 ([below](#link-suggestions-in-the-worklist)). The `change_request` kind is the memories
 that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
-([below](#change-requests-in-the-worklist)). The order of kinds is fixed and
+([below](#change-requests-in-the-worklist)). The `names_replaced` kind is the memories that
+name something a replaced or set-aside decision was about
+([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, possibly stale terms,
 reports, stale
 verifications, reviews, meeting and chat decisions,
-proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
-document drafts, suite drafts, extractor audits, channels waiting for their notice,
-questions, then corrections, so
-what is served wrong comes first, then what waits unserved. The
+proposals, link suggestions, change requests, duplicates, learnings, drafted answers,
+skill drafts, document drafts, suite drafts, extractor audits, channels waiting for their
+notice, questions, corrections, then memories that name something of a replaced decision, so
+what is served wrong comes first, then what waits unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1246,9 +1248,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question` and
-`correction` kinds are the exception: their answers depend on the caller, so each one's
-read is shared only by the calls of one caller under one principal.
+The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question`,
+`correction` and `names_replaced` kinds are the exception: their answers depend on the
+caller, so each one's read is shared only by the calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1519,6 +1521,30 @@ upstream keys in one window. A count that failed is null, and so is `upstream_ed
 when its read failed. `memory.backlinks` answers `dependents_total`: the counted links
 into its key whose source key holds a live memory the reader can see, one per resting
 key and relation.
+
+#### Names of a replaced decision in the worklist
+
+The `names_replaced` kind lists the memories that were never linked to a decision but name
+something it was about, when that decision was replaced or set aside after they were last
+written or confirmed
+([a name a replaced decision was about](memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)).
+Each memory is one entry, under the newest decision that marks it: `target_key` and `ref` are
+its key and id, `agent`, `user_id` and `session_id` its writer identity, `state` is `replaced`
+or `set_aside`, `waiting_since` when that happened, and `replaced` the mark as a search hit
+carries it. The entries of one decision stand together, those of the newest replacement first,
+and `groups_total` counts the decisions.
+
+The read stops after 1 second, or what is left of the call's budget if that is shorter, after
+100 names or at 1,000 memories. One that stopped early, or that runs before the server process
+listed all the namespace's replaced decisions, is `capped`, and its totals are floors. A
+private note is in no list. Nor is a memory that uses the name only after its first 1,200
+characters, or one that carries a [removal entry](../architecture/labels.md); `memory.get`
+still marks it. As with changed upstreams, a call that lists the kind reads with sequential
+consistency.
+
+A writer settles an entry by correcting the memory's text (`memory.update_by_id`), or, when a
+person says the memory still holds, by confirming it (`memory.verify`). `memory.health` does
+not count the kind.
 
 #### Stale document sections in the worklist
 
@@ -1946,6 +1972,7 @@ loom call namespace.worklist namespace=<ns> kinds:='["definition_dispute"]'  # t
 loom worklist --namespace <ns> --kind evidence_changed     # the facts whose cited document changed or is gone
 loom worklist --namespace <ns> --kind upstream_changed     # the memories resting on a changed upstream, by upstream
 loom worklist --namespace <ns> --upstream <key>            # the memories resting on one changed upstream
+loom worklist --namespace <ns> --kind names_replaced       # the memories that name something of a replaced decision
 loom worklist --namespace <ns> --kind stale_section        # the document sections that may be stale
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
@@ -1971,6 +1998,8 @@ tombstone:=true` that removes the link. Under a memory set aside for its premise
 upstream holds again (`reinstated`), the `settle:` line keeps it set aside and a
 `restore:` line is a ready `loom call memory.set_aside ... restore:=true` that brings it
 back. Each names the namespace and each `--org`, `--server` and `--profile` given.
+Under `names_replaced` a row prints its id, its key, its writer, what it names, when the
+decision was replaced and the key that reads it.
 Without `--json`, a last line counts the join requests of the org that wait for you to
 decide them, with `loom namespace requests`, which lists them.
 

@@ -262,6 +262,15 @@ const KINDS: Record<string, KindSpec> = {
     // The state is the producer, in the Learnings tab's words.
     stateWords: learningSource,
   },
+  names_replaced: {
+    label: "Names something from a replaced decision",
+    // The list under the upstream changes, whose rows open the memory where a person settles it.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "upstream" },
+      name: `Open ${e.label} in the Review queue`,
+    }),
+  },
   proposal: { label: "Proposals", opens: "proposal" },
   // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
   // answers it.

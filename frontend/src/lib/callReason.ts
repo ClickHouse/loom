@@ -206,6 +206,9 @@ export const PAGE_OP_MIN_ROLE = {
   // The memory drawer's History: Correct a past period.
   "memory.amend": "writer",
   "memory.delete": "writer",
+  // The memory drawer's Move to… of a private note, whose server asks for writer in the
+  // team's namespace and in the person's own.
+  "memory.move_to_team": "writer",
   // The Memories page's Expire by filter, and its review of a delete or an expiry of the
   // rows ticked on it.
   "memory.apply": "writer",

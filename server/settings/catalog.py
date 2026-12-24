@@ -4058,6 +4058,18 @@ class KnowledgeSettings(BaseModel):
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
+    # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
+    # open suggestion is dropped and counted.
+    knowledge_entity_suggestions_max: Annotated[int, LIVE] = Field(
+        default=10_000, ge=100, le=1_000_000
+    )
+    # Suggestions a name-only entity mention gets at most, 1 to 10, best name score first.
+    knowledge_entity_name_candidates_max: Annotated[int, LIVE] = Field(default=4, ge=1, le=10)
+    # Seconds between entity suggestion passes, 60 to 86,400.
+    knowledge_entity_resolution_interval_seconds: int = Field(default=300, ge=60, le=86_400)
+    # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
+    # left a namespace a full window or stopped at its deadline (1 to 300).
+    knowledge_entity_resolution_behind_interval_seconds: int = Field(default=15, ge=1, le=300)
     # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
     # and named in `applied`.
     knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
@@ -7826,10 +7838,15 @@ class ProviderSettings(ModelSettings):
         return "" if host in self.gateway_hosts() else host or "(none)"
 
     def gateway_refusal(
-        self, changes: Mapping[str, Any] | None = None, *, local_llm_root: str = ""
+        self,
+        changes: Mapping[str, Any] | None = None,
+        *,
+        local_llm_root: str = "",
+        hosts: bool = True,
     ) -> str:
         """Why these settings, with `changes` (a dashboard configuration) over
-        them, would send a model call off the gateway; "" when none would."""
+        them, would send a model call off the gateway; "" when none would.
+        Without `hosts`, a refusal names the setting and not the host it found."""
         why = self.gateway_required_by()
         if not why:
             return ""
@@ -7855,11 +7872,13 @@ class ProviderSettings(ModelSettings):
                         if field == "local_llm_base_url"
                         else "the saved embedding base URL"
                     )
-                return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not {host}"
+                found = f", not {host}" if hosts else ""
+                return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS{found}"
         host = self.off_gateway(v["inference_token_url"]) if v["inference_token_url"] else ""
         if host:
+            found = f"{host}, " if hosts else ""
             return (
-                f"LOOM_INFERENCE_GATEWAY_HOSTS does not list {host}, the host of "
+                f"LOOM_INFERENCE_GATEWAY_HOSTS does not list {found}the host of "
                 "LOOM_INFERENCE_TOKEN_URL: the token exchange goes to the gateway too"
             )
         for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
@@ -10540,6 +10559,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (15 ms) and the clock read (4 ms). Under the Postgres authority the claim is a row
     # lease, and the save's measured p50 rose by about 25 ms.
     "session.brief_save": 800,
+    # Priced, not measured: about ten reads of one session's rows through the session and run
+    # indexes, its cost and its memories side by side.
+    "session.receipt": 800,
+    # Priced, not measured: the caller's rows of the 30-day run state table and one count of
+    # the page's receipts.
+    "session.list": 300,
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,

@@ -120,6 +120,11 @@ class LinkWorld:
     # the owner namespaces each scope asked the extractors' serving state for
     downgrade_reads: list[list[str]] = field(default_factory=list)
 
+    # entity address -> how it resolves; any other is unresolved
+    entities: dict[str, Any] = field(default_factory=dict)
+    # the mentions of each `entity_read.resolve_links` call
+    entity_calls: list[list[Any]] = field(default_factory=list)
+
     # --- what the world holds ---------------------------------------------------------
 
     def doc(self, uri: str, *, ns: str = "pub", **kw: Any) -> Head:
@@ -349,7 +354,12 @@ class LinkWorld:
             self.downgrade_reads.append(list(namespaces))
             return self.downgraded
 
+        async def resolve_links(org: str, links: Sequence[Any]) -> list[Any]:
+            self.entity_calls.append(list(links))
+            return [self.entities.get(m.address, read.entity_read.UNRESOLVED) for m in links]
+
         monkeypatch.setattr(read, "fleet_at_cached", every_replica)
+        monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)

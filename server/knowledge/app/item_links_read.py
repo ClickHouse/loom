@@ -4,13 +4,16 @@ A links read takes the rows of `item_link_ends` at the address keys of each seed
 at a time in each key's order, under the one authority rule (`authority_terms`). It
 keeps a row only when the reader reads the item that asserts it and the item at its
 other end, which is resolved at read through aliases and document heads (`resolve`,
-`visible`), and makes one logical link of the rows left (`collapse`, `merge_forms`).
-Nothing counts a dropped row: no degree, remainder, cut or cursor tells that an
-unreadable link exists. `knowledge.get` with `links` walks its item's links, or those of
-the items it names, hop by hop (`read_links`, `read_item_links`), fits the graph to what
-the reply budget leaves (`answer_graph`, `Room`), and retains the proof of each mirrored
-copy its answer serves, so access that ends before it is sent refuses it. A search with
-`expand` reads those of every hit it serves at once, at depth 1 (`expand`).
+`visible`), and makes one logical link of the rows left (`collapse`, `merge_forms`). An
+entity end resolves to its records once an answer's links are served, in one
+`entity_read.resolve_links` call per answer, as the item of the node that lists its link
+mentions it (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
+or cursor tells that an unreadable link exists. `knowledge.get` with `links` walks its
+item's links, or those of the items it names, hop by hop (`read_links`,
+`read_item_links`), fits the graph to what the reply budget leaves (`answer_graph`,
+`Room`), and retains the proof of each mirrored copy its answer serves, so access that
+ends before it is sent refuses it. A search with `expand` reads those of every hit it
+serves at once, at depth 1 (`expand`).
 """
 
 from __future__ import annotations
@@ -49,6 +52,7 @@ from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.api.models_links import (
+    EntityResolution,
     ExpandLinks,
     Graph,
     GraphCut,
@@ -104,6 +108,7 @@ from server.knowledge.store import documents
 from server.knowledge.store import item_links as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import entity_read
 from server.memory.domain import prompt_fence
 from server.observability import metrics
 from server.settings import settings
@@ -610,7 +615,8 @@ async def resolve[K: Hashable](
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None]]:
     """What each of `ends` names now, and which of `owners` the reader may read, each with
     its admission when it is a mirrored copy (`visible`), in the same head reads. An
-    entity is `unresolved`. An item is found through its alias, then by its stored forms
+    entity is `unresolved` until the answer that serves its link resolves it
+    (`_with_entities`). An item is found through its alias, then by its stored forms
     in the namespace of each item asserting its link that the reader may read (one of
     `readable`, or of `owners` once checked) and in the seed's, the first live head the
     reader may read winning, else a deleted one (`gone`); an end no readable head answers
@@ -1246,6 +1252,48 @@ async def _with_kinds(org: str, nodes: Iterable[tuple[GraphNode, Address, Sequen
             node.kind = kinds[at]
 
 
+def _entity(res: entity_read.Resolution) -> EntityResolution:
+    return EntityResolution(
+        targets=list(res.targets), strength=res.strength, outcome=res.outcome, rule=res.rule
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _ServedEnd:
+    """A link an answer serves, as its entity end's resolution reads it: where the item of
+    the node that lists it is stored, what its other end names, its edge and the node
+    listed with it."""
+
+    link: LogicalLink
+    owner: Address
+    end: Resolved
+    edge: GraphEdge
+    node: GraphNode | None
+
+
+async def _with_entities(
+    org: str, served: Sequence[_ServedEnd]
+) -> list[tuple[LogicalLink, Resolved]]:
+    """Set how the entity end of each link of `served` resolves, as the item of the node
+    that lists the link mentions it: the edge carries the resolution and the node listed
+    with it takes its state (`entity_read.node_state`). One `entity_read.resolve_links`
+    call for every entity end, a link each. Returns each link with what its other end
+    names, an entity's state the one its resolution gives."""
+    out = [(s.link, s.end) for s in served]
+    at = [i for i, s in enumerate(served) if parse_entity(s.end.address) is not None]
+    if not at:
+        return out
+    mentions = [entity_read.MentionRef(served[i].end.address, *served[i].owner) for i in at]
+    for i, res in zip(at, await entity_read.resolve_links(org, mentions), strict=True):
+        s = served[i]
+        s.edge.entity = _entity(res)
+        end = replace(s.end, state=entity_read.node_state(res))
+        if s.node is not None:
+            s.node.state = end.state
+        out[i] = (s.link, end)
+    return out
+
+
 def _end_nodes(
     links: Iterable[LogicalLink],
     resolved: Mapping[LinkKey, Resolved],
@@ -1518,9 +1566,10 @@ class _Walk:
         served: list[_Served] = []
         cut: GraphCut | None = None
         start = WalkPoint(1, ahead.frontier[0].node_key, WALK_START) if ahead.frontier else None
-        unresolved: list[tuple[LogicalLink, Resolved]] = []
+        served_ends: list[_ServedEnd] = []
         for hop in range(1, self.depth + 1):
             read_at = {r.node_key: ahead.reads[r] for r in ahead.frontier}
+            ref_at = {r.node_key: r for r in ahead.frontier}
             steps = plan_hop(hop, [ahead.node(r) for r in ahead.frontier], reached, seen)
             end_at = {s.point: read_at[s.point.node].resolved[s.link.link] for s in steps}
             kept, capped = take_steps(steps, after=after, room=room)
@@ -1545,7 +1594,7 @@ class _Walk:
                     kinds.append((node, (end.namespace, end.source_uri), end.tags))
                 edge = _edge(s.node, s.link, s.other, hop, self.ix)
                 served.append(_Served(s.point, edge, node, _proofs(read_at[s.point.node], s.link)))
-                unresolved.append((s.link, end))
+                served_ends.append(_ServedEnd(s.link, _at(ref_at[s.point.node]), end, edge, node))
             if capped:
                 last = served[-1].point if served else after
                 assert last is not None  # a page reaches one node at least before the cap
@@ -1554,7 +1603,7 @@ class _Walk:
             if not ahead.frontier:
                 break
         await _with_kinds(self.scope.org, kinds)
-        _record_unresolved(unresolved)
+        _record_unresolved(await _with_entities(self.scope.org, served_ends))
         return LinkWalk(
             nodes,
             served,
@@ -1627,7 +1676,11 @@ class _Walk:
             edge = _edge(seed.address, link, end.address, 1, self.ix)
             served.append(_Served(point, edge, other, _proofs(nl, link)))
         await _with_kinds(self.scope.org, kinds)
-        _record_unresolved((link, nl.resolved[link.link]) for link in page)
+        ends = [
+            _ServedEnd(link, _at(seed), nl.resolved[link.link], s.edge, s.node)
+            for link, s in zip(page, served, strict=True)
+        ]
+        _record_unresolved(await _with_entities(self.scope.org, ends))
 
         def resume(point: WalkPoint) -> NextCall:
             again = WalkCursor(mode, 1, cursor.node, point.position, self.as_of)
@@ -1941,9 +1994,10 @@ async def expand(
     items whose rows are out of reach. One paged end read serves the items of every hit,
     a second only items sharing a key with one already read or following other
     relations. Hits of one item share its expansion; a hit placed nowhere, or whose
-    address no link can name, has none. The answer retains the proof of every mirrored
-    copy the expansion rests on: each seed's and those its served links rest on
-    (`_admitted`)."""
+    address no link can name, has none. The entity ends of every hit resolve in one
+    `entity_read.resolve_links` call, as the hit's item mentions each (`_with_entities`).
+    The answer retains the proof of every mirrored copy the expansion rests on: each
+    seed's and those its served links rest on (`_admitted`)."""
     placed, seen = await _placed(scope, hits)
     shown: dict[Address, HitAt] = {}
     for at, hit in zip(placed, hits, strict=True):
@@ -1975,4 +2029,10 @@ async def expand(
         at: _expansion(seed, read[seed], req, limit, follows[seed.shown_namespace].ix, kinds)
         for at, seed in seeds.items()
     }
+    linked = [
+        _ServedEnd(link, at, read[seed].resolved[link.link], item.edge, item.node)
+        for at, seed in seeds.items()
+        for link, item in zip(read[seed].links[:limit], built[at].linked, strict=True)
+    ]
+    await _with_entities(scope.org, linked)
     return [built.get(at, _UNEXPANDED) if at is not None else _UNEXPANDED for at in placed]

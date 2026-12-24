@@ -958,6 +958,14 @@ flowchart TD
   deletes the alias rows they own. A user erasure leaves them: they are catalogue rows,
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
+- **Entity pairs.** The suggestions the entity suggestion pass writes and the decisions
+  admins make on them (`loom.entity_pairs`) name entity addresses, never a user's words
+  ([the suggestion pass](../../architecture/entity-identity.md#the-suggestion-pass)). A
+  namespace erasure deletes them (`entity_pairs.delete`). A user erasure keeps them, so
+  which pairs are decided does not change: `entity.erase_person` writes each row the
+  user decided or revoked again with that principal as `<erased>` and its words empty,
+  matched by the user's spellings as for usage labels, then deletes the older versions
+  that still name them.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
   takes every consent whose person is the user, or that the user set or revoked, under
   any spelling the directory ties to them, and a namespace erasure every consent that

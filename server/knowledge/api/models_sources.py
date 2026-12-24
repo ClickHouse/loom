@@ -74,6 +74,7 @@ from server.knowledge.domain.sources import (
     MAX_IGNORE_CHARS,
     MAX_IGNORE_ENTRIES,
     MAX_ITEMS,
+    MAX_NOTION_EXCLUSIONS,
     MAX_PAGE_STORE_IDS,
     MAX_PROJECTS,
     MAX_SLACK_CHANNELS,
@@ -1005,6 +1006,43 @@ class KnowledgeSourceRepositoryState(BaseModel):
     documents: int = 0
 
 
+class KnowledgeSourceTraversal(BaseModel):
+    """A notion source's reading of its workspace, as its sync passes left it: ids-free
+    counts and times. A generation reads every shared page and data-source row over as
+    many passes as it takes, then retires the stored pages it did not find and whose own
+    lookup says they are gone or kept out."""
+
+    # The current or last generation, from 1.
+    generation: int = 0
+    # listing: the generation reads the workspace; retiring: it looks up the stored pages
+    # it did not find; done: it ended, and the next starts when a full sync is due or asked.
+    phase: Literal["listing", "retiring", "done"] = "done"
+    # When the generation started and when it ended, ISO UTC; '' before.
+    started_at: str = ""
+    done_at: str = ""
+    # The entries left in the queue: databases, data sources, windows of rows, and pages;
+    # at most 5,000 of them pages, and pages found past them wait outside it, uncounted.
+    queue: int = 0
+    # When the last pass that left work in the queue ended, ISO UTC; '' before one.
+    checkpoint_at: str = ""
+    # A query stayed incomplete at its narrowest window, a window's query failed its every
+    # try, or a map passed LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS ids: the generation retires
+    # nothing and records no full reading.
+    incomplete: bool = False
+    # Search pages the store answered incomplete, in the generation's listing and in each
+    # pass's read of the edits since its stamp; the traversal and the queries read the rest.
+    search_incomplete: int = 0
+    # Data-source queries split by creation time because the store answered them incomplete.
+    partitioned_queries: int = 0
+    # Pages an exclusion item kept out in the generation, each counted once as it is kept
+    # out. A row the search lists in an excluded data source is never read and counts each
+    # time it is listed, so again when an expired search cursor restarts the listing.
+    excluded: int = 0
+    # Pages found where they sit could not be told, kept unwritten until a later read of
+    # their parent tells.
+    ancestry_unknown: int = 0
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -1631,6 +1669,12 @@ class KnowledgeSourceSync(BaseModel):
         description="github only: each repository the source has read, as the sync passes "
         "left it, by name, those removed from its items included, whose copies stay. Empty "
         "for other kinds and before the first pass.",
+    )
+    traversal: KnowledgeSourceTraversal | None = Field(
+        default=None,
+        description="notion with a workspace item only: where its reading of the workspace "
+        "stands, the generation, its phase and counters. Null for other sources and before "
+        "the first pass.",
     )
     held_now: int | None = Field(
         default=None,
@@ -2299,7 +2343,8 @@ class KnowledgeSourceListOutput(AudienceEcho):
 _ITEMS_DESCRIPTION = (
     f"The things the source reads, each an object with a `type`: "
     f"1-{MAX_ITEMS} for gdrive and github, for linear 1-{MAX_PROJECTS} projects, "
-    f"1-{MAX_TEAMS} teams or one workspace, 1-{MAX_PAGE_STORE_IDS} for notion and "
+    f"1-{MAX_TEAMS} teams or one workspace, for notion 1-{MAX_PAGE_STORE_IDS} pages and "
+    f"databases or one workspace with up to {MAX_NOTION_EXCLUSIONS} exclusions, and "
     f"1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
     f"{{type: folder, id, recursive (default false; subfolders to a depth of "
     f"{MAX_DEPTH}, at most {MAX_WALK_FOLDERS} subfolders per source)}}, "
@@ -2312,7 +2357,12 @@ _ITEMS_DESCRIPTION = (
     f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
     f"without case}}: an issue with an ignored label or author is not written, and an "
     f"ignored commenter's comments are left out; "
-    f"notion: {{type: page | database, id}}; "
+    f"notion: {{type: page | database, id}}, or one {{type: workspace}} (every page and "
+    f"data-source row shared with the integration, on a shared source and never beside "
+    f"pages or databases) with {{type: exclude_data_source, id (a data source's id or a "
+    f"link to it, answered as its dashed id)}} and {{type: exclude_creator, id (a person's "
+    f"or an integration's id)}}, which keep out a data source's rows, the pages a creator "
+    f"made and every page under either; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
     f"link ends with)}}, or {{type: team, id (a UUID) or key (ENG in ENG-12), include}} "
     f"or one {{type: workspace, include}} (every team the credential sees, never beside "

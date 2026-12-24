@@ -93,6 +93,10 @@ LINEAR_DATA_SETS = ("issues", "projects", "project_updates", "documents", "custo
 LINEAR_DEFAULT_INCLUDE = LINEAR_DATA_SETS[:-1]
 # A page store's page and database ids, together, at most.
 MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough to probe each
+# A page store source's exclusion items (`exclude_data_source`, `exclude_creator`), at most.
+MAX_NOTION_EXCLUSIONS = 100  # not a setting: the add and update ops' wire contract
+# A page store's item types that keep pages out of a workspace item's reading.
+NOTION_EXCLUSIONS = ("exclude_data_source", "exclude_creator")
 
 # The title a recording turn gives a transcript from its listing (source_sync_recording),
 # which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
@@ -200,6 +204,11 @@ SOURCE_PAUSE_MIGRATION = 365
 # is turned on only once every live process runs it: an older build's mining leg would
 # mine every read channel at once, whatever its notice said.
 SLACK_MINING_NOTICE_MIGRATION = 359
+# The migration whose build first reads a page store source's `workspace` item and its
+# exclusions (`NOTION_EXCLUSIONS`). Such a source is added or changed only once every live
+# process runs it: an older build would read it as a source with no page or database, and
+# a full turn of it would retire every copy the source holds.
+NOTION_WORKSPACE_MIGRATION = 378
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -229,7 +238,15 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
     "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
-    "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
+    "notion": {
+        "page": frozenset({"id"}),
+        "database": frozenset({"id"}),
+        "workspace": frozenset(),
+        # A data source's id, or a page-store link to it, stored as its dashed id.
+        "exclude_data_source": frozenset({"id"}),
+        # A person's or an integration's id (a dashed UUID).
+        "exclude_creator": frozenset({"id"}),
+    },
     "linear": {
         "project": frozenset({"id", "slug_id"}),
         "team": frozenset({"id", "key", "include"}),
@@ -322,6 +339,7 @@ DOCUMENT_MAPS = frozenset(
         "file_waits",
         "pictures_checked",
         "child_pages",
+        "data_sources",
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
@@ -679,7 +697,7 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
         raise BadConfigError(f"config.{key}: a list of ids")
     ids: list[str] = []
     for value in raw:
-        normal = _page_store_id(value) if isinstance(value, str) else ""
+        normal = page_store_id(value) if isinstance(value, str) else ""
         if not normal:
             raise BadConfigError(f"config.{key}: {shown(value)} is not an id (32 hex digits)")
         if normal not in ids:
@@ -687,7 +705,7 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
     return ids
 
 
-def _page_store_id(value: str) -> str:
+def page_store_id(value: str) -> str:
     """The dashed lower-case form of an id given with or without dashes, or ""."""
     hexes = value.strip().lower().replace("-", "")
     if not re.fullmatch(r"[0-9a-f]{32}", hexes):
@@ -763,6 +781,11 @@ def item_bounds(kind: str) -> str:
         return (
             f"1 to {MAX_PROJECTS} project items, 1 to {MAX_TEAMS} team items or one workspace item"
         )
+    if kind == "notion":
+        return (
+            f"1 to {MAX_PAGE_STORE_IDS} page and database items, or one workspace item with up "
+            f"to {MAX_NOTION_EXCLUSIONS} exclusion items"
+        )
     return f"1 to {max_items(kind)} items"
 
 
@@ -778,6 +801,9 @@ def check_item_counts(kind: str, items: Sequence[Mapping[str, Any]], where: str)
     a tracker source's projects, teams and workspace each up to their own bound
     (`LINEAR_ITEM_BOUNDS`), any other kind's items up to `max_items` in all. Before short
     ids resolve the count is a lower bound (`named_count`)."""
+    if kind == "notion":
+        # Exclusions count against their own bound (`notion_item_rules`).
+        items = [i for i in items if i.get("type") not in NOTION_EXCLUSIONS]
     if kind != "linear":
         if named_count(items) > max_items(kind):
             raise BadConfigError(f"{where}: at most {max_items(kind)} items for a {kind} source")
@@ -807,6 +833,33 @@ def check_tracker_items(items: Sequence[Mapping[str, Any]], *, credential_mode: 
     if {"team", "workspace"} <= types:
         raise BadConfigError(
             "a workspace item reads every team the credential sees; remove the team items"
+        )
+
+
+def notion_item_rules(items: Sequence[Mapping[str, Any]], *, credential_mode: str) -> None:
+    """BadConfigError for page store items no source reads together: more than one
+    workspace item, a workspace item beside pages or databases, an exclusion with no
+    workspace item, more than MAX_NOTION_EXCLUSIONS exclusions, no item that reads pages,
+    or a workspace item or an exclusion on a source that does not hold its own token."""
+    types = [str(i.get("type") or "") for i in items]
+    workspaces = types.count("workspace")
+    exclusions = sum(t in NOTION_EXCLUSIONS for t in types)
+    if workspaces > 1:
+        raise BadConfigError("items: one workspace item at most")
+    if workspaces and {"page", "database"} & set(types):
+        raise BadConfigError(
+            "items: a workspace item reads every shared page; remove the page and database items"
+        )
+    if exclusions and not workspaces:
+        raise BadConfigError("items: exclusions apply to a workspace item")
+    if exclusions > MAX_NOTION_EXCLUSIONS:
+        raise BadConfigError(f"items: at most {MAX_NOTION_EXCLUSIONS} exclusion items")
+    if not {"page", "database", "workspace"} & set(types):
+        raise BadConfigError("items: a page, a database or a workspace")
+    if (workspaces or exclusions) and credential_mode != "shared":
+        raise BadConfigError(
+            "items: a workspace item reads with a shared integration token; a connected "
+            "account reads its own pages"
         )
 
 
@@ -846,13 +899,25 @@ def _item(kind: str, raw: Any, where: str, *, private: bool = False) -> dict[str
         return _repository_item(raw, where)
     if item_type == "team":
         return _team_item(raw, where)
-    if item_type == "workspace":
+    if item_type == "workspace" and kind == "linear":
         return {"type": "workspace"} | _include_field(raw, where)
     if item_type == "propose":
         return _propose_item(raw, where, private=private)
     item_id = raw.get("id")
-    if item_type in ("page", "database"):
-        normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
+    if kind == "notion" and item_type == "workspace":
+        return {"type": "workspace"}
+    if item_type == "exclude_data_source":
+        from server.knowledge.domain.source_links import notion_id  # it imports this module
+
+        normal = notion_id(item_id) if isinstance(item_id, str) else ""
+        if not normal:
+            raise BadConfigError(
+                f"{where}.id: exclude_data_source: a data source id or a link to it, not "
+                f"{shown(item_id)}"
+            )
+        return {"type": item_type, "id": normal}
+    if item_type in ("page", "database", "exclude_creator"):
+        normal = page_store_id(item_id) if isinstance(item_id, str) else ""
         if not normal:
             raise BadConfigError(f"{where}.id: {shown(item_id)} is not an id (32 hex digits)")
         return {"type": item_type, "id": normal}
@@ -937,7 +1002,9 @@ def item_data_sets(item: Mapping[str, Any]) -> tuple[str, ...]:
 
 def data_sets(src: KnowledgeSource) -> tuple[str, ...]:
     """The data sets a tracker source's team and workspace items read between them, in
-    LINEAR_DATA_SETS order; none for a source of project items."""
+    LINEAR_DATA_SETS order; none for a source of project items or of another kind."""
+    if src.kind != "linear":
+        return ()
     named = {
         d for i in src.items if i.get("type") in ("team", "workspace") for d in item_data_sets(i)
     }
@@ -1057,6 +1124,19 @@ def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [dict(i) for i in items if i.get("type") == "channel"]
 
 
+def probed_items(kind: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items a probe of a source of `kind` samples from: a slack source's channel
+    items, since its follow item's channels are checked by each sync turn; a page store
+    source's items but its exclusions, which are no readable thing and are checked on an
+    add or update alone (one whose data source is gone since keeps nothing out); every
+    item of any other kind."""
+    if kind == "slack":
+        return channel_items(items)
+    if kind == "notion":
+        return [i for i in items if i.get("type") not in NOTION_EXCLUSIONS]
+    return items
+
+
 def single_item(items: Iterable[Mapping[str, Any]], kind: str) -> dict[str, Any] | None:
     """A Slack source's one item of type `kind` (`follow` or `propose`), None when it
     holds none."""
@@ -1153,8 +1233,9 @@ def config_from_items(
 def fits_id_list(kind: str, items: list[dict[str, Any]]) -> bool:
     """Whether the id-list config form holds `items`: not when an item is a gdrive item
     other than a plain folder, there are more folders than the form holds, a project is
-    named only by its short id, or a tracker item is a team or the workspace, whose ids an
-    older build would read as projects."""
+    named only by its short id, a tracker item is a team or the workspace, whose ids an
+    older build would read as projects, or a page store item is neither a page nor a
+    database."""
     if not items or not all(item.get("id") for item in items):
         return False
     if kind == "gdrive":
@@ -1162,7 +1243,7 @@ def fits_id_list(kind: str, items: list[dict[str, Any]]) -> bool:
         return plain and len(items) <= MAX_FOLDERS
     if kind == "linear":
         return all(i["type"] == "project" for i in items)
-    return kind == "notion"
+    return kind == "notion" and all(i["type"] in ("page", "database") for i in items)
 
 
 def item_ids(items: list[dict[str, Any]], item_type: str) -> list[str]:
@@ -1492,12 +1573,22 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     return config_from_items(src.kind, src.items, include_in(src.config))
 
 
-def stale_walk_keys(src: KnowledgeSource) -> tuple[str, ...]:
+def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None) -> tuple[str, ...]:
     """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
     walks no windows, so the keys of a walk by scope it ran before go
-    (`recording_scope.WALK_KEYS`); () for every other source."""
+    (`recording_scope.WALK_KEYS`), and a page store source without a workspace item
+    traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the source as it stood
+    before, read its workspace, its `child_pages` go too: the traversal's map holds every
+    page it knew, which a page turn would read as children of its own pages. () for every
+    other source."""
     if src.kind == "recording" and recording_scope.is_id_list(src.config):
         return recording_scope.WALK_KEYS
+    if src.kind == "notion":
+        # It imports this module.
+        from server.knowledge.domain.kinds.notion import CHILD_PAGES, WALK_KEYS, reads_workspace
+
+        if not reads_workspace(src.items):
+            return (*WALK_KEYS, CHILD_PAGES) if was and reads_workspace(was.items) else WALK_KEYS
     return ()
 
 
@@ -1774,10 +1865,11 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # The parts of a stored sync state a reader sees, with their types. The rest (`full`,
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`,
-# `LAST_OK_AT`, and a page store's `child_pages`) is the worker's own bookkeeping, a
-# removed source's `removal` the governance pass's (`REMOVAL_MARK`), and an assigned
-# source's `rate_budget` its admin's declared rate, which inspect answers to an admin.
-# `checks_held` and `checks_held_total` are derived from the stored record of held files
+# `LAST_OK_AT`, and a page store's `child_pages`, `data_sources`, `changes` and `queue`)
+# is the worker's own bookkeeping, a removed source's `removal` the governance pass's
+# (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate, which
+# inspect answers to an admin. `checks_held` and `checks_held_total` are derived from the
+# stored record of held files, and a page store's `traversal` from its traversal's state
 # (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
@@ -1917,6 +2009,10 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     shown.update(checks_held_shown(state))
     if repositories := repositories_shown(state):
         shown["repositories"] = repositories
+    from server.knowledge.domain.kinds.notion import traversal_shown  # it imports this module
+
+    if (traversal := traversal_shown(state)) is not None:
+        shown["traversal"] = traversal
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")
@@ -2185,6 +2281,7 @@ __all__ = [
     "MAX_IGNORE_CHARS",
     "MAX_IGNORE_ENTRIES",
     "MAX_ITEMS",
+    "MAX_NOTION_EXCLUSIONS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
     "MAX_SLACK_CHANNELS",
@@ -2193,6 +2290,8 @@ __all__ = [
     "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "NOTION_EXCLUSIONS",
+    "NOTION_WORKSPACE_MIGRATION",
     "PASSED_STATUSES",
     "PAUSED",
     "POLICY_COLLECTION_WIDE",
@@ -2278,8 +2377,10 @@ __all__ = [
     "mirror_uri_suffix",
     "named_count",
     "normalize_name",
+    "notion_item_rules",
     "options_in",
     "owner_only",
+    "page_store_id",
     "parse_config",
     "parse_data_sets",
     "parse_include",
@@ -2288,6 +2389,7 @@ __all__ = [
     "paused_option",
     "private_access",
     "private_slack",
+    "probed_items",
     "prompt_not_before",
     "propose_item",
     "reads_as_added",

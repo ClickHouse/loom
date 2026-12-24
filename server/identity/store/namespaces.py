@@ -88,6 +88,29 @@ async def classifications(
     return {str(r["namespace"]): str(r["classification"]) for r in rows}
 
 
+async def owners(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The `owner_email` of each of `namespaces` that has a directory row."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "owner_email"),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            list(namespaces),
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            """
+            SELECT namespace, owner_email FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+            LIMIT {n:UInt32}
+            """,
+            params={"org": org, "ns": list(namespaces), "n": len(namespaces)},
+        )
+    return {str(r["namespace"]): str(r["owner_email"] or "") for r in rows}
+
+
 LIFECYCLE_COLUMNS = (
     "namespace",
     "archived_on",

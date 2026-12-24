@@ -47,6 +47,9 @@ STALE_TERM = "stale_term"
 # The kind of the rows that rest on a memory that changed after they were written or last
 # confirmed (`server.memory.app.upstream_worklist`): one entry a row and edge.
 UPSTREAM_CHANGED = "upstream_changed"
+# The kind of the memories that name something a replaced or set-aside decision was about
+# (`server.memory.app.names_replaced_worklist`): one entry a memory.
+NAMES_REPLACED = "names_replaced"
 # The kind of the agents' document drafts waiting for a person, listed by the knowledge
 # plane.
 DOCUMENT_DRAFT = "document_draft"
@@ -415,6 +418,17 @@ KINDS: tuple[Kind, ...] = (
         row=False,
         listing_role="writer",
     ),
+    Kind(
+        kind=NAMES_REPLACED,
+        reason=(
+            "The memory names something a replaced or set-aside decision was about. Read the "
+            "decision, then correct the memory; if a person says it still holds, confirm it "
+            "with memory.verify."
+        ),
+        settle_op="memory.verify",
+        settle_role="writer",
+        row=False,
+    ),
 )
 
 # The kinds that count a caller below admin less than an admin: only its own corrections
@@ -596,7 +610,7 @@ class Entry:
     # edge's newest change as the wire lists it, how many rows at the upstream key changed
     # on the edge, how many notes the upstream's change raises, and the dependent row's
     # kind (`record_kinds`) and its own state, refuted or set aside, each None unless it
-    # has one. None under every other kind.
+    # has one. None under every other kind, but the identity under `NAMES_REPLACED`.
     user_id: str | None = None
     session_id: str | None = None
     upstream: Mapping[str, Any] | None = None
@@ -604,6 +618,10 @@ class Entry:
     upstream_dependents_flagged: int | None = None
     dependent_kind: str | None = None
     dependent_state: str | None = None
+    # Under `NAMES_REPLACED`, with the memory's `user_id` and `session_id`, the newest
+    # replaced decision it names something of, as the wire lists it; None under every other
+    # kind.
+    replaced: Mapping[str, Any] | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
@@ -640,9 +658,10 @@ def may_list(kind: Kind, caller: Caller) -> bool:
 class Counted:
     """One kind read for the caller, with its whole count. `capped`: the read stopped
     at a scan cap, so `total` is a floor. `groups`: under `UPSTREAM_CHANGED` the changed
-    upstream keys with an open note, a floor too when capped; None under every other
-    kind. `open_conflicts`: under `conflict` the open conflicts, two rows that name each
-    other being one; None under every other kind."""
+    upstream keys with an open note, and under `NAMES_REPLACED` the decisions its memories
+    are listed under, a floor too when capped; None under every other kind.
+    `open_conflicts`: under `conflict` the open conflicts, two rows that name each other
+    being one; None under every other kind."""
 
     kind: Kind
     total: int

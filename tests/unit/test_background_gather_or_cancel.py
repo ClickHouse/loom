@@ -1,10 +1,11 @@
 """`gather_or_cancel` re-raises the first error unwrapped, and only once every
 sibling has been cancelled and has stopped; `bounded_gather` on it starts no awaitable
-after the first failure."""
+after the first failure and closes every coroutine it never started."""
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 import pytest
 
@@ -45,18 +46,25 @@ async def test_with_no_error_it_returns_every_result_in_order() -> None:
     assert await gather_or_cancel(value(1), value(2)) == [1, 2]
 
 
+class _Stopped(BaseException):
+    """A failure that is not an Exception, as a stopped pass's is."""
+
+
 @pytest.mark.asyncio
-async def test_bounded_gather_starts_nothing_after_the_first_failure() -> None:
-    """Fails when an awaitable whose slot the first failure freed is started: its work
-    would begin only to be cancelled. The one never started is closed, not left to warn
-    that it was never awaited."""
+@pytest.mark.parametrize("error", [ValueError, _Stopped])
+async def test_bounded_gather_starts_nothing_after_the_first_failure(
+    error: type[BaseException],
+) -> None:
+    """Fails when an awaitable whose slot the first failure freed is started, a failure
+    that is a BaseException alone included: its work would begin only to be cancelled.
+    The one never started is closed, not left to warn that it was never awaited."""
     started: list[str] = []
     stopped: list[str] = []
 
     async def fails() -> None:
         started.append("fails")
         await asyncio.sleep(0.01)
-        raise ValueError("first")
+        raise error("first")
 
     async def slow(name: str) -> None:
         started.append(name)
@@ -66,10 +74,38 @@ async def test_bounded_gather_starts_nothing_after_the_first_failure() -> None:
             stopped.append(name)
 
     waiting = slow("waiting")
-    with pytest.raises(ValueError, match="first"):
+    with pytest.raises(error, match="first"):
         await bounded_gather(2, [slow("running"), fails(), waiting])
     assert (started, stopped) == (["running", "fails"], ["running"])
-    assert waiting.cr_frame is None, "closed"
+    assert inspect.getcoroutinestate(waiting) == inspect.CORO_CLOSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns", [1, 2], ids=["before the tasks run", "while two wait"])
+@pytest.mark.parametrize("return_exceptions", [False, True])
+async def test_a_cancelled_bounded_gather_closes_every_coroutine_it_never_started(
+    turns: int, return_exceptions: bool
+) -> None:
+    """Fails when a coroutine of a cancelled gather is left unclosed, to warn that it was
+    never awaited: one waiting for a slot, or one whose task the cancel reached before its
+    first step (a deadline that ends the caller in the loop turn the gather began)."""
+    stopped: list[int] = []
+
+    async def slow(n: int) -> None:
+        try:
+            await asyncio.sleep(60)
+        finally:
+            stopped.append(n)
+
+    aws = [slow(n) for n in range(3)]
+    gather = asyncio.create_task(bounded_gather(1, aws, return_exceptions=return_exceptions))
+    for _ in range(turns):
+        await asyncio.sleep(0)
+    gather.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await gather
+    assert stopped == ([0] if turns > 1 else [])
+    assert [inspect.getcoroutinestate(aw) for aw in aws] == [inspect.CORO_CLOSED] * 3
 
 
 @pytest.mark.asyncio

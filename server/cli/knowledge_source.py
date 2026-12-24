@@ -893,6 +893,15 @@ def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> 
         default=[],
         help=f'An item to {verb} as JSON, such as {{"type": "folder", "id": "..."}}; repeatable',
     )
+    if not prefix:
+        p.add_argument(
+            "--exclude-data-source",
+            action="append",
+            default=[],
+            metavar="ID_OR_LINK",
+            help="notion, beside a workspace item: a data source whose rows are not read, by "
+            "its id or a link to it (an exclude_data_source item); repeatable",
+        )
 
 
 def _kind_option(p: argparse.ArgumentParser) -> None:
@@ -1290,14 +1299,17 @@ def _included(
 
 
 def _all_items(args: argparse.Namespace, prefix: str = "") -> list[dict[str, Any]] | None:
-    """The `--{prefix}item-json` and `--{prefix}item` items, in that order, or None with
-    the reason printed."""
+    """The `--{prefix}item-json`, `--{prefix}item` and, unprefixed, `--exclude-data-source`
+    items, in that order, or None with the reason printed."""
     attr = prefix.replace("-", "_")
     given = _item_objects(getattr(args, f"{attr}item_json"), f"--{prefix}item-json")
     if given is None:
         return None
     typed = _typed_items(getattr(args, f"{attr}item"), f"--{prefix}item")
-    return None if typed is None else given + typed
+    if typed is None:
+        return None
+    excluded = [] if prefix else getattr(args, "exclude_data_source", None) or []
+    return given + typed + [{"type": "exclude_data_source", "id": v} for v in excluded]
 
 
 def _option_form(annotation: Any) -> str:
@@ -2187,7 +2199,8 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     """An add's items as its body sends them: a recording source's meetings or config in
     `config`, another kind's links and item objects; None, with the reason printed, for
     items the kind does not take."""
-    if args.kind.strip().lower() == "recording":
+    kind = args.kind.strip().lower()
+    if kind == "recording":
         return _recording_items(args)
     if args.participants_notified:
         print("--participants-notified: recording only", file=sys.stderr)
@@ -2195,13 +2208,15 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     if args.meeting_id or args.recording_links or args.config is not None:
         print(_MEETING_ID_ALONE, file=sys.stderr)
         return None
-    if not args.link and not args.item_json and not args.item:
+    excluded = getattr(args, "exclude_data_source", None)
+    if not args.link and not args.item_json and not args.item and not excluded:
         print("give --link, --item or --item-json", file=sys.stderr)
         return None
     items = _all_items(args)
     if items is None:
         return None
-    items, include = _included(items, args.include)
+    # A tracker source's data sets go into its items; another kind's include is the call's.
+    items, include = _included(items, args.include) if kind == "linear" else (items, args.include)
     return {
         **({"items": items} if items else {}),
         **({"links": args.link} if args.link else {}),
@@ -2212,7 +2227,7 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
 def _recording_items(args: argparse.Namespace) -> dict[str, Any] | None:
     """A recording add's `config`: its meeting ids, or the `--config` file's object, with
     the statement `--participants-notified` makes; None with the reason printed."""
-    if args.link or args.item_json or args.item:
+    if args.link or args.item_json or args.item or getattr(args, "exclude_data_source", None):
         print(_RECORDING_ITEMS, file=sys.stderr)
         return None
     if args.backfill_days is not None:
@@ -2475,6 +2490,8 @@ def _item_flags(args: argparse.Namespace, prefix: str = "") -> list[str]:
         flags += [f"--{prefix}item-json", item]
     for item in getattr(args, f"{attr}item", None) or []:
         flags += [f"--{prefix}item", item]
+    for value in [] if prefix else getattr(args, "exclude_data_source", None) or []:
+        flags += ["--exclude-data-source", value]
     return flags
 
 
@@ -2958,6 +2975,7 @@ _UPDATE_CHANGES = (
     "link",
     "item",
     "item_json",
+    "exclude_data_source",
     "remove_link",
     "remove_item",
     "remove_item_json",

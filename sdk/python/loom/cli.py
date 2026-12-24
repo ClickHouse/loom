@@ -2,7 +2,8 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
 agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
-stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+stewardship | tasks | git-hook | session | runs | guardrails | why | pr | catch-up |
+questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -142,6 +143,11 @@ prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `co
 writes `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,
 `loom git-hook uninstall` removes it and `loom git-hook status` says whether it is
 installed (`loom git-hook --help`).
+
+`loom session show` prints what one coding session cost and which memories it was served, your
+latest in this checkout's repository unless you name one, and `loom session list` lists your
+sessions (`loom session --help`).
+
 `loom runs` lists your active runs with their state, worktree, branch and checks, or with
 `--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`
 prints a namespace's runs, `loom runs grade` records whether a closed run's result held
@@ -267,6 +273,7 @@ from loom import (
     cli_review,
     cli_runs,
     cli_secrets,
+    cli_session,
     cli_skill,
     cli_sources,
     cli_stewardship,
@@ -332,6 +339,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),
     ("git-hook", cli_git_hook),
+    ("session", cli_session),
     ("runs", cli_runs),
     ("guardrails", cli_guardrails),
     ("why", cli_why),

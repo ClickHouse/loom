@@ -643,7 +643,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
-    asked._private_notes = True
+    asked._private_notes = asked._names_replaced = True
     asked._parked = plan.parked
     return asked
 

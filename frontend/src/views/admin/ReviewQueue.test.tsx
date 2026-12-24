@@ -1182,6 +1182,22 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Nothing here rests on a change any more")).toBeNull();
   });
 
+  // Fails when the tab counts one of its two kinds alone, or hides while only memories that
+  // name something of a replaced decision wait.
+  it("counts the changed upstreams and the replaced decisions in one tab", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ upstream_changed: 2, names_replaced: 3 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Upstream changes5"]), WAIT);
+    cleanup();
+    resetReviewWork();
+    useStore.setState({ reviewWork: {} });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ names_replaced: 3 }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Upstream changes3"]), WAIT);
+  });
+
   // Fails if the Suggestions tab shows while none wait, hides while some do, or does not
   // count them; the page's worklist count leaves them out, so the page counts them in a
   // worklist read of their own.
