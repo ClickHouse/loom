@@ -108,8 +108,9 @@ class AssistantSettings(BaseModel):
     # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
     # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
     assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
-    # Characters of the source catalogue in a corpus answer's system block; past it, item
-    # descriptions, then item names, then counts and dates are left out, and a line says so.
+    # Characters of the source catalogue in a corpus answer's system block. A facet-fields
+    # line takes up to a quarter of it first; past the rest, item descriptions, then item
+    # names, then counts and dates are left out, and a line says so.
     assistant_catalog_chars: Annotated[int, LIVE] = Field(default=12000, ge=1000, le=64000)
     # Characters of the namespace guide in a corpus answer's system block, its heading and
     # fence included, cut at a line break with a note when longer; 0, or a bound too small

@@ -508,6 +508,18 @@ def test_a_name_only_a_refusal_a_miss_or_the_history_holds_stays_unknown(
     assert _citations(events)["unknown_names"] == ["context.go"]
 
 
+def test_a_name_only_a_search_that_found_nothing_holds_stays_unknown(shipped: Path) -> None:
+    said = "Set `LOOM_FOO_BAR` to 1."
+    # A code search that finds no file names the identifier it was sent in its reason.
+    why = "no indexed file mentions the identifier 'LOOM_FOO_BAR': it is not defined"
+    missed = {"results": [], "abstain": True, "abstain_reason": why}
+    searched = Receipt("code.search", {"query": "LOOM_FOO_BAR"}, missed, "model_tool", 1)
+    assert asyncio.run(citations.unknown_names(said, [searched])) == ["LOOM_FOO_BAR"]
+    hit = {"results": [{"path": "deploy/env.sh", "snippet": "export LOOM_FOO_BAR=1"}]}
+    found = Receipt("code.search", {"query": "LOOM_FOO_BAR"}, hit, "model_tool", 1)
+    assert asyncio.run(citations.unknown_names(said, [found])) == []
+
+
 def test_a_name_is_quoted_only_whole_and_in_its_case(shipped: Path) -> None:
     assert names.quoted(["context.go"], ["see mycontext.go and context.go.bak"]) == frozenset()
     assert names.quoted(["context.go"], ["Context.Go"]) == frozenset()

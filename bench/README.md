@@ -394,9 +394,11 @@ External harnesses with loom plugged in live in their own folders:
   document source, else it stops with `withheld`, and reads each answer's ledger row
   through ClickHouse (`--ch-url`) to withhold a line whose answer ran outside corpus
   mode. `run --set aggregates` asks 20 count questions and passes a line when a counting
-  call of the answer answered (from the ledger) and, where the question's document set
-  is cut, the answer gives the count as a lower bound; it stops with `withheld` when the
-  instructions or the namespace's guide hold a SQL statement to copy.
+  call of the answer answered (from the ledger) and, where a statement the answer cites
+  read a document set that was cut, the answer gives the count as a lower bound; its
+  `cut_set` questions reach that cut only on a namespace where more documents hold their
+  word than a document set holds (`LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS`). It stops with
+  `withheld` when the instructions or the namespace's guide hold a SQL statement to copy.
   `run --set unanswerable` asks 20 questions no source answers and passes an answer that
   holds the corpus abstention ("The indexed sources do not answer this.") with support
   `none`. Both pass on 18 of 20 by default. The sources answer every question of the

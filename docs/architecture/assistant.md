@@ -184,15 +184,17 @@ of one of the answer's own reads that answered holds it verbatim: in the same ca
 inside a longer name (`mycontext.go` holds no `context.go`), so a file or setting name a
 document writes can be quoted (`names.quoted` in `server/assistant/domain/names.py`). A
 refused call, a repeat and the caller's history are no read, so none of them makes a name
-known. Neither does a result, or an item of one, that found nothing (`found` false, or
-null on an item left unread), though it echoes the `source_uri` the call sent. Nor does a
-field that echoes the call rather than what it read: `applied` and `cut` at any depth of a
-result (each section of a `search.query` result carries its own, whose next call repeats
-the query), the `statement`, `columns` and `doc_sets` of `insights.query` (ClickHouse
-names an unnamed column by its expression) and the `columns` and `receipt` of
-`knowledge.query` (`server/assistant/app/citations.py`). A returned row
-does, even one that holds a literal the statement selected: a row is what the read
-returned, and the answer's step shows the statement that selected it. Arbitrary result
+known. Neither does a read that found nothing, by the rule support reads its calls with
+(`found` false, an empty found list or an abstention): a fetch that missed echoes the
+`source_uri` it was sent, and a code search that abstains names the identifier it was
+sent in its reason. Nor does an item of a read of several that found nothing (`found`
+false, or null when left unread), nor a field that echoes the call rather than what it
+read: `applied` and `cut` at any depth of a result (each section of a `search.query`
+result carries its own, whose next call repeats the query), the `statement`, `columns`
+and `doc_sets` of `insights.query` (ClickHouse names an unnamed column by its expression)
+and the `columns` and `receipt` of `knowledge.query` (`server/assistant/app/citations.py`).
+A returned row does, even one that holds a literal the statement selected: a row is what
+the read returned, and the answer's step shows the statement that selected it. Arbitrary result
 text cannot supply source identifiers for verification. A verified citation proves that
 evidence was returned, not that every sentence is entailed by it. Each citation check
 records whether that source was returned to this answer. Support for an uncited answer
@@ -383,11 +385,11 @@ call, since two runs with different sets differ only there. One with every comme
 dropped is the SQL the call sent, under rule 2. A text no call returned or sent is
 unverified as unread. The check reads only the answer's own receipts, in process, and runs
 no statement. The assistant reads `statement`, `sql_digest`, `columns`, `rows` and
-`truncated` from an `insights.query` result and `rows`, `truncated` and `receipt.sql` from
-a `knowledge.query` result, and both ops keep those fields' names and meaning
-(`tests/unit/test_insights_query_fields.py`). Ask AI shows each statement under
-its step ([steps](#steps)) and has no control that runs `insights.query`: the op stays out
-of the dashboard (`server/operations/dashboard.py`).
+`truncated` from an `insights.query` result and `rows`, `truncated`, `receipt.sql` and
+`receipt.params` from a `knowledge.query` result, and both ops keep those fields' names
+and meaning (`tests/unit/test_insights_query_fields.py`). Ask AI shows each statement
+under its step ([steps](#steps)) and has no control that runs `insights.query`: the op
+stays out of the dashboard (`server/operations/dashboard.py`).
 
 ### What an answer searched
 

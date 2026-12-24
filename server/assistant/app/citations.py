@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Final
 
+from server.assistant.app import evidence
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import names
 from server.help.app import docs as help_docs
@@ -29,10 +30,10 @@ _ECHOES_BY_OP: Final[Mapping[str, frozenset[str]]] = {
 async def unknown_names(answer_text: str, receipts: Sequence[Receipt]) -> list[str]:
     """The op and LOOM_* names `answer_text` writes that this build neither serves nor
     documents and that no result of `receipts`, the answer's reads that answered, holds
-    verbatim (`names.quoted`) outside a miss and the fields that echo its call (`_read`);
-    none when the documentation cannot be read, since every name it writes would then
-    look unknown. A refused call, a repeat and the caller's history are no receipt, so
-    none of them makes a name known."""
+    verbatim (`names.quoted`) where it found something, outside the fields that echo its
+    call (`_read`); none when the documentation cannot be read, since every name it
+    writes would then look unknown. A refused call, a repeat and the caller's history are
+    no receipt, so none of them makes a name known."""
     ix = await help_docs.index()
     if ix is None:
         return []
@@ -45,11 +46,13 @@ async def unknown_names(answer_text: str, receipts: Sequence[Receipt]) -> list[s
 
 def _read(receipt: Receipt) -> Iterator[str]:
     """Every string `receipt`'s result holds, at any depth, outside the fields that echo
-    its call: its op's at the top (`_ECHOES_BY_OP`), `_ECHOES` below it. A result or an
-    item of one that found nothing (`_missed`) read nothing, so none of its strings
-    counts. A field of the read's own data with one of those names is skipped too, which
-    can leave a name unknown but never makes one known."""
-    if _missed(receipt.result):
+    its call: its op's at the top (`_ECHOES_BY_OP`), `_ECHOES` below it. A read that found
+    nothing, as the support rule reads it (`evidence.call_row`), and an item of a read of
+    several left unread (`_missed`) read nothing, so none of their strings counts: a code
+    search that abstains names the identifier it was sent in its reason. A field of the
+    read's own data with one of those names is skipped too, which can leave a name
+    unknown but never makes one known."""
+    if not evidence.call_row(receipt).found:
         return
     echoes = _ECHOES_BY_OP.get(receipt.op, _ECHOES)
     stack: list[Any] = [value for key, value in receipt.result.items() if key not in echoes]
@@ -64,10 +67,10 @@ def _read(receipt: Receipt) -> Iterator[str]:
             stack.extend(item)
 
 
-def _missed(value: Mapping[str, Any]) -> bool:
-    """Whether `value` found nothing: its `found` is false, or null on an item of a read of
-    several left unread. Such an answer still echoes the `source_uri` the call sent."""
-    return value.get("found", True) is not True
+def _missed(item: Mapping[str, Any]) -> bool:
+    """Whether `item`, of a read of several, found nothing: its `found` is false, or null
+    when it was left unread. Such an item still echoes the `source_uri` the call sent."""
+    return item.get("found", True) is not True
 
 
 # What `_known` built, and for which index: the index lives as long as the process.

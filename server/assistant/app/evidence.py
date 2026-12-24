@@ -29,6 +29,13 @@ log = logging.getLogger(__name__)
 _DOC_SETS = TypeAdapter(dict[str, DocSetSpec])
 
 
+def call_row(receipt: Receipt) -> rule.CallRow:
+    """`receipt` as its ledger row records whether it found anything (`out_found`,
+    `out_hits`): a miss, an empty found list and an abstention found nothing."""
+    projected = project_result(receipt.result, op_name=receipt.op)
+    return rule.CallRow(receipt.op, projected.get("out_found", ""), projected.get("out_hits", ""))
+
+
 def support(
     text: str,
     receipts: list[Receipt],
@@ -36,16 +43,10 @@ def support(
     *,
     unknown_names: list[str] | None = None,
 ) -> str:
-    rows = []
-    for receipt in receipts:
-        projected = project_result(receipt.result, op_name=receipt.op)
-        rows.append(
-            rule.CallRow(receipt.op, projected.get("out_found", ""), projected.get("out_hits", ""))
-        )
     return rule.support_of(
         [rule.VERIFIED if c.verified else rule.UNREAD for c in citations],
         text=text,
-        calls=rule.derive(rows),
+        calls=rule.derive([call_row(r) for r in receipts]),
         citable=ASSISTANT_CITABLE_OPS,
         no_data=ASSISTANT_NO_NAMESPACE_DATA_OPS,
         unknown_names=unknown_names,

@@ -6,7 +6,6 @@ docs/architecture/assistant.md#support."""
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -28,11 +27,21 @@ _EMPHASIS = re.compile(r"[*_`~]+")
 _SPACE = re.compile(r"\s+")
 
 
-def is_abstention(text: str, sentences: Sequence[str] = _ABSTENTIONS) -> bool:
-    """Whether `text` holds one of `sentences`, by default either abstention sentence, in
-    any case, with or without its period or Markdown emphasis."""
-    plain = _SPACE.sub(" ", _EMPHASIS.sub("", text)).casefold()
-    return any(sentence in plain for sentence in sentences)
+def _plain(text: str) -> str:
+    """`text` without Markdown emphasis, each run of whitespace one space, case-folded."""
+    return _SPACE.sub(" ", _EMPHASIS.sub("", text)).casefold()
+
+
+def holds_sentence(text: str, sentence: str) -> bool:
+    """Whether `text` holds `sentence`, an abstention sentence, in any case, with or
+    without its period or Markdown emphasis."""
+    return sentence in _plain(text)
+
+
+def is_abstention(text: str) -> bool:
+    """Whether `text` holds either abstention sentence (`holds_sentence`)."""
+    plain = _plain(text)
+    return any(sentence in plain for sentence in _ABSTENTIONS)
 
 
 @dataclass(frozen=True)

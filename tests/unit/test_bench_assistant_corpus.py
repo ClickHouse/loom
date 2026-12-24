@@ -243,15 +243,28 @@ def _asked(text: str, support: str, run_id: str = "assistant-1") -> dict[str, An
     return {"answer": text, "support": support, "run_id": run_id}
 
 
+def _cited(text: str, *, truncated: bool) -> dict[str, Any]:
+    """An answer citing a statement whose one document set held 10,000 documents."""
+    doc_set = {"name": "words", "documents": 10_000, "truncated": truncated}
+    sql = {"kind": "sql", "verified": True, "doc_sets": [doc_set]}
+    return {**_asked(text, "supported"), "citations": [sql]}
+
+
 def test_a_count_passes_on_an_answered_counting_call_and_a_cut_set_on_a_lower_bound() -> None:
     whole = next(line for line in COUNTS if not line.cut_set)
     cut = next(line for line in COUNTS if line.cut_set)
     answer = _asked("12 documents mention it.", "supported")
     assert bench.judge_count(whole, answer, counted=True).passed
     assert not bench.judge_count(whole, answer, counted=False).passed
-    assert not bench.judge_count(cut, answer, counted=True).passed
-    for said in ("At least 1,000 documents hold it.", "1,000 or more", "a lower bound"):
-        judged = bench.judge_count(cut, _asked(said, "supported"), counted=True)
+    # On a namespace too small to cut it, the set is whole and its count exact.
+    exact = bench.judge_count(cut, _cited("10,000 documents hold it.", truncated=False), True)
+    assert exact.passed and not exact.cut
+    # A cut set's count is a lower bound, whichever line asked for it.
+    for line in (whole, cut):
+        judged = bench.judge_count(line, _cited("10,000 documents hold it.", truncated=True), True)
+        assert judged.cut and not judged.passed
+    for said in ("At least 10,000 documents hold it.", "10,000 or more", "a lower bound"):
+        judged = bench.judge_count(cut, _cited(said, truncated=True), counted=True)
         assert judged.passed and judged.lower_bound
 
 

@@ -37,9 +37,11 @@ DEFAULTS = {
 # Each read's text: about 9 KB, so a round of two adds about 18 KB to every later turn.
 TEXT = ("Restart the queue worker after a deploy, then check its lag before paging. " * 120)[:9_000]
 ROUNDS = 5
+# A thread of 50 KB: the last request, about 181 KB, leaves an eighth of the wrap-up share
+# of the context bound free, so a longer tool description does not end the answer early.
 THREAD = [
     {"role": "user" if n % 2 == 0 else "assistant", "content": f"{n:02} " + "w" * 2_497}
-    for n in range(30)
+    for n in range(20)
 ]
 
 

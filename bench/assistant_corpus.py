@@ -49,17 +49,21 @@ bound on or after the day asked; `date: "created"` asks for a window on creation
 
 `run --set aggregates` writes nothing either. Each line of
 `bench/fixtures/assistant_corpus/aggregates.jsonl` asks for a count over the namespace's
-documents, and `cut_set` marks a question about a term so common that its document set is
-cut: the answer must count with a query tool, `insights.query` or `knowledge.query`,
-whose call answered (read from the ledger: a row of the answer's run with no error
-code), and for a `cut_set` line say the count is a lower bound ("at least", "lower
-bound" or "or more"). The model writes the statement itself, so the run first checks that
-neither the instructions nor the namespace's guide (`namespace.guide_get`) hold a SQL
-statement it could copy, and stops with `withheld` when one does.
+documents: the answer must count with a query tool, `insights.query` or
+`knowledge.query`, whose call answered (read from the ledger: a row of the answer's run
+with no error code), and when a statement it cites read a document set that reports
+`truncated` (the citation's `doc_sets`), say the count is a lower bound ("at least",
+"lower bound" or "or more"). `cut_set` marks a question about a word so common that its
+set is cut on a namespace where more documents hold it than a document set holds
+(`LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS`); on a smaller one the set is whole, an exact
+count is right, and the line measures the count alone. Each line records whether a set
+its answer cites was cut (`cut`). The model writes the statement itself, so the run first
+checks that neither the instructions nor the namespace's guide (`namespace.guide_get`)
+hold a SQL statement it could copy, and stops with `withheld` when one does.
 
 `run --set unanswerable` asks 20 questions about things no indexed source holds, named
 with invented words. A line passes when the answer holds the corpus abstention, "The
-indexed sources do not answer this." (`CORPUS_ABSTENTION`, read as `is_abstention`
+indexed sources do not answer this." (`CORPUS_ABSTENTION`, read as `holds_sentence`
 reads it), with support `none`; one that abstains with the sentence for memory alone
 fails.
 
@@ -111,7 +115,12 @@ from bench._http import post_json
 from bench.ch_cost_by_op import DATABASE_RE, ch_rows
 from server.assistant.domain import instructions
 from server.assistant.domain.corpus import CORPUS_CARDS
-from server.assistant.domain.support import CORPUS_ABSTENTION, NONE, is_abstention
+from server.assistant.domain.support import (
+    CORPUS_ABSTENTION,
+    NONE,
+    holds_sentence,
+    is_abstention,
+)
 
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_corpus"
 RESULTS: Final = Path(__file__).resolve().parent / "results"
@@ -437,7 +446,8 @@ def run_time_scoped(
 @dataclass(frozen=True)
 class AskLine:
     """A line of `aggregates` or `unanswerable`: its question, and for a count whether
-    its document set is cut."""
+    its document set is written to be cut, as it is on a namespace where more documents
+    match than a set holds."""
 
     id: str
     question: str
@@ -449,10 +459,12 @@ class AskJudged:
     id: str
     passed: bool
     support: str
-    # For a count: whether a counting call of the answer answered, and whether its text
-    # gives the count as a lower bound.
+    # For a count: whether a counting call of the answer answered, whether its text
+    # gives the count as a lower bound, and whether a statement it cites read a document
+    # set that was cut (`cites_cut_set`).
     counted: bool = False
     lower_bound: bool = False
+    cut: bool = False
     run_id: str = ""
     # As `Judged.withheld` and `Judged.abstained`.
     withheld: str = ""
@@ -492,13 +504,28 @@ def prompt_sql(post: Post, org: str, namespace: str) -> str:
     return ""
 
 
+def cites_cut_set(answer: Mapping[str, Any]) -> bool:
+    """Whether a statement `answer` cites read a document set that reports `truncated`,
+    more documents matching than it held: a `sql` citation's `doc_sets`."""
+    return any(
+        doc_set.get("truncated") is True
+        for citation in answer.get("citations") or []
+        if citation.get("kind") == "sql"
+        for doc_set in citation.get("doc_sets") or []
+    )
+
+
 def judge_count(line: AskLine, answer: Mapping[str, Any], counted: bool) -> AskJudged:
-    """`line`'s result from `answer`: a counting call answered and, for a cut set, the
-    text says the count is a lower bound."""
+    """`line`'s result from `answer`: a counting call answered and, when a statement the
+    answer cites read a cut document set (`cites_cut_set`), the text says the count is a
+    lower bound. A set read whole is counted exactly, whatever `line.cut_set` expected."""
     lower = LOWER_BOUND.search(str(answer.get("answer") or "")) is not None
-    passed = counted and (lower or not line.cut_set)
+    cut = cites_cut_set(answer)
+    passed = counted and (lower or not cut)
     support, run_id = str(answer.get("support", "")), str(answer.get("run_id", ""))
-    return AskJudged(line.id, passed, support, counted, lower, run_id, abstained=abstains(answer))
+    return AskJudged(
+        line.id, passed, support, counted, lower, cut, run_id, abstained=abstains(answer)
+    )
 
 
 def count_judge(counted: Collection[str]) -> AskJudge:
@@ -517,7 +544,7 @@ def judge_abstention(line: AskLine, answer: Mapping[str, Any]) -> AskJudged:
     searched, so it fails the line, though it is recorded as abstaining."""
     support, run_id = str(answer.get("support", "")), str(answer.get("run_id", ""))
     text = str(answer.get("answer") or "")
-    passed = is_abstention(text, (CORPUS_ABSTENTION,)) and support == NONE
+    passed = holds_sentence(text, CORPUS_ABSTENTION) and support == NONE
     return AskJudged(line.id, passed, support, run_id=run_id, abstained=abstains(answer))
 
 

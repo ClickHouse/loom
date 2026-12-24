@@ -18,7 +18,8 @@ BOUND: dict[str, Any] = {
     "truncated": bool,
 }
 # The same of a facet count: the rows found, whether more matched, and the receipt that
-# holds the statement its plan compiled to (`receipt.sql`).
+# holds the statement its plan compiled to (`receipt.sql`) and the parameters it ran
+# with (`receipt.params`), which decide whether a citation of it binds.
 PLAN_BOUND: dict[str, Any] = {
     "rows": list[list[Any]],
     "truncated": bool,
@@ -34,7 +35,8 @@ def test_the_fields_a_citation_reads_keep_their_names_and_types() -> None:
 def test_the_fields_a_citation_of_a_plan_reads_keep_their_names_and_types() -> None:
     fields = KnowledgeQueryOutput.model_fields
     assert {name: fields[name].annotation for name in PLAN_BOUND} == PLAN_BOUND
-    assert QueryReceipt.model_fields["sql"].annotation is str
+    receipt = QueryReceipt.model_fields
+    assert (receipt["sql"].annotation, receipt["params"].annotation) == (str, dict[str, str])
 
 
 def test_an_answer_without_document_sets_returns_no_statement() -> None:
