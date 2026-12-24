@@ -555,24 +555,29 @@ strong links first, and counts the rest as capped.
 | a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links` and `assert_aliases`; no op calls them yet           |
 
 A derive reads each written source item's stored row, never a fetch: its contributors
-(`Contributor`) read the stored text, tags and fields with the source's profile, and
-run off the event loop for a wave over 16,384 characters (`anchoring.off_loop`) or
-whose items run extractors. Three are registered: field rules (`field:` asserters) and
-URLs in the text (`stated:`), both of the `links` class, as
+(`Contributor`) read the text an agent's read serves of it, tags and fields with the
+source's profile, and run off the event loop for a wave over 16,384 characters
+(`anchoring.off_loop`) or whose items run extractors. Three are registered: field rules
+(`field:` asserters) and URLs in the text (`stated:`), both of the `links` class, as
 [profiles and trust](#profiles-and-trust) says, and the profile's reference extractors
 (`extractor:`, the `extractors` class), as [reference extractors](#reference-extractors)
-says. A derive also writes the item's lookup alias and its derivation record. The lookup
-alias maps the canonical form of the item's address to its stored address, so a link
-that names the canonical form finds a mirrored copy. A derive never fails the document
-write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
-and its items' records read `pending`. The next sync turn the server runs for the source
-that wrote an item takes its `pending` record up again (`catch_up`, below): it derives a
-live item from its stored text and retracts a deleted one by its record. A source
-assigned to a worker subject has no such turn, since its turns run through the worker's
-ops (`source_worker_turns`). Its live item is derived again at its next write, and a
-deleted one keeps its rows until its address is written again or purged. A document no
-source wrote gets its lookup alias and record at its next write or from the
-re-derivation's alias pass
+says. The text is `item_links_write.served_text`: the stored text without the
+[hidden passages](living-documents.md#hidden-text) a read leaves out, a passage a person
+shows to agents and a hidden slide or sheet kept. So no link, mention or facet value
+comes from a passage an agent does not read, and a match across the place one was cut
+reads as an agent reads the text there. A person's choice of passages to show is a write
+of the item, whose derive reads the text it now serves. A derive also writes the item's
+lookup alias and its derivation record. The lookup alias maps the canonical form of the
+item's address to its stored address, so a link that names the canonical form finds a
+mirrored copy. A derive never fails the document write it follows: a failed wave is
+logged and counted (`loom.links.derive_deferred`), and its items' records read `pending`.
+The next sync turn the server runs for the source that wrote an item takes its `pending`
+record up again (`catch_up`, below): it derives a live item from its stored text and
+retracts a deleted one by its record. A source assigned to a worker subject has no such
+turn, since its turns run through the worker's ops (`source_worker_turns`). Its live item
+is derived again at its next write, and a deleted one keeps its rows until its address is
+written again or purged. A document no source wrote gets its lookup alias and record at
+its next write or from the re-derivation's alias pass
 ([re-deriving after a profile change](#re-deriving-after-a-profile-change)), which also
 retracts one deleted in a failed wave by its `pending` record; a deleted document whose
 `pending` mark failed too keeps its rows until its address is written again or purged.
@@ -885,22 +890,19 @@ copy written again, or access to one that ends, before the answer is sent refuse
 answers the rule changes by key, the sums over the sample, and up to 50 items with up to
 20 links of each side: `added` (a key the item does not hold), `changed` (a key it holds
 whose authority, trust entry or attributes the change rewrites, shown as it would be
-stored) and `removed`. With extractors, each listed item also holds its first 10
-matches, each extractor's in the title, then in the body, in text order, each with its
-span, its text and up to 60 characters either side, the end it asserted and its outcome,
-and the sums gain `matched`, `read_in_part` (the items an extractor read in part) and
-`match_<reason>` for each drop reason. The plan, its matches and keys run over the text a
-read serves (`source_profile._as_served`, through `hidden_text.served`): a passage a read
-leaves out gives no match, link, key or count, and every span is an offset into that
-text. The write derives links over the stored text, passages included, so for an item
-with such a passage the dry run may list fewer links than the write adds, and list as
-removed a stored link only the passage states, which the write keeps. The served text
-joins the text either side of a cut, so a match across that place can show a link, key or
-facet value the write does not give; it is kept, since leaving it out would show where a
-passage was cut. A range check reads the highest number among the drawn items the caller
-may read, never the stored highest, which would count the items hidden from the caller.
-The answer carries the titles and match context of the items it lists, so the dry run is
-receipted as a read of each listed item at the revision it read
+stored) and `removed`. With extractors, each listed item also holds its first 10 matches,
+each extractor's in the title, then in the body, in text order, each with its span, its
+text and up to 60 characters either side, the end it asserted and its outcome, and the
+sums gain `matched`, `read_in_part` (the items an extractor read in part) and
+`match_<reason>` for each drop reason. The plan, its matches and keys read each item as a
+write's derive and key step read it (`item_links_write.served_text`, counted as a read by
+`hidden_reads.served`; `key_outputs.key_text`), so a passage a read leaves out gives no
+match, link, key, facet value or count in either, and every span is an offset into the
+text a read serves. A match across the place a passage was cut gives the dry run the link
+or key it gives the write. A range check reads the highest number among the drawn items
+the caller may read, never the stored highest, which would count the items hidden from
+the caller. The answer carries the titles and match context of the items it lists, so the
+dry run is receipted as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
@@ -972,45 +974,50 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   keeps the live links it did not state again as stored.
 - **Keys.** A write whose stored row names the sync as its author, as the derive's
   `written_by_source` reads it (the sync's own, or a rechunk or reindex of a synced
-  item's unchanged text, which `writes._author_for` leaves to the sync), keys its chunks
-  before it takes the source's claim (`key_outputs.keyed`): the item's profile as the
-  derive reads it (`key_outputs.key_profile`, through `source_profile.for_item`) and, for
-  a range check of a key output, the highest numbers stored in its container
+  item's unchanged text, which `writes._author_for` leaves to the sync), keys its
+  chunks before it takes the source's claim (`key_outputs.keyed`): the item's profile
+  as the derive reads it (`key_outputs.key_profile`, through `source_profile.for_item`)
+  and, for a range check of a key output, the highest numbers stored in its container
   (`source_profile.known_numbers`), then `extraction.key_matches`, the derive's scan of
   the body under the same filters and order for the extractors with a key output, which
   share a match limit, a scan budget and, for the rules a deployment wrote, 8,192
   characters of reads of their own (a match past the limit gives no key and is counted
-  `key_capped`, and an extractor whose scan stops short `key_read_in_part`). A candidate
-  in a hidden passage (`MatchContext.hidden`) is counted `key_hidden` before the dedupe
-  and the limit, so a value the text hides first and shows later keys the chunk where it
-  shows. Then `item_keys.spans_of` drops a value past 128 characters (`key_too_long`),
-  and `item_keys.assign` gives `<kind>:<value>` to every chunk that holds the whole
-  match, or else to the chunk its start falls in, or, for a start in the padding before
-  a chunk the match reaches, to that chunk: a write cuts each hidden passage into chunks
-  of its own, so no key goes to one, nor to a held value's chunk, whose keys the insert
-  clears. The extractors with a key output, and no other, compile and match in one
-  worker-thread call however short the text, as the derive's run in a worker thread; a
-  range check reads its numbers first, with the rules compiled in a thread of their own.
-  A write whose row names another author, of a worker's copy, or of an
-  item no source names keys nothing; a profile read that fails fails the write, and a
-  stored row this build cannot decode keys nothing, as its derive fails and leaves the
-  record `pending`. A write whose head moved before its claim, planned again there, is
-  refused (`HeadMoved`, retried) when the new plan gives its row the sync as author or
-  takes that away, since its chunks were keyed for the first plan's author. A
-  hidden-text recheck cuts a synced text again when its new passages change the section
-  split, show a passage of a text whose row keeps the sync as its author under a profile
-  with a key output, which may hold a match its write gave no key, or change at all
-  while its chunks hold keys, since a copy of the chunks would keep a key a passage
-  hidden only now holds; it keys the new chunks the same way and hands their digest to
-  its derive, and reads the profile only for a cut or a passage shown. Keys are not
-  embedded, so `embed_input_sha256` is unchanged and a keys-only rewrite reuses every
-  vector. The dry run runs the same matcher over each kept row, as a read serves its
-  text, in the contributors' thread step (`preview_plan`'s `beside`): a passage the read
-  keeps (a hidden slide or sheet, or one a person showed to agents) gives no key and is
-  counted `key_hidden`, and one it leaves out is not read. Its range checks read the
-  highest number among the sampled items its caller may read, and
-  `key_outputs.document_keys` gives the keys a profile's key outputs put on a stored
-  row's chunks, none for an ingested file's, whose chunks hold only its artifact's keys.
+  `key_capped`, and an extractor whose scan stops short `key_read_in_part`). They read
+  the text a read serves when no person shows a passage (`key_outputs.key_text`): a
+  passage a read leaves out gives no key and nothing around it, and a match across the
+  place it was cut keys as that text reads it. A person's choice is not read, since it
+  re-flags the stored chunks and keeps their keys, so a passage a person shows gives no
+  key either. A candidate in a hidden slide or sheet, which stays in that text
+  (`MatchContext.hidden`), is counted `key_hidden` before the dedupe and the limit, so
+  a value hidden first and shown later keys the chunk where it shows. Then
+  `item_keys.spans_of` drops a value past 128 characters (`key_too_long`), and
+  `item_keys.assign` gives `<kind>:<value>`, at the match's offsets in the stored text
+  (`hidden_text.stored_span`), to every chunk that holds the whole match, or else to
+  the chunk its start falls in, or, for a start in the padding before a chunk the match
+  reaches, to that chunk: a write cuts each hidden passage into chunks of its own, so
+  no key goes to one, nor to a held value's chunk, whose keys the insert clears. The
+  extractors with a key output, and no other, compile and match in one worker-thread
+  call however short the text, as the derive's run in a worker thread; a range check
+  reads its numbers first, with the rules compiled in a thread of their own. A write
+  whose row names another author, of a worker's copy, or of an item no source names
+  keys nothing; a profile read that fails fails the write, and a stored row this build
+  cannot decode keys nothing, as its derive fails and leaves the record `pending`. A
+  write whose head moved before its claim, planned again there, is refused
+  (`HeadMoved`, retried) when the new plan gives its row the sync as author or takes
+  that away, since its chunks were keyed for the first plan's author. A hidden-text
+  recheck cuts a synced text again when its new passages change the section split, show
+  a passage of a text whose row keeps the sync as its author under a profile with a key
+  output, which may hold a match its write gave no key, or change at all while its
+  chunks hold keys, since a copy of the chunks would keep a key a passage hidden only
+  now holds; it keys the new chunks the same way and hands their digest to its derive,
+  and reads the profile only for a cut or a passage shown. Keys are not embedded, so
+  `embed_input_sha256` is unchanged and a keys-only rewrite reuses every vector. The
+  dry run runs the same matcher over the same text of each kept row in the
+  contributors' thread step (`preview_plan`'s `beside`), its spans offsets into the
+  text a read serves. Its range checks read the highest number among the sampled items
+  its caller may read, and `key_outputs.document_keys` gives the keys a profile's key
+  outputs put on a stored row's chunks, none for an ingested file's, whose chunks hold
+  only its artifact's keys.
 - **Checks.** An apply, a dry run and an add refuse an id two entries take
   (`extractor_duplicate`), an unknown default, more extractors than the deployment runs,
   an id a field rule has, a rule or container rule that does not compile, a key output
@@ -1599,11 +1606,15 @@ matched without case, stored as listed), `number`, `version` (`1.2.3`, its parts
 `datetime` (UTC, 1900 to 2299), `duration` (seconds, from a number or ISO 8601),
 `boolean`, `person` (a person's entity address) and `address`. A rule with `multi` off
 holds its first value and counts each other one it reads as `multi`. Rules are data: the
-module holds no label, heading or taxonomy. A value is never read from a passage the
-stored text hides, nor by a `capture` rule from a fenced block or an inline code span of
-the text, and a heading inside a hidden passage opens no section. A derive reads the
-text, its sections and its code only for the rules that read them, so a profile of
-metadata and title rules makes no pass over the text.
+module holds no label, heading or taxonomy. The rules read the text a read serves, as
+every contributor does, so a passage a read leaves out gives no value, and no match
+around a value reads it. A value is never read from a passage that text keeps (a hidden
+slide or sheet, one a person shows to agents), nor by a `capture` rule from a fenced
+block or an inline code span of the text, and a heading inside a hidden passage opens no
+section. A value's span is stored as offsets into the stored text
+(`hidden_text.stored_span`), as `knowledge.get` places it. A derive reads the text, its
+sections and its code only for the rules that read them, so a profile of metadata and
+title rules makes no pass over the text.
 
 **Drops.** A raw value that is not stored is counted under its rule and reason:
 `empty`, `too_long` (a keyword, person or address past 256 characters), `enum_unknown`,
@@ -1671,11 +1682,11 @@ shows them beside an item's properties.
 **Dry run.** A profile dry run lists each sampled item's facet values under the change,
 added and removed first, at most 50 an item, with the totals `facets_added`,
 `facets_removed`, `facets_unchanged` and `facets_dropped`, and drops by
-`facet:<rule id>:<reason>`. `facets_dropped` counts the values dropped, as the sync
-does: a template that matched no generation is listed among an item's drops
+`facet:<rule id>:<reason>`. `facets_dropped` counts the values dropped, as the sync does:
+a template that matched no generation is listed among an item's drops
 (`template_unmatched`) and drops no value. It writes nothing, and reads each item as a
-read serves its text (`source_profile._as_served`), so a passage a read leaves out gives
-no value.
+write's derive does (`item_links_write.served_text`), so it lists the values the write
+gives.
 
 ## Erasure
 
@@ -1742,6 +1753,13 @@ replica, and after a rollback below 324 the rows already written are still read.
 census, the erasure steps and the purge already cover the tables, so a row a later build
 writes is erased by this one ([rule 602](rolling-upgrades.md#the-rules)). A build that
 predates `links` names the field in `ignored_args` and answers no graph.
+
+A build whose derive reads the text a read serves and one whose derive reads the stored
+text own the same asserters and digest a profile alike, so neither marks the other's
+records behind. A link, mention, facet value or key an earlier build took from a hidden
+passage stays until the item is derived or written again, and no read filters it, since
+a link row holds no offset that would tell which text it came from
+([rule 742](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

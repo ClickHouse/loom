@@ -12,9 +12,11 @@ from dataclasses import replace
 from server.knowledge.domain import facets, hidden_text, reference_rules
 from server.knowledge.domain.facets import (
     COUNT_PREFIX,
+    INPUT_TEXT,
     RULE_UNKNOWN,
     TEMPLATE_UNMATCHED,
     FacetInput,
+    FacetValue,
 )
 from server.knowledge.domain.item_links import Contribution, DeriveInput
 from server.knowledge.domain.section_split import Section, detect_sections
@@ -25,14 +27,16 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     by reason on its record (`facet:<reason>`), and each template rule no generation of
     which matched and each stored rule of a kind this build does not read, whose live
     values the write keeps. A profile with no facet rule answers an empty result, so the
-    write tombstones every other facet the item still holds."""
+    write tombstones every other facet the item still holds. The rules read the text a
+    read serves (`DeriveInput.text`); a value's span over it is kept as offsets into the
+    stored text (`_at_stored`), as a read of the values places it."""
     stored = item.profile
     rules = stored.profile.facets
     unread = stored.unread_facet_rules()
     if not rules:
         return Contribution(facets=facets.FacetResult(unread=unread), counts=_unread(len(unread)))
     # One character for one, a lone surrogate as `?`: RE2 reads UTF-8, and every span
-    # stays an offset into the stored text.
+    # stays an offset into the text read.
     title = reference_rules.prepare(item.title).text
     # The text is prepared, its code scanned and its sections detected once per item,
     # and only for the rules that read them: a profile of metadata and title rules reads
@@ -64,7 +68,17 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     if unmatched := sum(res.unmatched.values()):
         counts[f"{COUNT_PREFIX}{TEMPLATE_UNMATCHED}"] += unmatched
     counts.update(_unread(len(unread)))
-    return Contribution(facets=replace(res, unread=unread), counts=dict(counts))
+    values = [_at_stored(v, item.cuts) for v in res.values] if item.cuts else res.values
+    return Contribution(facets=replace(res, values=values, unread=unread), counts=dict(counts))
+
+
+def _at_stored(v: FacetValue, cuts: tuple[tuple[int, int], ...]) -> FacetValue:
+    """`v` with its span of the text read as offsets into the stored text, which holds
+    `cuts` that text leaves out (`hidden_text.stored_span`)."""
+    span = v.explain.get("span")
+    if v.explain.get("input") != INPUT_TEXT or not isinstance(span, list):
+        return v
+    return replace(v, explain={**v.explain, "span": list(hidden_text.stored_span(cuts, *span))})
 
 
 def _unread(n: int) -> dict[str, int]:

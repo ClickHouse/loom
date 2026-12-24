@@ -970,14 +970,20 @@ ERROR_KEYS: dict[str, Any] = {
 }
 
 
-def _hiding(row: DocumentRow, passage: str) -> DocumentRow:
-    """`row` with the first `passage` of its text stored as hidden."""
-    start = row.content.index(passage)
-    span = hidden_text.HiddenSpan(
-        hidden_text.passage_sha256(passage), "markup_comment", "", start, start + len(passage)
-    )
+def _hiding(
+    row: DocumentRow, *passages: str | tuple[str, str], reason: str = "markup_comment"
+) -> DocumentRow:
+    """`row` with the first of each of `passages` in its text stored as hidden, for
+    `reason` or the reason a (passage, reason) pair names."""
+    spans = []
+    for passage in passages:
+        text, why = passage if isinstance(passage, tuple) else (passage, reason)
+        start = row.content.index(text)
+        sha = hidden_text.passage_sha256(text)
+        spans.append(hidden_text.HiddenSpan(sha, why, "", start, start + len(text)))
+    spans.sort(key=lambda s: s.start)
     return row.model_copy(
-        update={"hidden_json": hidden_text.spans_json([span], checked=True), "hidden_checked": 1}
+        update={"hidden_json": hidden_text.spans_json(spans, checked=True), "hidden_checked": 1}
     )
 
 
@@ -1027,19 +1033,28 @@ def _shown(row: DocumentRow, shown: bool) -> DocumentRow:
     return row.model_copy(update={"hidden_visible": visible})
 
 
-@pytest.mark.parametrize("shown", [True, False])
-async def test_a_preview_lists_no_key_in_a_hidden_passage_and_counts_one_a_read_serves(
-    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch, shown: bool
+@pytest.mark.parametrize(
+    ("reason", "shown", "counted"),
+    [("markup_comment", False, 0), ("markup_comment", True, 0), ("hidden_slide", False, 1)],
+)
+async def test_a_preview_lists_no_key_in_a_hidden_passage_and_counts_one_it_reads(
+    profile_world: ProfileWorld,
+    links: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    shown: bool,
+    counted: int,
 ) -> None:
-    """No hidden passage gives a key, as a write gives none. A passage a read serves (one
-    a person showed to agents) is counted `key_hidden`; one a read leaves out is not read
-    at all, so no count tells the caller what it holds."""
+    """No hidden passage gives a key, as a write gives none. The key step reads the text
+    a read serves with no passage shown, as a write keys it: a hidden slide stays in it
+    and is counted `key_hidden`; any other passage, shown to agents or not, is not read,
+    so no count tells the caller what it holds."""
     row = _ticket("https://tracker.example.com/acme/41", "Failed with error 62, then error 7.")
-    _sampling(monkeypatch, [_shown(_hiding(row, "error 7"), shown)])
+    _sampling(monkeypatch, [_shown(_hiding(row, "error 7", reason=reason), shown)])
     got = await source_profile.preview(SOURCE, _profile(extractors=[ERROR_KEYS]))
     (item,) = got.items
     assert [k.value for k in item.keys or ()] == ["62"] and item.keys_total == 1
-    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, int(shown))
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, counted)
 
 
 @pytest.mark.parametrize("shown", [True, False])
@@ -1056,7 +1071,7 @@ async def test_a_preview_lists_a_value_hidden_first_where_it_shows(
     (item,) = got.items
     at = text.rindex("error 62") - (0 if shown else len("error 62"))
     assert [(k.value, k.span) for k in item.keys or ()] == [("62", (at, at + len("error 62")))]
-    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, int(shown))
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 0)
 
 
 SMALL_PRINT = "[small print: also OPS-7]"
@@ -1102,21 +1117,24 @@ async def test_a_preview_reads_a_match_crossing_a_hidden_passage_as_a_read_serve
     assert "345" not in got.model_dump_json()
 
 
+# A mention whose capture runs on past the word that starts it.
+PROBE: dict[str, Any] = {
+    "id": "probe",
+    "pattern": r"(?P<w>\w+)(?P<x>.{1,200})",
+    "address": {"template": "https://x.example/{w}", "context": "none"},
+    "output": [{"type": "mention", "entity_kind": "ticket", "capture": "x"}],
+}
+
+
 async def test_a_preview_mention_captures_no_text_of_a_hidden_passage(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A defect: a mention's capture runs into the passage, and its end names the
     passage's words."""
-    probe = {
-        "id": "probe",
-        "pattern": r"(?P<w>\w+)(?P<x>.{1,200})",
-        "address": {"template": "https://x.example/{w}", "context": "none"},
-        "output": [{"type": "mention", "entity_kind": "ticket", "capture": "x"}],
-    }
     passage = "[small print: secret words]"
     row = _ticket("https://tracker.example.com/acme/41", f"Note one {passage} two")
     _sampling(monkeypatch, [_hiding(row, passage)])
-    got = await source_profile.preview(SOURCE, _profile(extractors=[probe]))
+    got = await source_profile.preview(SOURCE, _profile(extractors=[PROBE]))
     (item,) = got.items
     assert item.added and item.matches
     answer = got.model_dump_json()
@@ -1134,6 +1152,32 @@ async def test_a_preview_shows_a_match_in_a_passage_a_person_showed_to_agents(
         ("OPS-7", "See [small print: also ")
     ]
     assert [a.to for a in item.added] == ["https://tracker.example.com/OPS/7"]
+
+
+async def test_a_preview_shifts_every_span_by_the_passages_a_read_leaves_out_alone(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A passage a read leaves out, then a hidden slide it keeps: each span after the
+    first is shifted by that passage alone, a match in the slide shows where the served
+    text holds it, and the slide gives no key and is counted `key_hidden`."""
+    gone, slide = "[small print: QA-3]", "[slide: OPS-7 error 9]"
+    text = f"See {gone} then ENG-12 {slide} and error 62 here"
+    served = text.replace(gone, "")
+    row = _ticket("https://tracker.example.com/acme/41", text)
+    _sampling(monkeypatch, [_hiding(row, gone, (slide, "hidden_slide"))])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET, ERROR_KEYS]))
+    (item,) = got.items
+
+    def at(s: str) -> tuple[int, int]:
+        return served.index(s), served.index(s) + len(s)
+
+    assert [(m.text, m.span) for m in item.matches or ()] == [
+        ("ENG-12", at("ENG-12")),
+        ("OPS-7", at("OPS-7")),
+    ]
+    assert [(k.value, k.span) for k in item.keys or ()] == [("62", at("error 62"))]
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 1)
+    assert "QA" not in got.model_dump_json()
 
 
 async def test_a_preview_lists_no_key_of_an_ingested_file(
@@ -1249,6 +1293,47 @@ async def test_a_derive_writes_extractor_links_and_retracts_them_once_removed(
     _store_profile(links, _profile(), version=2)
     await item_links_write.on_wave([stored(row)])
     assert not [k for k in links.live(owner) if k[0].startswith("extractor:")]
+
+
+async def test_a_derive_writes_no_link_or_mention_from_a_passage_a_read_leaves_out(
+    links: Store,
+) -> None:
+    """A defect: the write links the reference and the URL a passage the original hid
+    states, and a mention's capture runs into it, so `knowledge.get` with `links` serves
+    the passage's words to agents, though it leaves the passage out. The derive reads
+    the text a read serves, as the dry run does; once a person shows the passage to
+    agents, the next derive reads it too."""
+    owner = "https://tracker.example.com/acme/41"
+    passage = "[small print: OPS-7 https://hidden.example.com/page secret words]"
+    text = f"Blocked by ENG-12 {passage} and QA-3, see https://docs.example.com/a"
+    row = _hiding(doc(owner, content=text), passage)
+    _store_profile(links, _profile(extractors=[TICKET, PROBE]))
+    await item_links_write.on_wave([stored(row)])
+    live = sorted((asserter, to) for asserter, _, to in links.live(owner))
+    assert [x for x in live if not x[0].startswith("extractor:docs/probe")] == [
+        ("extractor:docs/ticket_refs@1", "https://tracker.example.com/ENG/12"),
+        ("extractor:docs/ticket_refs@1", "https://tracker.example.com/QA/3"),
+        ("stated:text", "https://docs.example.com/a"),
+    ]
+    assert not [to for _, to in live if "OPS" in to or "hidden" in to or "secret" in to]
+    shown = row.model_copy(update={"hidden_visible": [hidden_text.passage_sha256(passage)]})
+    await item_links_write.on_wave([stored(shown.model_copy(update={"revision": 2}))])
+    tos = {to for _, _, to in links.live(owner)}
+    assert {"https://tracker.example.com/OPS/7", "https://hidden.example.com/page"} <= tos
+
+
+async def test_a_derive_reads_a_match_across_a_cut_passage_as_a_read_serves_it(
+    links: Store,
+) -> None:
+    """The served text joins the text either side of a passage it leaves out, and the
+    derive links what an agent reads there, as the dry run lists it; dropping the match
+    would show where the passage was cut. A defect: the write links the reference the
+    stored text holds before the passage."""
+    owner = "https://tracker.example.com/acme/41"
+    row = _hiding(doc(owner, content="Fixed in ENG-12[x: note]345 today."), "[x: note]")
+    _store_profile(links, _profile(extractors=[TICKET]))
+    await item_links_write.on_wave([stored(row)])
+    assert {to for _, _, to in links.live(owner)} == {"https://tracker.example.com/ENG/12345"}
 
 
 async def test_a_turn_keeps_no_counts_of_an_extractor_of_keys_alone(links: Store) -> None:

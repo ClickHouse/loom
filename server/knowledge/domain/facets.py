@@ -321,8 +321,9 @@ class FacetInput:
     # (`hidden_text.blank_ranges`), read once per item: hidden text opens no section.
     # Empty when no rule reads them (`reads_sections`).
     sections: Sequence[Section]
-    # The passages the stored text hides, which a served answer leaves out: no value is
-    # read of them. Sorted and apart, as stored.
+    # The hidden passages `text` keeps (a hidden slide or sheet, one a person shows to
+    # agents; a derive's text leaves the others out): no value is read of them. Sorted
+    # and apart.
     hidden: Sequence[tuple[int, int]] = ()
     # The text's fenced blocks and inline code spans, sorted and apart
     # (`reference_rules.code_spans`), scanned once per item: a capture rule over the

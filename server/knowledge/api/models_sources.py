@@ -443,7 +443,7 @@ class PreviewMatch(BaseModel):
     extractor: str
     # The text the match is in.
     field: Literal["title", "body"]
-    # Its characters in the field: start, end.
+    # Its characters in the field, as a read serves it: start, end.
     span: tuple[int, int]
     # The matched text, at most 200 characters.
     text: Annotated[str, CONTENT] = ""
@@ -465,7 +465,7 @@ class PreviewKey(BaseModel):
     kind: str
     # The key's value, case-folded as the extractor's match stores it.
     value: Annotated[str, CONTENT]
-    # The match's characters in the item's stored text: start, end.
+    # The match's characters in the text a read serves of the item: start, end.
     span: tuple[int, int]
 
 
@@ -551,9 +551,10 @@ class ProfilePreview(BaseModel):
     # output was not asserted; with a key output, keys for the key matches that give a
     # key, key_too_long and key_capped for those that give none (a value past 128
     # characters, past the item's match limit), key_hidden for the candidates in a
-    # hidden passage, counted before the exclusions, validators and repeats are checked,
-    # and key_read_in_part for the extractors whose scan stopped short; with a facet rule,
-    # facets_added, facets_removed, facets_unchanged and facets_dropped.
+    # hidden slide or sheet, the only passages the key step reads, counted before the
+    # exclusions, validators and repeats are checked, and key_read_in_part for the
+    # extractors whose scan stopped short; with a facet rule, facets_added,
+    # facets_removed, facets_unchanged and facets_dropped.
     totals: dict[str, int] = Field(default_factory=dict)
     # The rule ids an apply would add, remove and change, by profile key; `settings`
     # names the changed switches.

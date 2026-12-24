@@ -371,8 +371,56 @@ def served(
     if include:
         passages = tuple(_passage(s, s.start, excluded=excluded(s, visible)) for s in spans)
         return Served(content, 0, passages, False)
+    return served_spans(content, spans, visible)
+
+
+def served_spans(
+    content: str, spans: Sequence[HiddenSpan], visible: Collection[str] = ()
+) -> Served:
+    """`served` of `content` for `spans` already verified against it (a write's marks, a
+    row's `row_spans`): the text without its excluded passages, the others listed."""
     text, cuts, kept = _without(content, spans, visible)
     return Served(text, len(cuts), kept, False, cuts)
+
+
+def stored_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[int, int]:
+    """A span of a served text, which leaves `cuts` of the stored text out (in order), as
+    offsets into the stored text: each end moved past the cuts before it, so a span
+    across the place a cut was made covers the cut."""
+    at = _stored_at(cuts, start, past=True)
+    return at, max(at, _stored_at(cuts, end, past=False))
+
+
+def served_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[int, int]:
+    """A span of the stored text as offsets into a served text, which leaves `cuts` of it
+    out (in order): each end moved back by the cuts before it, and an end inside a cut to
+    where the cut was made, so no offset says how long a left-out passage is."""
+    at = _served_at(cuts, start)
+    return at, max(at, _served_at(cuts, end))
+
+
+def _served_at(cuts: Sequence[tuple[int, int]], pos: int) -> int:
+    shift = 0
+    for a, b in cuts:
+        if b <= pos:
+            shift += b - a
+        elif a < pos:
+            return a - shift
+        else:
+            break
+    return pos - shift
+
+
+def _stored_at(cuts: Sequence[tuple[int, int]], pos: int, *, past: bool) -> int:
+    """Offset `pos` of a served text in the stored text; a cut made exactly there is
+    passed over when `past` (the character at `pos` follows it), else not."""
+    shift = 0
+    for a, b in cuts:
+        at = a - shift  # where the cut was made in the served text
+        if at > pos or (at == pos and not past):
+            break
+        shift += b - a
+    return pos + shift
 
 
 def served_slice(

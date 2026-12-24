@@ -2,7 +2,9 @@
 write that leaves the sync as its item's author keys the item's chunks with the key
 outputs of the item's source profile (`key_profile`) before it takes the source's
 claim (`keyed`), through the one matcher (`key_spans`) the dry run (`rows_matcher`)
-and a check of stored chunk keys (`document_keys`) read too.
+and a check of stored chunk keys (`document_keys`) read too. Each reads the text a read
+serves with no passage shown (`key_text`), so no key comes from a passage a read leaves
+out, and a write keys its chunks at the spans' offsets in the stored text.
 
 Keys never enter the embedding input, so a write that changes only keys reuses every
 stored vector. A search that names a key kind in `kinds` keeps the sources whose
@@ -72,7 +74,7 @@ class KeyProfile:
 
 def key_spans(stored: StoredProfile, inp: DeriveInput, hidden: Sequence[tuple[int, int]]) -> KeyRun:
     """The one matcher of key outputs: the item's facts, the key matches of the profile's
-    extractors with a key output over its body outside the passages it hides (`hidden`),
+    extractors with a key output over its body outside the passages it keeps (`hidden`),
     then the spans whose value fits, and the counts of what gives no key: the candidates
     in a hidden passage, the matches past the limit or whose value does not fit, and the
     extractors whose scan stopped short. ([], {}) for a profile with no key output. A
@@ -128,29 +130,55 @@ async def keyed(
     content: str,
     metadata: Mapping[str, Any],
     chunks: list[Chunk],
-    hidden: Sequence[tuple[int, int]],
+    spans: Sequence[hidden_text.HiddenSpan],
 ) -> Keyed:
     """`chunks` with the key outputs of the item's source profile (`key_profile`;
-    `item_keys.assign`), the passages `hidden` holds giving none, and the profile's
-    `keys` digest, which the write's derive stamps on the item's record; with no
-    profile, `chunks` as they are, digest ''. The digest is '' too when this build does
-    not run an extractor of the profile with a key output (`_runs_every_key_rule`): the
-    record then reads behind on `keys`, so a build that runs it keys the item again. The
-    extractors with a key output, and no other, compile and match in one worker-thread
-    call however short the text (`_compiled_spans`), as the derive's run, since a
-    deployment's rule may scan even a short text slowly. Only a range check of a key
-    output reads first, the highest number stored in the item's container
+    `item_keys.assign`) over `content` without its passages `spans`, verified
+    (`key_text`), each key at its span's offsets in `content` (`_at_stored`), and the
+    profile's `keys` digest, which the write's derive stamps on the item's record; with
+    no profile, `chunks` as they are, digest ''. The digest is '' too when this build
+    does not run an extractor of the profile with a key output (`_runs_every_key_rule`):
+    the record then reads behind on `keys`, so a build that runs it keys the item again.
+    The extractors with a key output, and no other, compile and match in one
+    worker-thread call however short the text (`_compiled_spans`), as the derive's run,
+    since a deployment's rule may scan even a short text slowly. Only a range check of a
+    key output reads first, the highest number stored in the item's container
     (`_known_numbers`)."""
     if profile is None:
         return Keyed(chunks, "")
     item, stored = profile.item, profile.stored
     known = await _known_numbers(item, stored.profile)
+    text = key_text(content, spans)
     inp = _key_input(
-        item, stored, (), known, title=title, text=content, tags=tags, metadata=metadata
+        item, stored, (), known, title=title, text=text.text, tags=tags, metadata=metadata
     )
-    spans, every = await asyncio.to_thread(_compiled_spans, stored, inp, hidden)
+    found, every = await asyncio.to_thread(_compiled_spans, stored, inp, _kept(text))
     digest = profile.digest if every else ""
-    return Keyed(item_keys.assign(chunks, spans) if spans else chunks, digest)
+    at = _at_stored(found, text.cuts)
+    return Keyed(item_keys.assign(chunks, at) if at else chunks, digest)
+
+
+def key_text(content: str, spans: Sequence[hidden_text.HiddenSpan]) -> hidden_text.Served:
+    """The text key outputs read of `content`, whose verified passages are `spans`: the
+    text a read serves when no person shows a passage (`hidden_text.served_spans`), so a
+    passage a read leaves out gives no key and nothing around it, while a hidden slide
+    or sheet stays in it and gives none (`_kept`). A person's choice is not read: it
+    re-flags the stored chunks and keeps their keys, so a passage a person shows gives
+    no key either, and a match across the place it was cut is read as if it were."""
+    return hidden_text.served_spans(content, spans)
+
+
+def _kept(text: hidden_text.Served) -> list[tuple[int, int]]:
+    """The passages `text` keeps, offsets into it: they give no key."""
+    return [(p.start, p.end) for p in text.passages]
+
+
+def _at_stored(spans: Sequence[KeySpan], cuts: Sequence[tuple[int, int]]) -> list[KeySpan]:
+    """`spans` of a served text as offsets into the stored text, which holds `cuts` that
+    text leaves out (`hidden_text.stored_span`): where a write's chunks were cut."""
+    if not cuts:
+        return list(spans)
+    return [KeySpan(s.kind, s.value, *hidden_text.stored_span(cuts, s.start, s.end)) for s in spans]
 
 
 async def _known_numbers(item: ItemRef, p: SourceProfile) -> Mapping[str, int]:
@@ -219,18 +247,26 @@ def _key_input(
 def rows_matcher(
     stored: StoredProfile, rows: Sequence[DocumentRow]
 ) -> Callable[[DeriveInput], KeyRun]:
-    """`key_spans` over the input of one of `rows`, with the passages its text holds
-    (`hidden_text.row_ranges`) giving no key, as `document_keys` reads a stored row: a
-    dry run's key step, which runs beside the contributors. The dry run passes each row
-    as a read serves it (`source_profile._as_served`): its text without the passages a
-    read leaves out, and the spans of the passages it keeps at their offsets there."""
-    # An ingested file's row is absent: its chunks hold its artifact's keys, none of a
+    """`key_spans` over the key text of one of the stored `rows` (`key_text` of its
+    `hidden_text.row_spans`), as `document_keys` reads it: a dry run's key step, which
+    runs beside the contributors. Each span is an offset into the text the input a
+    derive reads holds (`DeriveInput.text`, which leaves `DeriveInput.cuts` out), as
+    the dry run's matches are."""
+    # An ingested file's row is left out: its chunks hold its artifact's keys, none of a
     # key output.
-    hidden = {r.source_uri: hidden_text.row_ranges(r) for r in rows if not r.format}
+    by_uri = {r.source_uri: r for r in rows if not r.format}
 
     def run(inp: DeriveInput) -> KeyRun:
-        ranges = hidden.get(inp.item.owner_uri)
-        return ([], Counter()) if ranges is None else key_spans(stored, inp, ranges)
+        row = by_uri.get(inp.item.owner_uri)
+        if row is None:
+            return [], Counter()
+        text = key_text(row.content, hidden_text.row_spans(row))
+        spans, counts = key_spans(stored, replace(inp, text=text.text), _kept(text))
+        shown = [
+            KeySpan(s.kind, s.value, *hidden_text.served_span(inp.cuts, s.start, s.end))
+            for s in _at_stored(spans, text.cuts)
+        ]
+        return shown, counts
 
     return run
 
@@ -242,29 +278,31 @@ def document_keys(
     *,
     known_numbers: Mapping[str, int],
 ) -> frozenset[str]:
-    """The keys `<kind>:<value>` the key outputs of `stored` give the chunks of the
-    stored `row` when a write keys them as the sync's, its hidden passages left out:
+    """The keys `<kind>:<value>` the key outputs of `stored` give the chunks of the stored
+    `row` when a write keys them as the sync's, over the text a read serves (`keyed`):
     the key outputs' keys its chunks hold once written under that profile, since each
     key reaches a chunk the insert keeps it on, none of a held value's
     (`item_keys.assign`). No key for an ingested file's row (`row.format`), whose chunks
     follow its blocks and hold only its artifact's keys, which these leave out. Pure:
     `extractors` is `source_profile.compiled_extractors(stored.profile).compiled` and
-    `known_numbers` the highest numbers a range check reads (`source_profile.known_numbers`
-    for the row's owner address), both read by the caller."""
+    `known_numbers` the highest numbers a range check reads
+    (`source_profile.known_numbers` for the row's owner address), both read by the
+    caller."""
     if row.format:
         return frozenset()
     item = ItemRef(row.org, row.namespace, row.source_uri, row.revision)
+    text = key_text(row.content, hidden_text.row_spans(row))
     inp = _key_input(
         item,
         stored,
         extractors,
         known_numbers,
         title=row.title,
-        text=row.content,
+        text=text.text,
         tags=row.tags,
         metadata=json_object(row.metadata),
     )
-    spans, _ = key_spans(stored, inp, hidden_text.row_ranges(row))
+    spans, _ = key_spans(stored, inp, _kept(text))
     return frozenset(s.key for s in spans)
 
 

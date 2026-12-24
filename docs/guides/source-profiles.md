@@ -219,10 +219,10 @@ the key kind in `kinds` looks the query's terms up as its keys, so `search.query
   as the profile's schema checks every kind, and at most 32 characters
   (`profile_key_kind`). It is not a kind a source carries, such as `recording`, or
   `mcp` for a worker's source (`profile_key_kind_reserved`).
-- **Text.** Keys come from the body only, and never from a passage the text hides, so
-  no key holds hidden text. A value longer than 128 characters gives no key. A `range`
-  validator reads the highest number stored in the item's container, as it does for a
-  link.
+- **Text.** Keys come from the body only, read without the passages the text hides,
+  even one a person showed to agents, so no key holds hidden text or depends on it. A
+  value longer than 128 characters gives no key. A `range` validator reads the highest
+  number stored in the item's container, as it does for a link.
 - **Limit.** The extractors with a key output share the item's match limit and scan
   budget among themselves, in profile order, apart from the link and mention outputs,
   and your own rules among them read at most 8,192 characters of each item, as they do
@@ -326,30 +326,26 @@ A dry run checks the change and previews it on a stable sample of up to 200 of t
 source's stored items that you can read, with nothing written: the rule ids it adds,
 removes and changes, the links each item would gain, keep with a new authority, trust
 entry or attributes, and lose (up to 50 items and 20 links of each), and the counts of
-what the registry refuses and what is dropped. With extractors, each item lists its
-first 10 matches with their text, up to 60 characters either side and the end each
-asserted or why it asserted none, and the totals add what the extractors matched and
-dropped by reason (`match_out_of_range`, for example). With a key output, each item
-lists the first 20 keys a write would give its chunks, one for each key output of a
-match, with the characters each was matched at, and the totals count the key matches
-that give a key, those that give none (`key_too_long`, `key_capped`), the candidates in a
-hidden passage the preview reads (a hidden slide or sheet, or one a person showed to
-agents; `key_hidden`, counted before the exclusions, validators and repeats are checked)
-and the extractors whose scan stopped short (`key_read_in_part`); an item with a key is
-listed even when its links do not change. With a facet rule, each item lists its facet
-values under the change, added and removed ones first, up to 50, and what each facet rule
-dropped by reason, and the totals count `facets_added`, `facets_removed`,
-`facets_unchanged` and `facets_dropped`. The preview reads each item as an agent reads
-it: a [hidden passage](../features/knowledge.md#hidden-text) no person showed to agents
-gives no match, link, key, facet value or count, and the characters a match or key names
-count in that text. Applying the change still derives links from the whole stored text,
-so the preview may list fewer links than a write under the change adds. The text a read
-serves joins the text either side of a passage it leaves out, so the preview can also
-show a link, key or facet value from a match across that place, which the write does not
-give. A range check in a preview reads the highest number among the sampled items you can
-read. A dry run leaves a [read receipt](../architecture/read-receipts.md) of each item it
-lists, as a read of the item would. A writer of the namespace may preview a change, and a
-namespace administrator applies it. A refused rule names its place, such as
+what the registry refuses and what is dropped. With extractors, each item lists its first
+10 matches with their text, up to 60 characters either side and the end each asserted or
+why it asserted none, and the totals add what the extractors matched and dropped by
+reason (`match_out_of_range`, for example). With a key output, each item lists the first
+20 keys a write would give its chunks, one for each key output of a match, with the
+characters each was matched at, and the totals count the key matches that give a key,
+those that give none (`key_too_long`, `key_capped`), the candidates in a hidden slide or
+sheet, which give none either (`key_hidden`, counted before the exclusions, validators
+and repeats are checked) and the extractors whose scan stopped short
+(`key_read_in_part`); an item with a key is listed even when its links do not change.
+With a facet rule, each item lists its facet values under the change, added and removed
+ones first, up to 50, and what each facet rule dropped by reason, and the totals count
+`facets_added`, `facets_removed`, `facets_unchanged` and `facets_dropped`. The preview
+reads each item as a write under the change derives it, which is as an agent reads it: a
+[hidden passage](../features/knowledge.md#hidden-text) no person showed to agents gives
+no match, link, key, facet value or count, and the characters a match or key names count
+in that text. A range check in a preview reads the highest number among the sampled items
+you can read. A dry run leaves a [read receipt](../architecture/read-receipts.md) of each
+item it lists, as a read of the item would. A writer of the namespace may preview a
+change, and a namespace administrator applies it. A refused rule names its place, such as
 `profile.links[1].relation`. A change that sends neither `extractors` nor `container`
 does not check the stored extractors again, which passed when they were stored: it is
 refused only for a field rule that takes an extractor's id, or for turning `person_edges`

@@ -501,6 +501,8 @@ class _Page:
         `keys` digest, for its derive to stamp; any other is written again. Once
         `exhausted()`, no text is read and nothing is written: the items not reached are
         tried first next pass, so the page ends and files its state. The ones checked."""
+        # not served: the text keys each item's chunks or is written again as stored;
+        # only revisions and digests leave
         if not rows:
             return {}
         src, ns = self.work.src, self.namespace
@@ -518,9 +520,6 @@ class _Page:
                 unreached += [k.source_uri for k in batch]
                 continue
             at = {k.source_uri: k.revision for k in batch}
-            # not served: the text keys each item's chunks or is written again as stored;
-            # only revisions and digests leave
-
             # A copy written since the page's read was derived by that write.
             docs = [
                 r

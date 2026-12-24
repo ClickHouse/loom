@@ -1960,10 +1960,13 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
-- **Profile dry run.** A source profile's preview plans each item over the text a read serves
-  (`source_profile._as_served`): a passage a read leaves out gives no match, link, key or count. The write still derives
-  links over the stored text, so the preview may list fewer links than the write adds, and a match across the place a
-  passage was cut can show a link, key or facet value the write does not give.
+- **Derived links, facets and keys.** A source's derive reads each item's text as a read serves it
+  (`item_links_write.served_text`), so a passage a read leaves out gives no link, mention or facet value, and a match
+  across the place it was cut reads as an agent reads the text there. Key outputs read that text with no passage shown
+  (`key_outputs.key_text`): a person's choice re-flags the stored chunks and keeps their keys, so no passage gives a
+  key. A source profile's preview plans each item the same way, so it lists what a write would give, every span an
+  offset into the served text. A person's choice of passages to show is a write, whose derive reads the text it now
+  serves.
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).

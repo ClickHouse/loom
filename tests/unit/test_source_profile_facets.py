@@ -36,6 +36,7 @@ from tests.unit.source_profile_world import profile_world as profile_world  # th
 from tests.unit.test_item_links_write import NS, ORG, PERSON, Store, doc, stored
 from tests.unit.test_item_links_write import links as links  # the fixture
 from tests.unit.test_source_profile import _sampling, _ticket
+from tests.unit.test_source_profile_extractors import _hiding
 
 TEAM: dict[str, Any] = {
     "id": "team",
@@ -627,30 +628,49 @@ async def test_a_preview_counts_a_template_that_matched_nothing_apart_from_its_d
     assert got.totals["facets_dropped"] == 1
 
 
+# A capture whose value shows and whose match starts in the passage before it.
+OWNER: dict[str, Any] = {
+    "id": "owner",
+    "field": "owner",
+    "type": "keyword",
+    "rule": {"kind": "capture", "pattern": r"CODE\] (?P<value>\w+)"},
+}
+CODE_PASSAGE = "[small print: CODE]"
+
+
 async def test_a_preview_reads_no_facet_value_off_a_hidden_passage(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A defect: a capture whose value shows but whose match starts in a hidden passage
     lists the value, telling the caller how the passage ends. The preview plans the text
     a read serves, so the match does not exist there."""
-    passage = "[small print: CODE]"
-    row = _ticket("https://tracker.example.com/acme/41", f"Owner {passage} Alpha")
-    start = row.content.index(passage)
-    span = hidden_text.HiddenSpan(
-        hidden_text.passage_sha256(passage), "markup_comment", "", start, start + len(passage)
-    )
-    hidden = hidden_text.spans_json([span], checked=True)
-    _sampling(monkeypatch, [row.model_copy(update={"hidden_json": hidden, "hidden_checked": 1})])
-    owner = {
-        "id": "owner",
-        "field": "owner",
-        "type": "keyword",
-        "rule": {"kind": "capture", "pattern": r"CODE\] (?P<value>\w+)"},
-    }
-    got = await source_profile.preview(SOURCE, _profile(facets=[owner]))
+    row = _ticket("https://tracker.example.com/acme/41", f"Owner {CODE_PASSAGE} Alpha")
+    _sampling(monkeypatch, [_hiding(row, CODE_PASSAGE)])
+    got = await source_profile.preview(SOURCE, _profile(facets=[OWNER]))
     assert not any(i.facets for i in got.items)
     assert got.totals["facets_added"] == 0
     assert "Alpha" not in got.model_dump_json()
+
+
+async def test_a_derive_reads_no_facet_value_off_a_hidden_passage_and_stores_spans_as_stored(
+    links: Store,
+) -> None:
+    """A defect: the write stores a value whose match starts in a passage a read leaves
+    out, so `knowledge.get` serves a value that tells how the passage ends. The rules read
+    the text a read serves, and a value's span is stored as offsets into the stored text,
+    as a read of the values places it."""
+    text = f"Owner {CODE_PASSAGE} Alpha. Seen SEV-2."
+    row = _hiding(_ticket_doc(content=text), CODE_PASSAGE)
+    _store_profile(links, _profile(facets=[OWNER, SEV]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {"severity": ["2"]}
+    (sev,) = links.facets
+    at = text.index("SEV-2") + len("SEV-")
+    assert json.loads(sev["explain"]) == {"input": "text", "span": [at, at + 1]}
+    # A person shows the passage: the next derive reads it, as a read now serves it.
+    shown = row.model_copy(update={"hidden_visible": [hidden_text.passage_sha256(CODE_PASSAGE)]})
+    await item_links_write.on_wave([stored(shown.model_copy(update={"revision": 2}))])
+    assert links.live_facet_values(row.source_uri) == {"owner": ["Alpha"], "severity": ["2"]}
 
 
 async def test_a_preview_without_facet_rules_answers_no_facets(

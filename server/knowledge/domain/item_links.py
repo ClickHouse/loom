@@ -909,6 +909,8 @@ class DeriveInput:
     item: ItemRef
     owner_address: str  # canonical(owner_uri)
     title: str
+    # the text an agent's read serves of the stored row (`hidden_text.served`): no passage
+    # a read leaves out
     text: str
     tags: tuple[str, ...]
     metadata: Mapping[str, Any]
@@ -930,8 +932,12 @@ class DeriveInput:
     # there too
     facet_compiled: Mapping[str, Any] = field(default_factory=dict)
     facet_limit: int = 0
-    # the passages the stored text hides, which no facet value is read of
+    # the passages `text` keeps (a hidden slide or sheet, a passage a person shows to
+    # agents), offsets into it: no facet value is read of them
     hidden: tuple[tuple[int, int], ...] = ()
+    # the ranges of the stored text `text` leaves out, in order (`Served.cuts`): a facet
+    # value's span is stored as offsets into the stored text (`hidden_text.stored_span`)
+    cuts: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

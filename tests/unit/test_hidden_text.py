@@ -88,6 +88,36 @@ def test_served_keeps_a_labelled_passage_and_re_offsets_it() -> None:
     )
 
 
+def test_a_span_of_the_served_text_maps_to_the_stored_text_and_back() -> None:
+    """Each end of a served span moves past the cuts before it, a span across the place
+    a cut was made covers the cut, and a stored span maps back with no end inside a
+    cut, so no offset says how long a left-out passage is."""
+    content, spans = _joined(Part("Alpha one."), Part("Hidden.", "vanish"), Part("Beta two."))
+    s = served(content, spans)
+    assert s.text == "Alpha one.\n\nBeta two."
+    beta = s.text.index("Beta")
+    stored = hidden_text.stored_span(s.cuts, beta, beta + 4)
+    assert content[slice(*stored)] == "Beta"
+    assert hidden_text.served_span(s.cuts, *stored) == (beta, beta + 4)
+    one = s.text.index("one")
+    across = hidden_text.stored_span(s.cuts, one, beta + 4)
+    assert content[slice(*across)] == "one.\n\nHidden.\n\nBeta"
+    assert hidden_text.served_span(s.cuts, *across) == (one, beta + 4)
+    inside = content.index("Hidden")
+    assert hidden_text.served_span(s.cuts, inside, inside + 3) == (beta - 2, beta - 2)
+    assert hidden_text.stored_span((), 3, 5) == (3, 5)
+
+
+def test_served_spans_serves_verified_spans_as_served_does() -> None:
+    content, spans = _joined(Part("A."), Part("Hidden.", "vanish"), Part("Slide.", "hidden_slide"))
+    s = served(content, spans)
+    assert hidden_text.served_spans(content, hidden_text.spans_of(spans)) == s
+    shown = hidden_text.served_spans(
+        content, hidden_text.spans_of(spans), [hidden_text.passage_sha256("Hidden.")]
+    )
+    assert shown.text == content and shown.omitted == 0
+
+
 def test_include_lists_every_passage_over_the_stored_text() -> None:
     content, spans = _joined(Part("A."), Part("Hidden.", "vanish"), Part("Slide.", "hidden_slide"))
     s = served(content, spans, include=True)

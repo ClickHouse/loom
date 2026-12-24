@@ -40,7 +40,7 @@ from server.core.errors import OverloadedError
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
-from server.knowledge.app import anchoring, facet_rules, source_profile
+from server.knowledge.app import anchoring, facet_rules, hidden_reads, source_profile
 from server.knowledge.app.source_claims import ClaimNested, claim_sources
 from server.knowledge.domain import declared_links, hidden_text
 from server.knowledge.domain.addresses import canonical, end_kind, key
@@ -1011,15 +1011,33 @@ async def item_source(
     return _named(org, namespace, source_uri, 0, tags, registry)
 
 
+def served_text(row: DocumentRow, *, op: str = "") -> hidden_text.Served:
+    """The text an agent's read serves of `row`, which a derive reads (`hidden_text.served`
+    with the passages a person shows to agents): no link, mention or facet value comes
+    from a passage a read leaves out. A match's span is an offset into that text; a
+    facet value's is stored as one into the stored text (`DeriveInput.cuts`). A dry
+    run's read names its `op`, which counts stored spans that do not verify
+    (`hidden_reads.served`); a write's derive serves no text to a caller."""
+    if op:
+        return hidden_reads.served(row.content, row.hidden_json, row.hidden_visible, op=op)
+    return hidden_text.served(row.content, row.hidden_json, row.hidden_visible)
+
+
 def _derive_input(
-    d: _Derived, profile: StoredProfile, ext: Extracting = _NOT_EXTRACTING, *, notes: int = 0
+    d: _Derived,
+    profile: StoredProfile,
+    ext: Extracting = _NOT_EXTRACTING,
+    *,
+    notes: int = 0,
+    op: str = "",
 ) -> DeriveInput:
     row = d.row
+    served = served_text(row, op=op)
     return DeriveInput(
         item=d.item,
         owner_address=owner_address(row.source_uri),
         title=row.title,
-        text=row.content,
+        text=served.text,
         tags=tuple(row.tags),
         metadata=json_object(row.metadata),
         profile=profile,
@@ -1031,7 +1049,8 @@ def _derive_input(
         notes=notes,
         facet_compiled=ext.facet_compiled,
         facet_limit=settings.knowledge_facets_per_item_max,
-        hidden=tuple(hidden_text.row_ranges(row)) if profile.profile.facets else (),
+        hidden=tuple((p.start, p.end) for p in served.passages),
+        cuts=served.cuts,
     )
 
 
@@ -1041,15 +1060,15 @@ async def _derive(
     *,
     keyed: Mapping[tuple[str, str], str] | None = None,
 ) -> frozenset[tuple[str, str]]:
-    """Derive the source items of `pairs` (row, actor) from their stored text under
-    their source's profile, a namespace at a time, with `current` records that hold the
-    profile's version and class digests; a worker's copy, at an assigned source's
-    address, under `_WORKER_COPY_PROFILE`. `keyed`: the `keys` digest each item's stored
-    chunks were keyed or checked under, by (namespace, source_uri); an item it does not
-    name keeps its record's `keys` part. The sources derived, (registration namespace,
-    name), for the caller's `_after_removal` once its other steps ran. A profile row
-    that does not decode raises ProfileUnreadable, and a failed read as the store raised
-    it, before anything is written."""
+    """Derive the source items of `pairs` (row, actor) from the text a read serves of each
+    stored row (`served_text`) under their source's profile, a namespace at a time, with
+    `current` records that hold the profile's version and class digests; a worker's
+    copy, at an assigned source's address, under `_WORKER_COPY_PROFILE`. `keyed`: the
+    `keys` digest each item's stored chunks were keyed or checked under, by (namespace,
+    source_uri); an item it does not name keeps its record's `keys` part. The sources
+    derived, (registration namespace, name), for the caller's `_after_removal` once its
+    other steps ran. A profile row that does not decode raises ProfileUnreadable, and a
+    failed read as the store raised it, before anything is written."""
     items = await _derived_items(org, pairs)
     classes = derive_classes()
     named = frozenset(d.source for d in items)
@@ -1792,13 +1811,15 @@ async def preview_plan[T](
     *,
     notes: int = 0,
     beside: Callable[[DeriveInput], T] | None = None,
+    op: str = "",
 ) -> tuple[Plan, list[T]]:
     """What a derive of `rows`, stored copies of one source in one namespace, under
-    `profile` would do to their links: the registered contributors over each row, the
-    extractors of `ext`, read by the caller, keeping the first `notes` matches of each,
-    then `plan` alone, one owner a row in their order, nothing written and no record
-    read. With it, `beside` over each row's input in the contributors' step, its results
-    in the rows' order."""
+    `profile` would do to their links: the registered contributors over the input a
+    derive reads of each row (`served_text`, counted as a read of `op`), the extractors
+    of `ext`, read by the caller, keeping the first `notes` matches of each, then `plan`
+    alone, one owner a row in their order, nothing written and no record read. With it,
+    `beside` over each row's input in the contributors' step, its results in the rows'
+    order."""
     derived = [
         _Derived(
             r,
@@ -1811,7 +1832,7 @@ async def preview_plan[T](
         for r in rows
     ]
     made, extra = await _contribute_beside(
-        [_derive_input(d, profile, ext, notes=notes) for d in derived], beside
+        [_derive_input(d, profile, ext, notes=notes, op=op) for d in derived], beside
     )
     entries = [
         Entry(

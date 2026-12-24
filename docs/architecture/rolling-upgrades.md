@@ -17356,6 +17356,28 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_sync_github.py` an entry of `ruled` whose copy
      another build wrote again; the mixed-version gate does not check this rule.
 
+742. **A derive reads the text a read serves** (no migration): N derives an item's
+     links, mentions and facet values from the text a read serves of it, without the
+     hidden passages a read leaves out (`item_links_write.served_text`), and its key
+     outputs read that text with no passage shown (`key_outputs.key_text`); N-1 reads
+     the stored text, passages in. Both builds own the same asserters and digest a
+     profile alike, so neither reads the other's records as behind, and both store a
+     facet value's span and key a chunk at offsets into the stored text. While both
+     serve, a derive N-1 runs can link, mention or give a facet value from what such a
+     passage states, or from a match that reads into one, and a write N-1 serves keys
+     chunks the same way; N's next derive of the item retracts those links and values,
+     and N's next write of it keys its chunks again. Rows derived before N serve until
+     the item is derived again: its next write, a profile change's backfill or the
+     catch-up of a `pending` record. Until then `knowledge.get` with `links` or its
+     `facets`, and a search by key kind, can name what a passage states, though no read
+     serves its text; no read filters them, since a link row holds no offset that would
+     tell which text it came from. A rollback leaves the rows N wrote, which N-1 serves
+     and replaces at its next derive of each item. No wire field changes, and a dry run
+     on N lists what N's write gives. `tests/unit/test_source_profile_extractors.py`,
+     `tests/unit/test_source_profile_facets.py` and
+     `tests/unit/test_knowledge_writes_keys.py` check N's derive and keys; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
