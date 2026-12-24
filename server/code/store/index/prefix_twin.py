@@ -11,7 +11,7 @@ from typing import Any
 
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index.base import CodeRepoBase, _fenced
-from server.core.ch import checked_attempts, statement_timeout
+from server.core.ch import checked_attempts, class_timeout_s, statement_timeout
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
@@ -91,22 +91,25 @@ SETTINGS lightweight_deletes_sync = 0"""
 
 
 @contextmanager
-def _until(stop_at: float) -> Iterator[None]:
-    """The statements of the block end by `stop_at` (`time.monotonic()`): past it, the block
-    raises TimeoutError before it sends one, and a write it sends is not retried, since a
-    retry would get the whole time left again."""
+def _until(stop_at: float, cls: str) -> Iterator[None]:
+    """Each attempt of the block's statements of class `cls` (`ch.statement_class`) ends by
+    `stop_at` (`time.monotonic()`) and within the class's deadline. Past `stop_at` the block
+    raises TimeoutError before it sends a statement, and the client's retry of a write is
+    sent only while the bound still ends by `stop_at`."""
     left = stop_at - time.monotonic()
     if left <= 0:
         raise TimeoutError("the purge's time ran out")
+    usual = class_timeout_s(cls)
+    bound = min(left, usual) if usual > 0 else left
     sent = False
 
-    def once() -> None:
+    def room() -> None:
         nonlocal sent
-        if sent:
+        if sent and time.monotonic() + bound > stop_at:
             raise TimeoutError("a retry would outlast the purge's time")
         sent = True
 
-    with statement_timeout(left), checked_attempts(once):
+    with statement_timeout(bound), checked_attempts(room):
         yield
 
 
@@ -125,18 +128,18 @@ class PrefixTwinMixin(CodeRepoBase):
         assert parsed is not None  # a configured twin's label parses
         table, base = code_vector_table(label), parsed[1]
         params = {"org": org, "ns": ns, "label": label, "base": base, "cutoff": cutoff}
-        with _until(stop_at):
+        with _until(stop_at, "read"):
             weight = await self._ch.query_one(weight_sql(table), params)
         assert weight is not None  # two scalar subqueries answer one row
         rows, live = int(weight["rows"]), int(weight["live"])
         if rows < min_ratio * max(live, 1):
             return None
         copy, delete = purge_sql(table, code_vector_table(base))
-        with _fenced(), _until(stop_at):
+        with _fenced(), _until(stop_at, "write"):
             # No token: a retry selects again, and a token would drop its first blocks as
             # the cut attempt's, whatever rows they hold, and the delete would take theirs.
             await self._ch.execute(copy, params, dedup=False)
-        with _fenced(), _until(stop_at):
+        with _fenced(), _until(stop_at, "write"):
             await self._ch.execute(delete, params)
         return rows, live
 

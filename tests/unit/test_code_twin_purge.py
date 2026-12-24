@@ -3,10 +3,11 @@
 On clickhouse-local, the purge leaves one row per key the twin and `loom.code_chunks` both
 serve and the rows written since its cutoff, every column of a kept row as it was, and
 another namespace's rows; a key the twin serves and the index dropped goes, and below the
-ratio nothing is written. On fakes, each statement ends by the purge's stop and a write is
-sent once, and the pass step purges only in a supervised pass, records its time before it
-purges, runs once an interval per namespace, ends by the pass's deadline and reports a
-failed purge as a pass error. The interval setting refuses a value shorter than a pass."""
+ratio nothing is written. On fakes, each statement ends by the purge's stop and within its
+class's deadline, a write is retried only while the retry ends by the stop, and the pass
+step purges only in a supervised pass, records its time before it purges, runs once an
+interval per namespace, ends by the pass's deadline and reports a failed purge as a pass
+error. The interval setting refuses a value shorter than a pass."""
 
 from __future__ import annotations
 
@@ -264,18 +265,27 @@ async def test_a_lease_lost_after_the_copy_stops_the_delete(twin_configured: Non
     assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
 
 
+def _clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """A manual monotonic clock, with the usual 30 s read and 60 s write deadlines."""
+    clock = ManualClock(0.0)
+    monkeypatch.setattr(pt_store.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
+    monkeypatch.setattr(settings, "ch_timeout_write_s", 60.0)
+    return clock
+
+
 async def test_each_statement_ends_by_the_purges_stop(
     twin_configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = ManualClock(0.0)
-    monkeypatch.setattr(pt_store.time, "monotonic", clock.monotonic)
+    clock = _clock(monkeypatch)
     ch = _Statements(clock, takes=30.0)
     await _purge(ch, stop_at=100.0)
-    # The time left when each is sent, not the purge's whole span three times.
-    assert ch.bounds == [100.0, 70.0, 40.0]
+    # The time left when each is sent, within its class's deadline: the read's 30 s, the
+    # copy's 60 s, then the 40 s left for the delete.
+    assert ch.bounds == [30.0, 60.0, 40.0]
 
     late = _Statements(clock, takes=30.0)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(TimeoutError, match="ran out"):
         await _purge(late, stop_at=clock.monotonic() + 50.0)
     # The delete is not sent once the stop has passed.
     assert len(late.sent) == 2
@@ -291,12 +301,21 @@ class _Retried(_Statements):
             self._send(sql)
 
 
-async def test_a_write_is_sent_once(twin_configured: None) -> None:
-    ch = _Retried()
-    # A retry would get the time left when its statement was first sent.
+async def test_a_write_is_retried_only_while_the_retry_ends_by_the_stop(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _clock(monkeypatch)
+    ch = _Retried(clock, takes=10.0)
+    await _purge(ch, stop_at=200.0)
+    # Each retry, sent with the write's 60 s, still ends by the stop.
+    leads = [sql.split()[0] for sql in ch.sent]
+    assert leads == ["SELECT", "INSERT", "INSERT", "DELETE", "DELETE"]
+
+    late = _Retried(clock, takes=10.0)
+    # The copy is sent 10 s in with 60 s, and its retry 10 s later would end past the stop.
     with pytest.raises(TimeoutError, match="retry"):
-        await _purge(ch)
-    _weight, copy = ch.sent
+        await _purge(late, stop_at=clock.monotonic() + 75.0)
+    _weight, copy = late.sent
     assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
 
 
@@ -331,17 +350,22 @@ NOW = 1_800_000_000.0
 async def _step(
     repo: _Repo,
     monkeypatch: pytest.MonkeyPatch,
-    budget: PassBudget | None = None,
+    budget_left: float | None = None,
     *,
     left: float | None = 600.0,
 ) -> CodeIngestResult:
-    """The step in a supervised pass `left` seconds before its deadline, or in a pass with
-    no deadline, as a refresh's is, when `left` is None."""
-    monkeypatch.setattr(twin_purge.time, "time", ManualClock(NOW).time)
+    """The step on a manual clock in a supervised pass `left` seconds before its deadline,
+    or in a pass with no deadline, as a refresh's is, when `left` is None; with a budget
+    that stops `budget_left` seconds on, when given."""
+    clock = ManualClock(NOW)
+    monkeypatch.setattr(twin_purge.time, "time", clock.time)
+    monkeypatch.setattr(twin_purge.time, "monotonic", clock.monotonic)
+    now = clock.monotonic()
+    budget = None if budget_left is None else PassBudget(now, now + budget_left)
     result = CodeIngestResult()
     ctx = pass_context.begin("code_ingest")
     try:
-        ctx.deadline_at = None if left is None else time.monotonic() + left
+        ctx.deadline_at = None if left is None else now + left
         await twin_purge.maybe_purge(repo, CFG, "head", result, budget=budget)
     finally:
         pass_context.clear()
@@ -372,15 +396,14 @@ async def test_a_purge_started_by_the_budgets_stop_ends_by_the_passs_deadline(
     twin_configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "code_twin_purge_interval_seconds", 3600)
-    started = time.monotonic()
     repo = _Repo()
     # A second before the budget's stop, the purge still has the deadline's tail.
-    await _step(repo, monkeypatch, PassBudget(started, started + 1), left=200)
+    await _step(repo, monkeypatch, budget_left=1, left=200)
     (state, purge) = repo.calls
-    assert state[0] == "state" and 190 <= purge[-1] <= 200
+    assert state[0] == "state" and purge[-1] == 200
     # A budget already spent leaves the purge, and its time, to a later pass.
     spent = _Repo()
-    await _step(spent, monkeypatch, PassBudget(started, started - 1), left=200)
+    await _step(spent, monkeypatch, budget_left=-1, left=200)
     assert not spent.calls
 
 

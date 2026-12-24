@@ -45,9 +45,9 @@ async def maybe_purge(
     Unix seconds), so a purge that fails is a pass error and is tried again an interval
     later, not on every pass. A purge runs only in a supervised pass: like every unit of the
     walk it starts only before the pass budget's stop (`budget`), and its statements end by
-    the pass's deadline, which erasure waits for; a statement cut there is a pass error. A
-    refresh's pass has no deadline and purges nothing. `head` is the steady-state steps'
-    argument."""
+    the pass's deadline, which erasure waits for, and within their usual deadlines; one
+    cut at either is a pass error. A refresh's pass has no deadline and purges nothing.
+    `head` is the steady-state steps' argument."""
     interval = settings.code_twin_purge_interval_seconds
     labels = [label for label in mapping() if is_prefix_twin(label)]
     # The copy rewrites every live row of the namespace's twin, and a cut insert runs on in
