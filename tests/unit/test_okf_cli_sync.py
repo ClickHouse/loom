@@ -3163,6 +3163,68 @@ def test_the_evidence_line_names_a_refused_item_once() -> None:
     )
 
 
+def test_every_chunk_an_import_sends_carries_the_mark_of_its_file_and_not_the_origin_value(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """Fails when a raw chunk is sent with the `source_url` its file holds or with none,
+    or when its mark is not `okf:` and the path of its file inside the bundle, the form
+    of a concept's `source_trace`: for a chunk whose origin named a source, one whose
+    origin named none and one in a file moved by hand, on the first run and the next."""
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    origin = "memory.set_from_messages:conv-26:session_3"
+    chunks = [
+        okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content="First.", source_url=origin),
+        okf_ev.ChunkRecord(session_id="s1", chunk_index=1, content="Second.", source_url=origin),
+        okf_ev.ChunkRecord(session_id="s 2", chunk_index=7, content="Third."),
+    ]
+    for rel, file_text in okf_ev.plan_files(chunks, []).items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(file_text)
+    (root / "evidence" / "moved").mkdir()
+    (root / "evidence/s1/00001.md").rename(root / "evidence/moved/note.md")
+    for _ in range(2):
+        loom.calls.clear()
+        assert _run(root) == 0
+        bodies = [body for op, body in loom.calls if op == "memory.import_evidence"]
+        sent = {
+            (c["session_id"], c["chunk_index"]): c["source_url"]
+            for body in bodies
+            for c in body["chunks"]
+        }
+        assert sent == {
+            ("s1", 0): "okf:evidence/s1/00000.md",
+            ("s1", 1): "okf:evidence/moved/note.md",
+            ("s 2", 7): "okf:evidence/s-2/00007.md",
+        }
+        assert origin not in json.dumps(bodies)
+    assert loom.rows[("okf-sync", "-", "a")]["source_trace"] == "okf:semantic/a.md"
+
+
+def test_a_chunk_at_the_longest_bundle_path_is_sent_and_stored_with_its_whole_mark() -> None:
+    """Fails when the import cuts or leaves off the mark of a chunk whose file sits at the
+    longest path a file system takes (4,095 bytes), or when memory.import_evidence refuses
+    the call for it or stores another value: the field has no length bound of its own."""
+    from server.memory.app.evidence_transfer import _chunk_row
+
+    file = "/".join(["evidence", *(["d" * 255] * 15), "f" * 243 + ".md"])
+    assert len(file) == 4095
+    sent: list[dict[str, Any]] = []
+
+    class Target:
+        async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            sent.append(body)
+            return {"chunks_written": len(body["chunks"])}
+
+    chunk = okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content="A note.", file=file)
+    args = argparse.Namespace(namespace="dst", agent="okf-sync", user_id="-")
+    run = cli_okf._import_evidence(Target(), "acme", args, [chunk], [])  # type: ignore[arg-type]
+    totals = asyncio.run(run)
+    assert (totals["chunks_written"], totals["failed"]) == (1, 0)
+    taken = OPERATIONS_BY_NAME["memory.import_evidence"].input_model.model_validate(sent[0])
+    row = _chunk_row(taken, taken.chunks[0], None, "fake-embed", _NOW)
+    assert row["source_url"] == f"okf:{file}"
+
+
 def test_a_key_renamed_in_the_source_with_its_text_unchanged_is_pruned_and_written_in_one_run(
     tmp_path: Path,
     loom: _FakeLoom,

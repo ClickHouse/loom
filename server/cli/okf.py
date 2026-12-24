@@ -1111,7 +1111,10 @@ async def _import_evidence(
             "line_start": c.line_start,
             "line_end": c.line_end,
             "created_at": c.created_at,
-            "source_url": c.source_url,
+            # The mark a concept carries in its `source_trace`, on the chunk's path inside
+            # the bundle, in place of the `source_url` its file holds: a chunk an import
+            # wrote reads as a copy, not as one this Loom wrote.
+            "source_url": f"{_TRACE_PREFIX}{c.file}",
         }
 
     def _digest(d: okf_ev.DigestRecord) -> dict[str, Any]:
