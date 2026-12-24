@@ -903,6 +903,46 @@ async def test_a_restricted_namespace_with_no_audience_answers_links_unavailable
     assert degradations.current() == []
 
 
+@pytest.mark.asyncio
+async def test_a_failed_edges_read_leaves_the_record_and_notes_the_links_unread(
+    links_wired, monkeypatch
+) -> None:
+    """Over Loom's store, a subject's links that cannot be read are null: the verdict and
+    the record still stand, and the answer's degradations name `loom_links_unread`."""
+    from server.observability import degradations
+    from server.tracker.app import loom_reads
+
+    _, holder = links_wired
+    loom = holder["src"]
+    loom.on_loom = True
+    loom.edges = [
+        {
+            "src_kind": "github_issue",
+            "src_ref": f"{REPO}#7",
+            "rel_type": "fixes",
+            "dst_kind": "github_pr",
+            "dst_ref": f"{REPO}#9",
+            "direction": "in",
+        }
+    ]
+
+    async def item_documents(source: Any, wanted: Any) -> dict[int, tuple[str, str]]:
+        return {7: ("team", f"github://{REPO}/issues/7")}
+
+    async def graph_edges(source: Any, located: tuple[str, str]) -> None:
+        raise RuntimeError("the links read failed")
+
+    monkeypatch.setattr(loom_reads, "item_documents", item_documents)
+    monkeypatch.setattr(loom_reads, "graph_edges", graph_edges)
+    degradations.begin()
+    out = await h.handle_tracker_links(
+        TrackerLinksInput(org=ORG, namespace=NS, issue_number=7, include_record=True)
+    )
+    assert out.edges is None and not out.tracker_unavailable and out.verdict == "not_computed"
+    assert out.record == {"status": "served", "numbers": [9]}
+    assert degradations.current() == ["tracker: loom_links_unread (RuntimeError)"]
+
+
 def test_no_worker_pass_covers_a_binding_on_loom_s_store(monkeypatch) -> None:
     from server.tracker.workers import embed
     from tests.unit import _tracker_loom as tl

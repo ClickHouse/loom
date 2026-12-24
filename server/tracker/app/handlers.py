@@ -111,7 +111,7 @@ async def _evidence(src: Any, rows: Mapping[int, dict[str, Any]]) -> dict[int, d
     from server.tracker.app import loom_reads
 
     wanted: dict[int, list[tuple[Family, str]]] = {
-        n: [("change" if r.get("is_pr") else "issue", f"{r.get('repo') or ''}#{n}")]
+        n: [(loom_reads.FAMILY_OF_KIND[kind_of(r)], f"{r.get('repo') or ''}#{n}")]
         for n, r in rows.items()
     }
     try:

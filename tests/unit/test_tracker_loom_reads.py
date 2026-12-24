@@ -920,6 +920,42 @@ async def test_similar_reads_the_query_item_s_record_beside_the_search(
     ]
 
 
+async def test_a_failed_search_answers_once_the_record_read_beside_it_has_ended(
+    monkeypatch: pytest.MonkeyPatch, searched
+) -> None:
+    import asyncio
+
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app.loom_search import handler
+    from server.tracker.app import similar
+    from server.tracker.app import source as tsource
+
+    item = {
+        "kind": "issue",
+        "source_id": ref(5),
+        "title": "Crash",
+        "created_at": datetime(2026, 1, 5),
+    }
+    loom = LoomSource(_scope("team"), item, CANDIDATES)
+    ended: list[str] = []
+
+    async def duplicates_of(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        await asyncio.sleep(0.01)
+        ended.append("record")
+        return []
+
+    async def handle_search(request: Any) -> None:
+        raise BackendUnavailableError("the search could not plan")
+
+    monkeypatch.setattr(loom, "duplicates_of", duplicates_of)
+    monkeypatch.setattr(handler, "handle_search", handle_search)
+    monkeypatch.setattr(tsource, "tracker_source", lambda org, ns: loom)
+    out = await similar.similar_in_namespace(_similar(issue_number=5))
+    assert out.tracker_unavailable and out.legs == {"search": "tracker_unavailable"}
+    # the record read ran to its end before the answer: nothing reads on after it
+    assert ended == ["record"]
+
+
 async def test_a_fan_out_scores_a_loom_binding_s_hits_as_one_leg_s_candidates(
     monkeypatch: pytest.MonkeyPatch, searched
 ) -> None:
@@ -1098,9 +1134,11 @@ async def test_ids_following_addresses_counts_once_over_every_namespace_s_repos(
 async def test_health_counts_each_figure_once_and_names_no_unread_namespace(
     monkeypatch: pytest.MonkeyPatch, counted
 ) -> None:
+    from server.observability import degradations
     from server.settings import settings
 
     monkeypatch.setattr(settings, "tracker_source_check_timeout_s", 7.5)
+    degradations.begin()
     health = await loom_reads.health(_two_namespaces(), SPEC)
     assert health.model_dump() == {
         "items": {"change": 4, "issue": 6},
@@ -1118,6 +1156,8 @@ async def test_health_counts_each_figure_once_and_names_no_unread_namespace(
     ]
     # each reads every item of the binding: under the check's bound, not a keyed read's
     assert counted.bounds == [7.5, 7.5, 7.5]
+    # the figures follow the caller's reach: no cache keeps them
+    assert not degradations.keepable()
 
 
 @pytest.mark.parametrize(
@@ -1164,3 +1204,17 @@ async def test_health_with_no_readable_namespace_counts_every_figure_zero(
         "unreadable_namespaces": 3,
     }
     assert counted.statements == []
+
+
+@pytest.mark.parametrize("read", ["health", "ids_following_addresses"])
+async def test_a_binding_s_health_reads_nothing_while_tracker_reads_are_off(
+    monkeypatch: pytest.MonkeyPatch, counted, read: str
+) -> None:
+    from server.settings import settings
+    from server.tracker.domain.errors import TrackerUnavailable
+
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    with pytest.raises(TrackerUnavailable, match="LOOM_TRACKER_LIVE_SERVE is off"):
+        await getattr(loom_reads, read)(_two_namespaces(), SPEC)
+    # no scope is read and no statement runs
+    assert counted.cfgs == [] and counted.statements == []

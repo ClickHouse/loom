@@ -833,9 +833,11 @@ def located_sql(scope: ReadScope) -> str:
     )
 
 
-def _family_documents(spec: StoreSpec, scope: ReadScope, wanted: Sequence[str]) -> str:
-    """Every family's item documents the caller reads, each row naming its family."""
-    cols = "namespace, source_uri" + (", host_document_id" if "id" in wanted else "")
+def _family_documents(spec: StoreSpec, scope: ReadScope, *, with_ids: bool) -> str:
+    """Every family's item documents the caller reads, each row naming its family, with its
+    host document id when `with_ids`."""
+    cols = "namespace, source_uri, host_document_id" if with_ids else "namespace, source_uri"
+    wanted = ["id"] if with_ids else []
     return " UNION ALL ".join(
         f"SELECT '{family}' AS family, {cols} FROM ({_documents(family, scope, wanted, _Bound())})"
         for family in sorted(spec.kinds or {})
@@ -850,7 +852,7 @@ def items_sql(spec: StoreSpec, scope: ReadScope) -> str:
     return (
         "SELECT family, uniqExact(source_uri) AS n,"
         " uniqExactIf(source_uri, host_document_id = '') AS unkeyed"
-        f" FROM ({_family_documents(spec, scope, ['id'])}) GROUP BY family"
+        f" FROM ({_family_documents(spec, scope, with_ids=True)}) GROUP BY family"
     )
 
 
@@ -859,7 +861,7 @@ def facet_counts_sql(spec: StoreSpec, scope: ReadScope) -> str:
     `lg_fields` names, an item counted once by its address as `items_sql` counts it."""
     return (
         "SELECT d.family AS family, f.field AS field, uniqExact(d.source_uri) AS n"
-        f" FROM ({_family_documents(spec, scope, ())}) AS d"
+        f" FROM ({_family_documents(spec, scope, with_ids=False)}) AS d"
         " INNER JOIN (SELECT DISTINCT namespace, source_uri, field"
         " FROM loom.document_facets FINAL"
         " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"

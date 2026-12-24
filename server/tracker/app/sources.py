@@ -2234,36 +2234,38 @@ async def _check_on_loom(
     spec and the audience check of each restricted namespace of `entries` against it, with
     no external client and no credential, and its health counted under the caller's reach
     from its registry row (`row`); null when that reach cannot be read."""
-    rep = store_loom.report_for(spec, name) if spec is not None else None
     restricted = sorted((e for e in entries if e.restricted), key=lambda e: e.namespace)
-    # no container is sampled, so no check lists one an admin alone may read
-    audiences = [
-        _audience_verdict(rep, e.namespace, e.audience, admin=False, present=_LOOM_UNSAMPLED)
-        for e in restricted
-    ]
-    if spec is None or rep is None:
+
+    def audiences(rep: record_contract.ContractReport | None) -> list[AudienceCheck]:
+        # no container is sampled, so no check lists one an admin alone may read
+        return [
+            _audience_verdict(rep, e.namespace, e.audience, admin=False, present=_LOOM_UNSAMPLED)
+            for e in restricted
+        ]
+
+    if spec is None:
         return TrackerSourceCheckOutput(
             name=name,
             contract={"ok": False, "summary": _SPEC_UNPARSED},
-            audiences=audiences,
+            audiences=audiences(None),
             readiness=template_readiness(None),
             store="loom",
         )
-    health = await _health(row, spec) if row is not None else None
+    rep = store_loom.report_for(spec, name)
     return TrackerSourceCheckOutput(
         name=name,
         contract=_contract_shown(rep, name),
-        audiences=audiences,
+        audiences=audiences(rep),
         readiness=template_readiness(rep),
         store="loom",
-        health=health,
+        health=await _health(row, spec) if row is not None else None,
     )
 
 
 async def _health(row: DbSource, spec: store_loom.StoreSpec) -> StoreHealth | None:
     """The binding's health under the caller's reach; None when that reach cannot be read,
-    such as with no signed-in caller where auth is required. A figure that cannot be read
-    is null in it (`loom_reads.health`)."""
+    such as with no signed-in caller where auth is required, and while tracker reads are
+    off. A figure that cannot be read is null in it (`loom_reads.health`)."""
     from server.tracker.app import loom_reads
 
     try:

@@ -509,10 +509,16 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     if not recent_words(request.query):
         # a query with no word would list the documents by date
         return Similar([], "skipped", query)
+    # both run to their end before either's failure answers: neither reads on past the answer
     answer, record = await asyncio.gather(
         _in_own_context(handle_search(request)),
         tracker_similar._similar_record(source, input, number, item),
+        return_exceptions=True,
     )
+    if isinstance(answer, BaseException):
+        raise answer
+    if isinstance(record, BaseException):
+        raise record
     query["record"] = record["status"]
     if (unserved := _knowledge_unserved(answer)) is not None:
         raise TrackerUnavailable(f"the search's knowledge section did not finish: {unserved}")
@@ -581,7 +587,11 @@ def _own_address(spec: StoreSpec, item: Mapping[str, Any] | None) -> str:
 async def _binding_scope(src: DbSource, spec: StoreSpec) -> ReadScope:
     """The caller's reach over the whole binding `src` read with `spec`, which it may not
     store yet (a switch from an external database): one scope over the union of its
-    namespaces' repositories, as `loom_gate.read_scope` builds every read's."""
+    namespaces' repositories, as `loom_gate.read_scope` builds every read's. Refused while
+    `tracker_live_serve` is off, as every tracker read is; what is read under it follows the
+    caller's reach, so the unit keeps none of it (`degradations.unkeepable`)."""
+    if not bool(settings.tracker_live_serve):
+        raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
     repos = sorted({str(r) for e in src.namespaces.values() for r in e.get("repos") or ()})
     cfg = TrackerNamespace(
         org=src.org,
@@ -591,7 +601,9 @@ async def _binding_scope(src: DbSource, spec: StoreSpec) -> ReadScope:
         store="loom",
         store_spec=spec,
     )
-    return await loom_gate.read_scope(cfg)
+    scope = await loom_gate.read_scope(cfg)
+    degradations.unkeepable()
+    return scope
 
 
 async def _counted(

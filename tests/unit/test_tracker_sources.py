@@ -566,12 +566,16 @@ async def test_the_check_of_a_binding_on_loom_s_store_reports_its_health(monkeyp
         tags = sorted(tag for _, tag in statements)
         assert tags == ["health_columns", "health_items", "health_links"]
         assert sum("host_document_id = ''" in sql for sql, _ in statements) == 1
-        # no signed-in caller where auth is required: no count, and the report stands
-        monkeypatch.setattr(settings, "auth_required", True)
-        degradations.begin()
-        out = await handle_tracker_source_check(check)
-        assert out.health is None and out.contract["ok"]
-        assert degradations.current() == ["tracker: loom_health_unread (TrackerUnavailable)"]
+        # no signed-in caller where auth is required, or tracker reads switched off: no
+        # count, and the report stands
+        for switch, value in (("auth_required", True), ("tracker_live_serve", False)):
+            statements.clear()
+            with monkeypatch.context() as m:
+                m.setattr(settings, switch, value)
+                degradations.begin()
+                out = await handle_tracker_source_check(check)
+            assert out.health is None and out.contract["ok"] and statements == []
+            assert degradations.current() == ["tracker: loom_health_unread (TrackerUnavailable)"]
     finally:
         registry_sources.reset_for_tests()
         qs.reset_for_tests()
