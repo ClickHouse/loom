@@ -3563,6 +3563,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("dry_run", "dry_run"), ("audience", "audience")],
     ),
     (
+        "stewardship.assign",
+        &[("dry_run", "dry_run"), ("audience", "audience")],
+    ),
+    (
         "task.counts",
         &[("question_namespaces", ""), ("reply_offset", "")],
     ),
@@ -4195,7 +4199,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("skill.save", &[("audience", "audience")]),
     ("skill.usage", &[("reply_offset", "")]),
-    ("stewardship.assign", &[("audience", "audience")]),
     (
         "stewardship.get",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -71247,6 +71250,71 @@ impl BoilerplateRule {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BackportRuleReference {
+    #[serde(rename = "head_branch")]
+    HeadBranch,
+    #[serde(rename = "title")]
+    Title,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BackportRule {
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub head_branch: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub title: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub labels: Option<Vec<String>>,
+    pub reference: BackportRuleReference,
+}
+impl BackportRule {
+    pub fn new(name: impl Into<String>, reference: BackportRuleReference) -> Self {
+        Self {
+            name: name.into(),
+            head_branch: None,
+            title: None,
+            labels: None,
+            reference,
+        }
+    }
+    pub fn head_branch(mut self, head_branch: impl Into<String>) -> Self {
+        self.head_branch = Some(Some(head_branch.into()));
+        self
+    }
+    pub fn head_branch_null(mut self) -> Self {
+        self.head_branch = Some(None);
+        self
+    }
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(Some(title.into()));
+        self
+    }
+    pub fn title_null(mut self) -> Self {
+        self.title = Some(None);
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(labels.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SourceProfile {
@@ -71310,6 +71378,12 @@ pub struct SourceProfile {
         deserialize_with = "present_value"
     )]
     pub unresolvable_schemes: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub backports: Option<Vec<BackportRule>>,
 }
 impl Default for SourceProfile {
     fn default() -> Self {
@@ -71329,6 +71403,7 @@ impl SourceProfile {
             blocks: None,
             boilerplate: None,
             unresolvable_schemes: None,
+            backports: None,
         }
     }
     pub fn link_edges(mut self, link_edges: bool) -> Self {
@@ -71377,6 +71452,10 @@ impl SourceProfile {
     ) -> Self {
         self.unresolvable_schemes =
             Some(unresolvable_schemes.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn backports(mut self, backports: Vec<BackportRule>) -> Self {
+        self.backports = Some(backports);
         self
     }
 }
@@ -74040,6 +74119,28 @@ pub struct KnowledgeSourceInspectOutputBoilerplateRule {
     pub pattern: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceInspectOutputBackportRuleReference {
+    #[serde(rename = "head_branch")]
+    HeadBranch,
+    #[serde(rename = "title")]
+    Title,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputBackportRule {
+    pub name: String,
+    #[serde(default = "default_knowledge_source_inspect_output_backport_rule_head_branch")]
+    pub head_branch: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_backport_rule_title")]
+    pub title: Option<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_backport_rule_labels")]
+    pub labels: Vec<String>,
+    pub reference: KnowledgeSourceInspectOutputBackportRuleReference,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceInspectOutputSourceProfile {
@@ -74065,6 +74166,8 @@ pub struct KnowledgeSourceInspectOutputSourceProfile {
         default = "default_knowledge_source_inspect_output_source_profile_unresolvable_schemes"
     )]
     pub unresolvable_schemes: Vec<String>,
+    #[serde(default = "default_knowledge_source_inspect_output_source_profile_backports")]
+    pub backports: Vec<KnowledgeSourceInspectOutputBackportRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141102,6 +141205,8 @@ pub struct StewardshipAssignOutput {
     pub changed: bool,
     #[serde(default = "default_stewardship_assign_output_item")]
     pub item: Option<StewardshipItem>,
+    #[serde(default = "default_stewardship_assign_output_dry_run")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141164,6 +141269,12 @@ pub struct StewardshipAssignInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -141179,6 +141290,7 @@ impl StewardshipAssignInput {
             agent: None,
             steward: None,
             review_every_days: None,
+            dry_run: None,
             include_per_item: None,
         }
     }
@@ -141220,6 +141332,10 @@ impl StewardshipAssignInput {
     }
     pub fn review_every_days_null(mut self) -> Self {
         self.review_every_days = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -162189,6 +162305,19 @@ fn default_knowledge_source_inspect_output_source_profile_boilerplate(
 fn default_knowledge_source_inspect_output_source_profile_unresolvable_schemes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_backport_rule_head_branch() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_backport_rule_title() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_backport_rule_labels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_backports(
+) -> Vec<KnowledgeSourceInspectOutputBackportRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_profile(
 ) -> Option<KnowledgeSourceInspectOutputSourceProfile> {
     serde_json::from_str("null").expect("schema default")
@@ -171174,6 +171303,9 @@ fn default_stewardship_review_target_revision() -> Option<Integer> {
 }
 fn default_stewardship_assign_output_item() -> Option<StewardshipItem> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_assign_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_stewardship_get_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

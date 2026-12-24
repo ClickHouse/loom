@@ -186,7 +186,7 @@ async def _refusal(
 
     monkeypatch.setattr(source_profile, "load_relations", registry)
     with pytest.raises(ValidationError) as e:
-        await source_profile.validate_all("acme", NS, _profile(**keys))
+        await source_profile.validate_all("acme", NS, _profile(**keys), kind="web")
     return e.value
 
 
@@ -353,7 +353,7 @@ async def _refusal_free(monkeypatch: pytest.MonkeyPatch, index: Any = None, **ke
         return index or relation_world()
 
     monkeypatch.setattr(source_profile, "load_relations", registry)
-    await source_profile.validate_all("acme", NS, _profile(**keys))
+    await source_profile.validate_all("acme", NS, _profile(**keys), kind="web")
 
 
 async def test_a_mention_whose_relation_takes_no_entity_end_is_refused(
@@ -420,19 +420,21 @@ async def test_a_change_leaving_the_extractors_is_checked_only_where_its_keys_re
     monkeypatch.setattr(settings, "knowledge_extractors_per_source_max", 1)
     later = {**TICKET, "id": "later", "pattern": "(?P<number>[0-9]+"}
     stored = _profile(extractors=[TICKET, later])
-    await source_profile.validate_all("acme", NS, stored, {"links", "trust", "person_edges"})
+    await source_profile.validate_all(
+        "acme", NS, stored, {"links", "trust", "person_edges"}, kind="web"
+    )
     for sent, reason in (({"container"}, "extractors_max"), (None, "extractors_max")):
         with pytest.raises(ValidationError) as e:
-            await source_profile.validate_all("acme", NS, stored, sent)
+            await source_profile.validate_all("acme", NS, stored, sent, kind="web")
         assert e.value.extra["reason"] == reason
     shared = _profile(extractors=[TICKET], links=[{**FIXED_BY, "id": "ticket_refs"}])
     with pytest.raises(ValidationError) as e:
-        await source_profile.validate_all("acme", NS, shared, {"links"})
+        await source_profile.validate_all("acme", NS, shared, {"links"}, kind="web")
     assert e.value.extra["reason"] == "rule_id_shared"
     person = [{"type": "mention", "entity_kind": "person", "capture": "project"}]
     people = _profile(extractors=[{**TICKET, "output": person}])
     with pytest.raises(ValidationError) as e:
-        await source_profile.validate_all("acme", NS, people, {"person_edges"})
+        await source_profile.validate_all("acme", NS, people, {"person_edges"}, kind="web")
     assert (e.value.extra["reason"], e.value.extra["field"]) == (
         "person_edges_off",
         "profile.extractors[0].output[0]",
@@ -578,7 +580,7 @@ async def test_a_check_and_a_dry_run_compile_their_rules_off_the_loop(
         extraction.container_of.cache_clear()
         compiled_on.clear()
         if step == "check":
-            await source_profile.validate_all("acme", NS, p)
+            await source_profile.validate_all("acme", NS, p, kind="web")
         else:
             # the dry run's own compile, with no check before it to fill the caches
             monkeypatch.setattr(source_profile, "validate_all", unchecked)

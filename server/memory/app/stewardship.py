@@ -516,13 +516,16 @@ async def handle_stewardship_get(input: StewardshipGetInput) -> StewardshipGetOu
     return await _read_target(input.org, input.namespace, _target(input))
 
 
-async def _read_target(org: str, namespace: str, target: _Target) -> StewardshipGetOutput:
+async def _read_target(
+    org: str, namespace: str, target: _Target, *, assumed: rules.Assignment | None = None
+) -> StewardshipGetOutput:
     """One target's item and newest reviews, from the target's own rows and the
-    namespace row, read by their key prefixes."""
+    namespace row, read by their key prefixes. `assumed` stands as the target's newest
+    assignment: the row an assign appends after this read, and its dry run does not."""
     with own_write_reads():
         rows = await store.target_events(org, namespace, *target, rules.REVIEWS_SHOWN)
     own = [r for r in rows if r["target_kind"] == target[0]]
-    assigned = next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
+    assigned = assumed or next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
     if assigned is None:
         return StewardshipGetOutput(found=False)
     fallback = _fallback(rows)
@@ -579,7 +582,10 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
     """Append the assignment when it differs from the stored one. Only a steward that
     differs from the stored one is checked, so an admin can change the interval of an
     item whose steward has a problem; only an item put under stewardship needs a live
-    target, so an item whose memory is gone can be ended."""
+    target, so an item whose memory is gone can be ended. The item answered is built
+    before the insert, from what the call read and the row it writes. A dry run passes
+    the same checks and appends nothing, so it answers the refusal the write would get,
+    or that item."""
     target = _target(input)
     _refuse_malformed(input)
     await require_fleet()
@@ -598,7 +604,7 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
     steward = was.steward if input.steward is None else await _checked_steward(input, was.steward)
     days = was.review_every_days if input.review_every_days is None else input.review_every_days
     if (steward, days) == (was.steward, was.review_every_days):
-        return _assigned(await _read_target(org, ns, target), changed=False)
+        return _assigned(input, await _read_target(org, ns, target), changed=False)
     if target[0] != "namespace" and days > 0 and was.review_every_days == 0:
         await _admit_item(org, ns, target)
     elif target[0] != "namespace" and days == 0 and was.review_every_days == 0:
@@ -606,22 +612,35 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
             "review_every_days: an item not under stewardship needs an interval of "
             f"{rules.MIN_INTERVAL_DAYS} days or more"
         )
-    await store.insert_event(
-        store.assign_row(
-            org,
-            ns,
-            target,
-            at=rules.next_at(_now_ms(), stored.at if stored else None),
-            steward=steward,
-            review_every_days=days,
-            actor=label_actor(),
-        )
+    assignment = rules.Assignment(
+        steward=steward,
+        review_every_days=days,
+        actor=label_actor(),
+        at=rules.next_at(_now_ms(), stored.at if stored else None),
     )
-    return _assigned(await _read_target(org, ns, target), changed=True)
+    # The item is derived once, with the row as the target's newest assignment, so a dry
+    # run and the write answer alike. The insert is the call's last statement: a read
+    # that fails leaves no row behind an answer that says the call failed.
+    read = await _read_target(org, ns, target, assumed=assignment)
+    if not input.dry_run:
+        await store.insert_event(
+            store.assign_row(
+                org,
+                ns,
+                target,
+                at=assignment.at,
+                steward=steward,
+                review_every_days=days,
+                actor=assignment.actor,
+            )
+        )
+    return _assigned(input, read, changed=True)
 
 
-def _assigned(read: StewardshipGetOutput, *, changed: bool) -> StewardshipAssignOutput:
-    return StewardshipAssignOutput(changed=changed, item=read.item)
+def _assigned(
+    input: StewardshipAssignInput, read: StewardshipGetOutput, *, changed: bool
+) -> StewardshipAssignOutput:
+    return StewardshipAssignOutput(changed=changed, item=read.item, dry_run=input.dry_run)
 
 
 def _now_ms() -> datetime:

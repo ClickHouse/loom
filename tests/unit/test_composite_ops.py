@@ -241,6 +241,51 @@ async def test_a_refusal_writes_a_parts_key_escaped(world: _World) -> None:
     assert world.written == []
 
 
+# The refusal of an unknown key under a closed request field.
+_EXTRA = "Extra inputs are not permitted"
+
+
+@pytest.mark.parametrize(
+    ("key", "msg"),
+    [
+        ("", f"{_EXTRA} (at a key whose name is not shown)"),
+        ("k" * 3000, f"{_EXTRA} (at a key whose name is not shown)"),
+        # A lone surrogate: the model refuses the field's keys before it reads any.
+        ("\ud800", "Input should be a valid string, unable to parse raw data as a unicode string"),
+    ],
+    ids=["empty", "past_the_bound", "lone_surrogate"],
+)
+async def test_a_nested_key_no_answer_can_show_is_not_named(
+    world: _World, key: str, msg: str
+) -> None:
+    """Fails when an error under a key the caller chose inside a request field, here a
+    fetch part's closed `links`, writes a key no answer can repeat (`shown_name`) into
+    the part's errors or the set's `field`: the place ends at the key's parent, as a
+    top-level key's ends at `request`."""
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[2].errors] == [("request.links", msg)]
+
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert (refused.value.extra["part"], refused.value.extra["field"]) == ("fixes", "request.links")
+    assert refused.value.message == mark_notes.refusal_text(
+        "composite_invalid_part", part="fixes", field="'request.links'"
+    )
+    [part] = refused.value.extra["parts"]
+    assert [(e["loc"], e["msg"]) for e in part["errors"]] == [("request.links", msg)]
+    assert world.written == []
+
+
+async def test_a_nested_key_an_answer_can_show_is_named(world: _World) -> None:
+    """Fails when the gate on a nested key hides one an answer can repeat."""
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"]["dept"] = 1
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[2].errors] == [("request.links.dept", _EXTRA)]
+
+
 def test_the_set_input_takes_a_clients_labels_and_refuses_a_parts_unknown_key() -> None:
     """Fails when the top level of `knowledge.composite.set` refuses the identity every
     SDK call carries, or when a part stops refusing a key it has no field for."""
@@ -565,8 +610,10 @@ async def test_a_discard_writes_only_the_pending_version(world: _World) -> None:
     assert world.refreshed == []
     remove = next(op for op in OPERATIONS if op.name == "knowledge.composite.remove")
     assert remove.audit_subject is not None
+    # The transport hands the builder the dumped answer, never the model.
     assert remove.audit_subject(
-        CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=pending), out
+        CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=pending),
+        out.model_dump(mode="json"),
     ) == {"name": "blocker_fixes", "digest": pending, "removed": [pending]}
 
     with pytest.raises(NotFoundError):

@@ -30,7 +30,7 @@ from server.memory.app import stewardship as app
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_stewardship_assign import ANA, NS, ORG, _World
+from tests.unit.test_stewardship_assign import ANA, NS, ORG, STAMP, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
 
 URI = "handbook/refunds.md"
@@ -142,6 +142,40 @@ async def _get(uri: str = URI) -> StewardshipGetOutput:
 async def _listed() -> list[StewardshipItem]:
     out = await app.handle_stewardship_list(StewardshipListInput(org=ORG, namespace=NS))
     return out.items
+
+
+async def test_a_dry_run_of_a_document_answers_as_the_write_and_appends_no_row(
+    world: _World, library: _Library
+) -> None:
+    """Fails when a dry run of a document's assignment appends a row, passes a document
+    the write refuses, or answers another item than the write answers and the get then
+    reads back."""
+    library.write("notes/mine.md", user_id="u-7")
+    for uri in ("notes/mine.md", "notes/absent.md"):
+        with pytest.raises(NotFoundError) as refused:
+            await _assign(uri, dry_run=True)
+        assert refused.value.message == f"no live document {uri} in team"
+    judged = await _assign(dry_run=True)
+    assert world.rows == [] and not (await _get()).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+    assert (judged.item.target_kind, judged.item.target_key, judged.item.agent) == (
+        "document",
+        URI,
+        "-",
+    )
+    assert (judged.item.steward, judged.item.review_every_days) == (ANA, 90)
+    assert judged.item.state == "never_reviewed"
+
+    written = await _assign()
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    assert judged.item.model_dump(exclude=STAMP) == written.item.model_dump(exclude=STAMP)
+    assert (await _get()).item == written.item
+
+    # The end of its stewardship is judged, and the stored assignment stays.
+    ended = await _assign(steward=None, review_every_days=0, dry_run=True)
+    assert ended.changed and ended.item is not None
+    assert (ended.item.review_every_days, ended.item.state) == (0, None)
+    assert (await _get()).item == written.item and len(world.rows) == 1
 
 
 @pytest.mark.usefixtures("as_ana")

@@ -1,7 +1,7 @@
 """The top-level names a call of an operation may carry.
 
-Each reader needs one answer. The transports name a key the op's model has no field for
-(`server.transport.arg_check`), `skill.check` reports an example call that passes one
+These readers need the same answer: the transports name a key the op's model has no field
+for (`server.transport.arg_check`), `skill.check` reports an example call that passes one
 (`server.identity.app.skills`), the ledger keeps a call's arguments under the names its
 op declares (`server.observability.event_args`), and `knowledge.composite.set` refuses a
 part's request that holds such a key (`server.knowledge.app.composites`). The definition
