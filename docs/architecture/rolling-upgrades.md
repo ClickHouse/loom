@@ -17799,12 +17799,21 @@ in ClickHouse as before.
      definition: the linker looks a mention up by its last segment (`region` of
      `var.region`), which no HCL name is. A vocabulary code ref names one by its
      qualified name, so a ref written as `<file>#root::<name>` names a definition N does
-     not have; it is written again as `<file>#/::<name>`. As soon as N serves alone,
-     re-read the top-level `.tf` and `.hcl` files of each namespace with
-     `loom code backfill --paths-file` and `--embed`
+     not have; it is written again as `<file>#/::<name>`. On N-1, a top-level file and a
+     file directly in `root/` that hold one definition share its symbol row, since the
+     key of `loom.code_symbols` holds no path, and the row names the file indexed last.
+     When N reads the top-level file while the row names it, by a commit or the re-read,
+     the file no longer holds the key and N tombstones the row: the definition in `root/`
+     then has no live symbol row until its file is read again, and
+     `loom code reconcile --heal` does not re-read that file, whose chunks are current. A
+     later read of the top-level file tombstones nothing once the row names the `root/`
+     file. As soon as N serves alone, re-read the top-level `.tf` and `.hcl` files of each
+     namespace with `loom code backfill --paths-file` and `--embed`, then, once that run
+     has finished, the `.tf` and `.hcl` files directly in `root/` the same way
      ([after upgrading](../features/code-index/overview.md#language-support)). Rollback:
-     the same re-read on N-1 restores its names. `tests/unit/test_code_hcl_lane.py` checks
-     N's names and that they bind as before, and `tests/unit/test_code_link_deps.py` the
+     the top-level re-read on N-1 restores its names. `tests/unit/test_code_hcl_lane.py`
+     checks N's names, that they bind as before, and that the `root/` re-read restores
+     the row a top-level read tombstones, and `tests/unit/test_code_link_deps.py` the
      callee a top-level read names; the mixed-version gate does not check this rule.
 
 ## What checks them

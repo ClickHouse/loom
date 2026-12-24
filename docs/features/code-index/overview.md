@@ -495,7 +495,8 @@ that of `root/variables.tf` is `root::var.region`. A reference binds to the defi
 its own file, else to the one definition of its name in the repository among those whose
 module name holds a `.`: a reference in another file never binds to a definition at the
 top of the repository or in a directory just under it whose name holds no `.`, such as
-`infra/`.
+`infra/`. A request names the definition of one file as `main.tf:var.region` or
+`main.tf:/::var.region`.
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
@@ -522,10 +523,17 @@ build that names the top-level Terraform module `/`, re-read the `.tf` and `.hcl
 the top of the repository once per namespace with `loom code backfill --paths-file` and
 `--embed` at the indexed commit, listed as in
 [repairs](../../operations/code-index-operations.md#repairs) with
-`grep -E '^[^/]+\.(tf|hcl)$'`, as soon as every replica runs the build. Until then such a
-file keeps its `root::` definitions, but a pass that derives its edges again gives them
-`/::` ids, so `code.callers` and `code.callees` of its definitions can answer empty. A
-[vocabulary code ref](../team-vocabulary.md#code-refs) written as
+`grep -E '^[^/]+\.(tf|hcl)$'`, as soon as every replica runs the build. Once that run has
+finished, re-read the `.tf` and `.hcl` files directly in a `root/` directory the same way,
+listed with `grep -E '^root/[^/]+\.(tf|hcl)$'`. Until the first run, a top-level file keeps
+its `root::` definitions, but a pass that derives its edges again gives them `/::` ids, so
+`code.callers` and `code.callees` of its definitions can answer empty. On an earlier build,
+a top-level file and a file directly in `root/` that hold one definition, such as
+`root::var.region`, share its row, which names the file indexed last. When the new build
+reads the top-level file while that row names it, by a commit or the first run, it
+tombstones the row, and the definition in `root/` has none until the second run:
+`code.symbol` does not find it, and `loom code reconcile --heal` does not re-read the file,
+whose chunks are current. A [vocabulary code ref](../team-vocabulary.md#code-refs) written as
 `main.tf#root::var.region` is written again as `main.tf#/::var.region`.
 
 ## How an agent uses it

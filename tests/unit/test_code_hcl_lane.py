@@ -4,6 +4,8 @@ sources and terragrunt config paths resolve to the repository's files."""
 
 from __future__ import annotations
 
+from server.code.app.index.ingest_reconcile import write_symbol_diff
+from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.lane_units import bind_sites, span_chunks
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.lang_hcl import (
@@ -16,6 +18,8 @@ from server.code.domain.extract.lang_hcl import (
     wanted_paths,
 )
 from server.code.domain.extract.name_scope import NATIVE, gate_name_table, qualified_name_class
+from server.code.domain.extract.treesitter import Symbol
+from tests.unit.code_paths_kit import MemoryStore
 
 MAIN = b"""# the network module
 terraform {
@@ -161,6 +165,39 @@ def test_the_top_level_module_has_a_scope_no_directory_has() -> None:
     )
     edges = bind_sites(main, reference_sites(main), gate_name_table(table, "hcl"), SITE_RULES)
     assert [(e.to_qualified_name, e.confidence) for e in edges] == [(own.qualified_name, 0.6)]
+
+
+async def test_a_top_level_read_drops_the_row_a_root_directory_shared_until_root_is_read() -> None:
+    """A build that named the top level `root` gave `main.tf` and `root/variables.tf` one
+    key, `root::var.region`, and the key one row, naming the file read last. A read of
+    `main.tf` by this build tombstones that row, since the file no longer holds the key, and
+    `root/`'s definition has no live row until `root/variables.tf` is read again."""
+    region = b'variable "region" {\n  type = string\n}\n'
+    nested = parse_hcl("root/variables.tf", region).symbols
+    store = MemoryStore()
+
+    async def read(path: str, symbols: list[Symbol], commit: str) -> None:
+        stats = FileIngestStats(path=path)
+        await write_symbol_diff(store, "o", "code-ns", path, symbols, commit, stats)
+
+    def live() -> list[tuple[str, str]]:
+        rows = store.live("code_symbols", "o", "code-ns")
+        return sorted((r["qualified_name"], r["path"]) for r in rows)
+
+    await read("root/variables.tf", nested, "a" * 40)
+    (before,) = store.live("code_symbols", "o", "code-ns")
+    await read("main.tf", nested, "a" * 40)  # the previous build's parse of main.tf
+    assert live() == [("root::var.region", "main.tf")]
+    await read("main.tf", parse_hcl("main.tf", region).symbols, "b" * 40)
+    assert live() == [("/::var.region", "main.tf")]
+    await read("root/variables.tf", nested, "b" * 40)
+    assert live() == [("/::var.region", "main.tf"), ("root::var.region", "root/variables.tf")]
+    (after,) = store.live("code_symbols", "o", "code-ns", path="root/variables.tf")
+    stamps = ("version", "created_at", "indexed_commit")
+    assert {k: v for k, v in after.items() if k not in stamps} == {
+        k: v for k, v in before.items() if k not in stamps
+    }
+    assert after["indexed_commit"] == "b" * 40
 
 
 def test_module_sources_and_terragrunt_paths_resolve_to_files() -> None:
