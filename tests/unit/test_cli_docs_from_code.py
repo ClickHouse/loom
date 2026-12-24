@@ -4,6 +4,7 @@ or how many modules are left and the command that goes on; one line a part left 
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -331,7 +332,7 @@ def test_a_repository_is_sent_and_printed_as_a_text_both_builds_read_as_the_one_
     assert [body["repo"] for body in server.sent("code.draft_doc")] == [sent]
     assert reads_alike(typed, sent)
     assert out.endswith(
-        f"3 modules left: loom docs from-code services --tree --repo {sent} --resume c-91e2\n"
+        f"3 modules left: loom docs from-code services --tree --repo {shlex.quote(sent)} --resume c-91e2\n"
     )
 
 

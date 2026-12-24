@@ -226,7 +226,7 @@ async def _clusters_now(org: str) -> dict[int, list[tuple[str, np.ndarray]]]:
 
 async def _residue(org: str) -> dict[str, int]:
     """The census of the erased user: each table that holds a row of theirs, and how many."""
-    found = await census.table_residue(org, "user_id", ERASED, spellings=[ERASED])
+    found = await census.table_residue(org, "user_id", ERASED, contact_keys=[], spellings=[ERASED])
     return {table: n for table, n in found.items() if n}
 
 

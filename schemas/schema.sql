@@ -3364,7 +3364,8 @@ CREATE TABLE IF NOT EXISTS loom.entity_records
     INDEX idx_name_keys name_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_match_keys match_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX idx_version version TYPE minmax GRANULARITY 1
+    INDEX idx_version version TYPE minmax GRANULARITY 1,
+    INDEX idx_user user_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, kind, key)
@@ -6560,7 +6561,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `archived_down_rank_factor` Nullable(Float32),
     `attribution_opt_out` String DEFAULT '[]',
     `memory_protection` LowCardinality(String) DEFAULT '',
-    `clean_up_auto` LowCardinality(String) DEFAULT ''
+    `clean_up_auto` LowCardinality(String) DEFAULT '',
+    `facet_person_grouping` LowCardinality(String) DEFAULT 'allow'
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

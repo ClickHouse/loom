@@ -11172,10 +11172,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "namespace.list_mine": {"review_counts": 180},
     # "document_rules": a call that sets the namespace's document rules, which takes the
     # rules lease, reads the stored rules, waits for its insert to be committed and
-    # queues a reconcile focus item. "review_policy": a call that changes the namespace's
-    # review rule, which reads the fleet's schema versions and waits for its insert to be
-    # committed. Neither is measured.
-    "namespace.register": {"document_rules": 150, "review_policy": 150},
+    # queues a reconcile focus item. "review_policy" and "person_grouping": a call that
+    # changes the namespace's review rule or its person grouping, which reads the fleet's
+    # schema versions and waits for its insert to be committed. None is measured.
+    "namespace.register": {"document_rules": 150, "person_grouping": 150, "review_policy": 150},
     # "model": `draft_entity_types` waited for the model, up to
     # `namespace_tune_types_timeout_s` (default 20 s), on top of the op's 8 s.
     "namespace.tune": {"model": 28000},

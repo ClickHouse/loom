@@ -169,6 +169,27 @@ def test_a_speaker_fence_covers_the_documents_of_each_mirror_it_includes() -> No
     assert scopes.may_cover_documents("speaker", broken, LEFT)
 
 
+def test_a_speaker_scope_fences_the_mention_links_its_entity_step_reaches() -> None:
+    """Fails when the link target check pass writes a check row back after a speaker
+    erasure's entity step deleted its link: an org-wide confirmation reaches every
+    namespace, a namespace admin's its scope's namespaces and no mirror."""
+    org_wide = _stored("org")
+    scoped = _stored(mirrors={MIRROR: "include"})
+    for value in (org_wide, _fence_form(org_wide)):
+        assert scopes.may_cover_links("speaker", value, "sales")
+        assert not scopes.may_cover("speaker", value, "sales")
+    for value in (scoped, _fence_form(scoped)):
+        assert scopes.may_cover_links("speaker", value, "eng")
+        assert not scopes.may_cover_links("speaker", value, "sales")
+        assert not scopes.may_cover_links("speaker", value, MIRROR)
+    # An unreadable value fences every namespace's links; any other scope answers as
+    # `may_cover` does.
+    assert scopes.may_cover_links("speaker", "not json", "sales")
+    assert scopes.may_cover_links("user_id", "ada", "sales")
+    assert scopes.may_cover_links("namespace", "eng", "eng")
+    assert not scopes.may_cover_links("namespace", "eng", "sales")
+
+
 def test_a_stored_scope_says_it_reads_an_included_mirror_by_every_version() -> None:
     """Fails when a scope that includes a mirror is stored without the key a build before
     MIRROR_VERSIONS_MIGRATION refuses, or one with no included mirror carries it."""

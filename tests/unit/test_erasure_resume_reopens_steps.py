@@ -96,6 +96,7 @@ async def test_the_user_saga_runs_exactly_the_owner_steps_plus_the_documented_st
 
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _async_noop)  # no directory to read
     calls = _record_steps(monkeypatch)
     await h._saga_user_id("o", "alice", completed=set(), row={})
     ran = set(calls) - {"verify.residue"}
@@ -344,6 +345,7 @@ def _steps_over_a_ledger_row(
     monkeypatch.setattr(h, "_do_step", do_step)
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _async_noop)  # no directory to read
     return ran, skipped, checkpoints
 
 
@@ -649,7 +651,7 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         return dict(_OPERATOR_RESIDUE)
 
     async def fake_counts(*, ch=None):
@@ -746,7 +748,7 @@ async def test_the_cli_resume_also_reopens_what_the_ledgers_census_found(monkeyp
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         return {"loom.memory": 3, "loom.shared": 0}, {"postgres": ConnectionError("down")}
 
     async def fake_run_saga(**kw):
