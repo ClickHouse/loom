@@ -1,5 +1,5 @@
-"""A head read leaves `value_json` unread. Reading that JSON column costs every dynamic path
-of each granule the read touches, whatever the row holds, so the procedure fields
+"""A head read leaves `value_json` unread. Reading that JSON column reads every dynamic path
+stored in each granule the read touches, whatever the row holds, so the procedure fields
 (`sql.PROCEDURE_GUIDANCE_FIELDS`) are read apart, by the readers that decide a procedure's
 guidance, for the procedures alone."""
 
@@ -135,12 +135,12 @@ async def test_procedure_fields_of_a_head_that_moved_on_are_left_out(
     async def sliced(_ch: Any, sql: str, params: dict[str, Any], name: str) -> list[dict[str, Any]]:
         if "procedure_fields" not in sql:
             return []
-        moved = {"k-moved": 2}
+        head_versions = {"k-moved": 2}
         return [
             {
                 "org": "o",
                 **_identity(key[5]),
-                "version": moved.get(key[5], 1),
+                "version": head_versions.get(key[5], 1),
                 "procedure_fields": QUARANTINED,
             }
             for key in params[name]
