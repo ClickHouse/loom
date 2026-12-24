@@ -44,6 +44,7 @@ import {
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
 import { countSuggestions, SUGGESTION_KIND } from "../../api/suggestionCount";
+import { countEntitySuggestions, ENTITY_SUGGESTION_KIND } from "../../api/entitySuggestionCount";
 import { CuratorPanel } from "./Curator";
 import {
   ACCEPTED_AND_RESOLVED,
@@ -126,6 +127,14 @@ function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<
   return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh)));
 }
 
+/** The namespace's open entity suggestions (`countEntitySuggestions`), counted for a
+ *  namespace admin, the one role the kind is shown to, as the pending suggestions are
+ *  (`sharedSuggestionCount`). */
+function sharedEntitySuggestionCount(id: { org: string; namespace: string }): Promise<number | null> {
+  const key = `review_work:entity_suggestions:${id.org}/${id.namespace}`;
+  return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countEntitySuggestions(id, fresh)));
+}
+
 const DiscussionReviewTab = lazy(() => import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewTab })));
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
@@ -147,6 +156,10 @@ const UpstreamChangesPanel = lazy(() =>
   import("./UpstreamChangesTab").then((m) => ({ default: m.UpstreamChangesPanel })),
 );
 
+// The Entity suggestions tab's code loads the same way, with the entity client.
+const EntitySuggestionsPanel = lazy(() =>
+  import("./EntitySuggestionsTab").then((m) => ({ default: m.EntitySuggestionsPanel })),
+);
 // The Suggestions tab's code loads the same way, with its client.
 const SuggestionsPanel = lazy(() => import("./SuggestionsTab").then((m) => ({ default: m.SuggestionsPanel })));
 // The Other tab's code loads the same way, with the worklist card's sections it shows.
@@ -180,6 +193,8 @@ const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default
  *                  place of the list with its stages, evidence and cost
  *   - Upstream changes: the memories that rest on a memory that changed, one group per
  *                  changed upstream, each settled by edge
+ *   - Entity suggestions: the pairs of entity addresses that may name one entity, each
+ *                  with its evidence, decided by a namespace admin after a dry run
  *   - Meetings and chat: the meeting and Slack decisions no person confirmed yet, newest
  *                  meeting first, and those marked wrong
  *   - Link audits: samples of a source extractor's links, labelled correct or incorrect by
@@ -219,6 +234,7 @@ type QueueTab =
   | "corrections"
   | "upstream"
   | "link_audits"
+  | "entity_suggestions"
   | "other";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
@@ -240,6 +256,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   corrections: "Corrections",
   upstream: UPSTREAM_TAB,
   link_audits: "Link audits",
+  entity_suggestions: "Entity suggestions",
   other: "Other",
 };
 
@@ -268,6 +285,20 @@ function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | nu
     : { ...work, counts: { ...work.counts, [SUGGESTION_KIND]: { n, capped: false, settleRole: "writer" } } };
 }
 
+/** The worklist's counts with the open entity suggestions', counted for a namespace admin
+ *  alone (`admin`): to any other role the kind is not shown. Null until the count is read;
+ *  a count that could not be read is not known. */
+function withEntitySuggestions(work: Work, admin: boolean, n: number | null | undefined): Work {
+  if (work === null || work === "failed") return work;
+  if (!admin) return { ...work, hidden: [...work.hidden, ENTITY_SUGGESTION_KIND] };
+  if (n === undefined) return null;
+  if (n === null) return work;
+  return {
+    ...work,
+    counts: { ...work.counts, [ENTITY_SUGGESTION_KIND]: { n, capped: false, settleRole: "admin" } },
+  };
+}
+
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
  *  session memories, an opener its correction, a participant a meeting's decisions). */
@@ -282,6 +313,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "reports", kinds: ["report"], icon: "flag" },
   { tab: "corrections", kinds: ["correction"], icon: "pencil", own: "knowledge.corrections.cancel" },
   { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
+  { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
   { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
   { tab: "link_audits", kinds: ["extractor_audit_due"], icon: "check-in-circle" },
@@ -395,9 +427,27 @@ export function ReviewQueue() {
     [identity.org, identity.namespace, decisions, wholeNamespace, held],
   );
   const suggestedHere = suggested?.scope === scopeKey ? suggested.n : undefined;
+  // The open entity suggestions, counted as the pending suggestions are, for a namespace
+  // admin only: to any other role the kind is not shown.
+  const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
+  const entityAdmin = entityReason === null;
+  const [entitySuggested, setEntitySuggested] = useState<{ scope: string; n: number | null } | null>(null);
+  useAbortableEffect(
+    (_signal, live) => {
+      if (!wholeNamespace || !entityAdmin) return;
+      const scope = `${identity.org}/${identity.namespace}`;
+      sharedEntitySuggestionCount(identity).then(
+        (n) => live() && setEntitySuggested({ scope, n }),
+        () => live() && setEntitySuggested({ scope, n: null }),
+      );
+    },
+    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin],
+  );
+  const entityHere = entitySuggested?.scope === scopeKey ? entitySuggested.n : undefined;
   const work: Work = useMemo(
-    () => (wholeNamespace ? withSuggestions(held, suggestedHere) : "failed"),
-    [wholeNamespace, held, suggestedHere],
+    () =>
+      wholeNamespace ? withEntitySuggestions(withSuggestions(held, suggestedHere), entityAdmin, entityHere) : "failed",
+    [wholeNamespace, held, suggestedHere, entityAdmin, entityHere],
   );
   // The namespace whose counts this visit read: the tab the page opens on is picked from
   // them, not from an answer held from an earlier visit.
@@ -443,6 +493,7 @@ export function ReviewQueue() {
     corrections: callReason("knowledge.corrections.list", queueRole, whoami, identity.namespace) === null,
     meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
     link_audits: linkAuditsReason === null,
+    entity_suggestions: entityAdmin,
   };
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
@@ -817,6 +868,12 @@ export function ReviewQueue() {
                 <LinkAuditsPanel key={scopeKey} />
               </Suspense>
             )}
+          <Tabs.Content value="entity_suggestions" aria-describedby={describedBy}>
+            {/* Keyed by namespace: another namespace's pairs are a new panel. The panel lists
+                for a namespace admin, and tells any other role what it needs. */}
+            <Suspense fallback={<TableSkeleton label="Loading entity suggestions" />}>
+              <EntitySuggestionsPanel key={scopeKey} />
+            </Suspense>
           </Tabs.Content>
           <Tabs.Content value="other">
             {/* Keyed by namespace: another namespace's kinds are a new panel. */}

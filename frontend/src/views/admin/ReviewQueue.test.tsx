@@ -90,6 +90,12 @@ vi.mock("../../api/suggestionCount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestionCount")>()),
   countSuggestions: vi.fn(async () => 0),
 }));
+// The open entity suggestions, counted for a namespace admin alone: none wait unless a test
+// says so.
+vi.mock("../../api/entitySuggestionCount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/entitySuggestionCount")>()),
+  countEntitySuggestions: vi.fn(async () => 0),
+}));
 // The Suggestions tab's lists, which no other tab reads: none listed.
 vi.mock("../../api/suggestions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestions")>()),
@@ -173,6 +179,7 @@ import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restat
 import { readReviewWork, REVIEW_KINDS, type ReviewWork } from "../../api/reviewWork";
 import { listUpstreamChanges } from "../../api/upstream";
 import { countSuggestions } from "../../api/suggestionCount";
+import { countEntitySuggestions } from "../../api/entitySuggestionCount";
 import { listSuggestions } from "../../api/suggestions";
 import { listStewardship } from "../../api/stewardship";
 import { listSchemaChecks } from "../../api/schemaChecks";
@@ -374,6 +381,8 @@ describe("ReviewQueue", () => {
     vi.mocked(readReviewWork).mockRejectedValue(new Error("not counted"));
     vi.mocked(countSuggestions).mockReset();
     vi.mocked(countSuggestions).mockResolvedValue(0);
+    vi.mocked(countEntitySuggestions).mockReset();
+    vi.mocked(countEntitySuggestions).mockResolvedValue(0);
     vi.mocked(listSuggestions).mockClear();
   });
 
@@ -974,7 +983,9 @@ describe("ReviewQueue", () => {
     expect(tabNames().join()).not.toMatch(/\d/);
     expect(readReviewWork).not.toHaveBeenCalled();
     expect(countSuggestions).not.toHaveBeenCalled();
+    expect(countEntitySuggestions).not.toHaveBeenCalled();
     expect(tabNames()).toContain("Suggestions");
+    expect(tabNames()).toContain("Entity suggestions");
   });
 
   // Fails if a writer, whose Definitions panel lists the names whose definitions differ,
@@ -1233,6 +1244,25 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions"]), WAIT);
+  });
+
+  // Fails if the open entity suggestions are not counted for a namespace admin, in a read of
+  // their own, or if a role below admin is shown the tab or asks for the count.
+  it("shows Entity suggestions with their count to a namespace admin alone", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    vi.mocked(countEntitySuggestions).mockResolvedValue(4);
+    seed("ns-a", "admin");
+    const first = render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Entity suggestions4"]), WAIT);
+    expect(countEntitySuggestions).toHaveBeenCalledWith(expect.objectContaining({ namespace: "ns-a" }), false);
+    first.unmount();
+    invalidateShared();
+    vi.mocked(countEntitySuggestions).mockClear();
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1"]), WAIT);
+    expect(countEntitySuggestions).not.toHaveBeenCalled();
   });
 
   // Fails if Suggestions alone, where nothing else waits, does not open, or the page says

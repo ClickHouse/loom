@@ -3519,6 +3519,22 @@ The To decide tabs, in order:
   upstream, with the actions that settle them ([upstream changes](#upstream-changes)), then
   the memories that name something a replaced decision was about
   ([names](#memories-that-name-something-from-a-replaced-decision)).
+- **Entity suggestions**: for a namespace admin, the pairs of entity addresses Loom
+  suggests as one entity, with an **Open**, a **Decided** and a **Dropped** view and a
+  filter by entity kind
+  ([decisions on addresses](entity-graph.md#entity-suggestions-and-decisions-on-addresses)).
+  Each end says what it is, then its address: a record's names, origin, partition and
+  state, or a name-only mention's text with a link to the Library document of one item
+  that mentions it, in that item's namespace; then the pair's evidence and when it
+  opened. **Same**, **Different** and, in the Decided view, **Revoke** open a dialog that
+  first lists the mentions the decision resolves differently, before and after, and
+  records it with a reason. **Same** says which address the pair is shown as, and on two
+  records lets the admin pick it. A decided pair no decision holds any more, left so by
+  a revoke that failed part way, says so and offers **Revoke**, which finishes it. A pair
+  whose record is gone or retired, or a decision already gone, is said and the list read
+  again. To a role below admin, opened by its
+  address, the tab says who decides. A namespace with no entity kind says so. While a
+  replica still runs a build without the list, the tab says so.
 - **Meetings and chat**: the meeting and Slack decisions no person confirmed yet, and
   under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).

@@ -113,6 +113,8 @@ READS = {
     "skill_draft": ("skill show team/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace team", ""),
     "correction": ("corrections show REF --namespace team", ""),
+    # An entity kind's pairs, each with its evidence, before `entity.decide`.
+    "entity_suggestion": ("call entity.suggestions kind=REF --namespace team", ""),
     # `loom ontology confirm` is named in the line, so no `loom call` line follows.
     "stale_term": (
         "ontology show REF --namespace team",
@@ -275,6 +277,9 @@ class _Server:
                     groups_total=self._groups(k.kind),
                     open_conflicts=CONFLICTS if k.kind == "conflict" else None,
                     paused_reason=self.paused if k.kind == "link_suggestion" else None,
+                    open_total=sum(e.open_count or 0 for e in self.entries if e.kind == k.kind)
+                    if k.kind == "entity_suggestion"
+                    else None,
                 )
                 for k in kinds
             ],
@@ -1601,3 +1606,30 @@ def test_an_upstream_key_lists_its_kind_alone(
         "  (+1 rows of other writers at this key)",
         "",
     ]
+
+
+def test_entity_suggestions_print_their_open_count_in_how_many_kinds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        WorklistEntry(
+            kind="entity_suggestion",
+            target_kind="entity_kind",
+            target_key=kind,
+            agent="-",
+            ref="",
+            revision=None,
+            state="open",
+            label=kind,
+            waiting_since=AT,
+            open_count=n,
+        )
+        for kind, n in (("person", 4), ("service", 1))
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "entity_suggestion")
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert "entity_suggestion: 5 open in 2 kinds, settled by admin (entity.decide)" in lines
+    assert "  person  4 open  entity_kind person  waiting 3d" in lines
+    assert "  service  1 open  entity_kind service  waiting 3d" in lines

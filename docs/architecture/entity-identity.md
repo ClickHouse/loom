@@ -300,13 +300,95 @@ resolves strongly and `unresolved` otherwise, and the link read's `resolve` answ
 for the same link (`entity_read.node_state`). A links read carries the resolution on each entity
 edge (`entity`).
 
-`describe` serves one record and the records joined to it, the others of its namespace and kind
-that hold one of its match keys (at most 8, one hop). `joined` answers the same for a list of
-addresses, with one read of the holders per kind.
+`describe` serves one record and the records joined to it: the others of its namespace and kind
+that hold one of its match keys or that a `same` decision in force joins it to, less those a
+`different` keeps apart (at most 8, one hop). `joined` answers the same for a list of addresses,
+with one read of the holders and one of the decisions per kind.
 
-`entity.decide` and `entity.history` decide on and list stored names. An `entity:` value in
-`entity` or `other` is refused with 422 `entity_address_unsupported` and its `field`, since no
-build decides on entity addresses yet.
+`entity.decide` and `entity.history` take entity addresses as well as stored names; the next
+section covers what they do with them.
+
+## Decisions on entity addresses
+
+A namespace admin decides on two entity addresses of one kind with `entity.decide`
+(`server/memory/app/entity_address_decide.py`): `same`, `different`, or `revoke`. Whether an
+address names a record is read in the request's namespace only, where the transport checked the
+admin role, so a record of another namespace answers as no record: paired with a record of the
+namespace it is the mention end, and two such addresses are refused as `pair_invalid` whether the
+records exist or not. A pair whose ends are a name-only mention and a record is `mention_record`;
+two records, `record_record`. A `same` keeps the record of a mention, or the address `keep` names
+of two records. A decision is judged on its pair's rows alone, read by the pair's key
+(`entity_pairs.pair_rows`, a point read on the sort key), so however many pairs name one of its
+records, the decisions in force on it are all read.
+
+The decision's id is `entity_identity.decision_id` over the namespace, the kind, both addresses,
+the kept address and the count of revoked decisions of that kind and kept address on the pair, so
+a retry, or two admins deciding at once, make one decision, and one revoked and made again is the
+next. Another decision in force on the pair refuses the call (409 `blocking_decisions`). A commit
+writes, in this order and each fatal:
+
+1. the audit row, strictly (`audit.emit_strict`); a failure answers 503 and writes nothing;
+2. the namespace's identity key (`namespace_write_marks.land_identity_key`), so a read on any
+   replica that starts after the answer reads decisions and aliases with sequential consistency;
+3. the decision row in `loom.entity_pairs`, with the admin as `actor` and their reason;
+4. for a `same` on a mention and a record, the decision's alias: the mention's address names the
+   record, `lookup_form`, owned by `decision:<id>` and written by `process:entity-decision`, so
+   no person's principal is in a link row;
+5. the pair's suggestion row as a new version in state `decided`, its evidence kept.
+
+A failure after the audit row answers 503 with `outcome_unknown`; the name branch audits and
+answers the same way (`server/memory/app/entity_decide_commit.py`). A retry finds the decision row
+in force and writes steps 4 and 5 again, which write nothing once they are there. A revoke writes a
+new version of the decision row with `revoked_at`, `revoked_by` and `revoke_reason`, tombstones the
+decision's alias and opens the suggestion again, in the same order; a revoke of a revoked decision
+writes its tombstone and suggestion again. Until the retry, `entity.suggestions` lists a pair a
+decision in force holds as decided, whatever its suggestion row says; a decided pair no decision
+holds is one a revoke left, and a revoke by both addresses targets the newest revoked decision and
+finishes it. A revoke by `decision_id` looks in `loom.entity_pairs` first (`idx_decision`), then
+among the name decisions. Nothing is decided, and no dry run is answered, until every live replica
+runs migration 379 and writes links (503 `rollout_incomplete`).
+
+Where the release before this one already runs migration 379, the new build decides on addresses
+while replicas of that release still serve. Those resolve mentions through a decision's alias and
+rows alike, but their `joined` and record reads leave out decisions on two records: a `same`
+partner is not listed there, and two records a `different` keeps apart still list each other when
+a verified key joins them, until the last of them is replaced. Where it does not, the fleet gate
+refuses every decision until they are replaced.
+
+A resolution applies a decision alias alone in its namespace, and a `same` between two records an
+address reaches keeps the kept one; a `different` stops a verified join and leaves both out of
+each other's joined records. `joined` and `describe` list a `same` partner only while the record
+read serves it, one key read of the partners outside the records asked about. A decision names
+its two ends only: no read joins A and C from decisions on (A, B) and (B, C).
+
+The dry run reads the `mentions` links of the affected addresses (the mention's, or both records'
+and the live aliases they own) from `item_link_ends` in its sort-key order, in blocks of one
+granule, bound to the namespaces the caller's links read reads, at most 1,001 rows. The owners'
+heads and the links read's visibility rule (`item_links_read.visible`) leave out what the caller
+may not read. The readable links resolve twice (`entity_read.preview_links`), now and with the
+decision assumed, its pair's suggestion row as the commit leaves it, settled or open again, so the
+preview and the read after the commit are one code path. The preview lists the first 50 whose
+resolution changes, named as a links read names its item, and counts them, a lower bound when the
+read reached its limit. `re_resolved_capped` is set only when that read reached its limit and
+every row it read is one the caller may read: a flag set from the raw count would tell the caller
+that links it cannot read exist. The preview counts nothing in `loom.entity.resolution`, which
+counts served links. A revoke opens the pair's suggestion again only while no other decision
+holds the pair, so a stale revoke of a decision another one replaced leaves the suggestion settled.
+
+`entity.suggestions` lists a namespace's suggestion rows by when they opened, with an anti-join
+against the decisions in force; its counts and the worklist's `entity_suggestion` kind read the
+same anti-join, so a decision whose suggestion row was not settled neither lists nor counts the
+pair. Each reads with sequential consistency while the namespace's identity key is within the
+read-your-writes window. What each end of a page is takes one record read per kind, one read of
+the first three mentioning items of each name-only end (one `UNION ALL` arm per end, so an end many
+items mention is read only to its own limit), and one head read per namespace those items sit in,
+filtered by the same visibility rule. An admin read under the caller's access, it keeps no replay
+of its answer.
+`entity.history` with an address pages the decision rows that name it, newest first, in the read
+(`entity_pairs.history_rows`: the left end on the sort key, the right on `idx_right`, ordered and
+cut there), and to an admin, on the first page, at most `limit` of the suggestion rows naming it,
+the open ones first, with the decisions in force on them read by the pairs' keys in the same
+consistency.
 
 ## The suggestion pass
 
@@ -393,14 +475,18 @@ rows are link rows, which the namespace's link step deletes. A user erasure leav
 are catalogue rows, `user_id` is `-` on every one, and no person kind's record is written yet. It
 writes each entity pair row the user wrote or revoked once more with `<erased>` in their place and
 their words emptied, then deletes the older versions (`entity.erase_person`); a decision stays in
-force or revoked as it was. The suggestion rows carry the pass's own actor.
+force or revoked as it was. The suggestion rows carry the pass's own actor, or the decision
+writer's once a decision settles them, and a decision's alias carries the decision writer's, so
+neither names a person.
 
 A build that predates identity decisions ignores `loom.entity_decisions` and answers both ops with
 `UNKNOWN_OP`, which the dashboard reads as the rollout. A build that predates entity kinds ignores
 `entity_spec` and the two entity tables; no spec or record is written until every live replica
 runs migration 325 ([rule 605](rolling-upgrades.md#the-rules)). A build that predates entity pairs
-answers links without `entity` and never reads `loom.entity_pairs`; no suggestion is written until
-every live replica runs migration 379 ([rule 745](rolling-upgrades.md#the-rules)). What it does
+answers links without `entity` and never reads `loom.entity_pairs`; no suggestion or decision on
+entity addresses is written until every live replica runs migration 379
+([rule 745](rolling-upgrades.md#the-rules)). A build without the entity suggestions list answers
+`entity.suggestions` as an unknown op, which the dashboard reads as the rollout. What it does
 with decisions, and what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

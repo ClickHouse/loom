@@ -136,6 +136,20 @@ const suiteDrafts = (suite: string, label: string): WorklistEntry =>
     label,
   });
 
+/** An entity kind with open entity suggestions, as the `entity_suggestion` kind lists it. */
+const entityKind = (name: string, open: number): WorklistEntry =>
+  entry({
+    kind: "entity_suggestion",
+    target_kind: "entity_kind",
+    target_key: name,
+    agent: "-",
+    ref: "",
+    revision: null,
+    state: "open",
+    label: name,
+    open_count: open,
+  });
+
 const SUITE_DRAFTS = (total: number) =>
   kind("suite_draft", total, { settle_op: "knowledge.suites.publish", settle_role: "admin", listing_role: "admin" });
 
@@ -1451,6 +1465,25 @@ describe("Assistant: the worklist card", () => {
       not_listed: [{ kind: "skill_draft", cause: "role", listing_role: "writer", code: "" }],
     });
     expect(within(withheldCard).getByText("Skill drafts: not shown to your role (needs writer).")).toBeInTheDocument();
+  });
+
+  // Fails when an entity kind's row opens anything but the Entity suggestions tab, or
+  // leaves out how many of its suggestions are open.
+  it("opens an entity kind's suggestions in the Review queue", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("entity_suggestion", 1, { settle_op: "entity.decide", settle_role: "admin", listing_role: "admin" }),
+      ],
+      entries: [entityKind("person", 4)],
+    });
+    const [row] = rowsOf(card, "Entity suggestions");
+    expect(row).toHaveTextContent("4 open · Waiting for a namespace admin · waiting since");
+    await userEvent.click(within(row).getByRole("button", { name: "Open the entity suggestions in the Review queue" }));
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "entity_suggestions" } });
   });
 
   // Fails when a suite's row opens another page, another suite or an address that keeps

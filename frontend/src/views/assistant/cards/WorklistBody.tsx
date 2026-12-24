@@ -401,6 +401,18 @@ const KINDS: Record<string, KindSpec> = {
           }
         : null,
   },
+  entity_suggestion: {
+    label: "Entity suggestions",
+    // The Entity suggestions tab, where a namespace admin decides each pair.
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "entity_suggestions" },
+      name: "Open the entity suggestions in the Review queue",
+    }),
+    // An entry is an entity kind, labelled by its name, with its open suggestions.
+    stateWords: () => "Waiting for a namespace admin",
+    fact: (e) => (e.open_count === undefined ? null : `${e.open_count} open`),
+  },
   // A memory two or more people said is wrong in sessions that were served it.
   user_contradicted: { label: "Contradicted by the user", opens: "drawer" },
 };

@@ -22,12 +22,15 @@ from typing import Any, Final, NamedTuple
 from server.core import ch_params
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.entity_suggest import PairCut, PairEvidence, PairRow
+from server.memory.domain.entity_suggest import PAIRS_PER_END_PAGE, PairCut, PairEvidence, PairRow
+from server.memory.domain.trust import fold_principal
 
 TABLE: Final = "loom.entity_pairs"
 STATE_TABLE: Final = "loom.code_index_state"
 STATE_KEY: Final = "entity_resolution:cursor"
 PAIRS_READ_MAX: Final = 2_000  # not a setting: the pairs one read of known pairs binds
+# not a setting: the rows one pair's read serves, its suggestion and every decision on it
+PAIR_ROWS_MAX: Final = 1_000
 DECISIONS_READ_MAX: Final = 1_000  # not a setting: the decisions one page of a read serves
 FORMS_READ_MAX: Final = 1_000  # not a setting: the addresses one suggestion probe serves
 
@@ -65,12 +68,21 @@ _PAIR: Final = (
     "toString(pair_kind) AS pair_kind, toString(state) AS state, name_score, shared_keys, "
     "co_mentions, person_keys, keep, reason, opened_at, decided_at, revoked_at, version"
 )
+# A decision row as one is served or written again: the pair columns and its principals.
+_DECISION: Final = f"{_PAIR}, actor, source_class, revoked_by, revoke_reason"
+# The names `_PAIR` selects, for a statement over a subquery that selected them.
+_PAIR_NAMES: Final = (
+    "namespace, kind, left_address, right_address, decision_id, pair_kind, state, name_score, "
+    "shared_keys, co_mentions, person_keys, keep, reason, opened_at, decided_at, revoked_at, "
+    "version"
+)
 _SCOPE: Final = "org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}"
 _OPEN: Final = "decision_id = '' AND state = 'open'"
 # A row that holds its pair shut: a decision in force, or a decided or dropped suggestion.
 _SHUT: Final = (
     "((decision_id = '' AND state != 'open') OR (decision_id != '' AND revoked_at IS NULL))"
 )
+_IN_FORCE: Final = "decision_id != '' AND revoked_at IS NULL"
 
 
 # Of each of `pairs`, its suggestion row and one decision in force, if it has them: the
@@ -103,6 +115,124 @@ def _naming(columns: str, where: str) -> str:
 OPEN_NAMING: Final = _naming(_PAIR, _OPEN)
 # Each pair once: a pair with a dropped suggestion and a decision is one shut pair.
 SHUT_NAMING: Final = _naming("DISTINCT left_address, right_address", _SHUT)
+# One pair's suggestion row and every decision on it, with their principals: a point read
+# on the sort key, what a decision on two entity addresses is judged on.
+ONE_PAIR_ROWS: Final = (
+    f"SELECT {_DECISION} FROM {TABLE} FINAL WHERE {_SCOPE} "
+    "AND left_address = {left:String} AND right_address = {right:String} "
+    f"LIMIT {PAIR_ROWS_MAX}"
+)
+# The decisions in force on the given pairs, with their principals: the pairs' keys are a
+# prefix of the sort key.
+IN_FORCE_ON: Final = (
+    f"SELECT {_DECISION} FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND (kind, left_address, right_address) IN {pairs:Array(Tuple(String, String, String))} "
+    f"AND {_IN_FORCE} LIMIT {PAIR_ROWS_MAX}"
+)
+# The decisions in force on two records of the kind that name one of the ends.
+RECORD_DECISIONS_NAMING: Final = _naming(_PAIR, f"{_IN_FORCE} AND pair_kind = 'record_record'")
+BY_DECISION_ID: Final = (
+    f"SELECT {_DECISION} FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND decision_id = {id:String} LIMIT 1"
+)
+KINDS_READ_MAX: Final = 1_000  # not a setting: the entity kinds one worklist read counts
+_DECIDED_AT: Final = "ifNull(decided_at, opened_at)"
+# A page of the decisions naming `{a}` continues before this (epoch milliseconds, id).
+_DECIDED_BEFORE: Final = (
+    f" AND (toUnixTimestamp64Milli({_DECIDED_AT}), decision_id) < ({{b_ms:Int64}}, {{b_id:String}})"
+)
+_OF_KIND: Final = " AND kind = {kind:String}"
+_LIST_AFTER: Final = (
+    " AND (opened_at, kind, left_address, right_address) > "
+    "({a_t:DateTime64(3)}, {a_k:String}, {a_l:String}, {a_r:String})"
+)
+_LIST_ORDER: Final = "opened_at, kind, left_address, right_address"
+
+
+def _open_rows(where: str, of_kind: str, *, held: bool = False) -> str:
+    """A FROM clause: the namespace's open suggestion rows matching `where` whose pair no
+    decision in force holds, or with `held`, those one holds. The list, its count and the
+    worklist's count all read it, so they agree even after a commit that failed between
+    its decision row and its suggestion row; the decided list reads such a row with
+    `held`."""
+    join = "LEFT SEMI JOIN" if held else "LEFT ANTI JOIN"
+    return (
+        f"(SELECT {_PAIR} FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_OPEN}{where}) AS s "
+        f"{join} (SELECT DISTINCT kind, left_address, right_address FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_IN_FORCE}{of_kind}) AS d "
+        "USING (kind, left_address, right_address)"
+    )
+
+
+def list_sql(state: str, *, kind: bool, after: bool) -> str:
+    """The suggestion rows of a namespace in `state` (of `{kind}` with `kind`), past the
+    position `{a_*}` with `after`, by when they opened: an open one only while no
+    decision in force holds its pair, and one a decision holds among the decided ones."""
+    of_kind = _OF_KIND if kind else ""
+    where = of_kind + (_LIST_AFTER if after else "")
+    stored = (
+        f"SELECT {_PAIR} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        f"AND namespace = {{ns:String}} AND decision_id = '' AND state = {{state:String}}{where}"
+    )
+    if state == "open":
+        source = _open_rows(where, of_kind)
+    elif state == "decided":
+        held = _open_rows(where, of_kind, held=True)
+        source = f"({stored} UNION ALL SELECT {_PAIR_NAMES} FROM {held})"
+    else:
+        source = f"({stored})"
+    return f"SELECT {_PAIR_NAMES} FROM {source} ORDER BY {_LIST_ORDER} LIMIT {{limit:UInt32}}"
+
+
+def counts_sql(*, kind: bool) -> str:
+    """The namespace's open suggestions no decision in force holds, and its dropped ones
+    (of `{kind}` with `kind`)."""
+    of_kind = _OF_KIND if kind else ""
+    return (
+        f"SELECT (SELECT count() FROM {_open_rows(of_kind, of_kind)}) AS open_total, "
+        f"(SELECT count() FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        f"AND namespace = {{ns:String}} AND decision_id = '' AND state = 'dropped'{of_kind}) "
+        "AS dropped_total"
+    )
+
+
+def _naming_address(where: str, columns: str, order: str) -> str:
+    """The rows of the kind matching `where` that name the address `{a}`, by `order`, at
+    most `{limit}`: the left branch on the sort key, the right on `idx_right` leaving out
+    what the left one served."""
+    return (
+        f"SELECT * FROM (SELECT {columns} FROM {TABLE} FINAL WHERE {_SCOPE} "
+        f"AND left_address = {{a:String}}{where} "
+        "UNION ALL "
+        f"SELECT {columns} FROM {TABLE} FINAL WHERE {_SCOPE} "
+        f"AND right_address = {{a:String}} AND left_address != {{a:String}}{where}) "
+        f"ORDER BY {order} LIMIT {{limit:UInt32}}"
+    )
+
+
+def history_sql(*, include_revoked: bool, before: bool) -> str:
+    """The decisions naming the address `{a}`, newest first, only those in force unless
+    `include_revoked`, before the position `{b_*}` with `before`."""
+    where = " AND decision_id != ''" + ("" if include_revoked else " AND revoked_at IS NULL")
+    where += _DECIDED_BEFORE if before else ""
+    return _naming_address(where, _DECISION, f"{_DECIDED_AT} DESC, decision_id DESC")
+
+
+# The suggestion rows naming the address `{a}`, the open ones first, then newest first.
+SUGGESTIONS_NAMING: Final = _naming_address(
+    " AND decision_id = ''",
+    _PAIR,
+    "state != 'open', opened_at DESC, left_address, right_address",
+)
+
+
+# Each kind's open suggestions no decision in force holds, and when its oldest opened.
+OPEN_BY_KIND: Final = (
+    f"SELECT kind, count() AS n, min(opened_at) AS oldest FROM {_open_rows('', '')} "
+    f"GROUP BY kind ORDER BY oldest, kind LIMIT {KINDS_READ_MAX}"
+)
 # A page of the unrevoked decisions among `{ends}`, in sort key order past the decision
 # `({dn}, {dl}, {dr}, {dd})`.
 DECISIONS_AMONG: Final = (
@@ -118,14 +248,28 @@ _FORMS_WHERE: Final = (
     "org = {org:String} AND namespace IN {nss:Array(String)} AND kind IN {kinds:Array(String)} "
     f"AND {_OPEN}"
 )
-OPEN_SUGGESTION_FORMS: Final = (
-    "SELECT a, groupUniqArray(100)(namespace) AS nss FROM ("
-    f"SELECT namespace, left_address AS a FROM {TABLE} FINAL WHERE {_FORMS_WHERE} "
-    "AND left_address IN {forms:Array(String)} "
-    "UNION ALL "
-    f"SELECT namespace, right_address AS a FROM {TABLE} FINAL WHERE {_FORMS_WHERE} "
-    "AND right_address IN {forms:Array(String)}"
-    f") GROUP BY a LIMIT {FORMS_READ_MAX}"
+
+
+def _forms_sql(where: str) -> str:
+    """Each of the addresses `{forms}` an open suggestion matching `where` names -> the
+    namespaces of those suggestions."""
+    return (
+        "SELECT a, groupUniqArray(100)(namespace) AS nss FROM ("
+        f"SELECT namespace, left_address AS a FROM {TABLE} FINAL WHERE {_FORMS_WHERE}{where} "
+        "AND left_address IN {forms:Array(String)} "
+        "UNION ALL "
+        f"SELECT namespace, right_address AS a FROM {TABLE} FINAL WHERE {_FORMS_WHERE}{where} "
+        "AND right_address IN {forms:Array(String)}"
+        f") GROUP BY a LIMIT {FORMS_READ_MAX}"
+    )
+
+
+OPEN_SUGGESTION_FORMS: Final = _forms_sql("")
+# The same, leaving out the suggestion rows of the pairs `{skip}`: a dry run reads them as
+# its decision leaves them.
+OPEN_SUGGESTION_FORMS_BUT: Final = _forms_sql(
+    " AND (namespace, kind, left_address, right_address) NOT IN "
+    "{skip:Array(Tuple(String, String, String, String))}"
 )
 OPEN_TOTAL: Final = (
     f"SELECT count() AS n FROM {TABLE} FINAL "
@@ -238,6 +382,86 @@ def restated_row(
     )
 
 
+def decision_row(
+    org: str,
+    namespace: str,
+    *,
+    kind: str,
+    left: str,
+    right: str,
+    decision_id: str,
+    pair_kind: str,
+    decision: str,
+    keep: str,
+    reason: str,
+    actor: str,
+    source_class: str,
+    person_keys: Sequence[str],
+    decided_at: datetime,
+    version: int,
+    revoked_at: datetime | None = None,
+    revoked_by: str = "",
+    revoke_reason: str = "",
+) -> dict[str, Any]:
+    """One version of a decision row: `decision` (`same` or `different`) on the pair
+    `left`, `right`, `keep` the address a `same` shows. `actor` and `revoked_by` are stored
+    case-folded, the form a user erasure matches; `user_id` and `session_id` are '-', so
+    the principals are the only people a decision row names."""
+    return {
+        "org": org,
+        "namespace": namespace,
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "actor": fold_principal(actor),
+        "source_class": source_class,
+        "kind": kind,
+        "left_address": left,
+        "right_address": right,
+        "decision_id": decision_id,
+        "pair_kind": pair_kind,
+        "state": decision,
+        "name_score": 0.0,
+        "shared_keys": [],
+        "co_mentions": 0,
+        "person_keys": sorted(set(person_keys)),
+        "keep": keep,
+        "reason": reason,
+        "opened_at": decided_at,
+        "decided_at": decided_at,
+        "revoked_at": revoked_at,
+        "revoked_by": fold_principal(revoked_by) if revoked_by else "",
+        "revoke_reason": revoke_reason,
+        "version": version,
+    }
+
+
+def revoked_row(
+    org: str, row: PairRow, *, at: datetime, by: str, reason: str, version: int
+) -> dict[str, Any]:
+    """A new version of the decision row `row` (read with its principals), revoked."""
+    return decision_row(
+        org,
+        row.namespace,
+        kind=row.kind,
+        left=row.left,
+        right=row.right,
+        decision_id=row.decision_id,
+        pair_kind=row.pair_kind,
+        decision=row.state,
+        keep=row.keep,
+        reason=row.reason,
+        actor=row.actor,
+        source_class=row.source_class,
+        person_keys=row.person_keys,
+        decided_at=row.decided_at or row.opened_at,
+        version=version,
+        revoked_at=at,
+        revoked_by=by,
+        revoke_reason=reason,
+    )
+
+
 def _time(value: Any) -> datetime | None:
     return to_naive_utc(value) if value else None
 
@@ -261,7 +485,16 @@ def _row(r: Mapping[str, Any]) -> PairRow:
         decided_at=_time(r["decided_at"]),
         revoked_at=_time(r["revoked_at"]),
         version=int(r["version"]),
+        actor=str(r.get("actor", "")),
+        source_class=str(r.get("source_class", "")),
+        revoked_by=str(r.get("revoked_by", "")),
+        revoke_reason=str(r.get("revoke_reason", "")),
     )
+
+
+def as_read(row: Mapping[str, Any]) -> PairRow:
+    """A row a builder made, as a read serves it."""
+    return _row(row)
 
 
 async def rows_of_pairs(
@@ -319,6 +552,154 @@ async def _by_ends(
                 break
             al, ar = str(rows[-1]["left_address"]), str(rows[-1]["right_address"])
     return out
+
+
+async def pair_rows(
+    org: str, namespace: str, kind: str, left: str, right: str, *, ch: _CHClient | None = None
+) -> list[PairRow]:
+    """The pair's suggestion row and every decision on it, with their principals: one
+    point read on the sort key."""
+    rows = await (ch or _default_client()).query_all(
+        ONE_PAIR_ROWS,
+        params={"org": org, "ns": namespace, "kind": kind, "left": left, "right": right},
+    )
+    return [_row(r) for r in rows]
+
+
+async def in_force_on(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[PairRow]:
+    """The decisions in force, with their principals, on the namespace's pairs `pairs`
+    (kind, left, right): one read by the pairs' keys per parameter's worth of them."""
+    client = ch or _default_client()
+    out: list[PairRow] = []
+    for part in ch_params.chunks(sorted(set(pairs))):
+        rows = await client.query_all(
+            IN_FORCE_ON, params={"org": org, "ns": namespace, "pairs": part}
+        )
+        out += map(_row, rows)
+    return out
+
+
+async def history_rows(
+    org: str,
+    namespace: str,
+    kind: str,
+    address: str,
+    *,
+    include_revoked: bool,
+    before: tuple[int, str] | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[PairRow]:
+    """At most `limit` decisions naming `address`, with their principals, newest first:
+    only those in force unless `include_revoked`, and those before `before` (epoch
+    milliseconds of the decision, id) when given (`history_sql`)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "kind": kind,
+        "a": address,
+        "limit": limit,
+    }
+    if before is not None:
+        params |= {"b_ms": before[0], "b_id": before[1]}
+    sql = history_sql(include_revoked=include_revoked, before=before is not None)
+    return [_row(r) for r in await (ch or _default_client()).query_all(sql, params=params)]
+
+
+async def suggestions_naming(
+    org: str, namespace: str, kind: str, address: str, *, limit: int, ch: _CHClient | None = None
+) -> list[PairRow]:
+    """At most `limit` suggestion rows naming `address`, the open ones first, then newest
+    first."""
+    rows = await (ch or _default_client()).query_all(
+        SUGGESTIONS_NAMING,
+        params={"org": org, "ns": namespace, "kind": kind, "a": address, "limit": limit},
+    )
+    return [_row(r) for r in rows]
+
+
+async def record_decisions_naming(
+    org: str,
+    kind: str,
+    groups: Mapping[str, Sequence[str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[PairRow]:
+    """The decisions in force on two records of the kind that name, in a namespace of
+    `groups`, one of its record addresses: per namespace, read by ends in pages
+    (`_by_ends`)."""
+    out: list[PairRow] = []
+    for namespace, ends in groups.items():
+        rows = await _by_ends(
+            RECORD_DECISIONS_NAMING, org, namespace, kind, ends, PAIRS_PER_END_PAGE, ch
+        )
+        out += map(_row, rows)
+    return out
+
+
+async def by_decision_id(
+    org: str, namespace: str, decision_id: str, *, ch: _CHClient | None = None
+) -> PairRow | None:
+    """The namespace's decision row of `decision_id`, with its principals; None when no
+    decision on entity addresses has that id. One read on `idx_decision`."""
+    row = await (ch or _default_client()).query_one(
+        BY_DECISION_ID, params={"org": org, "ns": namespace, "id": decision_id}
+    )
+    return _row(row) if row else None
+
+
+# Where a page of suggestions continues: the last row's (opened_at, kind, left, right).
+ListPosition = tuple[datetime, str, str, str]
+
+
+async def list_page(
+    org: str,
+    namespace: str,
+    *,
+    state: str,
+    kind: str | None,
+    after: ListPosition | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[PairRow]:
+    """At most `limit` of the namespace's suggestion rows in `state` (of `kind` when
+    given) past `after`, by when they opened (`list_sql`)."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "state": state, "limit": limit}
+    if kind:
+        params["kind"] = kind
+    if after is not None:
+        params |= dict(zip(("a_t", "a_k", "a_l", "a_r"), after, strict=True))
+    sql = list_sql(state, kind=bool(kind), after=after is not None)
+    return [_row(r) for r in await (ch or _default_client()).query_all(sql, params=params)]
+
+
+async def counts(
+    org: str, namespace: str, *, kind: str | None, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """The namespace's open suggestions no decision in force holds, and its dropped ones,
+    of `kind` when given: one read."""
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if kind:
+        params["kind"] = kind
+    row = await (ch or _default_client()).query_one(counts_sql(kind=bool(kind)), params=params)
+    return (int(row["open_total"]), int(row["dropped_total"])) if row else (0, 0)
+
+
+async def open_by_kind(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, int, datetime]]:
+    """Each kind with open suggestions no decision in force holds: its count and when
+    its oldest opened, oldest first."""
+    rows = await (ch or _default_client()).query_all(
+        OPEN_BY_KIND, params={"org": org, "ns": namespace}
+    )
+    return [(str(r["kind"]), int(r["n"]), to_naive_utc(r["oldest"])) for r in rows]
 
 
 async def open_naming(
@@ -401,19 +782,28 @@ async def open_suggestion_forms(
     kinds: Sequence[str],
     forms: Sequence[str],
     *,
+    skip: Sequence[tuple[str, str, str, str]] = (),
     ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
     """Each of the addresses `forms` that an open suggestion names in one of `namespaces`
-    -> those namespaces: one read per FORMS_READ_MAX forms, or fewer where they outgrow a
+    -> those namespaces, leaving out the suggestion rows of the pairs `skip` (namespace,
+    kind, left, right): one read per FORMS_READ_MAX forms, or fewer where they outgrow a
     form field, so no form is cut."""
     if not namespaces or not kinds:
         return {}
     client = ch or _default_client()
-    scope = {"org": org, "nss": sorted(set(namespaces)), "kinds": sorted(set(kinds))}
+    scope: dict[str, Any] = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "kinds": sorted(set(kinds)),
+    }
+    if skip:
+        scope["skip"] = sorted(set(skip))
+    statement = OPEN_SUGGESTION_FORMS_BUT if skip else OPEN_SUGGESTION_FORMS
     out: dict[str, list[str]] = {}
     for batch in batched(sorted(set(forms)), FORMS_READ_MAX):
         for part in ch_params.chunks(batch):
-            rows = await client.query_all(OPEN_SUGGESTION_FORMS, params={**scope, "forms": part})
+            rows = await client.query_all(statement, params={**scope, "forms": part})
             out |= {str(r["a"]): sorted(map(str, r["nss"])) for r in rows}
     return out
 
@@ -485,7 +875,7 @@ async def delete_suggestions(
 
 
 async def insert(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
-    """One statement of rows built by `pair_row` or `restated_row`."""
+    """One statement of rows built by this module's builders."""
     if rows:
         await (ch or _default_client()).insert(TABLE, list(rows))
 
