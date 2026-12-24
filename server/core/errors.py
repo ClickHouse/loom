@@ -2064,7 +2064,8 @@ class OverloadedError(LoomServerError):
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
     a `namespace.restore` whose snapshot's grants list one before every live replica
     serves field classes, a live source's add, rotate or remove while a live replica
-    lacks the live source tables, and a group consent
+    lacks the live source tables, a person erasure (`erasure.request`, scope `speaker`)
+    whose preview record holds a derived document, memory or shadow row, and a group consent
     (`delegation.admin_consent.set`) or a member's opt-out of one (`delegation.revoke`); a
     live source's add, rotate or remove while another change of the namespace's live
     sources holds their claim (`retry_after_s` 1; nothing was written); an archive import

@@ -26,11 +26,11 @@ class deadline, a stamp or a drop by a pass that was stopped, a stored vector re
 into the process, a retired version or the vector's own chunk among the keys the
 recall check compares, chunks of one vector that fail a sound graph, a partition kept
 after the method is turned off or its namespace has no method row, a row deleted or a
-merge asked for on the index table, a pass that reads more than the state and the
-later builds' own rows when no namespace has an index, and, with the index turned off
-for the deployment, an index that is still built or vouched for, a partition dropped
-while a search may still read it, and index rows a late writer left that stay in the
-table. The statements run on a real ClickHouse in
+merge asked for on the index table, a pass that reads more than the state, once an
+hour, the index table's partitions, the later builds' own rows and, once a day, the copy
+back-fill's order when no namespace has an index, and, with the index turned off for the
+deployment, an index that is still built or vouched for, a partition dropped while a
+search may still read it, and index rows a late writer left that stay in the table. The statements run on a real ClickHouse in
 tests/integration/test_vector_index_build.py.
 """
 
@@ -281,7 +281,6 @@ class _CH:
             return [{"replica": "ch-1", "bytes": self.cache_used}]
         if sql == vi.COPY_NAMESPACES:
             # The copy back-fill's order: each namespace's live chunks, all of the model.
-            assert p["model"] == MODEL
             counts = {s: sum(keys.values()) for s, keys in sorted(self.chunks.items())}
             return [{"org": o, "namespace": n, "n": c} for (o, n), c in counts.items() if c]
         if sql == copy_repo.READ_SHARE:
@@ -2192,15 +2191,16 @@ async def test_a_partition_with_no_method_row_is_dropped(ch: _CH) -> None:
 async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> None:
     """No namespace's method is `hnsw`: the pass is one read of the state table, and
     once an hour a read of the index table's partitions, beside the later builds' reads
-    of their own rows."""
+    of their own rows and, once a day, the copy back-fill's order of the serving
+    model."""
     ch.method(vi.BRUTE_FORCE, scope=(ORG, "plain"))
     ch.rows[(ORG, "plain")]["build"] = vi.OFF
     now = 1_000_000.0
 
-    for last_sweep, expected in (
-        (now - 60, [S.build_states]),
-        (now - 3600, [S.build_states, repo.ORPHANS]),
-        ("", [S.build_states, repo.ORPHANS]),
+    for last_sweep, expected, ordered in (
+        (now - 60, [S.build_states], [MODEL]),
+        (now - 3600, [S.build_states, repo.ORPHANS], []),
+        ("", [S.build_states, repo.ORPHANS], []),
     ):
         ch.calls.clear()
         ctx = pass_context.begin(build.WORKER, resume_cursor=str(last_sweep))
@@ -2214,6 +2214,11 @@ async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> No
         # The later builds read their own rows once each: the copy rows, then the upkeep's.
         slots = [set(p["slots"]) for _, sql, p, _ in ch.calls if sql == _SLOT_READ]
         assert slots == [{vector_copy_backfill.COPY_SLOT}, _UPKEEP_SLOT_NAMES]
+        # The copy back-fill reads its order of the serving model in the first pass only,
+        # and nothing it reads fails: it would note the failure and go on.
+        models = [p["model"] for _, sql, p, _ in ch.calls if sql == vi.COPY_NAMESPACES]
+        assert models == ordered
+        assert ctx.first() is None
         # The cursor names the last sweep: a pass that does not sweep sets none, and
         # the supervisor keeps the one it holds.
         assert ctx.cursor == ("" if len(expected) == 1 else str(int(now)))

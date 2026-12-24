@@ -113,6 +113,10 @@ _ontology_notes: Any = None
 _ontology_fold: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
+_archive_messages: Any = None
+_archive_documents: Any = None
+_archive_jobs: Any = None
+_archive_job_seconds: Any = None
 _store_check_checked: Any = None
 _access_withheld: Any = None
 _access_stale_sources: Any = None
@@ -669,6 +673,7 @@ def _init_document_instruments(meter: Any) -> None:
     plane records."""
     _init_anchor_instruments(meter)
     _init_governance_instruments(meter)
+    _init_archive_import_instruments(meter)
     _init_access_instruments(meter)
     _init_catalog_instruments(meter)
     _init_source_field_instruments(meter)
@@ -738,6 +743,33 @@ def _init_governance_instruments(meter: Any) -> None:
         name="loom.knowledge.store_check.checked",
         description="Stored transcripts the store check asked the store about, by mode and verdict",
         unit="1",
+    )
+
+
+def _init_archive_import_instruments(meter: Any) -> None:
+    """The instruments of chat archive imports."""
+    global _archive_messages, _archive_documents, _archive_jobs, _archive_job_seconds
+    _archive_messages = meter.create_counter(
+        name="loom.knowledge.archive_import.messages",
+        description="Archive messages an import job handled, by outcome (written, skipped) "
+        "and skip reason",
+        unit="1",
+    )
+    _archive_documents = meter.create_counter(
+        name="loom.knowledge.archive_import.documents_written",
+        description="Documents archive import jobs wrote",
+        unit="1",
+    )
+    _archive_jobs = meter.create_counter(
+        name="loom.knowledge.archive_import.jobs",
+        description="Archive import jobs that ended, by state (done, cancelled, failed, "
+        "refused); a preview that ends previewed is not counted",
+        unit="1",
+    )
+    _archive_job_seconds = meter.create_histogram(
+        name="loom.knowledge.archive_import.job_seconds",
+        description="Seconds from an archive import job's start to its end, by state",
+        unit="s",
     )
 
 
@@ -3451,6 +3483,32 @@ def record_change_request_written() -> None:
     try:
         if _change_requests_written is not None:
             _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_archive_import(*, outcome: str, reason: str, messages: int, documents: int = 0) -> None:
+    """Count an import's messages by `outcome` (`written`, `skipped`) and skip `reason`
+    ('' when written), and the documents it wrote."""
+    if _archive_messages is None:
+        return
+    try:
+        if messages:
+            _archive_messages.add(messages, attributes={"outcome": outcome, "reason": reason})
+        if documents and _archive_documents is not None:
+            _archive_documents.add(documents)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_archive_job(*, state: str, seconds: float) -> None:
+    """Count an import job's end by `state`, and how long it ran."""
+    if _archive_jobs is None:
+        return
+    try:
+        _archive_jobs.add(1, attributes={"state": state})
+        if _archive_job_seconds is not None:
+            _archive_job_seconds.record(max(seconds, 0.0), attributes={"state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

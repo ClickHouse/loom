@@ -612,10 +612,10 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
     reads `<first field>: <why>`, escaped, then `; and <n> more not listed` for the
     list's other entries and the errors the server counted without listing
     (`errors_more`); the count follows the cut. The field names each segment whole or
-    not at all: a segment that would take it past `LINE_PLACE_CHARS` escaped ends it at
-    its parent, and a note after the field says so, as does the note a listed message
-    ends with (`line_place`), so the cut falls in `why`. A first entry that says nothing
-    leaves the detail's own message."""
+    not at all: a key, field name or label that would take it past `LINE_PLACE_CHARS`
+    escaped ends it at its parent, and an index never ends it. A note after the field
+    says so, as does the note a listed message ends with (`line_place`), so the cut falls
+    in `why`. A first entry that says nothing leaves the detail's own message."""
     code, message, more = "", "", ""
     listed: Any = None
     left_out: Any = None

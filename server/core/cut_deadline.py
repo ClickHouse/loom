@@ -7,19 +7,22 @@ serves none of its hits; its sections and a section's last step carry that deadl
 local reranker's slot declare a fixed cut (`cut_at`): memory search's re-read and retry
 passes (`wait_for`), context.pack's sections, an assistant answer's tool calls and
 code.search's namespace and repository-group fan-out, when its own timeout ends before
-the request's budget. A wait inside that bounds itself by what is left reads `left_s`,
-which counts every cut, and ends first, so the task answers with what it has: the
-knowledge section's wait for its sources' states (`coverage_sources.beside`) reads it
-once, and the local reranker's wait for its inference slot again as it waits, since a
-moving cut can move out meanwhile. The knowledge reranker (`knowledge_search._rerank`)
-reads it before its call, making none with no time left, and again as the call runs
-(`ahead`). Work its caller cannot cancel once started, a search's local inference, is
-fitted, stopped and judged by the soonest fixed cut alone (`fixed_at`), whether the
-search waited for the slot or found it free: a moving one may yet leave it the time. The
-tasks started inside a cut carry it in their context; outside, `left_s()` is `math.inf`,
-though another bound (a code.search stage deadline, a caller's timeout) may still cancel
-the task. A wait for other tasks until a reserve before the cut (`wait_before_cut`) is
-how `search.query` waits for its sections and a search for its facet counts.
+the request's budget. A code answer's lessons read declares the bound of its file reads
+the same way (`path_lessons._read_paths`). A wait inside that bounds itself by what is
+left reads `left_s`, which counts every cut, and ends first, so the task answers with
+what it has: the knowledge section's wait for its sources' states
+(`coverage_sources.beside`) reads it once, a listing's comparison of its definitions
+(`dispute_mark.row_marks`) takes at most half of it, and the local reranker's wait for its
+inference slot reads it again as it waits, since a moving cut can move out meanwhile.
+The knowledge reranker (`knowledge_search._rerank`) reads it before its call, making
+none with no time left, and again as the call runs (`ahead`). Work its caller cannot
+cancel once started, a search's local inference, is fitted, stopped and judged by the
+soonest fixed cut alone (`fixed_at`), whether the search waited for the slot or found it
+free: a moving one may yet leave it the time. The tasks started inside a cut carry it in
+their context; outside, `left_s()` is `math.inf`, though another bound (a code.search
+stage deadline, a caller's timeout) may still cancel the task. A wait for other tasks
+until a reserve before the cut (`wait_before_cut`) is how `search.query` waits for its
+sections and a search for its facet counts.
 """
 
 from __future__ import annotations

@@ -550,6 +550,7 @@ operation.
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
   a namespace admin records a chat source's import of its workspace export as a dry run job,
+  confirms its preview by the source's name and the preview's hash, which starts the import,
   or cancels one, with `loom call knowledge.source.import_archive`; `knowledge.source.inspect`
   shows the source's jobs to its namespace's admins. Not served over MCP: a person decides
   what history a source takes in.
@@ -2896,12 +2897,14 @@ keys cannot all be listed (an empty name, one that is not valid UTF-8, or names 
 2,048 bytes together), one error at `request` names none of them. The op's input gives
 its own error under a key inside a request field, such as for an unknown key of `links`,
 which refuses one, or a `live` part's `params` key past 64 characters. Such an error
-judges that key alone: an empty name, or one past 2,046 bytes as an answer lists it, ends
-the error's place at its parent, such as `request.links` or `request.params`, and the
-message says a key's name is not shown. A sibling key that can be listed is still named,
-and each key that cannot gets an error of its own. A key of `links` that is not valid
-UTF-8 is refused at `request.links`, and the message, in the input's own words, does not
-say a key's name is not shown: the input refuses the field's keys before it reads any.
+judges that key alone: an empty name, one past 2,046 bytes as an answer lists it, or one
+that holds U+FFFD ends the error's place at its parent, such as `request.links` or
+`request.params`, and the message says a key's name is not shown. A sibling key that can
+be listed is still named, and each key that cannot gets an error of its own. A key of
+`links` that is not valid UTF-8 is refused at `request.links`, and the message, in the
+input's own words, does not say a key's name is not shown: the input refuses the field's
+keys before it reads any. A `params` key that is not valid UTF-8 reads as U+FFFD in the
+input's error, so that error ends at `request.params` and says the name is not shown.
 The set's own 422 places its errors by the same rule, such as the error for a part's key
 other than `id`, `kind`, `request` and `bindings`
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
@@ -4800,8 +4803,10 @@ give and the command that adds the source with the flag, and writes nothing.
   copy again only on a full listing. A meeting transcript the store is still making waits
   like a cloud one, until two days after the meeting, and so does one the store says it
   will never make while the meeting's cloud recording is still processing; one it will
-  never make for a meeting with no cloud recording, or has deleted, is given up at once.
-  With `cloud`, no meeting transcript is asked for. The credential needs
+  never make for a meeting with no cloud recording, or has deleted, is given up at once;
+  while the source follows the store, one it has deleted also takes the stored copy and
+  its summary ([following Zoom's deletions](#following-zooms-deletions)). With `cloud`, no
+  meeting transcript is asked for. The credential needs
   `cloud_recording:read:meeting_transcript:admin` (or the scope without `:admin`);
   without it such a meeting is counted `no_transcript`.
 - `summaries`: `true` copies the store's summary of each meeting whose transcript is
@@ -4958,11 +4963,13 @@ source holds, one request per transcript, and changes nothing: `start_store_chec
 sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
 not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
 deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
-gone while the meeting's series is still visible to the source's credential. A refused
-request, a rate limit, a server error or a meeting the credential no longer sees is no
-evidence, and the transcript stays. A meeting transcript made without a cloud recording
-and a meeting's summary are not asked about: Zoom's recording answer says nothing of the
-first, and the second goes with its transcript.
+gone while the meeting's series is still visible to the source's credential, or, for a
+source that reads people's meetings, while Zoom still knows the person it was listed for.
+A refused request, a rate limit, a server error, a meeting the credential no longer sees
+or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
+transcript made without a cloud recording is asked about as one: Zoom answering that it
+deleted it or holds it in the trash is enough, and any other answer about it is no
+evidence. A meeting's summary is not asked about: it goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -4980,9 +4987,30 @@ change: the dry run counts the transcripts the check found missing, the confirm 
 source's name and the hash, and the deletion waits the pending hour. With nothing missing
 it is on at once. While it is on, Loom asks Zoom about the transcripts of the last 30 days
 every day and about every stored transcript every week, and the governance pass removes
-those Zoom deleted, with no further confirm. Turning it off is in force at once and stops
-the removals not yet made, except for held transcripts the confirmed check found: those
-are deleted when their hold is released.
+those Zoom deleted, with no further confirm. Its sync counts Zoom's word too: a meeting
+whose meeting transcript Zoom answers deleted or in the trash, and, for a source that
+reads people's meetings, each meeting a full listing finds in a person's trash with a
+transcript file and in none of the turn's listings. Loom removes such a meeting's
+transcript and its summary; `sync.store_deleted` counts the meetings recorded since the
+last full listing began. A meeting missing from a listing is never counted, nor is a
+recording in the trash with no transcript file, which says nothing of the meeting
+transcript its copy may have been read from. A meeting a later full listing shows again
+with its transcript, as after a person restores it from the trash, is kept. Turning it
+off is in force at once and stops the removals not yet made, except for held transcripts
+the confirmed check found: those are deleted when their hold is released.
+
+When Zoom's deletions waiting to be removed are more than
+`LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of a source's copies, Loom
+removes none of them, since so many at once is more likely a fault than a cleanup.
+`sync.store_deleted_held` counts them, and the source's row and **Privacy and retention…**
+say so. A source of fewer than 20 copies is never held. To remove them, turn the switch
+off, run a store check, then turn it on again and confirm what the check found. The check
+finds a meeting transcript Zoom deleted at once, but a recording in a person's Zoom trash
+only once Zoom answers it missing, which it may not do until it deletes the recording for
+good, 30 days after it was trashed
+([a recording in Zoom's trash](../architecture/source-governance.md#a-recording-in-zooms-trash)).
+Until then, once the switch is on again, the next full listing finds the same meetings
+in the trash, and they are held again while they are more than the share.
 
 ```bash
 loom sources retention --namespace legal --name board-calls --check-store
@@ -5003,15 +5031,13 @@ is done (with **Review and turn on…**), and when it failed or went stale (with
 again**). The design is
 [follow-the-store](../architecture/source-governance.md#follow-the-store).
 
-A store check asks Zoom about the meetings a source names by id, so a source that reads
-people's meetings (`config.scope: "users"`) does not follow the store:
-`follow_store: true`, on an add or on `set_retention`, and `start_store_check` answer
-`BAD_CONFIG` reason `store_check_scope`. A source that follows the store keeps its
-meeting ids: an update to a config that reads people answers `BAD_CONFIG` reason
-`follow_store_on` until following is turned off. It answers `PRECONDITION_FAILED` reason
-`change_pending` while a confirmed check's change waits to turn following on,
-`retention_unreadable` while Loom cannot read the source's controls, and
-`change_unreadable` while it cannot read a pending change.
+A source that reads people's meetings (`config.scope: "users"`) follows the store as one
+that lists meeting ids does, and an update may move a source that follows the store from
+one config to the other. Its store check asks Zoom about each person a transcript was
+listed for, once a slice; when Zoom knows none of the first 20 people the source reads,
+the check fails: "Zoom no longer shows this source's meetings to its credential." A copy
+written before the source read people's meetings is judged by its meeting, as a source of
+meeting ids judges it.
 
 ### A Slack source
 
@@ -6795,7 +6821,8 @@ their order:
   `span_start` and `span_end` keep their offsets in the whole passage. A hit that fits is
   not cut. No embedding call is made.
 - **`fields`** keeps only the named hit fields. Every hit also keeps `source_uri`,
-  `namespace`, `ref`, `next` and `source_class`, and under `expand` its `linked` and
+  `namespace`, `ref`, `next`, `source_class` and the rest of its label
+  (`audience_label`, `machine_authored`, `_meta`), and under `expand` its `linked` and
   `linked_cut`; a result of `live_sources` keeps `id`, `url`, `source` and
   `source_class`. An unknown name answers 422 `VALIDATION_FAILED` with reason
   `unknown_field`, `field` naming the first unknown name sent and `known_fields` the
@@ -8141,8 +8168,9 @@ filters count.
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
 row, whether or not the field's class is hidden from you. A filter on one person still
 works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
-fields are counted. A filter on a field whose class is hidden from you is refused 403
-`field_class_not_granted` before the person-grouping check and writes no audit row.
+fields are counted. A filter that compares the values of a field whose class is hidden
+from you is refused 403 `field_class_not_granted` before the person-grouping check and
+writes no audit row.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` and `masked: true` when its class is one your

@@ -176,7 +176,8 @@ async def document_discussion(
 ) -> DiscussionDocument | None:
     """The meeting or chat fields of `row`'s revision from `tm`, its turn map as
     `turn_map_of` read it (with its turns for `include_turns`); with `include_turns`, the
-    page of its turns from index `start` (`turns_start`). None for a document that is no
+    page of its turns from index `start` (`turns_start`) and where each turn a program
+    wrote sits (`_machine_spans`), on the page or not. None for a document that is no
     meeting or chat; `section` with no turns for one whose revision has no map (`tm`
     None)."""
     kind = kind_of(row)
@@ -194,7 +195,7 @@ async def document_discussion(
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
     admin = bool(tm.emails()) and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
-    return DiscussionDocument(
+    answer = DiscussionDocument(
         kind=kind,
         title=row.title,
         topic=tm.topic,
@@ -212,6 +213,11 @@ async def document_discussion(
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
         transcribed_by=by,
     )
+    if include_turns:  # in the stored text's offsets, which a read without turns may cut
+        answer._machine_spans = tuple(
+            (t.char_start, t.char_end) for t in tm.turns if tm.author_of(t)[1] is True
+        )
+    return answer
 
 
 def transcribed_by_out(by: media.TranscribedBy | None) -> TranscribedByOut | None:
@@ -350,11 +356,13 @@ def _cited(turn_map: discussion.TurnMap, span: CitedSpan) -> tuple[discussion.Tu
 
 def _with_authors(hit: _SearchHit, turn_map: discussion.TurnMap, span: CitedSpan, cap: int) -> None:
     """`hit`'s `locator` naming one author per passage the hit cites (`authors_of`), the
-    first `cap`, and how many there are; unchanged for a hit that cites no turn."""
+    first `cap`, and how many there are, and whether a program wrote one of those passages
+    (`machine_authored`); unchanged for a hit that cites no turn."""
     if cited := _cited(turn_map, span):
         authors, total = discussion.authors_of(cited, cap)
         listed = [a.model_dump() for a in authors]
         hit.locator = {**(hit.locator or {}), "authors": listed, "authors_total": total}
+        hit.machine_authored = any(turn_map.author_of(t)[1] is True for t in cited)
 
 
 def hit_discussion(
@@ -444,7 +452,8 @@ async def attach_discussion(
     recording source's map holds a link, the reads of `links_allowed`. A search hit with
     no link takes its document's (a Meet export's Drive file) and, a meeting's, its
     recording's; a search hit's `locator` also names the author of each passage it cites,
-    up to `knowledge_hit_authors_max`. With `narrow`, a narrowed search hit names the
+    up to `knowledge_hit_authors_max`, and the hit says whether a program wrote one
+    (`machine_authored`). With `narrow`, a narrowed search hit names the
     turns of its sentence window. A failed read raises: an answer without its speakers
     would misstate who said the text."""
     placed = [(h, s) for h in hits if (s := _span_of(h, narrow=narrow)) is not None]

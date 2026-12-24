@@ -76,6 +76,7 @@ from server.knowledge.app import (
     field_masking,
     fresh_reads,
     hidden_reads,
+    item_labels,
     item_links_read,
     legal_holds,
     lifecycle,
@@ -1135,7 +1136,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     (`catalog_fetch`); any other is a document's. A call that names `items` answers each
     as such a read (`fetch_items`). With `fresh`, each document served is read from its
     source too (`fresh_reads`)."""
-    from server.knowledge.app import catalog_fetch, source_access
+    from server.knowledge.app import catalog_fetch
 
     _check_call(input)
     keep = fetch_projection(input)
@@ -1146,6 +1147,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     # card the reader is shown is a document's, which takes them.
     card = await catalog_fetch.get(input, address) if address is not None else None
     if card is not None:
+        await item_labels.label_answer(input.org, card, input.namespace)
         return _card_answer(card, input, keep)
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
@@ -1155,6 +1157,15 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
         return alone
+    return await _current_answer(input, keep)
+
+
+async def _current_answer(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """Read the current document and the marks, rules and drafts that apply to it."""
+    from server.knowledge.app import source_access
+
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
@@ -1222,8 +1233,13 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             output.on_hold, output.hold_ids = legal_holds.document_hold_fields(
                 (await held_task).get(input.namespace), output.source_uri, output.tags or ()
             )
+        if row is not None:  # from where the row is stored: a copy's mirror, a shadow
+            await item_labels.label_answer(input.org, output, row.namespace)
         output._projection = keep  # before the graph and the page are measured
-        return await _fit_answer(input, row, output)
+        output = await _fit_answer(input, row, output)
+        # After the page, which it reads: `true` is shorter than `false`, so it still fits.
+        output.machine_authored = item_labels.served_by_machine(output)
+        return output
     finally:
         _drop(marks_task)
         _drop(rules_task)
@@ -1240,6 +1256,7 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    await item_labels.label_answer(input.org, output, input.namespace)
     # Only the namespace's own document is read at a past time; masked before it is paged.
     await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     now_only = (("links", input.links), ("explain", input.explain))
@@ -1256,6 +1273,7 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
         _fit_page(output, input)
     elif unit == "passages":
         _fit_passages(output, input)
+    output.machine_authored = item_labels.served_by_machine(output)  # as a live read's
     return output
 
 
@@ -1320,6 +1338,7 @@ async def _graph_alone(
         namespace=input.namespace,
         source_class=walk.seeds[0].source_class,
     )
+    await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
     room = _graph_room(output, input)

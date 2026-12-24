@@ -97,8 +97,8 @@ class World:
             return SimpleNamespace(repository=found)
 
         async def listed(inp: Any) -> Any:
-            # Every status and kind of the namespace's own entries.
-            assert (inp.status, inp.origin) == (None, "namespace")
+            # Every status, kind and origin: a seed relation's words are taken too.
+            assert (inp.status, inp.origin) == (None, None)
             self.reads.append("ontology")
             return SimpleNamespace(entries=self.entries)
 
