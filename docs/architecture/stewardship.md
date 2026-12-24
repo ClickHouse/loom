@@ -197,6 +197,12 @@ appends a row and updates none, so a reassignment keeps every review.
   claim, so
   concurrent calls can pass it by a few; a list reads up to 1,000 rows and fails past
   that instead of serving a cut list as whole.
+- **A dry run** (`dry_run: true`) passes the same checks and appends nothing. It answers
+  the refusal the call would get, or `changed` and the item derived with the row the
+  call would append as the target's newest assignment. `dry_run: true` in the answer
+  says nothing was written, and the audit row of a dry run carries the field.
+  `loom stewardship assign` without `--apply` sends one, so the command holds none of
+  the checks: it prints the stored assignment beside the answered one, or the refusal.
 
 Two calls on one target at once each append a row, and the later one is the
 assignment. When each sends a different single field, the later row carries the stored

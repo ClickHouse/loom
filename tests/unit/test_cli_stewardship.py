@@ -7,8 +7,9 @@ These tests fail when a flag is sent with a default nobody gave or a token names
 scope, when a memory is addressed without the agent that wrote it, when the content of
 another row is printed as the target's, when a review's hash is read and sent in one
 run, compared on the client or taken from a refusal, when a write is sent twice, when a
-target that takes no review gets a command to record one, when a refusal exits 0 or
-hides the server's code, and when a note of an answer reaches standard output.
+target that takes no review gets a command to record one, when an assignment the server
+would refuse is printed as one it would take, when a refusal exits 0 or hides the
+server's code, and when a note of an answer reaches standard output.
 """
 
 from __future__ import annotations
@@ -179,7 +180,8 @@ class _Server:
     is read through the operation's input model and kept without the session's user,
     session and run, and each answer is its output model's. `refusals` refuses one
     operation while the others are served, `extra` lays keys over one operation's
-    answer, and a review of another hash than `sha` answers 409 with the hash held."""
+    answer, and a review of another hash than `sha` answers 409 with the hash held. An
+    assignment sent with `dry_run` is judged and not stored (`_judged`)."""
 
     def __init__(self, *items: dict[str, Any]) -> None:
         self.items = {_address(item): item for item in items}
@@ -210,6 +212,25 @@ class _Server:
             item=StewardshipItem(**{**self.items[_address(asked.model_dump())], **after})
         )
 
+    def _judged(self, asked: StewardshipAssignInput) -> StewardshipAssignOutput:
+        """A dry run's answer: the target with the fields the call names laid over the
+        stored ones, the steward as a deployment stores it (trimmed, in lower case), and
+        whether that differs from what is stored. A target never assigned that the call
+        leaves as it is has no item."""
+        sent = asked.model_dump()
+        held = self.items.get(_address(sent))
+        named = {name: sent[name] for name in ("target_kind", "target_key", "agent")}
+        was = held or {**named, "steward": "", "review_every_days": 0}
+        after = dict(was)
+        if asked.steward is not None:
+            after["steward"] = asked.steward.strip().lower()
+        if asked.review_every_days is not None:
+            after["review_every_days"] = asked.review_every_days
+        changed = after != was
+        return StewardshipAssignOutput(
+            changed=changed, item=after if held or changed else None, dry_run=True
+        )
+
     def _answer(self, op: str, body: dict[str, Any]) -> BaseModel | httpx.Response:
         if op == LIST:
             StewardshipListInput.model_validate(body)
@@ -221,6 +242,8 @@ class _Server:
             )
         if op == ASSIGN:
             asked = StewardshipAssignInput.model_validate(body)
+            if asked.dry_run:
+                return self._judged(asked)
             held = self.items.get(_address(asked.model_dump()))
             return StewardshipAssignOutput(changed=self.changed, item=held)
         if op == REVIEW:
@@ -742,13 +765,68 @@ def test_assign_without_apply_prints_the_change(
         APPLY_HINT,
         "",
     ]
-    # The new steward is printed without the spaces around it, and nobody when nothing
-    # is left; the operation drops them too.
-    for typed, stored in ((" bo@example.com ", "bo@example.com"), ("  ", "nobody")):
+    # The steward the call names is printed as the server answers it: without the
+    # spaces around it, in lower case, and nobody when nothing is left.
+    for typed, stored in ((" Bo@Example.com ", "bo@example.com"), ("  ", "nobody")):
         code, out, _ = _run(capsys, "assign", *MEMORY, "--steward", typed)
         assert code == 0 and out.split("\n")[1] == f"  steward      ana@example.com -> {stored}"
-    # A dry run reads the stored assignment and writes nothing.
-    assert server.ops() == [GET] * 6
+    # A value the call names and the target already holds is kept, not changed.
+    code, out, _ = _run(capsys, "assign", *MEMORY, "--steward", "ana@example.com", "--every", "90")
+    assert code == 0 and out.split("\n")[1:3] == [
+        "  steward      ana@example.com (kept)",
+        "  interval     every 90 days (kept)",
+    ]
+    # Each dry run is the write's own call with `dry_run`, then a read of what is stored.
+    assert server.ops() == [ASSIGN, GET] * 7
+    sent = [body for op, body in server.calls if op == ASSIGN]
+    assert all(body.pop("dry_run") is True for body in sent)
+    assert sent[0] == {**SCOPE, **MEMORY_TARGET, "steward": "bo@example.com"}
+    new_key = {"target_kind": "memory", "target_key": "new/key", "agent": "ops"}
+    assert sent[2] == {**SCOPE, **new_key, "review_every_days": 120}
+
+
+def test_assign_without_apply_prints_the_refusal_apply_would_get(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server judges a dry run by the checks of the write, so a steward it refuses
+    is refused here: the command prints that refusal, never `would assign`, and exits 1.
+    Any other failure of the call says nothing about `--apply`."""
+    assign = ("assign", *MEMORY, "--steward", "bo@example.com", "--every", "30")
+    grant = {
+        "code": "VALIDATION_FAILED",
+        "message": (
+            "bo@example.com holds no writer or admin grant on team; grant one with "
+            "grants.create, or name a group"
+        ),
+    }
+    would = "loom stewardship assign: nothing was stored, and --apply would be refused:"
+    asked = {**SCOPE, **MEMORY_TARGET, "steward": "bo@example.com", "review_every_days": 30}
+    for status, detail in (
+        (422, grant),
+        (404, {"code": "RESOURCE_NOT_FOUND", "message": "no live memory glossary/sla in team"}),
+        (403, {"code": "AUTH_INSUFFICIENT", "message": "admin role needed"}),
+    ):
+        for json_flag in ((), ("--json",)):
+            server.calls.clear()
+            server.refusals = {ASSIGN: (status, detail)}
+            code, out, err = _run(capsys, *assign, *json_flag)
+            assert (code, out) == (1, "")
+            said = f"loom stewardship: [{detail['code']}] {detail['message']}"
+            assert err.split("\n")[:2] == [would, said]
+            # One request, the write's own with `dry_run`, and no read after a refusal.
+            assert server.calls == [(ASSIGN, {**asked, "dry_run": True})]
+    rollout = {"code": "OVERLOADED", "message": "not every replica records stewardship"}
+    for status, detail in (
+        (503, {**rollout, "retry_after_s": 30}),
+        (401, {"code": "AUTH_INVALID", "message": "the token expired"}),
+    ):
+        server.calls.clear()
+        server.refusals = {ASSIGN: (status, detail)}
+        code, out, err = _run(capsys, *assign)
+        assert (code, out) == (1, "") and would not in err
+        assert err.split("\n")[0] == f"loom stewardship: [{detail['code']}] {detail['message']}"
+        # A dry run is sent once, as the write is: a rollout's refusal names its own wait.
+        assert server.ops() == [ASSIGN]
 
 
 def test_assign_apply_sends_only_the_flags_given(
@@ -815,16 +893,18 @@ def test_assign_needs_a_steward_or_an_interval_and_the_namespace_takes_no_interv
     assert server.calls == []
 
 
-def test_assign_json_prints_the_answer_or_the_read(
+def test_assign_json_prints_the_answer_of_the_dry_run_or_of_the_write(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, out, err = _run(capsys, "assign", *MEMORY, "--every", "120", "--json")
     assert (code, err) == (0, f"{APPLY_HINT}\n")
-    assert json.loads(out)["item"] == _item() and server.ops() == [GET]
+    judged = {"changed": True, "item": _item(review_every_days=120), "dry_run": True}
+    # The dry run's answer holds the plan: no read of the stored assignment follows.
+    assert json.loads(out) == judged and server.ops() == [ASSIGN]
     code, out, err = _run(capsys, "assign", *MEMORY, "--every", "120", "--apply", "--json")
     assert (code, err) == (0, "")
-    assert json.loads(out) == {"changed": True, "item": _item()}
-    assert server.ops() == [GET, ASSIGN]
+    assert json.loads(out) == {"changed": True, "item": _item(), "dry_run": False}
+    assert server.ops() == [ASSIGN, ASSIGN] and "dry_run" not in server.calls[-1][1]
 
 
 def test_review_without_apply_prints_the_content_its_hash_and_the_command(

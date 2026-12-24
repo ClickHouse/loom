@@ -23765,6 +23765,11 @@ fn stewardship_assign() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "stewardship.assign:item"
     );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "stewardship.assign:dry_run"
+    );
 }
 #[test]
 fn stewardship_review() {

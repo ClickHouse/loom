@@ -237,6 +237,55 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
     )
 
 
+def test_a_dry_run_answers_as_the_write_would_and_stores_no_row(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A dry run of an assignment passes the checks of the write: it answers the write's
+    refusal for a steward without a grant and for a missing memory, else the item the
+    write then answers, and the table holds no row until the write."""
+    team = _Team(control_plane_url, mint_test_token, "steward-dry")
+    team.remember("glossary/sla")
+    team.grant("ana@example.com")
+    target = team.target("glossary/sla")
+    assigned = {"steward": "Ana@Example.com", "review_every_days": 90}
+
+    ungranted = team.refused(
+        "stewardship.assign",
+        **target,
+        steward="nobody@example.com",
+        review_every_days=90,
+        dry_run=True,
+    )
+    assert ungranted.status_code == 422 and "grants.create" in ungranted.text
+    absent = team.refused(
+        "stewardship.assign", **team.target("notes/absent"), **assigned, dry_run=True
+    )
+    assert absent.status_code == 404
+
+    judged = team.assign("glossary/sla", **assigned, dry_run=True)
+    assert (judged["changed"], judged["dry_run"]) == (True, True)
+    assert _rows(ch_client, team.org) == []
+    assert team.call("stewardship.get", **target)["found"] is False
+    assert team.call("stewardship.list")["items"] == []
+
+    written = team.assign("glossary/sla", **assigned)
+    assert (written["changed"], written["dry_run"]) == (True, False)
+    # The two items differ in the time of the row alone.
+    for answer in (judged, written):
+        answer["item"].pop("assigned_at")
+    assert judged["item"] == written["item"]
+    assert judged["item"]["steward"] == "ana@example.com"
+
+    same = team.assign("glossary/sla", steward="ana@example.com", dry_run=True)
+    assert (same["changed"], same["dry_run"]) == (False, True)
+    ended = team.assign("glossary/sla", review_every_days=0, dry_run=True)
+    assert (ended["changed"], ended["item"]["review_every_days"]) == (True, 0)
+    assert [(r[2], r[4], r[5]) for r in _rows(ch_client, team.org)] == [
+        ("glossary/sla", "ana@example.com", 90)
+    ]
+    assert team.item("glossary/sla")["review_every_days"] == 90
+
+
 def test_a_revoked_grant_lists_the_steward_as_a_problem(
     control_plane_url: str, mint_test_token
 ) -> None:

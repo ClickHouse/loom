@@ -234,6 +234,47 @@ async def test_assign_refusal_names_the_grant_to_make(world: _World) -> None:
     )
 
 
+async def test_a_dry_run_answers_as_the_write_would_and_appends_no_row(world: _World) -> None:
+    """A dry run passes every check of the write, so a caller that previews an
+    assignment reads the write's own answer: the refusal a steward without a grant or a
+    missing memory gets, else `changed` and the item the row would leave. It appends
+    nothing either way."""
+    with pytest.raises(ValidationError) as refused:
+        await _assign(steward="nobody@example.com", review_every_days=90, dry_run=True)
+    assert refused.value.message == (
+        "nobody@example.com holds no writer or admin grant on team; "
+        "grant one with grants.create, or name a group"
+    )
+    with pytest.raises(NotFoundError):
+        await _assign("notes/absent", steward=ANA, review_every_days=90, dry_run=True)
+    judged = await _assign(steward=" Ana@Example.com ", review_every_days=90, dry_run=True)
+    assert world.rows == [] and not (await _get()).found
+    assert judged.changed and judged.dry_run and judged.item is not None
+
+    written = await _assign(steward=ANA, review_every_days=90)
+    assert written.item is not None and not written.dry_run and len(world.rows) == 1
+    # The two items differ in the time of the row alone.
+    stamp = {"assigned_at"}
+    assert judged.item.model_dump(exclude=stamp) == written.item.model_dump(exclude=stamp)
+
+    # The stored assignment, sent again, would write nothing.
+    same = await _assign(steward=ANA, dry_run=True)
+    assert (same.changed, same.dry_run, same.item) == (False, True, written.item)
+    # A change is answered as it would read, and the stored row stays the newest.
+    ended = await _assign(review_every_days=0, dry_run=True)
+    assert ended.changed and ended.item is not None
+    assert (ended.item.review_every_days, ended.item.state) == (0, None)
+    assert world.assigns() == [("glossary/sla", ANA, 90)]
+    assert (await _get()).item == written.item
+
+
+async def test_a_dry_run_is_refused_while_a_replica_predates_the_table(world: _World) -> None:
+    """The write answers a retryable 503 during the rollout, so its dry run does too."""
+    world.fleet = app.STEWARDSHIP_MIGRATION - 1
+    with pytest.raises(OverloadedError, match="not every replica records stewardship"):
+        await _assign(steward=ANA, review_every_days=90, dry_run=True)
+
+
 @pytest.mark.parametrize("subject", ["user:u1", "sa:ci-bot", "agent:planner", "everyone", "*"])
 async def test_assign_refuses_an_end_user_a_service_account_an_agent_and_everyone(
     world: _World, subject: str
