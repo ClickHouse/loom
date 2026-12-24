@@ -19241,6 +19241,7 @@ in ClickHouse as before.
      so a rollback needs no step, and N-1 fills such a run again.
      `tests/unit/test_run_writers_carry_columns.py` and
      `tests/unit/test_session_brief_run_fill.py` check N's side, and the mixed-version
+     gate does not check this rule.
 
 804. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
      `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
