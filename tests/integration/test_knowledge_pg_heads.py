@@ -1877,8 +1877,7 @@ async def test_inspect_says_what_clickhouse_does_not_hold_and_lists_only_served_
     assert after["listed_complete"] is False
     assert (
         "documents.projection: 1 document commit(s) whose publication to ClickHouse has not finished, "
-        "1 of them parked after LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals; the document "
-        "sections may miss them or still count older versions"
+        "1 of them parked; the document sections may miss them or still count older versions"
     ) in after["skipped"]
     assert any(s.startswith("listed.heads: 1 document(s) rewritten") for s in after["skipped"])
     got = await call("knowledge.get", {"source_uri": moved})

@@ -93,6 +93,7 @@ import {
   type KnowledgeSourceRepositoryState,
 } from "../lib/knowledgeSources";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
+import { RecordingSettingsEdit } from "./RecordingSettingsEdit";
 import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useClassification } from "./SlackPrivateChannels";
 import { useStore } from "../lib/state";
@@ -161,12 +162,10 @@ function unappliedLine(missed: string[], stored: boolean): string {
 
 export function EditSourceItemsDialog(props: Props) {
   const scope = useStore(actorScope);
-  return (
-    <EditSourceItems
-      key={JSON.stringify([scope, props.org, props.namespace, props.source, props.canManage])}
-      {...props}
-    />
-  );
+  const key = JSON.stringify([scope, props.org, props.namespace, props.source, props.canManage]);
+  // A recording source holds no items: its settings are its config.
+  if (props.source.kind === "recording") return <RecordingSettingsEdit key={key} {...props} />;
+  return <EditSourceItems key={key} {...props} />;
 }
 
 function EditSourceItems({

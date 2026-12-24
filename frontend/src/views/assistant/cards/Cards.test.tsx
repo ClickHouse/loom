@@ -1818,7 +1818,7 @@ describe("Assistant: documents", () => {
         listed: KNOWLEDGE.listed.slice(0, kept),
         listed_complete: false,
         skipped: [
-          "documents.projection: 1 document commit(s) whose publication to ClickHouse has not finished, 1 of them parked after LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals; the document sections may miss them or still count older versions",
+          "documents.projection: 1 document commit(s) whose publication to ClickHouse has not finished, 1 of them parked; the document sections may miss them or still count older versions",
           ...(dropped
             ? [
                 "listed.heads: 1 document(s) rewritten or deleted in the Postgres authority since ClickHouse's copy; not listed",

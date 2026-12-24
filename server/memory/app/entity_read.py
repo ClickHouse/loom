@@ -28,6 +28,7 @@ from server.auth.authz import readable_among
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at_cached
 from server.core import keyed_hash, namespace_write_marks
+from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.identity.app.namespace_ontology import kind_namespaces, load_entity_kinds
 from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
@@ -167,7 +168,7 @@ class RecordView:
     joined: tuple[str, ...]
 
 
-async def _readable(org: str, namespaces: Iterable[str]) -> list[str]:
+async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
     """The namespaces among `namespaces` the caller may read, by name; none when no
     caller is bound while sign-in is on. One whose grant could not be verified is left
     out and noted, naming no namespace."""
@@ -180,7 +181,7 @@ async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]
     """kind -> the readable namespaces that hold the kind."""
     kinds = sorted(set(kinds))
     held = await asyncio.gather(*(kind_namespaces(org, k) for k in kinds))
-    readable = set(await _readable(org, {ns for names in held for ns in names}))
+    readable = set(await readable_namespaces(org, {ns for names in held for ns in names}))
     return {k: [ns for ns in names if ns in readable] for k, names in zip(kinds, held, strict=True)}
 
 
@@ -316,6 +317,27 @@ async def _found(
     return found
 
 
+async def decisions_between(
+    org: str,
+    groups: Mapping[str, Sequence[tuple[str, Sequence[str]]]],
+    *,
+    sequential: bool = False,
+) -> list[list[PairRow]] | None:
+    """The unrevoked decisions between the ends of `groups`, kind -> its groups, each a
+    namespace and the addresses whose decisions there are asked: a list per kind in kind
+    order, one `decisions_among` read each, run side by side until one fails, with the row
+    reads' sequential consistency when `sequential`. None before every replica can hold a
+    decision."""
+    if not groups:
+        return []
+    if not await fleet_at_cached(ENTITY_PAIRS_MIGRATION):
+        return None
+    with sequential_reads() if sequential else nullcontext():
+        return await gather_or_cancel(
+            *(entity_pairs.decisions_among(org, k, groups[k]) for k in sorted(groups))
+        )
+
+
 async def _decide(
     org: str,
     found: Mapping[str, _Found],
@@ -326,19 +348,16 @@ async def _decide(
     """Apply the decisions in force between the records an address reached in one
     namespace, with the assumed ones added or taken out: a `same` keeps its `keep` record
     alone of the two, naming the decision as the rule. Answers the `different` pairs by
-    (namespace, kind). Per kind, one read per form field's worth of the records each
-    address reached in a namespace, none before every replica can hold a decision."""
+    (namespace, kind). Per kind, one `decisions_between` read of the records each address
+    reached in a namespace, none before every replica can hold a decision."""
     wanted: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)
     for f in found.values():
         for ns, targets in f.by_ns.items():
             if len(targets) > 1:
                 wanted[f.ref.kind].append((ns, sorted(targets)))
-    if not wanted or not await fleet_at_cached(ENTITY_PAIRS_MIGRATION):
+    read = await decisions_between(org, wanted, sequential=sequential)
+    if read is None:
         return {}
-    with sequential_reads() if sequential else nullcontext():
-        read = await asyncio.gather(
-            *(entity_pairs.decisions_among(org, k, groups) for k, groups in wanted.items())
-        )
     gone = {d.row.decision_id for d in assume}
     rows = [d for part in read for d in part if d.decision_id not in gone]
     rows += [d.row for d in assume if not d.revoked and d.row.kind in wanted]
@@ -689,7 +708,7 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
     if ref is None:
         return None
     held = [ns for ns in await kind_namespaces(org, ref.kind) if namespace in (None, ns)]
-    readable = {ref.kind: await _readable(org, held)}
+    readable = {ref.kind: await readable_namespaces(org, held)}
     found = (await _records(org, readable, _keys([ref]))).get((ref.kind, ref.key))
     if not found:
         return None

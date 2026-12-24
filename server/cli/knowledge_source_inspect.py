@@ -139,7 +139,8 @@ INSPECT_UNPRINTED = (
     "profile_version",
     *NOTE_KEYS,
 )
-CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
+# And for `check`, `users_estimated`, which its summary words as "about".
+CHECK_UNPRINTED = ("mirrored", "users_estimated", *NOTE_KEYS)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
 SYNC = "sync"

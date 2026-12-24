@@ -61,6 +61,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
     ("knowledge/app/slack_sources.py", "write_own", 0): "a member-access slack source's "
     "mirror row, its update's or confirmation's keys merged into the detail read under the "
     "lease",
+    ("knowledge/app/source_sync_mirror.py", "save_own_detail", 0): "a mirrored source's "
+    "checkpoint, its changes merged into the mirror row read again under the lease",
 }
 # The calls that start a new detail, and why that is right.
 RESETS: dict[tuple[str, str, int], str] = {

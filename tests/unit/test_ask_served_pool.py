@@ -46,6 +46,15 @@ def test_a_completion_hit_carries_the_row_it_was_read_from() -> None:
     assert hit._row_identity == ("a", "-", "-") and hit.version == 5
 
 
+def test_a_completion_hit_is_dated_by_its_valid_at_then_by_its_write() -> None:
+    written = {"created_at": "2026-12-20 10:00:00"}
+    dated = {**_row("k1", 5), **written, "valid_at": "2023-03-01 00:00:00"}
+    undated = {**_row("k2", 5), **written, "valid_at": None}
+    hits = completion._completion_hits([dated, undated], [], "bridge completion")
+    assert [h.valid_at for h in hits] == ["2023-03-01 00:00:00", "2026-12-20 10:00:00"]
+    assert [h.created_at for h in hits] == ["2026-12-20"] * 2
+
+
 @pytest.mark.asyncio
 async def test_an_injected_fact_carries_its_row_and_a_chunk_none(monkeypatch) -> None:
     import server.memory.store as memory_repo
@@ -157,7 +166,7 @@ async def test_the_pool_is_checked_after_the_last_leg_that_adds_a_row(monkeypatc
         ranked=[],
         target_k=5,
         window=5,
-        search_input=SimpleNamespace(org="o", namespace="n", as_of=None),
+        search_input=SimpleNamespace(org="o", namespace="n", as_of=None, reviewed_only=False),
         # The pool's marks read the ask's settings, as a real run carries them.
         settings=settings,
     )

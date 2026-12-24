@@ -8,6 +8,10 @@ other's row. The stored state is what the worker last wrote; `effective_state` f
 the decisions it has not acted on yet and the stall rule. A state this build does not know
 (a later build's) counts as active, open and holding its parts until it stalls, so the
 caps and the part hold fail closed while builds of two versions serve.
+
+An undo follows a job that ended (`ENDED`): its preview's count and its own figures stay
+on the job's rows (`undo_documents`, `UndoCounts`) beside the import's, which it never
+overwrites.
 """
 
 from __future__ import annotations
@@ -15,9 +19,9 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 from server.knowledge.domain.source_controls import utc_instant
 from server.knowledge.domain.sources import json_object
@@ -40,7 +44,8 @@ JOB_STATES: Final = (
     "undoing",
     "undone",
 )
-# The stored states an import ends in, which an undo can follow.
+# The stored states an import ends in, which an undo can follow; read as effective
+# states, the jobs an undo may be asked of.
 ENDED: Final = frozenset({"done", "cancelled", "failed", "undone"})
 JOB_STALL: Final = timedelta(days=7)  # not a setting: an open job unchanged this long ends
 # Not a setting: how long a previewed import takes a confirm, from the preview's end. A
@@ -51,6 +56,8 @@ ARCHIVE_PREVIEW_TTL: Final = timedelta(hours=24)
 ACTIVE: Final = frozenset({"previewing", "queued", "running", "undo_queued", "undoing"})
 # A source holds at most one job in these (`is_open`).
 OPEN: Final = ACTIVE | {"cancelling"}
+# An undo the worker has yet to end, which nothing stops.
+UNDOING: Final = frozenset({"undo_queued", "undoing"})
 # The states whose upload parts the blob sweep keeps.
 HOLDING: Final = frozenset({"previewing", "previewed", "queued", "running", "cancelling"})
 # The states that read `stalled` once the job is unchanged for JOB_STALL.
@@ -203,3 +210,58 @@ def holds_parts(state: str) -> bool:
     """Whether a job in `state` (an effective state) keeps its upload parts from the sweep:
     one of HOLDING, or a state this build does not know."""
     return state in HOLDING or state not in KNOWN
+
+
+@dataclass(slots=True)
+class UndoCounts:
+    """An undo's figures, kept under the job row's `counts["undo"]` beside the import's
+    own: the documents its confirm counted, those removed while it ran, those a legal hold
+    kept, those rewritten since the count or removed before the undo started, and how it
+    ended: `undone`, or `failed` or `stalled` when it gave the job back the state it ended
+    in before; '' while it runs."""
+
+    documents: int = 0
+    removed: int = 0
+    held: int = 0
+    rewritten: int = 0
+    outcome: str = ""
+
+    def to_json(self) -> dict[str, int | str]:
+        return asdict(self)
+
+    @classmethod
+    def of(cls, counts: Mapping[str, Any]) -> UndoCounts | None:
+        """The figures under `counts["undo"]`; None when the job has none, 0 for a figure
+        that is not a whole number and '' for an outcome that is not text."""
+        raw = counts.get("undo")
+        if not isinstance(raw, Mapping):
+            return None
+        outcome = raw.get("outcome")
+        return cls(
+            documents=_whole(raw.get("documents")),
+            removed=_whole(raw.get("removed")),
+            held=_whole(raw.get("held")),
+            rewritten=_whole(raw.get("rewritten")),
+            outcome=outcome if isinstance(outcome, str) else "",
+        )
+
+
+def _whole(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def undo_values(job_id: str, source_id: str) -> dict[str, str]:
+    """What an undo's preview hash covers besides the addresses it counted."""
+    return {"op": "archive_undo", "job_id": job_id, "source_id": source_id}
+
+
+def undo_balance(documents: int, removed: int, held: int) -> int:
+    """The counted documents an undo neither removed nor found held: rewritten since the
+    count by live sync or another path, or removed before the undo started; never below 0."""
+    return max(documents - removed - held, 0)
+
+
+def undo_documents(row: DecisionRow) -> int:
+    """The documents an undo preview counted, as its row (and the undo that confirmed it,
+    which copies it) holds them; 0 for a row that holds none."""
+    return _whole(json_object(row.preview).get("documents"))
