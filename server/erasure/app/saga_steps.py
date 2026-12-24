@@ -734,19 +734,29 @@ _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.Context
 )
 
 
-async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
+# The user steps that untie the user's spellings in the directory: a run after one of them
+# reads fewer than the saga's first run did.
+UNTYING_STEPS: Final = frozenset({"pg_personal.retire", "personal.retire"})
+
+
+async def pin_person_hashes(
+    org: str, user_id: str, row: RequestRow, completed: Collection[str] = ()
+) -> None:
     """Pin in user saga `row`, once each, the person hashes of the emails the directory
     ties to the user as verified, which `personal.retire` unties later in the saga, and the
     hashes of the user's spellings (`folded_spelling_hashes`), which its steps read from the
-    directory as they run: in the row's `detail`, which each checkpoint writes. Under
-    Postgres the person hashes go in the saga's Postgres ledger row too, which keeps the
-    first pin and which a replay after a ClickHouse restore reads; each run writes them
-    there again. Raises when the directory cannot be read."""
+    directory as they run: in the row's `detail`, which each checkpoint writes. The
+    spellings are pinned only while the steps `completed` hold none of `UNTYING_STEPS`, as
+    on the saga's first run: a row an older build began pins none once such a step ran,
+    since the directory no longer ties the user's other spellings then, and it reads as an
+    older build's saga's. Under Postgres the person hashes go in the saga's Postgres ledger
+    row too, which keeps the first pin and which a replay after a ClickHouse restore reads;
+    each run writes them there again. Raises when the directory cannot be read."""
     hashes = pinned_person_hashes(row)
     if hashes is None:
         hashes = await verified_person_hashes(org, user_id)
         row["detail"] = pin_detail(hashes, str(row.get("detail") or ""))
-    if pinned_spelling_hashes(row) is None:
+    if pinned_spelling_hashes(row) is None and not UNTYING_STEPS & set(completed):
         spelled = await folded_spelling_hashes(org, user_id)
         row["detail"] = pin_detail(None, str(row.get("detail") or ""), spelling_hashes=spelled)
     if pg.enabled():

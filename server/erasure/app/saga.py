@@ -1563,7 +1563,7 @@ async def _saga_user_id(
 
     # Before any step: `personal.retire` unties the user's emails in the directory, and the
     # entity step and every census key the person hashes pinned here.
-    await pin_person_hashes(org, user_id, row)
+    await pin_person_hashes(org, user_id, row, completed)
 
     # A user erasure mutates rows in every namespace of the org; the write
     # marks' views see inserts only. Mark the org as moved first so no

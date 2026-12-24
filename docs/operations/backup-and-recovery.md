@@ -1896,7 +1896,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   read the user's other spellings from the copy's directory, as they do in the store: the
   file's `spelling_hashes` are the hashes of every spelling the store's directory tied to
   the user when the saga first ran, the user id and an email the account only claims
-  among them. When the copy's directory does not tie one of them to the user, such as an
+  among them, pinned before any step that unties them in the directory
+  (`personal.retire`). When the copy's directory does not tie one of them to the user, such as an
   email linked to the user's login handle after the backup, a run in the copy would leave
   what the saga deleted under it, a search miss filed under the email, and its census
   would count none of it: the entry is not carried, dry run included, the apply runs no
@@ -1906,8 +1907,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   copy on a server started with `LOOM_ERASURE_RECOVERY_ENABLED=false`, then send
   `erasure.request` again for the scope the line names. A line not carried for another
   reason says how many such spellings a run in the copy misses. A line that names none,
-  from a saga of an older build that pinned none, runs by the copy's directory as it is,
-  and may leave what the saga deleted under a spelling tied after the backup. The line of
+  from a saga of an older build that pinned none, or one an older build began and this
+  build resumed after its `personal.retire` ran, when the directory no longer tied those
+  spellings, runs by the copy's directory as it is, and may leave what the saga deleted
+  under a spelling tied after the backup. The line of
   an erasure whose request is older than the file's window (below) carries no pin and
   says none.
   When the copy holds a row of its scope, as its census counts them, the entry is not

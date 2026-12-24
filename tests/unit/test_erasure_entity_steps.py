@@ -707,11 +707,16 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
     assert saga_steps.pinned_person_hashes(rows[-1]) == pinned
     assert await run(dict(rows[-1]), {"entity.erase_person", "personal.retire"}) == "failed"
     assert counted[-1] == keys
+    assert saga_steps.pinned_spelling_hashes(rows[-1]) == [person_hash(ORG, "form", "ana")]
     ledger = {**rows[-1], "scope_type": "user_id"}
     assert await hygiene._census_values_or_none(ledger, "user_id", "ana") == (["ana"], keys)
     assert saga_steps.pinned_person_hashes(ledger) == pinned  # the count wrote nothing
     unpinned = {**ledger, "detail": ""}
     assert await hygiene._census_values_or_none(unpinned, "user_id", "ana") == (["ana"], [])
+    # A row an older build began, resumed past its retire: the directory no longer ties the
+    # user's other spellings, so the run pins none.
+    await run({"id": "e1", "org": ORG, "actor": "human:t", "detail": ""}, {"personal.retire"})
+    assert saga_steps.pinned_spelling_hashes(rows[-1]) is None
 
 
 async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row(
@@ -756,6 +761,28 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     with saga_steps.pinning_in(unpinned):
         assert await saga_steps.verified_contact_keys(ORG, "ana") == []
     assert unpinned["detail"] == ""
+
+
+@pytest.mark.parametrize("untied", sorted(saga_steps.UNTYING_STEPS))
+async def test_a_run_after_a_step_that_untied_the_spellings_pins_none(
+    monkeypatch: pytest.MonkeyPatch, untied: str
+) -> None:
+    """A row an older build began pins nothing: this build's run pins the spellings only
+    while the saga has completed no step that unties them in the directory, which then
+    ties the user to their user id alone, so a pin would lack exactly the spellings the
+    saga's first steps keyed. Such a row reads as an older build's saga's. Its person
+    hashes are pinned as before, and a run past earlier steps alone pins the spellings."""
+    directory = Directory(monkeypatch, [])
+    directory.claimed = []  # untied
+    row: dict[str, Any] = {"id": "e1", "detail": ""}
+    await saga_steps.pin_person_hashes(ORG, "ana", row, {"memory.tombstone", untied})  # type: ignore[arg-type]
+    assert saga_steps.pinned_person_hashes(row) == []
+    assert saga_steps.pinned_spelling_hashes(row) is None
+    directory.claimed = ["ana@claimed.example.com"]  # before the retire, still tied
+    early: dict[str, Any] = {"id": "e2", "detail": ""}
+    await saga_steps.pin_person_hashes(ORG, "ana", early, {"memory.tombstone"})  # type: ignore[arg-type]
+    spelled = sorted(person_hash(ORG, "form", s) for s in ("ana", "ana@claimed.example.com"))
+    assert saga_steps.pinned_spelling_hashes(early) == spelled
 
 
 def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
