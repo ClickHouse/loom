@@ -2220,7 +2220,8 @@ def sources_moved_for(
     the head, or at the path of one (`_Links.passed`): retargeting `packages/lib` from one
     version's tree to another's, where `node_modules/@x` is a link to `packages`, moves it
     though neither tree changes, and so does a copy of a package of the checkout the
-    window adds or deletes in a `node_modules` (`_Links.copied`). Any other edit adds or
+    window adds or deletes in a `node_modules`, or behind a link on the way to one, or
+    whose `package.json` there it changes (`_Links.copied`). Any other edit adds or
     deletes nothing, and a file no resolution reaches, or under the rewrite one it reaches
     after the file it takes, moves no alias. The files of a package also import it by its
     own name, by its `exports`, and a `#` import by its `imports`, with no link and no
@@ -2239,7 +2240,14 @@ def sources_moved_for(
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
     relinked = _relinked_at(checkout, base, changed | deleted)
-    if not added and not deleted and not relinked:
+    # each `package.json` the window changes in a `node_modules`, which `exports_moved`
+    # leaves out: a copy's moves the import of its name by any field (`_Links.copied`)
+    manifests = frozenset(
+        path
+        for path in changed
+        if path.rpartition("/")[2] == "package.json" and "node_modules" in path.split("/")[:-1]
+    )
+    if not added and not deleted and not relinked and not manifests:
         return SourcesMoved(False, frozenset())
     rewrite = _rewrite()
     root = checkout.resolve()
@@ -2394,7 +2402,7 @@ def sources_moved_for(
     # with the rewrite or without it: a link on the way from an entry, or a copy (`_Links`)
     moved = (
         (bool(relinked) and links.passed(relinked))
-        or links.copied(touched)
+        or links.copied(touched | manifests)
         or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
     )
     return SourcesMoved(moved, by_name)
@@ -3436,19 +3444,22 @@ class _Links:
         return _reads_through(Path(self.root), relinked, asked)
 
     def copied(self, touched: frozenset[str]) -> bool:
-        """Whether a path the window adds or deletes (`touched`) lies in a `node_modules`,
-        any of those on its way, at a name that begins with that of a package of the
-        checkout less its extension (`_stem`): `<nm>/@x/lib/index.ts`, or `<nm>/@x/lib.ts`,
-        `<nm>/@x/chart.ts` for `@x/chart.js` and `<nm>/@x/lib-native.ts` under `-native`, as
-        the compiler tries the package's own path as a file, a suffix and an extension
-        joined to it as text, or in `@types`, `@types/x__lib/index.d.ts`. Such a copy of
-        the package, which git tracks where `.gitignore` names the root's `/node_modules/`
-        alone, takes the import of its name from a file below that directory before one
-        further up (tsc 5.9.3), as a link there does (`passed`). A name that begins so
-        counts too, which rebuilds more than the copy needs: `lib-extra` for `lib`, and a
-        dependency the checkout commits, `webpack/` for a package `web`, `typescript/` for
-        `types`, or `@x/chart/` for `@x/chart.js`. A path in a `node_modules` by any other
-        name counts for nothing here.
+        """Whether a path the window adds or deletes, or a `package.json` it changes
+        (`touched`), lies in a `node_modules`, any of those on its way, at a name that
+        begins with that of a package of the checkout less its extension (`_stem`):
+        `<nm>/@x/lib/index.ts`, or `<nm>/@x/lib.ts`, `<nm>/@x/chart.ts` for `@x/chart.js`
+        and `<nm>/@x/lib-native.ts` under `-native`, as the compiler tries the package's
+        own path as a file, a suffix and an extension joined to it as text, or in
+        `@types`, `@types/x__lib/index.d.ts`. Such a copy of the package, which git tracks
+        where `.gitignore` names the root's `/node_modules/` alone, takes the import of
+        its name from a file below that directory before one further up (tsc 5.9.3), as a
+        link there does (`passed`), and its `package.json` names the file it takes, so a
+        change of that alone, by any field, moves the import too: `types` switched from
+        `a.d.ts` to `b.d.ts`. A name that begins so counts too, which rebuilds more than
+        the copy needs: `lib-extra` for `lib`, and a dependency the checkout commits,
+        `webpack/` for a package `web`, `typescript/` for `types`, or `@x/chart/` for
+        `@x/chart.js`. A path in a `node_modules` by any other name counts for nothing
+        here.
 
         A link on the way to such a name leads it elsewhere: where a nearer
         `node_modules/@x` is a link to `vendor/`, `@x/lib` takes `vendor/lib/index.ts`

@@ -6857,6 +6857,47 @@ def test_an_import_moves_by_a_copy_of_a_package_behind_a_nearer_node_modules_lin
     assert out.returncode == (0 if moves else 1), out.stderr
 
 
+@pytest.mark.parametrize(
+    ("copy", "moves"),
+    [("@x/lib", True), ("@types/x__lib", True), ("@x/other", False)],
+    ids=["copy", "types", "another-name"],
+)
+def test_an_import_moves_by_the_manifest_of_a_copy_of_a_package_in_a_tracked_node_modules(
+    tmp_path: Path, copy: str, moves: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and the root's
+    `node_modules/@x` is a link to `packages`; `.gitignore` names the root's
+    `/node_modules/` alone, so git tracks `apps/node_modules/<copy>`, which holds a
+    `package.json` whose `types` names `a.d.ts`, and `a.d.ts` and `b.d.ts`. `web`'s
+    `src/use.ts` imports `@x/lib` under Node10, and the window switches only that `types`
+    to `b.d.ts`: the compiler takes the copy's `a.d.ts` at the base and its `b.d.ts` at
+    the head, for `@x/lib` or for its types `@types/x__lib` (tsc 5.9.3), which moves the
+    import and selects `web`; a copy at a name no package of the checkout has moves
+    nothing here, as an add or a delete there does not."""
+    _write(tmp_path, ".gitignore", "/node_modules/\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const v = 1;\n")
+    _write(tmp_path, "apps/web/package.json", json.dumps({"name": "web"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "apps/web/src/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
+    manifest = f"apps/node_modules/{copy}/package.json"
+    _write(tmp_path, manifest, json.dumps({"name": copy, "types": "a.d.ts"}))
+    _write(tmp_path, f"apps/node_modules/{copy}/a.d.ts", "export declare const a: 1;\n")
+    _write(tmp_path, f"apps/node_modules/{copy}/b.d.ts", "export declare const b: 2;\n")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, manifest, json.dumps({"name": copy, "types": "b.d.ts"}))
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [manifest], [], ["apps/web"], paths=False)
+    assert moved == (moves, frozenset())
+    out = _run("filter", tmp_path, manifest, "--base", base, "--", "apps/web")
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == (["apps/web"] if moves else [])
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
 @pytest.mark.parametrize(
     ("manifest", "link", "ends", "moves"),
