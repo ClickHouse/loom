@@ -17692,18 +17692,18 @@ in ClickHouse as before.
      search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
      rule.
 
-715. **Composite reads** (`370_knowledge_composites.sql`: the table
+754. **Composite reads** (`383_knowledge_composites.sql`: the table
      `loom.knowledge_composites`; `composites.COMPOSITES_MIGRATION`): N serves
      `knowledge.composite.set`, `.list`, `.approve` and `.remove`, and a catalogue provider
      of each namespace's approved composite reads. N-1 serves none of the four ops and
      answers one routed to it as an unknown operation, so while it serves, the dashboard's
      Composite reads list and its approve can fail on an N-1 replica and succeed on a
      retry that reaches N. N writes no row until `machines.fleet_at` says every live
-     replica runs migration 370: until then `knowledge.composite.set` answers 503
+     replica runs migration 383: until then `knowledge.composite.set` answers 503
      `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30), a dry run excepted,
      which writes nothing, and approve and remove find no row. The provider adds a
      `composite` line to `loom.knowledge_catalog_index` only once
-     `machines.fleet_state_cached` says every live process runs migration 370, and a
+     `machines.fleet_state_cached` says every live process runs migration 383, and a
      refresh that cannot read the fleet keeps the lines it has, since an index refresh N-1
      runs turns each line its build did not produce into a tombstone (rule 640). N answers
      `knowledge.get` of `catalog://<namespace>/composite/<name>` with the card when the
@@ -17711,7 +17711,7 @@ in ClickHouse as before.
      `found: false`, and its `knowledge.catalog` lists no composite card. The rows name no
      person and hold no memory content, so no erasure step reads them; an org deletion
      N-1 runs reaches the table through its `org` column (`org_scope.org_tables`). A
-     rollback below 370 leaves the rows unread and N-1's next index refresh turns the
+     rollback below 383 leaves the rows unread and N-1's next index refresh turns the
      composite lines into tombstones; once N serves again, the next approve or remove in a
      namespace writes them back, as does the namespace's next refresh.
      `tests/unit/test_composite_ops.py` and `tests/unit/test_composite_cards.py` check the

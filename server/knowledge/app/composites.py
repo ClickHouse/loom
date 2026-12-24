@@ -59,7 +59,7 @@ log = logging.getLogger(__name__)
 
 # The migration that adds `loom.knowledge_composites`: a set writes once every replica
 # runs it, and the index lines of composites wait for it too.
-COMPOSITES_MIGRATION: Final = 370
+COMPOSITES_MIGRATION: Final = 383
 LEASE_TTL_S: Final = 30  # not a setting: one read and one insert under the lease
 LEASE_WAIT_S: Final = 5  # not a setting: another change of the same name or namespace
 # not a setting: a namespace's names, each with an approved and a pending version, and one
