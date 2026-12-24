@@ -167,7 +167,7 @@ def _json_object_from_text(text: str) -> dict[str, object]:
         raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
     try:
         obj = json.loads(candidate[start : end + 1])
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:  # as `parse.reply_payload` reads a reply
         raise ExtractionError(f"invalid JSON object in LLM response: {e}") from e
     if not isinstance(obj, dict):
         raise ExtractionError("LLM response JSON was not an object")
@@ -209,7 +209,8 @@ def _coerce_one_field(field_name: str, raw_value: object, spec: object) -> Recor
         return value_str
     try:
         return _coerce_field(raw_value, str(spec))
-    except (ValueError, TypeError) as e:
+    except (ValueError, TypeError, OverflowError) as e:
+        # OverflowError: an infinite float sent for an integer, an integer past a float.
         raise ExtractionError(
             f"field {field_name!r} could not coerce to {spec}: {e}",
         ) from e

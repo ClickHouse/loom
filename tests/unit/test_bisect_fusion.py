@@ -328,3 +328,37 @@ async def test_a_rerank_names_the_model_that_answered(
         )
         assert degradations.current() == []
     assert info["model"] == "the-model-that-answered" and info["reranked"] == reranked
+
+
+async def _reranked(monkeypatch, ranking: str) -> tuple[list[int], dict]:
+    """The order and the answer of a rerank of PRs 1 and 2 whose model replies `ranking`."""
+
+    _replies(monkeypatch, f'{{"ranking":[{ranking}]}}')
+    got, info = await cbf.rerank_stage([_cand(1), _cand(2)], text="report", force=True, carried=())
+    return [c.pr_number for c in got], info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "index", ['"\u00b2"', pytest.param('"' + "9" * 5000 + '"', id="5000 digits")]
+)
+async def test_a_ranking_entry_whose_index_is_no_ascii_number_is_skipped(
+    monkeypatch, index: str
+) -> None:
+    """Fails when an entry's `i` is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the reply would raise out of a rerank that keeps
+    its order on any failure, where an entry that names no candidate is skipped."""
+    order, info = await _reranked(monkeypatch, f'{{"i":{index},"p":0.9}},{{"i":2,"p":0.8}}')
+    assert order == [2, 1] and info["reranked"] == 1 and info["top_p"] == 0.8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("p", ['"high"', "[0.9]", "NaN", "1e999"])
+async def test_a_ranking_entry_whose_confidence_is_no_finite_number_has_none(
+    monkeypatch, p: str
+) -> None:
+    """Fails when an entry's `p` is converted unchecked: text or a list would raise out of
+    the rerank, and a non-finite number would be answered as `top_p`, where an entry with
+    no `p` has 0."""
+    order, info = await _reranked(monkeypatch, f'{{"i":2,"p":{p}}}')
+    assert order == [2, 1] and info["reranked"] == 1 and info["top_p"] == 0.0

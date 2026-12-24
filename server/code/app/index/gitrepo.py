@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.code.domain.index.git_history import git_lines, unix_time
 from server.code.domain.index.remote import is_path_repo
 from server.core.errors import EgressRefused
 from server.settings import settings
@@ -853,7 +854,7 @@ async def branches_containing(git_dir: str, sha: str, *, timeout_s: float = 20.0
         "--format=%(refname:short)",
         timeout_s=timeout_s,
     )
-    return [ln.strip() for ln in out.splitlines() if ln.strip()]
+    return [name for name in git_lines(out) if name]
 
 
 async def fetch(
@@ -936,12 +937,13 @@ def match_branches(names: list[str], globs: tuple[str, ...]) -> list[str]:
 
 
 def parse_ls_remote_heads(text: str) -> dict[str, str]:
-    """Short branch name -> tip sha from `git ls-remote --heads` output."""
+    """Short branch name -> tip sha from `git ls-remote --heads` output. A name is the
+    rest of its line as git wrote it, so one that holds a line separator stays one name."""
     tips: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in git_lines(text):
         parts = line.split("\t", 1)
         if len(parts) == 2 and parts[1].startswith("refs/heads/"):
-            tips[parts[1][len("refs/heads/") :].strip()] = parts[0].strip()
+            tips[parts[1][len("refs/heads/") :]] = parts[0].strip()
     return tips
 
 
@@ -970,10 +972,12 @@ async def local_branch_shas(git_dir: str) -> dict[str, str]:
         git_dir, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/"
     )
     tips: dict[str, str] = {}
-    for ln in out.splitlines():
-        parts = ln.split()
-        if len(parts) == 2:
-            tips[parts[0]] = parts[1]
+    for ln in git_lines(out):
+        # The sha follows the line's last space, so a name that holds a separator
+        # `str.split` breaks on stays one name.
+        name, _, sha = ln.rpartition(" ")
+        if name and sha:
+            tips[name] = sha
     return tips
 
 
@@ -1067,7 +1071,10 @@ async def fetch_shas(
 # until `gc`.
 
 PULL_HEAD_PREFIX = "refs/pull/"
-_PULL_HEAD_RE = re.compile(r"^refs/pull/(\d+)/head$")
+# A PR number is one to nine ASCII digits with no leading zero, as a subject's is
+# (`git_history`): `\d` takes any Unicode digit, `int` refuses a run past 4300, and a
+# padded number would name the pull request its digits spell.
+_PULL_HEAD_RE = re.compile(r"^refs/pull/([1-9][0-9]{0,8})/head$")
 
 
 def pull_head_ref(pr_number: int) -> str:
@@ -1077,11 +1084,11 @@ def pull_head_ref(pr_number: int) -> str:
 def parse_ls_remote_pull_heads(text: str) -> dict[int, str]:
     """`git ls-remote <remote> 'refs/pull/*/head'` → PR number → tip sha."""
     tips: dict[int, str] = {}
-    for ln in text.splitlines():
+    for ln in git_lines(text):
         parts = ln.split("\t")
         if len(parts) != 2:
             continue
-        m = _PULL_HEAD_RE.match(parts[1].strip())
+        m = _PULL_HEAD_RE.match(parts[1])  # the ref as git wrote it, unstripped
         if m:
             tips[int(m.group(1))] = parts[0].strip()
     return tips
@@ -1110,12 +1117,11 @@ async def local_pull_heads(git_dir: str) -> dict[int, str]:
     """PR number → tip sha of the clone's `refs/pull/*/head`."""
     out = await _git(git_dir, "for-each-ref", "--format=%(objectname) %(refname)", PULL_HEAD_PREFIX)
     tips: dict[int, str] = {}
-    for ln in out.splitlines():
-        parts = ln.split()
-        if len(parts) == 2:
-            m = _PULL_HEAD_RE.match(parts[1])
-            if m:
-                tips[int(m.group(1))] = parts[0]
+    for ln in git_lines(out):
+        sha, _, ref = ln.partition(" ")  # the ref is the rest of the line, as git wrote it
+        m = _PULL_HEAD_RE.match(ref)
+        if m:
+            tips[int(m.group(1))] = sha
     return tips
 
 
@@ -1172,7 +1178,11 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A
     failed read raises GitError: for-each-ref exits 0 for a missing ref."""
     out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
+    tips: dict[str, str] = {}
+    for ln in git_lines(out):
+        ref, _, sha = ln.rpartition(" ")  # the sha follows the line's last space
+        if ref and sha:
+            tips[ref] = sha
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
@@ -1674,8 +1684,12 @@ async def commit_subject(git_dir: str, sha: str) -> str:
 
 
 async def commit_time(git_dir: str, sha: str) -> int:
-    """Committer time as unix seconds."""
-    return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
+    """Committer time as unix seconds; a GitError for a commit whose time is no Unix
+    time a `DateTime` column holds."""
+    when = unix_time(await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha)))
+    if when is None:
+        raise GitError(f"commit {sha[:12]} has no committer time that is a Unix time")
+    return when
 
 
 @dataclass(frozen=True)
@@ -1699,10 +1713,11 @@ def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
     parents, _, rest = rest.partition("\x1f")
     author, _, when = rest.partition("\x1f")
-    when = when.strip()
-    if not sha or not when.isdigit():
+    # A line that is the rest of a file name holds any text where the time stands.
+    seconds = unix_time(when)
+    if not sha or seconds is None:
         return None
-    return CommitRef(sha, author, int(when), parent=parents.partition(" ")[0])
+    return CommitRef(sha, author, seconds, parent=parents.partition(" ")[0])
 
 
 async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
@@ -1816,7 +1831,9 @@ def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
 
 async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
     """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
-    first, at most `limit`."""
+    first, at most `limit`. An ancestor whose time is no Unix time a `DateTime` column
+    holds is left out, as a commit git did not list; a GitError when `sha`'s own is none,
+    since a chain starts at its head."""
     out = await run(
         git_dir,
         "log",
@@ -1826,7 +1843,31 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
         _object_id(sha),
         "--",
     )
-    return [(h, int(t)) for h, t in (line.split() for line in out.splitlines() if line.strip())]
+    chain: list[tuple[str, int]] = []
+    for line in git_lines(out):
+        if not line.strip():
+            continue
+        commit, _, text = line.partition(" ")
+        when = unix_time(text)
+        if when is not None:
+            chain.append((commit, when))
+        elif not chain:
+            # No chain without its head: the history bound falls back to the head's
+            # time and a path snapshot's chain starts at it.
+            raise GitError(f"commit {commit[:12]} has no committer time that is a Unix time")
+    return chain
+
+
+def _commit_meta(log: str) -> dict[str, tuple[str, int]]:
+    """sha → (subject, committer unix seconds) for each `%H%x1f%s%x1f%ct` line of `log`.
+    A subject that holds the field separator is left out, as a line that is no commit."""
+    meta: dict[str, tuple[str, int]] = {}
+    for line in git_lines(log):
+        parts = line.split("\x1f")
+        when = unix_time(parts[2]) if len(parts) == 3 else None
+        if when is not None:
+            meta[parts[0]] = (parts[1], when)
+    return meta
 
 
 async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str, int]]:
@@ -1848,16 +1889,9 @@ async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str
                 one = await _git(git_dir, "log", "-1", "--format=%H%x1f%s%x1f%ct", s)
             except GitError:
                 continue
-            for line in one.splitlines():
-                parts = line.split("\x1f")
-                if len(parts) == 3 and parts[2].strip().isdigit():
-                    out_map[parts[0]] = (parts[1], int(parts[2]))
+            out_map.update(_commit_meta(one))
         return out_map
-    meta: dict[str, tuple[str, int]] = {}
-    for line in out.splitlines():
-        parts = line.split("\x1f")
-        if len(parts) == 3 and parts[2].strip().isdigit():
-            meta[parts[0]] = (parts[1], int(parts[2]))
+    meta = _commit_meta(out)
     # callers hold short or full shas; answer under the spelling they asked with
     for s in wanted:
         if s not in meta:
@@ -2098,7 +2132,7 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     if data is not None:
         return data
     listed = await _git(git_dir, "ls-tree", _rev(sha), "--", path)
-    if any(line.split(" ", 2)[1:2] == ["blob"] for line in listed.splitlines()):
+    if any(line.split(" ", 2)[1:2] == ["blob"] for line in git_lines(listed)):
         raise GitError(f"git cat-file {path} failed at {sha}")
     return None
 

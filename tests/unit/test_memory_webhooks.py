@@ -828,7 +828,7 @@ async def test_a_blacklist_sweep_announces_the_rows_it_tombstones(
 
     class _Matches:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": mid, "namespace": "chat"} for mid in rows]
+            return [{"memory_id": mid, "namespace": "chat", "served": 1} for mid in rows]
 
     async def get(memory_id: str, **k: Any) -> MemoryRow:
         return rows[memory_id]

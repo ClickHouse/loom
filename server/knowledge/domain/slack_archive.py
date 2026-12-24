@@ -53,10 +53,13 @@ from server.knowledge.domain.source_controls import preview_sha256
 ARCHIVE_KINDS: Final = ("slack",)  # the source kinds whose export format this reads
 MAX_ARCHIVE_PARTS: Final = 1024  # not a setting: the wire bound on an import's upload parts
 # One member's compressed and inflated size, and the JSON values (arrays, objects, keys and
-# scalars) it may hold. While json.loads builds a member, its text takes up to 8 times its
-# bytes (once decoded and once in its strings, at 4 bytes a character when one is past
-# U+FFFF) and each value up to about 110 bytes more: the two bound the reader's memory.
+# scalars) it may hold. While json.loads builds a member, its text takes up to
+# PARSE_BYTE_FACTOR times its bytes (once decoded and once in its strings, at 4 bytes a
+# character when one is past U+FFFF) and each value up to PARSE_VALUE_BYTES more
+# (`archive_parts.parse_bound`): the two bound the reader's memory.
 MEMBER_MAX_BYTES: Final = 64 * 2**20  # not a setting: the reader's stated memory bound
+PARSE_BYTE_FACTOR: Final = 8  # not a setting: measured
+PARSE_VALUE_BYTES: Final = 110  # not a setting: measured
 # 2,000,000 values take about 0.2 GiB once parsed. users.json holds about 100 values a
 # person and channels.json one for each channel member, so about 20,000 people or about
 # 2,000,000 channel memberships in all reach it. A member at both bounds holds about
