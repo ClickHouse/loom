@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import pytest
 import yaml
 
 from scripts.gates import docker_code_smoke, docker_quickstart_smoke
+from server.code.app import repo_admin
 from server.settings import Settings
 from server.settings.catalog import outbound_entries, url_host
 
@@ -44,8 +46,11 @@ class _Seeding:
     def fixture(self, name: str, root: Path) -> tuple[Path, str]:
         return root / name, f"head-{name}"
 
-    async def register(self, org: str, namespace: str, *, head: str, **_: Any) -> None:
-        self.wanted[namespace] = head
+    async def register(self, *args: Any, **kwargs: Any) -> None:
+        # Bound to the real signature: a keyword the gate passes and the
+        # function no longer takes fails here, not first in the Docker smoke.
+        call = inspect.signature(repo_admin.register_local_checkout).bind(*args, **kwargs)
+        self.wanted[call.arguments["namespace"]] = call.arguments["head"]
 
     async def ingest_pass(self) -> Any:
         self.passes += 1
