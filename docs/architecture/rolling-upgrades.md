@@ -17432,9 +17432,9 @@ in ClickHouse as before.
      `tests/unit/test_entity_resolution_worker.py` and `tests/unit/test_entity_read.py`
      check the gates; the mixed-version gate does not check this rule.
 
-743. **A person erasure judges a decision at the revision it was mined from and reads each
+746. **A person erasure judges a decision at the revision it was mined from and reads each
      scope namespace past the listed documents by every stored version**
-     (`378_speaker_scope_versions_gate.sql`, no statement;
+     (`380_speaker_scope_versions_gate.sql`, no statement;
      `scopes.SCOPE_VERSIONS_MIGRATION`): N reads the stored map of each revision below a
      found document's head, or of every revision of one with no head, that a served
      decision edge cites, and records a decision whose quote is the person's turn there,
@@ -17454,7 +17454,7 @@ in ClickHouse as before.
      leaves a decision quoting the person in a version below a head, which no census key of
      either build counts and, once `speaker.purge_versions` took that version, no later
      erasure finds, and leaves the versions below a head that stopped naming the person
-     before the preview, which its census does not count. Migration 378 gates both
+     before the preview, which its census does not count. Migration 380 gates both
      behaviours: every confirmation on N answers 503 `OVERLOADED`, reason
      `rollout_incomplete`, until `machines.fleet_at` says every live replica runs migration
      378, which implies 371, 327, 276 and 261, erasing nothing; and N stores every scope
