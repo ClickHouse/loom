@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import contextlib
+import functools
 import importlib
 import itertools
 import json
@@ -3386,18 +3387,15 @@ class _Links:
         if any("node_modules" in path.split("/") for path in relinked):
             return True
         names_of = _FilesAtBase(Path(self.root), frozenset(), frozenset())._names
+        relinks = _relinks(relinked)
         scopes: set[str] = set()
         for directory in self.read:
             modules = os.path.join(directory, "node_modules")
             for group, leaves in self.groups.items():
                 scopes.add(scope := os.path.join(modules, group) if group else modules)
                 for name in names_of(Path(scope)):
-                    start = _prefix(name)
-                    if any(
-                        name == path
-                        or name.startswith(_prefix(path))
-                        or (path.startswith(start) and path[len(start) :] in leaves)
-                        for path in relinked
+                    if relinks.reached(name) or not leaves.keys().isdisjoint(
+                        relinks.leaves.get(name, ())
                     ):
                         return True
         # each path once: the entries of many `node_modules` lead to one package
@@ -3590,7 +3588,7 @@ class _OwnAt:
         at = os.path.relpath(real, self.root)
         start = _prefix(at)
         found: frozenset[str] | None = None
-        if not any(at == p or at.startswith(_prefix(p)) for p in self.relinked):
+        if not _relinks(self.relinked).reached(at):
             window = [*self.relinked, *(self.touched if at in self.below else ())]
             found = frozenset(
                 p[len(start) :].partition("/")[0] for p in window if p.startswith(start)
@@ -3753,15 +3751,46 @@ class _ReadPaths:
 def _reads_through(root: Path, relinked: frozenset[str], asked: Iterable[Path]) -> bool:
     """Whether a read of the paths `asked` passes one of `relinked`: a path it asks about,
     or a name its resolution passes (`_reported_names`), is one of them, lies below one,
-    or holds one, as a directory whose entries it lists. `_FilesAtBase` gives each path
-    those names without the walk where it can."""
+    or holds one, as a directory whose entries it lists (`_Relinks.met`). `_FilesAtBase`
+    gives each path those names without the walk where it can."""
     names_of = _FilesAtBase(root, frozenset(), frozenset())._names
-    names = {name for path in asked for name in names_of(path)}
-    return any(
-        n == p or n.startswith(_prefix(p)) or p.startswith(_prefix(n))
-        for p in relinked
-        for n in names
-    )
+    relinks = _relinks(relinked)
+    return any(relinks.met(name) for path in asked for name in names_of(path))
+
+
+class _Relinks:
+    """The root-relative paths of the links a window changes, read once for the questions
+    the link checks ask of each name a read passes (`_relinks`): whether one of them lies
+    at the name or on the way to it (`reached`), below it (`held`, `met`), or in it, by
+    its last part (`leaves`). Each answer costs a few set lookups for each part of the
+    name, not a comparison with each link, which a window that adds thousands of links
+    would pay for each name read."""
+
+    def __init__(self, relinked: frozenset[str]) -> None:
+        self.paths = relinked
+        self.held = _directories(relinked)
+        self.leaves: dict[str, set[str]] = {}
+        for path in relinked:
+            parent, _, leaf = path.rpartition("/")
+            self.leaves.setdefault(parent or ".", set()).add(leaf)
+
+    def reached(self, name: str) -> bool:
+        """Whether one of the links is `name` or lies on the way to it."""
+        while name:
+            if name in self.paths:
+                return True
+            name = name.rpartition("/")[0]
+        return False
+
+    def met(self, name: str) -> bool:
+        """Whether one of the links is `name`, lies on the way to it or below it."""
+        return name in self.held or self.reached(name)
+
+
+@functools.lru_cache(maxsize=8)
+def _relinks(relinked: frozenset[str]) -> _Relinks:
+    """The links a window changes (`relinked`), indexed once (`_Relinks`)."""
+    return _Relinks(relinked)
 
 
 def _relinked_at(checkout: Path, base: str | None, changed: frozenset[str]) -> frozenset[str]:
