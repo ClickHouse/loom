@@ -598,8 +598,8 @@ UPDATE loom.knowledge_deliveries SET attempts = 0, lease_until = now() WHERE …
 
 A knowledge delivery parked with `last_error`
 `not published: a purged privacy removal at its address` was not sent, and
-`parked_knowledge_deliveries` counts it. It stands at an
-address where a privacy removal record reads `purged`, and its row carries the document id that
+`parked_knowledge_deliveries` counts it. A publication parks it at an
+address where a privacy removal record reads `purged`, when its row carries the document id that
 record names or a version older than the moment the record entered `purged`. It is
 removed, not retried: the delivery worker and the publication of a ClickHouse restore's
 reconcile park it again whenever it is due, whatever the removal records hold, and the

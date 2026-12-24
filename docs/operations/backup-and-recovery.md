@@ -1211,7 +1211,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
   ClickHouse holds at an older version or not at all, leaving out the head of a document
-  whose privacy removal record reads `purged`; then runs the erasures, skipping their Postgres
+  whose privacy removal record reads `purged` and a head whose delivery of its version is
+  parked with `not published: a purged privacy removal at its address`; then runs the
+  erasures, skipping their Postgres
   steps (they hold, and running them again would delete what the user wrote after the
   erasure); republishes the memory revisions ClickHouse may lack, in bulk
   ([republication](#republication)), and publishes the held knowledge deliveries only

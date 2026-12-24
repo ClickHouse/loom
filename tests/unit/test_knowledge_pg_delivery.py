@@ -538,9 +538,10 @@ def test_the_withheld_text_withholds_only_the_claim_that_carries_it(
 ) -> None:
     """One page, no `purged` record: beside a claim whose row carries the withheld text,
     a claim of the same address at a later version with another id, one of another org
-    at the same address text and one at another address are published and completed in
-    claim order, and the anchor reconcile is asked to parse those three alone. Fails
-    when the text of one claim withholds another, or a withheld delivery is focused."""
+    at the same address text, one at another address and one of another namespace of the
+    org at the same address and version are published and completed in claim order, and
+    the anchor reconcile is asked to parse those four alone. Fails when the text of one
+    claim withholds another, or a withheld delivery is focused."""
     from server.knowledge.app import anchor_reconcile
 
     focused: list[tuple[str, list[tuple[str, str]]]] = []
@@ -554,16 +555,21 @@ def test_the_withheld_text_withholds_only_the_claim_that_carries_it(
         _delivery(ONE, org="org-a", ns="a", version=PURGED_NS + 2, doc_id=DOC_2),
         _delivery(ONE, org="org-b", ns="a", version=PURGED_NS + 1, doc_id=DOC_1),
         _delivery(TWO, org="org-a", ns="a", version=PURGED_NS + 1, doc_id=DOC_1),
+        _delivery(ONE, org="org-a", ns="b", version=PURGED_NS + 1, doc_id=DOC_1),
     ]
-    assert asyncio.run(pg_delivery.publish_due(10)) == (4, 3, 1)
+    assert asyncio.run(pg_delivery.publish_due(10)) == (5, 4, 1)
     assert store["failed"] == [(ONE, True)] and store["released"] == []
-    assert [uri for uri, _ in store["published"]] == [ONE, ONE, TWO]
+    assert [uri for uri, _ in store["published"]] == [ONE, ONE, TWO, ONE]
     assert store["completed"] == [
         (ONE, PURGED_NS + 2, 2),
         (ONE, PURGED_NS + 1, 2),
         (TWO, PURGED_NS + 1, 2),
+        (ONE, PURGED_NS + 1, 2),
     ]
-    assert focused == [("org-a", [("a", ONE), ("a", TWO)]), ("org-b", [("a", ONE)])]
+    assert focused == [
+        ("org-a", [("a", ONE), ("a", TWO), ("b", ONE)]),
+        ("org-b", [("a", ONE)]),
+    ]
 
 
 def test_records_that_cannot_be_read_release_a_claim_that_carries_the_withheld_text_with_the_rest(
