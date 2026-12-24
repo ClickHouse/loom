@@ -43,7 +43,6 @@ class _Ch:
 def deployment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "deployment", True)
     monkeypatch.setitem(dc.STATE, "drift", [])
-    monkeypatch.setitem(dc.STATE, "drift_hostless", [])
     monkeypatch.setitem(dc.STATE, "checked", False)
     monkeypatch.setitem(dc.STATE, "error", "")
 
@@ -154,8 +153,7 @@ def test_not_ready_until_the_first_read_of_the_snapshot_succeeds() -> None:
 
 def test_a_process_outside_the_deployment_has_no_drift(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "deployment", False)
-    monkeypatch.setitem(dc.STATE, "drift", ["stale"])
-    monkeypatch.setitem(dc.STATE, "drift_hostless", ["stale"])
+    monkeypatch.setitem(dc.STATE, "drift", [dc.Drift(finding="stale")])
     asyncio.run(dc.check(_Ch(dc.snapshot(_settings(jwt_secret="x" * 40)))))
     assert dc.drift() == []
 

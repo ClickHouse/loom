@@ -32,10 +32,9 @@ log = logging.getLogger(__name__)
 _applied_version = ""
 _LLM_FIELDS = set(llm_setup_settings("", "", {}, []))
 _environment_settings: dict[str, Any] | None = None
-# Why the stored configuration was not applied ('' when it was): /v1/health says so, and
-# names the hosts it found only to a platform admin (`_refused_hostless` to anyone else).
-_refused = ""
-_refused_hostless = ""
+# The stored configuration the gateway check refused (None when it was applied), worded
+# when read (`refused_configuration`): /v1/health names its hosts to a platform admin alone.
+_refused: ProviderSetupInput | None = None
 _maintenance_config_id: str | None = None
 # Whether the committed configuration is held unopened, sealed under a sealing root this
 # process does not hold: `sealed_configuration_held`.
@@ -106,8 +105,8 @@ def _follow_llm_configuration(environment_provider: str) -> None:
 
 def apply_environment_configuration() -> None:
     """Clear dashboard overrides; embedding transitions must already be rebuilt."""
-    global _refused, _refused_hostless
-    _refused = _refused_hostless = ""  # the environment's settings passed the gateway check
+    global _refused
+    _refused = None  # the environment's settings passed the gateway check at load
     environment = environment_settings()
     for name, value in environment.items():
         setattr(settings, name, value)
@@ -165,10 +164,11 @@ def gateway_refusal(setup: ProviderSetupInput, *, hosts: bool = True) -> str:
     return ""
 
 
-def refused_configuration(*, hosts: bool = True) -> str:
-    """Why the stored configuration is not applied; "" when it is. Without `hosts`, the
-    endpoint hosts it found are left out: `/v1/health` answers without a token."""
-    return _refused if hosts else _refused_hostless
+def refused_configuration(*, hosts: bool = False) -> str:
+    """Why the stored configuration is not applied; "" when it is. The endpoint host the
+    gateway check found is named only with `hosts`: `/v1/health` answers without a token,
+    and names it to a platform admin alone."""
+    return gateway_refusal(_refused, hosts=hosts) if _refused is not None else ""
 
 
 def apply_configuration(setup: ProviderSetupInput) -> None:
@@ -494,12 +494,12 @@ def _refuse(setup: ProviderSetupInput, hold: bool, config_id: str) -> bool:
     included. A refused setup never takes effect: the index may use its space.
     Unless a queued row holds requests already (`hold` false), model work
     stays held until a configuration the check accepts replaces it."""
-    global _refused, _refused_hostless
-    refusal = gateway_refusal(setup)
-    if refusal and refusal != _refused:
+    global _refused
+    refusal = gateway_refusal(setup, hosts=True)
+    if refusal and refusal != refused_configuration(hosts=True):
         log.error("saved model configuration not applied: %s", refusal)
-    _refused = refusal
-    _refused_hostless = gateway_refusal(setup, hosts=False) if refusal else ""
+    # The routes alone: the gateway check reads no key, so none is kept past this pass.
+    _refused = setup.model_copy(update={"keys": {}}) if refusal else None
     if refusal and hold:
         # An ordinary transition hold (taken over from any change still holding
         # it): what replaces it takes it over, and its commit resumes it. Until

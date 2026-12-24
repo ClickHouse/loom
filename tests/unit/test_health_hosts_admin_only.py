@@ -1,7 +1,8 @@
 """`/v1/health` and `/v1/health/ready` answer without a token, so the hosts a deployment
 calls (a model endpoint off the gateway, a drifted embedding endpoint, the OTLP
-collector, the SQL surface's ClickHouse compute) are named only in a platform admin's
-answer, read through the real handler with real tokens. CH-free."""
+collector, the SQL surface's ClickHouse compute) and the host that published its
+configuration are named only in a platform admin's answer, read through the real
+handler with real tokens. CH-free."""
 
 from __future__ import annotations
 
@@ -25,7 +26,14 @@ _OFF_GATEWAY = "embed.example"
 _PUBLISHED_URL = "https://published-embed.example/v1"
 _COLLECTOR = "https://collector.example:4318"
 _ANALYST = "analyst-ch.example"
-_HOSTS = (_OFF_GATEWAY, "published-embed.example", "collector.example", _ANALYST)
+_PUBLISHER = "cli:publish-host.example"
+_HOSTS = (
+    _OFF_GATEWAY,
+    "published-embed.example",
+    "collector.example",
+    _ANALYST,
+    "publish-host.example",
+)
 
 
 class _Up:
@@ -40,7 +48,7 @@ class _Published:
         self.stored = stored
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        return {"value": json.dumps(self.stored), "published_by": "w", "published_at": "t"}
+        return {"value": json.dumps(self.stored), "published_by": _PUBLISHER, "published_at": "t"}
 
 
 @pytest.fixture
@@ -68,8 +76,7 @@ def exposed(monkeypatch: pytest.MonkeyPatch) -> str:
     gated.openai_base_url = "https://gateway.example/v1"
     gated.anthropic_base_url = "https://gateway.example"
     monkeypatch.setattr(provider_runtime, "settings", gated)
-    monkeypatch.setattr(provider_runtime, "_refused", "")
-    monkeypatch.setattr(provider_runtime, "_refused_hostless", "")
+    monkeypatch.setattr(provider_runtime, "_refused", None)
     setup = ProviderSetupInput.model_validate(
         {
             "llm": {"provider": "openai", "model": "gpt-6-luna"},
@@ -85,7 +92,7 @@ def exposed(monkeypatch: pytest.MonkeyPatch) -> str:
     assert provider_runtime._refuse(setup, False, "refused-config")
 
     monkeypatch.setattr(settings, "deployment", True)
-    for key in ("drift", "drift_hostless", "checked", "error"):
+    for key in ("drift", "checked", "published_by", "published_at", "error"):
         monkeypatch.setitem(deployment_config.STATE, key, deployment_config.STATE[key])
     mine = deployment_config.snapshot(settings)
     model = "text-embedding-3-large"
@@ -133,6 +140,7 @@ def test_health_names_the_hosts_a_deployment_calls_to_a_platform_admin_alone(
         assert any(repr(_PUBLISHED_URL) in line for line in block)
         assert body["otel"] == {"mode": "otlp", "endpoint": _COLLECTOR}
         assert _ANALYST in surface
+        assert body["deployment_config"]["published_by"] == _PUBLISHER
     else:
         told = json.dumps(body)
         assert [host for host in _HOSTS if host in told] == []
@@ -140,6 +148,7 @@ def test_health_names_the_hosts_a_deployment_calls_to_a_platform_admin_alone(
         assert hostless in drifted and any(line.startswith(hostless) for line in block)
         assert body["otel"] == {"mode": "otlp"}
         assert surface == "The SQL surface's views admit no row."
+        assert "published_by" not in body["deployment_config"]
     # Readiness answers anyone alike: not ready for the drift, naming no host.
     ready = client.get("/v1/health/ready", headers=_headers(caller))
     assert ready.status_code == 503 and ready.json()["failing"] == ["config_drift"]

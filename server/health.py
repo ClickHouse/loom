@@ -733,19 +733,22 @@ async def _bounded(read: Awaitable[Any], default: Any) -> Any:
 def _deployment_config_block(platform_admin: bool) -> dict[str, object]:
     """This process against the deployment's published configuration, and the
     live instances the rate limits divide by. The drift names a host only to a
-    platform admin (`deployment_config.drift`)."""
+    platform admin (`deployment_config.drift`), and so does who published the
+    snapshot: `loom deployment publish` stamps its host name."""
     from server.core import deployment_config, instances
 
     state = deployment_config.STATE
-    return {
+    out: dict[str, object] = {
         "instance_id": instances.instance_id(),
         "live_hosts": instances.live_hosts(),
         "checked": bool(state["checked"]),
         "drift": deployment_config.drift(hosts=platform_admin),
-        "published_by": state["published_by"],
         "published_at": state["published_at"],
         "error": state["error"],
     }
+    if platform_admin:
+        out["published_by"] = state["published_by"]
+    return out
 
 
 def attach(app: Any) -> None:

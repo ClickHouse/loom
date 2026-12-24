@@ -26,6 +26,7 @@ import hmac
 import json
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from pydantic import TypeAdapter
@@ -47,6 +48,29 @@ MUST_MATCH = embedding_space.FIELDS
 # alone. The provider, model, width and send_dimensions values name no host, and
 # `/v1/health` shows the model and width to anyone.
 _HOST_VALUED = frozenset({"embedding_base_url"})
+
+
+@dataclass(frozen=True)
+class Drift:
+    """One way a process differs from the published snapshot: a MUST_MATCH `setting`
+    with its own value and the deployment's, or, with no setting, a root-secret
+    `finding` in Loom's words (it names no value)."""
+
+    setting: str = ""
+    mine: Any = None
+    theirs: Any = None
+    finding: str = ""
+
+    def line(self, *, hosts: bool) -> str:
+        """The drift as one line; a value in _HOST_VALUED only with `hosts`."""
+        if not self.setting:
+            return self.finding
+        named = f"LOOM_{self.setting.upper()}"
+        if hosts or self.setting not in _HOST_VALUED:
+            named += f"={self.mine!r} differs from the deployment's {self.theirs!r}"
+        else:
+            named += " differs from the deployment's"
+        return f"{named}: the shared rows were made with the deployment's value"
 
 
 # The env's embedding settings once a dashboard configuration replaced the live
@@ -139,15 +163,20 @@ def _coerce(name: str, value: Any) -> Any:
     return TypeAdapter(annotation).validate_python(value)
 
 
-def compare(s: Settings, published: dict[str, Any], *, hosts: bool = True) -> list[str]:
+def compare(s: Settings, published: dict[str, Any]) -> list[str]:
+    """`differences` as the operator reads them (`loom deployment publish`): every
+    value named. Empty when `s` agrees."""
+    return [d.line(hosts=True) for d in differences(s, published)]
+
+
+def differences(s: Settings, published: dict[str, Any]) -> list[Drift]:
     """How `s` differs from the published snapshot on what must match: the
-    token keys and MUST_MATCH. Empty when it agrees. Without `hosts`, a line
-    for a setting in _HOST_VALUED names the setting and not its values."""
-    problems: list[str] = []
+    token keys and MUST_MATCH. Empty when it agrees."""
+    problems: list[Drift] = []
     try:
         check_keys(s, published)
     except ValueError as e:
-        problems.append(str(e))
+        problems.append(Drift(finding=str(e)))
     mine = _must_match(s)
     # The published row normalised as this process's own (a trailing slash, an
     # empty provider or userinfo is the same space); a field it lacks is not judged.
@@ -162,26 +191,16 @@ def compare(s: Settings, published: dict[str, Any], *, hosts: bool = True) -> li
         theirs = _identity({**mine, **given})
     except (ValueError, TypeError):
         theirs = {**mine, **given}
-    for name in given:
-        if theirs[name] != mine[name]:
-            values = hosts or name not in _HOST_VALUED
-            differs = (
-                f"={mine[name]!r} differs from the deployment's {theirs[name]!r}"
-                if values
-                else " differs from the deployment's"
-            )
-            problems.append(
-                f"LOOM_{name.upper()}{differs}: the shared rows were made with the "
-                "deployment's value"
-            )
+    problems.extend(
+        Drift(name, mine[name], theirs[name]) for name in given if theirs[name] != mine[name]
+    )
     return problems
 
 
-# The last comparison and the snapshot it read, for drift() and /v1/health: `drift`
-# with its values, `drift_hostless` as `compare(..., hosts=False)` words it.
+# The last comparison (`Drift` entries) and the snapshot it read, for drift() and
+# /v1/health.
 STATE: dict[str, Any] = {
     "drift": [],
-    "drift_hostless": [],
     "checked": False,
     "published_by": "",
     "published_at": "",
@@ -189,14 +208,20 @@ STATE: dict[str, Any] = {
 }
 
 
+def drifted() -> bool:
+    """Whether this process disagrees with the deployment's published configuration
+    on what must match; never when nothing is published yet, nor outside the
+    deployment (a branch server's env is not the deployment's). A process with
+    drift is not ready and refuses its traffic."""
+    return bool(STATE["drift"])
+
+
 def drift(*, hosts: bool = False) -> list[str]:
-    """Why this process disagrees with the deployment's published configuration
-    on what must match; empty when it agrees, when nothing is published yet and
-    outside the deployment (a branch server's env is not the deployment's). A
-    process with drift is not ready. The lines name no host unless `hosts`
-    (`compare`): the readiness reason, the workers lease's reason and an answer
-    without a platform admin's token show them to anyone; `check` logs the values."""
-    return list(STATE["drift" if hosts else "drift_hostless"])
+    """How this process disagrees (`drifted`), one line each. The lines name no
+    host unless `hosts` (`Drift.line`): the readiness reason, the workers lease's
+    reason and an answer without a platform admin's token show them to anyone;
+    `check` logs the values."""
+    return [d.line(hosts=hosts) for d in STATE["drift"]]
 
 
 def readiness_check() -> readiness.CheckResult:
@@ -242,7 +267,7 @@ async def check(ch: Any) -> None:
     """Compare this process with the published snapshot. A failed read keeps
     the last verdict. Never raises."""
     if not settings.deployment:
-        STATE.update(drift=[], drift_hostless=[])
+        STATE["drift"] = []
         return
     try:
         published = await read_published(ch)
@@ -251,11 +276,11 @@ async def check(ch: Any) -> None:
         STATE["error"] = error_kind(e)
         log.warning("deployment config check failed; keeping the last verdict: %s", e)
         return
-    found = compare(settings, published) if published else []
+    found = differences(settings, published) if published else []
     if found and found != STATE["drift"]:
-        log.error("this process's configuration differs from the deployment's: %s", found)
-    hostless = compare(settings, published, hosts=False) if published else []
-    STATE.update(drift=found, drift_hostless=hostless, checked=True, error="")
+        lines = [d.line(hosts=True) for d in found]
+        log.error("this process's configuration differs from the deployment's: %s", lines)
+    STATE.update(drift=found, checked=True, error="")
 
 
 async def publish(ch: Any, *, live: list[dict[str, Any]], published_by: str = "") -> bool:
@@ -308,7 +333,7 @@ def _may_replace(stored: dict[str, Any], live: list[dict[str, Any]]) -> bool:
     do not flip it back and forth."""
     from server.core.instances import instance_id
 
-    if compare(settings, stored):
+    if differences(settings, stored):
         return False
     theirs = _digest(stored)
     return not any(
@@ -321,10 +346,13 @@ __all__ = [
     "MUST_MATCH",
     "READ_SQL",
     "STATE",
+    "Drift",
     "check",
     "check_keys",
     "compare",
+    "differences",
     "drift",
+    "drifted",
     "fingerprints",
     "key_fingerprints",
     "publish",
