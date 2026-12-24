@@ -17,6 +17,7 @@ from server.code.api.models_repos import CodeRepoAddInput
 from server.code.app.index import producer_inference as pi
 from server.code.app.index.repo_registry import row_to_config
 from server.code.domain.index.compiler_tiers import TIERS, TierSpec
+from server.core.ch import sequential_reads, sequential_reads_active
 from tests.unit.claims_fake import memory_claims
 from tests.unit.code_fixtures import repo_config
 
@@ -166,6 +167,25 @@ class _HeadWatch(_StateRepo):
         return 0, 0
 
 
+class _LaggingHead(_HeadWatch):
+    """`_HeadWatch` whose plain reads of `git_head` land on a replica that has not seen the
+    last move of the head yet; a sequentially consistent read has."""
+
+    behind = ""
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        if key == "git_head":
+            self.behind = self.state[key]
+        await super().set_state(org, ns, key, value, detail)
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        lags = key == "git_head" and self.behind and not sequential_reads_active()
+        return self.behind if lags else await super().get_state(org, ns, key)
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {k: v for k in keys if (v := await self.get_state(org, ns, k))}
+
+
 @pytest.mark.asyncio
 async def test_worker_ownership_by_name_or_by_marker() -> None:
     repo = _published_repo("go")
@@ -241,6 +261,9 @@ async def test_the_commit_walk_publishes_each_tree_before_its_head(
         async def get_state(self, org: str, ns: str, key: str) -> str:
             return self.state.get(key, "")
 
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            return dict(self.state)
+
         async def set_state(
             self, org: str, ns: str, key: str, value: str, detail: str = ""
         ) -> None:
@@ -279,12 +302,14 @@ async def test_the_commit_walk_publishes_each_tree_before_its_head(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [_HeadWatch, _LaggingHead])
 async def test_no_reader_sees_a_head_the_commit_walk_moved_without_its_tree(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, rows: type[_HeadWatch]
 ) -> None:
     """Each commit's tree is published before `git_head` names it, and the row keeps the
     entry of the head it replaces, so a reader between the two writes finds the tree of the
-    head it reads. b touches no build file and carries a's tiers over; c adds package.json."""
+    head it reads. b touches no build file and carries a's tiers over; c adds package.json.
+    A replica that still names a when c is published does not cost b its entry."""
     import server.workers.cost_event as cost_event
     from server.code.app.index import pass_stream
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -299,14 +324,15 @@ async def test_no_reader_sees_a_head_the_commit_walk_moved_without_its_tree(
     c = _commit(tmp_path, {"package.json": "{}\n"})
     cfg = _Entry(git_dir=str(tmp_path / ".git"), path_prefixes=("",))
     scope = pi.tree_scope(cfg)
-    repo = _HeadWatch({"git_head": a, pi.TREE_KEY: f"{a}:{scope}:go"}, cfg)
+    repo = rows({"git_head": a, pi.TREE_KEY: f"{a}:{scope}:go"}, cfg)
     stream = pass_stream.CommitStream(cfg, repo, c, a, [b, c], CodeIngestResult())
     stream._ctx = {}
     assert await stream.step() is True and await stream.step() is True
     assert repo.state["git_head"] == c and repo.unknown == []
     assert repo.state[pi.TREE_KEY] == f"{c}:{scope}:go,typescript;{b}:{scope}:go"
-    assert await pi.worker_owns(repo, cfg, "typescript") is True
-    assert await pi.worker_owns(repo, cfg, "clang") is False
+    with sequential_reads():
+        assert await pi.worker_owns(repo, cfg, "typescript") is True
+        assert await pi.worker_owns(repo, cfg, "clang") is False
 
 
 @pytest.mark.asyncio
@@ -314,7 +340,7 @@ async def test_a_tree_that_cannot_be_read_is_not_published() -> None:
     """The mirror cannot list the commit. It has landed, so the pass goes on; the row keeps
     naming the older commit, which reads as unknown."""
     repo = AsyncMock()
-    repo.get_state.return_value = ""
+    repo.get_states.return_value = {}
     cfg = _Entry(scip_producer="clang", git_dir="/nonexistent/mirror.git")
     await pi.publish_tree(repo, cfg, "b" * 40)
     repo.set_state.assert_not_awaited()
@@ -370,7 +396,7 @@ async def test_the_published_tree_is_read_from_the_commit_not_the_live_rows(
     cfg = _Entry(scip_producer="clang", git_dir=str(tmp_path / ".git"), path_prefixes=("",))
     state: dict[str, str] = {}
     repo = AsyncMock()
-    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
+    repo.get_states.side_effect = lambda org, ns, keys: dict(state)
     repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__(key, value)
     repo.live_paths_present.return_value = set()
     repo.live_paths_named.return_value = []
@@ -408,7 +434,7 @@ async def test_a_scope_change_publishes_the_tree_again(tmp_path: Any) -> None:
     whole, narrowed = _Entry(**entry), _Entry(**entry, exclude=("tools/",))
     state: dict[str, str] = {}
     repo = AsyncMock()
-    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
+    repo.get_states.side_effect = lambda org, ns, keys: dict(state)
     repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__(key, value)
 
     def tiers() -> str:
@@ -444,7 +470,7 @@ async def test_a_failed_ignore_file_read_publishes_no_tiers_until_a_read_succeed
     cfg = _Entry(scip_producer="clang", git_dir=str(tmp_path / ".git"), path_prefixes=("",))
     state: dict[str, str] = {}
     repo = AsyncMock()
-    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
+    repo.get_states.side_effect = lambda org, ns, keys: dict(state)
     repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__(key, value)
     show_file = gitrepo.show_file
     fail_once = [failing]
@@ -485,7 +511,7 @@ async def test_an_ignore_file_listed_without_its_blob_publishes_no_tiers_until_i
     cfg = _Entry(scip_producer="clang", git_dir=str(tmp_path / ".git"), path_prefixes=("",))
     state: dict[str, str] = {}
     repo = AsyncMock()
-    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
+    repo.get_states.side_effect = lambda org, ns, keys: dict(state)
     repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__(key, value)
     await pi.publish_tree(repo, cfg, a)
     assert pi.TREE_KEY not in state

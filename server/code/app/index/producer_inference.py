@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 
 from server.code.domain.index.compiler_tiers import TIERS, normalize_producer, state_value
 from server.code.domain.index.repos import externally_indexed
+from server.core.ch import own_write_reads
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -248,14 +249,14 @@ async def publish_tree(
     org, ns = cfg.org, cfg.namespace
     try:
         scope = tree_scope(cfg)
-        published = str(await repo.get_state(org, ns, TREE_KEY) or "")  # type: ignore[attr-defined]
-        rows = _tree_rows(published)
+        with own_write_reads():  # a head another replica still shows would drop this one's tree
+            state = await repo.get_states(org, ns, list(HEAD_KEYS))  # type: ignore[attr-defined]
+        head, rows = state.get("git_head", ""), _tree_rows(state.get(TREE_KEY, ""))
         if only_if_missing and any((s, sc) == (sha, scope) for s, sc, _ in rows):
             return
         tiers = next((t for s, sc, t in rows if base and (s, sc) == (base, scope)), None)
         if tiers is None or await _tree_inputs_changed(cfg, base, sha):
             tiers = ",".join(await commit_producers(cfg, sha))
-        head = str(await repo.get_state(org, ns, "git_head") or "")  # type: ignore[attr-defined]
         kept = [r for r in rows if r[0] == head and r[0] != sha][:1]
         value = ";".join(":".join(r) for r in [(sha, scope, tiers), *kept])
         await repo.set_state(org, ns, TREE_KEY, value)  # type: ignore[attr-defined]
