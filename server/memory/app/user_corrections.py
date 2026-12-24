@@ -245,7 +245,9 @@ async def _record(
         "run_id": state.run_id,
         "author": session_owner(),
         "actor": writer_actor(),
-        "source_class": "derived",
+        # A model's lines over the turns: `derived`, unless the capture declared its turns
+        # copied (`imported`, `external`), which they keep.
+        "source_class": state.source_class or "derived",
         "repo_tag": repo,
         "version": uc.CAPTURE_VERSION,
     }

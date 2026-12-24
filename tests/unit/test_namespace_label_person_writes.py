@@ -1,17 +1,19 @@
 """`namespace.register` with `label_person_writes`: an admin's call stores the setting
 beside the namespace's other label settings and echoes it; a dry run echoes it and stores
-nothing; the owner completing a registration, who is no admin, may not change it; MCP
-refuses the field, which a person sets."""
+nothing; the owner completing a registration, who is no admin, may not change it; a call
+retention admission refuses stores none, for a registered name or a new one; MCP refuses
+the field, which a person sets."""
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.auth import machines, namespace_labels
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import namespace as register
 from server.identity.app import namespace_lifecycle
@@ -107,3 +109,57 @@ def test_mcp_refuses_the_field() -> None:
     named = op.person_fields(_register(label_person_writes=False))
     assert named == ("label_person_writes",)
     assert op.person_fields(_register()) == ()
+
+
+@pytest.fixture
+def retention_refused(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Retention admission on a ClickHouse-only deployment refuses every namespace's own
+    value, as when the TTL would pass `max_query_size`; the names it refused."""
+    from server.storage import retention_admission
+
+    refused: list[str] = []
+
+    @asynccontextmanager
+    async def claim() -> Any:
+        yield
+
+    async def admit_named(ch: Any, org: str, namespace: str, days: int, warm: int) -> None:
+        refused.append(namespace)
+        raise PreconditionFailedError("the TTL would pass max_query_size")
+
+    monkeypatch.setattr(register, "retention_clauses_change", claim)
+    monkeypatch.setattr(retention_admission, "admit_named", admit_named)
+    return refused
+
+
+async def test_a_registration_retention_admission_refuses_stores_no_label_setting(
+    stored: Any, retention_refused: list[str]
+) -> None:
+    """Fails when the label settings change before retention admission refuses the call:
+    the caller is told nothing was stored, and labelling stays on."""
+    with pytest.raises(PreconditionFailedError):
+        await register.handle_namespace_register(
+            _register(retention_days=400, label_person_writes=True)
+        )
+    assert retention_refused == ["team"]
+    assert stored["put"] == [] and stored["ch"].inserts == []
+
+
+async def test_a_refused_first_registration_stores_no_label_setting_for_the_name(
+    stored: Any, retention_refused: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a name nobody registered keeps the label settings of a refused first
+    registration, which whoever registers it next would inherit."""
+    ch = stored["ch"]
+
+    async def unregistered(sql: str, params: Any = None, **_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ch, "query_one", unregistered)
+    fresh = NamespaceRegisterInput(
+        org="o", namespace="fresh", owner_email=OWNER, retention_days=400, label_person_writes=True
+    )
+    with pytest.raises(PreconditionFailedError):
+        await register.handle_namespace_register(fresh)
+    assert retention_refused == ["fresh"]
+    assert stored["put"] == [] and ch.inserts == []

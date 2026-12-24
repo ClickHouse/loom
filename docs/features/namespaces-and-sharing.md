@@ -324,12 +324,15 @@ keeps each such field as a filter.
 
 A namespace and a shared collection both take these fields, each from an admin of the
 namespace or of the collection; on a namespace, the owner completing a first write's
-registration also sets every field but the opt-out list. The Tab column names the row of
-the dashboard's settings dialogs ([dashboard](dashboard.md)) that sets each; a field
-without one is set from a terminal. A namespace takes them through `namespace.register`, a
-collection through `collection.settings_set`; `namespace.register` naming a collection is
-refused. `namespace.get` reads them back for both, and `collection.list` for each
-collection. From a terminal, a field is set with its `<field>=<value>` from the table:
+registration also sets every field but the opt-out list and `label_person_writes`. The Tab
+column names the row of the dashboard's settings dialogs ([dashboard](dashboard.md)) that
+sets each; a field without one is set from a terminal. A namespace takes them through
+`namespace.register`, a collection through `collection.settings_set`;
+`namespace.register` naming a collection is refused. `namespace.get` reads them back for
+both, and `collection.list` for each collection. `label_person_writes` reads back as null
+when the label settings could not be read, which the `degraded` of `collection.list` then
+names `label_settings_unread`. From a terminal, a field is set with its `<field>=<value>`
+from the table:
 
 - a namespace: `loom namespace set <namespace> --org <org> <field>=<value> --apply`;
 - a collection: `loom call collection.settings_set org=<org> namespace=<collection> <field>=<value>`.
@@ -344,6 +347,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `preferred_namespaces`                                  | General    | admin | no      | `preferred_namespaces=eng`                |
 | `archived_down_rank_factor`                             | (none)     | admin | no      | `archived_down_rank_factor=0.5`           |
 | `facet_person_grouping`                                 | General    | admin | no      | `facet_person_grouping=deny`              |
+| `label_person_writes`                                   | Governance | admin | no      | `label_person_writes=true`                |
 | `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin | yes     | `attribution_opt_out_add=ana@example.com` |
 
 ## Membership and grants
