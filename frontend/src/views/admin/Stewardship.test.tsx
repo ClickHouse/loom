@@ -926,16 +926,19 @@ describe("the review", () => {
     expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
   });
 
-  it("withholds even a successful lookup if the item disappeared while opening its review", async () => {
-    seed("writer");
-    vi.mocked(getStewardship).mockResolvedValue({ found: true, item: item("refund-window", { state: "missing" }) });
-    vi.mocked(getMemory).mockResolvedValue(memory("Before removal", HASH_READ));
-    const box = await open(
-      "This shared memory is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
-    );
-    expect(box).not.toHaveTextContent("Before removal");
-    expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
-  });
+  it.each([{ state: "missing" }, { state: null, review_every_days: 0 }])(
+    "withholds a successful lookup when the assignment no longer permits a review (%o)",
+    async (state) => {
+      seed("writer");
+      vi.mocked(getStewardship).mockResolvedValue({ found: true, item: item("refund-window", state) });
+      vi.mocked(getMemory).mockResolvedValue(memory("Before removal", HASH_READ));
+      const box = await open(
+        "This shared memory is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
+      );
+      expect(box).not.toHaveTextContent("Before removal");
+      expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
+    },
+  );
 
   // Fails when the dialog reads the memory again at the click and sends that hash, when it
   // reads another row than the shared one, or when it records before a result is picked.
@@ -1060,6 +1063,18 @@ describe("the review", () => {
     await userEvent.paste(words);
     return box;
   };
+
+  it("files no report after an admin stops reviews while the writer is typing", async () => {
+    const box = await requestCorrection(PROBLEM);
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item("refund-window", { state: null, review_every_days: 0 }),
+    });
+    await userEvent.click(record(box));
+    expect(await within(box).findByText(/This shared memory is unavailable/)).toBeVisible();
+    expect(reportCorrection).not.toHaveBeenCalled();
+    expect(reviewStewardship).not.toHaveBeenCalled();
+  });
 
   // Fails when the report names another version or hash than the read on screen served (a
   // rounded number, or a later read's), when the review is recorded without the report or
@@ -1243,7 +1258,7 @@ describe("the review", () => {
     );
     expect(
       within(box).getByText(
-        "Verify attests the content. A review also records the result and sets the next review date.",
+        "Verify marks a memory as checked. A review also records who checked this version and when. Only Still right sets the next review date.",
       ),
     ).toBeVisible();
     expect(within(box).getByText("Verified by bo@example.com.")).toBeVisible();

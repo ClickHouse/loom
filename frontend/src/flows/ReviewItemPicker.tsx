@@ -56,10 +56,11 @@ async function memories(id: Identity, query: string, signal: AbortSignal, { offs
       (row.namespace && row.namespace !== id.namespace)
     )
       return [];
-    if ((row.user_id || "-") !== "-" || (row.session_id || "-") !== "-") return [];
+    // An empty agent and "-" can hold different memories of the same key.
+    if (!row.agent || row.user_id !== "-" || row.session_id !== "-") return [];
     return [
       {
-        target: { kind: "memory" as const, key: row.memory_key, agent: row.agent || "-" },
+        target: { kind: "memory" as const, key: row.memory_key, agent: row.agent },
         preview: previewValue(row.value, 160),
       },
     ];

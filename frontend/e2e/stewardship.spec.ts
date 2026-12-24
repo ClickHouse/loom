@@ -302,7 +302,13 @@ for (const [kind, width] of [
     await page.route("**/v1/memory.list", (route) => {
       const { contains, limit } = route.request().postDataJSON();
       if (limit !== 12) return route.fallback();
-      const row = { agent: "support", memory_key: "policy/refund-window", value: MEMORY.value };
+      const row = {
+        agent: "support",
+        user_id: "-",
+        session_id: "-",
+        memory_key: "policy/refund-window",
+        value: MEMORY.value,
+      };
       return route.fulfill({
         json: {
           entries:
@@ -314,6 +320,10 @@ for (const [kind, width] of [
                   { ...row, memory_type: "profile", user_id: "personal", agent: "writer", value: "A private profile" },
                   { ...row, user_id: "someone", value: "Personal" },
                   { ...row, session_id: "session", value: "Session" },
+                  { ...row, agent: "-", value: "The default writer" },
+                  { ...row, agent: "", value: "The unnamed writer" },
+                  { ...row, user_id: "", value: "No user field" },
+                  { ...row, session_id: "", value: "No session field" },
                   { ...row, sensitivity: "high", value: "Sensitive" },
                   { ...row, namespace: "elsewhere", value: "Other namespace" },
                 ]
@@ -357,7 +367,7 @@ for (const [kind, width] of [
       .fill("refund");
     const match = choose.getByRole("button", { name: doc ? key : /policy\/refund-window.*support/ });
     await expect(match).toBeVisible();
-    await expect(choose.getByRole("listitem")).toHaveCount(3);
+    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 3 : 4);
     if (doc) expect(textLimit).toBe(10);
     const rows = choose.locator("[data-row-open]");
     await match.focus();
@@ -377,6 +387,9 @@ for (const [kind, width] of [
       await expect(choose.getByText("The second policy")).toBeVisible();
       await expect(choose.getByText("The shared profile section")).toBeVisible();
       await expect(choose.getByText("A private profile")).toHaveCount(0);
+      await expect(choose.getByText("The default writer")).toBeVisible();
+      await expect(choose.getByText("The unnamed writer")).toHaveCount(0);
+      await expect(choose.getByText(/No (user|session) field/)).toHaveCount(0);
     }
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
@@ -412,7 +425,7 @@ test("a page without eligible items still leads to the next shared item", async 
   await page.route("**/v1/memory.list", (route) => {
     const { limit, offset, contains } = route.request().postDataJSON();
     if (limit !== 12) return route.fallback();
-    const row = { agent: "support", memory_key: "refunds", value: "Policy" };
+    const row = { agent: "support", user_id: "-", session_id: "-", memory_key: "refunds", value: "Policy" };
     const result =
       contains && !offset
         ? { entries: [{ ...row, memory_key: "narrowed" }] }
@@ -514,7 +527,9 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
   await page.route("**/v1/memory.list", (route) =>
     route.request().postDataJSON().limit !== 12
       ? route.fallback()
-      : route.fulfill({ json: { entries: [{ memory_key: "refunds", agent: "support" }] } }),
+      : route.fulfill({
+          json: { entries: [{ memory_key: "refunds", agent: "support", user_id: "-", session_id: "-" }] },
+        }),
   );
   await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: { found: true, item } }));
   await page.route("**/v1/stewardship.assign", (route) => {

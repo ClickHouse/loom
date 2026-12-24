@@ -11,9 +11,10 @@ import {
   type ItemTarget,
   type ReviewedWrite,
   type ReviewResult,
+  type StewardshipRead,
   type StewardshipReview,
 } from "../api/stewardship";
-import { Alert, Loading } from "../components/ui";
+import { Alert, Loading, Summary } from "../components/ui";
 import { ChoiceGroup, type ChoiceOption } from "../components/ui/ChoiceGroup";
 import { ListTime } from "../components/ui/ListTime";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -95,6 +96,11 @@ interface Shown {
   sha: string | null;
   write: ReviewedWrite;
   notes: string[];
+}
+
+// A stopped schedule still has a history and a successful read.
+function canReview({ found, item }: StewardshipRead): boolean {
+  return found && !!item && (item.review_every_days ?? 0) > 0 && !!item.state && item.state !== "missing";
 }
 
 /** What a read found: the content, or null for an item with nothing live to read. */
@@ -199,7 +205,7 @@ export function StewardshipReviewDialog({
       Promise.all([read, getStewardship(scope, target, { signal })])
         .then(([c, s]) => {
           if (!live()) return;
-          setContent(!s.found || !s.item || s.item.state === "missing" ? null : c);
+          setContent(canReview(s) ? c : null);
           setReviews(s.reviews ?? []);
         })
         .catch((e: unknown) => live() && setReadError(e));
@@ -222,6 +228,20 @@ export function StewardshipReviewDialog({
       // The report first: a review that asks for a correction always has its report, and
       // a refused report records no review.
       if (reporting) {
+        // A report has its own lifetime. Check the schedule before filing it if an
+        // admin could have stopped reviews while the person wrote the report.
+        let current: StewardshipRead;
+        try {
+          current = await getStewardship(scope, target);
+        } catch (e) {
+          if (mounted.current) setFailure(errorLine(e, { read: true }));
+          return;
+        }
+        if (!mounted.current) return;
+        if (!canReview(current)) {
+          setContent(null);
+          return;
+        }
         const report = await reportCorrection(scope, target, shown.write, words);
         // Words the reviewer used about this item before answer with that report and file
         // nothing. A closed one asks nothing of a maintainer, so no review is recorded on it.
@@ -258,7 +278,7 @@ export function StewardshipReviewDialog({
       open
       onOpenChange={(open) => !open && !busy && onClose()}
       title={`Review · ${name}`}
-      description="Read the content, then record what you found."
+      description={content === null ? undefined : "Read the content, then record what you found."}
       className="w-full max-w-[640px]"
       initialFocus="dialog"
     >
@@ -306,8 +326,8 @@ export function StewardshipReviewDialog({
               <>
                 <p className="m-0 text-xs text-text-muted">
                   {document
-                    ? "A review records the result and sets the next review date."
-                    : "Verify attests the content. A review also records the result and sets the next review date."}
+                    ? "Review history shows who checked this version and when. Only Still right sets the next review date."
+                    : "Verify marks a memory as checked. A review also records who checked this version and when. Only Still right sets the next review date."}
                 </p>
                 <ChoiceGroup<ReviewResult | "">
                   label="Your review"
@@ -370,9 +390,11 @@ function ReviewedVersion({ review, kind }: { review: StewardshipReview; kind: It
   if (!written) return <div className="break-all text-text-muted">Version {version}</div>;
   return (
     <details className="text-text-muted">
-      <summary className="cursor-pointer">
-        Version written <time dateTime={written}>{listTimeTitle(written)}</time>
-      </summary>
+      <Summary>
+        <span>
+          Version written <time dateTime={written}>{listTimeTitle(written)}</time>
+        </span>
+      </Summary>
       <span className="break-all font-mono">{version}</span>
     </details>
   );
