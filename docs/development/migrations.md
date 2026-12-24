@@ -231,21 +231,43 @@ every row (not FINAL) into `loom.<t>_rebuild` in bounded batches, part by part i
 order, so of two rows of one version the twin keeps the later insert as the live table
 does. It copies the parts written meanwhile, checks the row count under FINAL and the
 newest version of a sample of keys, swaps with `EXCHANGE TABLES`, and keeps the old table
-as `loom.<t>_pre_rebuild` for `--rollback` until `--drop-pre-rebuild`. A run with steps
-that stopped after its exchange is finished by the same command with `--yes`, which runs
-the steps reading the rollback copy; run it before `--drop-pre-rebuild`. The version is
-the `ReplacingMergeTree` engine's column, a `version` number or a `created_at` time read
-in seconds. A target that appends columns to the old key keeps apart rows the old table
-merges, so there the check compares both tables by the old key: the keys each holds, and
-the newest version of each. It refuses to swap, keeping the twin, when an `ALTER` changed
-the live table during the copy: exit 6 for one ClickHouse runs as a mutation (dropping,
-renaming or retyping a column, dropping an index, a TTL), exit 3 for one that only moves
-its metadata time (an index, a setting, a column's default or codec).
-An added column fails the copy (exit 1, no swap), or the run exits 3 after the last verify
-pass. A rebuild does not carry an `ALTER` over: restate it in the target statement, then
-rerun with `--restart`. It also refuses a table no migration declares.
-`loom migrate --dry-run --strict` fails while a declared table still holds rows in the old
-layout, so the deploy preflight catches a skipped step.
+as `loom.<t>_pre_rebuild` for `--rollback` until `--drop-pre-rebuild`. The version is the
+`ReplacingMergeTree` engine's column, a `version` number or a `created_at` time read in
+seconds.
+
+A target that appends columns to the old key keeps apart rows the old table merges, so
+there the check compares both tables by the old key: the keys each holds, and the newest
+version of each. It refuses to swap, keeping the twin, when an `ALTER` changed the live
+table during the copy: exit 6 for one ClickHouse runs as a mutation (dropping, renaming or
+retyping a column, dropping an index, a TTL), exit 3 for one that only moves its metadata
+time (an index, a setting, a column's default or codec). An added column fails the copy
+(exit 1, no swap), or the run exits 3 after the last verify pass. A rebuild does not carry
+an `ALTER` over: restate it in the target statement, then rerun with `--restart`. It also
+refuses a table no migration declares. `loom migrate --dry-run --strict` fails while a
+declared table still holds rows in the old layout, so the deploy preflight catches a
+skipped step.
+
+Erasures keep running while the two copies exist, and most reach one of them alone. So the
+swap stops (exit 6) when the old table took a delete or update the live table lacks, or the
+live table took one from the exchange on; the rollback refuses (exit 3) or stops (exit 6)
+while one ran on a single table or still runs on the new layout, as `--drop-pre-rebuild`
+refuses after a rollback's exchange; and a run that finds the table swapped, after one
+interrupted past its exchange, runs the steps again, if any, and checks the old table's
+deletes, and with steps every delete the live table took, while without steps its `next:`
+line asks for the live table's deletes since the exchange to run again by hand. A stop names
+the statements to run. The checks read `system.mutations`, which keeps a table's last
+`finished_mutations_to_keep` finished mutations. While a listing may be cut, the rollback's
+first check refuses (exit 3) and a later one stops it (exit 6) until `--history-checked`.
+The flag covers until the run's start, or until the earlier time in UTC a `next:` line gives
+it. With it, the rollback's checks refuse or stop only on a listing that may have dropped a
+mutation created since that time, or on a table altered since. They leave to the check by
+hand a delete from before that time that the other table's cut listing does not name, and
+name one since to run only if the query log shows that table lacks it. The resume's first
+check refuses, until the same flag, on a cut of the old table's listing, or of the live
+table's on a table with steps. The swap or a later check of the resume stops (exit 6),
+naming what to check or run by hand. `python -P -m scripts.ops.table_rebuild --help` and
+[after a table rebuild stops](../operations/upgrades.md#after-a-table-rebuild-stops) give
+each case, its refusal and what to run.
 
 The target keeps the table's columns (so the swap is additive), and its sort key keeps the
 old key's columns, reordered: that key is also what a `ReplacingMergeTree` merges on. The

@@ -88,11 +88,12 @@ DELEGATED_RESTRICTED_CAP = Role.WRITER
 def restricted_own_role(auth: AuthorizationClaims, role: Role | None) -> Role | None:
     """`role`, the token's own role on a restricted namespace, as the restricted gate
     counts it: at most `writer` on a delegated token (one with a `creator`: a consent's or
-    a group consent's, a service account's, a personal token, a session's child), whatever
-    its claim or its bot's roles say, so no such token administers a restricted
-    namespace. A strict trusted caller carries the person as its creator and is capped; a
-    primary token (a sign-in, `loom mint-token`, a trusted caller that is not strict)
-    counts its own."""
+    a group consent's, a service account a person creates
+    (`/v1/me/service_accounts.create`), a personal token, a session's child), whatever its
+    claim or its bot's roles say, so no such token administers a restricted namespace. A
+    strict trusted caller carries the person as its creator and is capped; a token with
+    no creator (a sign-in, a token `loom mint-token` mints, `--service-account` included,
+    a trusted caller that is not strict) counts its own."""
     if role is None or not auth.creator:
         return role
     return min(role, DELEGATED_RESTRICTED_CAP)

@@ -267,6 +267,7 @@ async def tell_admins(
         return
     url = mail.link_base() + _opens(namespace, kind)
     name, word = _shown_name(requester), role_word(kind, role)
+    restricted_admin = role_word(kind, "admin") if restricted else None
     admitted = await admins_to_mail(org, maker, admins, what="join request mail")
     # Side by side, a thread each: the join waits for the slowest send, not for each in turn.
     # A failed send is logged in `_deliver`.
@@ -278,8 +279,7 @@ async def tell_admins(
                 namespace=namespace,
                 role=word,
                 url=url,
-                restricted=restricted,
-                admin_word=role_word(kind, "admin"),
+                restricted_admin=restricted_admin,
             )
             for to in admitted
         )

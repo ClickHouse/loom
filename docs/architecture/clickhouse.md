@@ -921,7 +921,7 @@ flush never fails a request; a crash loses the queue.
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
-  stub read skip every granule without a stub.
+  scan for stubs skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
   new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
@@ -3017,10 +3017,12 @@ and the lineage links `assert_lineage_links` erases.
   ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
 
 - **A decision's lineage erase** (`item_links.delete_owned_keys`) deletes every version of
-  each lineage key the decision holds outside its new set: the end rows of
+  each lineage key the decision holds, live or tombstoned, that its write does not keep: a
+  key outside the new set, or one in it dropped by the link writer's checks or the
+  per-item cap (`knowledge_links_per_item_max`). It deletes the end rows of
   `loom.item_link_ends` in both orientations, then the rows of `loom.item_links`, so a run
-  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a form
-  field's worth of keys at a time, waited for on every replica
+  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a
+  form field's worth of keys at a time, waited for on every replica
   (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
   `assert_lineage_links` with `erase` runs it
   ([links](links.md#decision-addresses-and-lineage-links)).
