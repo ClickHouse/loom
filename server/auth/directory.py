@@ -17,7 +17,7 @@ on an unreadable directory denies on it too.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Protocol
 
@@ -205,16 +205,10 @@ def repositories_read_once(namespaces: Sequence[str] | None = None) -> Iterator[
         _repositories.reset(token)
 
 
-@contextmanager
-def code_entries_once() -> Iterator[None]:
-    """For a caller about to ask the gate about many namespaces, each check reading the
-    configured code-plane entries: the wired directory derives them once for the block
-    (`NamespaceDirectory.code_entries_once`). A process nobody wired has none to derive."""
-    if _directory is None:
-        yield
-        return
-    with _directory.code_entries_once():
-        yield
+def code_entries_once() -> AbstractContextManager[None]:
+    """`NamespaceDirectory.code_entries_once` of the wired directory, for a caller about to
+    ask the gate about many namespaces; nothing without one."""
+    return nullcontext() if _directory is None else _directory.code_entries_once()
 
 
 def repositories_read() -> dict[str, frozenset[str]] | None:

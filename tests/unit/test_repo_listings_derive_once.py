@@ -34,6 +34,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.index import repos
 from server.code.domain.index.remote import repo_tag
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import Removal
 from server.identity.app import namespace_classification
 from server.memory.app import code_link_reads, code_renames, code_unlinked
 from server.memory.store.code_links import LinkRow, link_row
@@ -519,29 +520,56 @@ async def test_the_namespaces_a_refusal_may_name_derive_the_configured_entries_o
     assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"
 
 
-async def test_a_label_scope_derives_the_configured_entries_once(
-    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+# Entries of `o` a label names: the caller reads the first three, which the org reads.
+ORG_READ = ["code-widgets-26-1", "code-widgets", "code-widgets-26-2"]
+UNREAD = ["code-gears", "code-safe", "code-vault"]
+
+
+def _label_state(
+    monkeypatch: pytest.MonkeyPatch,
+    sets: tuple[tuple[int, tuple[str, ...]], ...] = (),
+    removals: tuple[Removal, ...] = (),
 ) -> None:
-    """A label set of a memory namespace's shadow names entries of `o`: the scope asks the
-    gate about each, and each check asks for the entry's classification and whether the
-    org reads it. The caller holds the ones the org reads."""
-    readable = ["code-widgets-26-1", "code-widgets", "code-widgets-26-2"]
-    named = tuple(f"{ns}#0" for ns in [*readable, "code-gears", "code-safe", "code-vault"])
+    """The label sets of every shadow and the org's removal entries, every namespace at its
+    first incarnation."""
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
-        return {s: ShadowSets(((1, named),)) for s in shadows}
+        return {s: ShadowSets(sets) for s in shadows}
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
 
+    async def org_removals(org: str) -> tuple[Removal, ...]:
+        return removals
+
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "_removals", org_removals)
+
+
+async def test_a_label_scope_derives_the_configured_entries_once_for_its_shadow(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label set of the shadow names entries of `o`: the scope asks the gate about each,
+    and each check asks for the entry's classification and whether the org reads it."""
+    _label_state(monkeypatch, sets=((1, tuple(f"{ns}#0" for ns in ORG_READ + UNREAD)),))
     with acting_as(_member()):
         scope = await namespace_labels.request_scope("o", ("personal",))
-    assert scope.allowed == {f"{ns}#0" for ns in readable}
-    assert derivations == [1], (
-        f"one label scope derived the operator's entries {derivations[0]} times"
-    )
+    assert scope.allowed == {f"{ns}#0" for ns in ORG_READ}
+    assert derivations == [1], f"one label scope derived the entries {derivations[0]} times"
+
+
+async def test_a_label_scope_derives_the_configured_entries_once_for_its_removals(
+    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removal entries of the target name entries of `o` under `org_readable`: the scope
+    asks whether the org reads each, and the gate about each whose rule lapsed."""
+    removals = tuple(Removal("personal", ns, 0, "org_readable") for ns in ORG_READ + UNREAD)
+    _label_state(monkeypatch, removals=removals)
+    with acting_as(_member()):
+        scope = await namespace_labels.request_scope("o", ("personal",))
+    assert scope.unheld == {"personal": tuple(sorted(f"{ns}#0:org_readable" for ns in UNREAD))}
+    assert derivations == [1], f"one label scope derived the entries {derivations[0]} times"
 
 
 def _namespaces(org: str = "o") -> list[str]:

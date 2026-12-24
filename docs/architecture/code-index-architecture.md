@@ -109,6 +109,9 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   `current_links`), which ask each memory for its repository's trunk, and
   `annotate_hits`' gate for each link's repository;
 - `namespace.browse`, which asks each code row for its entry;
+- a request's label scope (`namespace_labels.request_scope`, through
+  `directory.code_entries_once`), which asks the gate about each namespace a lapsed
+  removal or a label set names;
 - the lessons of a code answer (`result_lessons.lessons_for`), which ask the namespace
   searched, each lesson namespace and each linked memory for their trunk;
 - the link worker's pass (`memory/workers/code_links.py`), which asks each queued memory
