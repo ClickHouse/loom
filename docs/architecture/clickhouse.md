@@ -1862,7 +1862,10 @@ the migrator stores under the `Quantized` codec at the declared width
 ([vector storage](#vector-storage)). It is a second column of the `documents` class,
 rebuildable from `chunks`, and a namespace whose method is `ivf` is read through it
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
-of another width (code 190), so a chunk stored without a vector has no copy row.
+of another width (code 190), so a chunk stored without a vector has no copy row. A
+derived shadow's chunks have none either: a search scans a shadow beside whatever reads
+its target ([labels](labels.md#storing-a-labelled-write)), and the back-fill walks no
+shadow.
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
@@ -2724,8 +2727,8 @@ Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
 chunk versions of imported documents, an instance transfer's stored bundle and older
-versions, and the audit chain's markers of removed receipts once expiry covers their
-windows.
+versions, the audit chain's markers of removed receipts once expiry covers their windows,
+and the lineage links `assert_lineage_links` erases.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -3012,6 +3015,15 @@ windows.
   (`lightweight_deletes_sync = 0`). The markers' TTL, two days past the longest receipt
   retention the setting accepts, removes them when the verifier does not
   ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
+
+- **A decision's lineage erase** (`item_links.delete_owned_keys`) deletes every version of
+  each lineage key the decision holds outside its new set: the end rows of
+  `loom.item_link_ends` in both orientations, then the rows of `loom.item_links`, so a run
+  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a form
+  field's worth of keys at a time, waited for on every replica
+  (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
+  `assert_lineage_links` with `erase` runs it
+  ([links](links.md#decision-addresses-and-lineage-links)).
 
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
@@ -3799,7 +3811,10 @@ caller, the check under a tombstone write and the read by address beside a rewri
 version purge of a source's pass among them (`server/knowledge/store/legal_holds.py`), the
 directory read of a person's spellings, the revocation snapshot and the keyed and outright
 revocation reads, the grant load, the reads of the restricted or closed directory rows of
-one org and of several, the provisioning decision of a cell that requires SCIM
+one org and of several, the read of an org's namespace kinds and soft-deleted
+namespaces, which an op addressed by a memory id alone leaves out of the holders of the
+id (a Postgres statement under the Postgres authority), the provisioning decision of a
+cell that requires SCIM
 provisioning (under the Postgres authority its reads of the tables that moved are Postgres
 statements), the SCIM deactivation check (a Postgres statement under the Postgres
 authority), the provisioning census of `loom cell attach` and `loom cell update` with

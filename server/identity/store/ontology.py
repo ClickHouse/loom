@@ -200,17 +200,31 @@ async def read_layers(
 
 
 async def entity_kind_namespaces(
-    org: str, kind: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    kind: str,
+    *,
+    limit: int,
+    after: str = "",
+    namespaces: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """The namespaces of the org whose accepted entity type `kind` carries a spec, by
-    name, at most `limit`."""
+    name, after `after` and, given `namespaces`, among them alone, at most `limit`."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "kind": kind, "limit": limit}
+    scope = ""
+    if after:
+        scope += "AND namespace > {after:String} "
+        params["after"] = after
+    if namespaces is not None:
+        scope += "AND namespace IN {reach:Array(String)} "
+        params["reach"] = sorted(set(namespaces))
     rows = await ch.query_all(
         f"SELECT namespace FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND kind = 'entity_type' AND name = {kind:String} "
+        f"WHERE org = {{org:String}} {scope}AND kind = 'entity_type' AND name = {{kind:String}} "
         "AND status = 'accepted' AND entity_spec != '' "
         "ORDER BY namespace LIMIT {limit:UInt32}",
-        params={"org": org, "kind": kind, "limit": limit},
+        params=params,
     )
     return [str(r["namespace"]) for r in rows]
 

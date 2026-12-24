@@ -32,7 +32,10 @@ from pydantic import (
 )
 
 from server.knowledge.domain.sources import (
+    DEFAULT_IDENTITY_KIND,
     DISCOVER_ORG_WIDE,
+    IDENTITY_KIND,
+    IDENTITY_STREAM,
     NAMESPACE_ACCESS,
     READS_AS,
     KnowledgeSource,
@@ -400,13 +403,15 @@ def encode_assigned_source(
     items: tuple[AssignedItem, ...],
     discover_org_wide: bool = False,
     reads_as: dict[str, tuple[str, ...]] | None = None,
+    identity_stream: bool = False,
+    identity_kind: str = DEFAULT_IDENTITY_KIND,
 ) -> KnowledgeSource:
     """The registry row of an assignment whose copies `access` places, as the raw history
     columns `decode_assigned_source` reads back; AssignedSourceRefused when it would not
     decode. The config is stored without its unset fields, so a namespace assignment's
     row holds what a build before `permission_lag_bound_s` wrote, and its options hold
-    `discover_org_wide` only when on (`with_discovery`) and `reads_as` only when it maps
-    a label (`with_reads_as`)."""
+    each option only when not its default (`with_options`) and `reads_as` only when it
+    maps a label (`with_reads_as`)."""
     try:
         checked = _checked_items(config, items)
         row = KnowledgeSource(
@@ -432,13 +437,39 @@ def encode_assigned_source(
     except (ValueError, TypeError, RecursionError):
         raise AssignedSourceRefused("assigned source unavailable") from None
     decode_assigned_source(row)
-    return with_reads_as(with_discovery(row, discover_org_wide), reads_as or {})
+    row = with_options(
+        row,
+        discover_org_wide=discover_org_wide,
+        identity_stream=identity_stream,
+        identity_kind=identity_kind,
+    )
+    return with_reads_as(row, reads_as or {})
 
 
-def with_discovery(row: KnowledgeSource, on: bool) -> KnowledgeSource:
-    """The assigned row `row` with `discover_org_wide` set to `on`, in its field and in
-    its stored options, which hold the key only when on."""
-    return replace(_with_option(row, DISCOVER_ORG_WIDE, on), discover_org_wide=on)
+def with_options(
+    row: KnowledgeSource,
+    *,
+    discover_org_wide: bool | None = None,
+    identity_stream: bool | None = None,
+    identity_kind: str | None = None,
+) -> KnowledgeSource:
+    """The assigned row `row` with the options sent set, in their fields and in its stored
+    options, which hold each key only when not its default, every other key kept as
+    stored; an option sent as None keeps the row's."""
+    row = replace(
+        row,
+        discover_org_wide=row.discover_org_wide if discover_org_wide is None else discover_org_wide,
+        identity_stream=row.identity_stream if identity_stream is None else identity_stream,
+        identity_kind=row.identity_kind if identity_kind is None else identity_kind,
+    )
+    kind = "" if row.identity_kind == DEFAULT_IDENTITY_KIND else row.identity_kind
+    for key, value in (
+        (DISCOVER_ORG_WIDE, row.discover_org_wide),
+        (IDENTITY_STREAM, row.identity_stream),
+        (IDENTITY_KIND, kind),
+    ):
+        row = _with_option(row, key, value)
+    return row
 
 
 def with_reads_as(row: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> KnowledgeSource:
@@ -480,7 +511,7 @@ __all__ = [
     "is_copy_address",
     "outside_copies_sql",
     "stated_bound_s",
-    "with_discovery",
+    "with_options",
     "with_reads_as",
     "withheld_sql",
 ]

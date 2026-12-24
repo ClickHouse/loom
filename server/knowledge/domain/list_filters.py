@@ -71,6 +71,9 @@ DELETED_ONLY_COMPATIBLE: tuple[str, ...] = (
     "fields",
     "deleted_only",
     "reply_chars",
+    # `include_per_item` is the per-item scope the transport binds before the handler
+    # runs; neither listing reads a mirrored copy, so it changes neither page.
+    "include_per_item",
 )
 
 ONE_FOLDER = "delimiter lists one folder: send at most one uri_prefix"

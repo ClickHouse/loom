@@ -201,6 +201,16 @@ declaration with 409 `SESSION_PROTECTION_REQUIRED` on a session-content operatio
 with `status: "denied"` on `knowledge.source.live` and the `knowledge.source.worker_*`
 operations.
 
+`requireWriteLabels: true` sends an op that stores content (`memory.set`, `memory.pin`,
+`knowledge.upsert`: the entries of `OPS` with `storesContent`) only once
+`ops.capabilities` reads `write_labels: "enforced"`, every replica then storing a write
+under the label of what it was derived from. Until then such a call throws
+`NotAppliedError` (`fields` `["write_labels"]`, `stored` false) and sends nothing.
+`enforced` is kept for the transport's life and `pending` for 30 s. Every other write of
+content (`knowledge.add`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`)
+computes no label and is sent and stored unlabelled whatever the option.
+`Capabilities.writeLabels` holds the value a `capabilities()` call read.
+
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
 per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,

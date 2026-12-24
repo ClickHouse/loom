@@ -246,8 +246,18 @@ the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see
 [retention and erasure](memory/retention-and-erasure.md)). An `all_mine` search skips a
 soft-deleted namespace, and a call that names no namespace never lands in one, so its
-memories stop reaching an agent's recall; a call that addresses it still reads it.
-`namespace.register` with `active=true` reactivates it. A namespace with an active
+memories stop reaching an agent's recall; a call that addresses it still reads it. An
+operation addressed by a memory id alone, such as `memory.get_by_id`, names no namespace:
+for an id that only a soft-deleted namespace holds it answers as for a missing memory,
+and for one a live namespace holds too it answers that namespace's row; `memory.get` by
+key still reads the soft-deleted one's
+([snapshots](memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore)).
+A call that names the namespace beside the id reads the row there: a removal request
+(`knowledge.reports.request_removal`) and a correction plan (`knowledge.corrections.*`)
+filed in a soft-deleted namespace find the memories they name. `decision.review` finds a
+decision by its id alone, so for one that `decision.review_queue` lists there it answers
+404, or reviews the decision of a live namespace that holds the same id. `namespace.register`
+with `active=true` reactivates the namespace. A namespace with an active
 [legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
 `namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
 they are released.
@@ -353,6 +363,29 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there. A token scoped per namespace (`ns_roles`) or delegated gets `token_role` on every active row too, since its own role can be below the grant `role` names. `token_role` is null when the token holds none there, or when the roles could not be read, and `degraded` then names `token_roles_unread`; `token_roles_read` is true when they were read. Over MCP, which leaves null fields out, a row where the token holds none says `token_role: "none"`. `completes_registration` lists, apart from the rows, the namespaces whose registration the caller may complete as the owner a first write named ([registering a namespace](#registering-a-namespace)); it is empty when who else holds a grant could not be read, and `degraded` then names `owners_unread`. |
 | `namespace.list`                                                     | org admin          | Every namespace in the org but the collections and the restricted namespaces the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+A grant can also list field classes: a facet field a source profile declares with a
+class reads as `masked` to a member whose grant does not list it, while an admin of the
+namespace reads every class ([field classes on a
+grant](../guides/tokens-and-grants.md#field-classes-on-a-grant)).
+
+Masking hides a value where an answer serves it, not that the item exists. Search,
+fetch, list, grep, outline, synthesis, downloads, live sources, the passages a
+correction's citations show and the other reads of an item's text mask, as do the
+answers of a metadata update and a draft decision. A search's facet counts and a
+`knowledge.query` facets dataset count a hidden field's values under the one value
+`masked`, and a facet filter on the field is refused. An original file whose item holds a
+classed value is refused instead, as are the reads that mask nothing, such as
+`knowledge.inspect`, `knowledge.query` over a source's dataset and a source profile's
+preview. Its limits: a
+value shorter than three characters is masked in its own cell but not in text; a query or
+a quote that names a value still finds the item; an address, a link or an entity key that
+spells a value shows it; the same value in another record, such as another document, a
+summary, a memory, a report or a source's card, is not masked; a write's answer shows
+what its writer sent, and a source's probe what its upstream answers; and a section's or
+a hidden passage's hash is served as stored ([field
+classes](../architecture/sharing.md#field-classes) lists them). Restrict the namespace for
+a reader who must not see the values at all.
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so

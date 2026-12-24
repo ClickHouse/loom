@@ -1102,11 +1102,16 @@ The handler authorizes the caller on the scope that holds the row, on one of two
 
 - **Before the read.** `memory.get_by_id`, `memory.update_by_id` and `memory.verify`
   (by id) resolve the id to the namespaces that hold it (`id_namespace.namespace_for_id`),
-  keep the ones the caller reaches (`authz.row_reach`), and read the row only when
-  exactly one remains.
+  leave out the soft-deleted ones, which hold no memory id
+  (`id_namespace.without_soft_deleted`), keep the ones the caller reaches
+  (`authz.row_reach`), and read the row only when exactly one remains. A handler that
+  calls `memory.get_by_id` or `memory.update_by_id` for a row it read in a namespace
+  names that namespace (`id_namespace.namespace_named`): the caller is checked on it
+  alone, at the op's role, whether or not it is soft-deleted.
 - **After the read.** `memory.redact`, `erasure.status` and `blacklist.remove` fetch the
   row and then check the caller on its scope: `authz.row_in_scope` for a row held in a
-  namespace. An erasure saga of a user needs the org-wide view, and a saga over several
+  namespace. `memory.redact` names a version, so it acts on the row of a soft-deleted
+  namespace too. An erasure saga of a user needs the org-wide view, and a saga over several
   namespaces needs flat membership of the org. An org blacklist pattern of the caller's
   own org needs `ORG_ADMIN` and a global pattern needs `PLATFORM_ADMIN`.
 
@@ -1667,13 +1672,20 @@ an OAuth refresh or a dashboard sign-in re-reads the role after the claim was re
 a role change alone never changes the names. The name serves calls that address it: no `all_mine`
 fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
 names none lands in one (the default namespace, `memory.instructions_sync` without
-namespaces), and `namespace.list_mine` does not list one, so once that list answers the
+namespaces, an op addressed by a memory id alone), and `namespace.list_mine` does not
+list one,
+so once that list answers the
 dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
 without its memories reaching an agent's recall. These read the namespace-kind directory
 (`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
-cached, nothing counts as deleted. A delete or a claim release reaches the server process
-that served it at once and every other process within 30 seconds, as a namespace brought
-back does.
+cached, nothing counts as deleted. An op addressed by a memory id alone reads it failing
+closed
+([row-scoped operations](#row-scoped-operations)): a holder kept on a guess could be a
+deleted namespace, which only a call that names it reads, so while the read fails the id
+answers as a missing one and the request counts as the server's failure. A delete or a
+claim release reaches the server process
+that served it at once and every other process within 30 seconds, as a namespace that
+`namespace.register` or `namespace.restore` brings back or soft-deletes does.
 `code.search`'s tie-break still reads the file paths of the caller's recent memories in
 every namespace they may read.
 
@@ -3381,38 +3393,42 @@ configured code-plane repository or tracker namespace, any row in a table the er
 census counts by namespace (`census.namespace_tables`), tombstoned or not, a live row in
 a table whose rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants,
 webhooks, task inboxes, sources and the like), or, on the Postgres authority, a memory
-there (`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is exempt
-with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A
-namespace can hold such rows without a registry row when auto-registration failed or was
-off, for data older than it, and for a grant made before the first write. The ClickHouse
-read is one statement with a branch per table (`server/identity/store/namespace_census.py`,
-`in_use`). A branch stops at its first row; a fresh name matches none, so each branch reads
-to the end of the name's range, or of the org's for the few tables keyed by org alone, and
-never another org's rows. `sso_links`, `sql_access` and `erasure_requests` are not sorted by
-the name: their branches list the name's keys from a projection sorted by it, then read
-those keys through the table's own key. The statement is read under the name's claim and the
-account's (`account_change`, which `namespace.register` and `namespace.restore` hold too)
-with sequential consistency, which costs one Keeper round trip per table read on a
-replicated or shared table and nothing on a plain MergeTree table; when it cannot be read
-the sign-up fails and nothing is provisioned. The personal-namespace auto-claim passes
-over a name in use to its fallback name, a workload trust's exchange refuses an agent name
-in use, and a first write's auto-registration names no owner on a name in use (rows a read
-or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
-`namespace.register` still counts), so only an admin of the name completes the registration,
-a writer that is one included. It names none either for a token of another org (a platform
-administrator's): a name in a tenant org is that org's to own. A workload trust's exchange
-sets aside the rows a request writes about itself under the name it names
-(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
-lookup of an agent's name before its first exchange does not take the name from the agent; a
-run's ledger row counts there. Every other path that registers a name
-as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
-fresh target, `collection.create`, a self-service code repository or tracker source,
-which checks again under the account's claim after its remote probe) refuses a name in
-use unless the caller passes the gate's ADMIN check on it, within its token's limit on
-the name (`registration.refused_as_in_use`; for a collection name outside the tree, a
-platform admin). The refusal is the one a registered name's non-admin gets; the time it
-takes may still differ, as a registered name is answered before the in-use read. With
-auth off nobody is refused. An operator gives such a namespace an owner: `loom
+there (`steps_pg.pg_holds_namespace`). A run's record of the namespaces it read
+(`loom.run_reads`) does not count: it is read back only by run key. Every other table keyed
+by namespace is exempt with a reason (`tests/unit/test_in_use_coverage.py`), which a new
+table cannot skip. A namespace can hold such rows without a registry row when
+auto-registration failed or was off, for data older than it, and for a grant made before
+the first write. The ClickHouse read is one statement with a branch per table
+(`server/identity/store/namespace_census.py`, `in_use`). A branch stops at its first row; a
+fresh name matches none, so each branch reads to the end of the name's range, or of the
+org's for the few tables keyed by org alone, and never another org's rows. `sso_links`,
+`sql_access` and `erasure_requests` are not sorted by the name: their branches list the
+name's keys from a projection sorted by it, then read those keys through the table's own
+key. The statement is read under the name's claim and the account's (`account_change`,
+which `namespace.register` and `namespace.restore` hold too) with sequential consistency,
+which costs one Keeper round trip per table read on a replicated or shared table and
+nothing on a plain MergeTree table; when it cannot be read the sign-up fails and nothing is
+provisioned. The personal-namespace auto-claim passes over a name in use to its fallback
+name, a workload trust's exchange refuses an agent name in use, and a first write's
+auto-registration names no owner on a name in use (rows a read or a run leaves aside,
+`namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still counts; a
+search's knowledge-gap miss and the gap builds the daily pass makes of misses are among
+them, so a writer who searched the name first still owns it), so only an admin of the name
+completes the registration, a writer that is one included. It names none either for a token
+of another org (a platform administrator's): a name in a tenant org is that org's to own. A
+workload trust's exchange sets aside the rows a request writes about itself under the name
+it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
+trace), so a lookup of an agent's name before its first exchange does not take the name from
+the agent; a run's ledger row counts there, and so do knowledge-gap misses and gap builds:
+the name's admin lists the builds made of misses (`knowledge.gaps.list`). Every other path
+that registers a name as new and makes its caller admin (`namespace.register`,
+`namespace.restore` into a fresh target, `collection.create`, a self-service code repository
+or tracker source, which checks again under the account's claim after its remote probe)
+refuses a name in use unless the caller passes the gate's ADMIN check on it, within its
+token's limit on the name (`registration.refused_as_in_use`; for a collection name outside
+the tree, a platform admin). The refusal is the one a registered name's non-admin gets; the
+time it takes may still differ, as a registered name is answered before the in-use read.
+With auth off nobody is refused. An operator gives such a namespace an owner: `loom
 namespaces-adopt` registers the ones holding live memory, and an admin grant covers the
 rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registered`)
 included. An auto-registered row written before first writes checked for use may name an
@@ -3425,8 +3441,8 @@ a fresh target, a first write's auto-registration, a grant (`grants.create`, an 
 invitation, an agent share), the target of `memory.copy_to` and `memory.cross_promote`, and
 a saved default (`/v1/me/set-default-namespace`) refuse a name of another alphabet with 422
 `VALIDATION_FAILED` when no registry row holds it and no rows are stored under it: the
-in-use read above, less the rows a read or a run leaves and open erasures, which name a
-namespace and store nothing in it (`namespace_autoregister.refuse_new_name`).
+in-use read above, less the rows a read or a run leaves and open erasures: none is data a
+writer stored under the name (`namespace_autoregister.refuse_new_name`).
 `code.repo.add` with `indexer: external` refuses an `index_namespace` of another alphabet,
 or a collection name, with 422 `BAD_NAMESPACE`. It refuses a name in use too, with
 `REPO_EXISTS`, so the in-use exception above does not apply to it. A name in use, by rows or
@@ -3617,7 +3633,7 @@ the part of the org's worker budget that another's draws.
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 

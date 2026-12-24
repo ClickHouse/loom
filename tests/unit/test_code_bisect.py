@@ -15,7 +15,6 @@ import pytest
 import server.code.app.bisect as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBisectCandidatesInput
-from server.code.app import bisect_causes
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain import bisect as bi
@@ -566,12 +565,7 @@ def links(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     read once every replica reads the link tables."""
     world = LinkWorld()
     world.doc(TICKET)
-    world.install(monkeypatch)
-
-    async def every_replica(_migration: int) -> bool:
-        return True
-
-    monkeypatch.setattr(bisect_causes, "fleet_at_cached", every_replica)
+    world.install_cause_read(monkeypatch)
     return world
 
 

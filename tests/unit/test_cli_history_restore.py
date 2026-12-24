@@ -59,8 +59,8 @@ COMMAND = (
 )
 DRY_RUN = [
     f"would restore version {OLDER} of deploy/window in team",
-    f"  version {OLDER}  recorded 2029-12-29T09:26:40Z  by agent:bot",
-    f"  current version {NEWER}  written 2029-12-30T10:00:00Z  by human:ana",
+    f"  version {OLDER}  recorded 2029-12-29T09:26:40Z  written by agent:bot",
+    f"  current version {NEWER}  updated 2029-12-30T10:00:00Z  written by human:ana",
     f"  current sha256: {HEAD_SHA}",
     "",
     "text to restore:",

@@ -131,7 +131,7 @@ class _World:
         ]
 
     async def group_members(
-        self, org: str, wanted: list[tuple[str, str, str]]
+        self, org: str, wanted: list[tuple[str, str, str]], emails: frozenset[str]
     ) -> list[dict[str, Any]]:
         if self.groups_down:
             raise ConnectionError("store down")
@@ -420,6 +420,7 @@ async def _fresh_admits(world: _World, access: AccessList, *, bot: str = "triage
         SID,
         access,
         reader="",
+        bound_s=3600,
         bot=bot,
         reads_as={k: tuple(v) for k, v in world.mappings[SID].items()},
     )

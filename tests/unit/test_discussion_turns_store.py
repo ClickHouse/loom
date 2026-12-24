@@ -141,6 +141,31 @@ def test_participants_without_a_bot_are_written_as_before() -> None:
     assert row["turn_author_kind"] == ["", "", ""]
 
 
+def test_person_keys_round_trip_per_participant_and_as_the_rows_union() -> None:
+    """Fails when a participant's identity is lost on the way back, lands on another
+    participant, or is missing from the column S10's index reads."""
+    ana, ben = _chat().participants
+    tm = replace(
+        _chat(),
+        participants=(replace(ana, person_keys=("k1", "k2")), replace(ben, person_keys=("k2",))),
+    )
+    row = turn_row(_doc(), tm, version=1)
+    assert row["person_keys"] == ["k1", "k2"]
+    assert [p.get("person_keys") for p in json.loads(row["participants"])] == [
+        ["k1", "k2"],
+        ["k2"],
+    ]
+    assert turn_map_of(row, with_turns=True) == tm
+    assert turn_map_of(row, with_turns=False).participants == tm.participants
+
+
+def test_a_map_with_no_identity_writes_no_person_keys() -> None:
+    row = turn_row(_doc(), _chat(), version=1)
+    assert row["person_keys"] == []
+    assert all("person_keys" not in p for p in json.loads(row["participants"]))
+    assert all(p.person_keys == () for p in turn_map_of(row, with_turns=False).participants)
+
+
 @pytest.mark.parametrize("stored", [None, [], ["person"], ["person", "robot"]])
 def test_a_row_whose_kinds_do_not_match_its_turns_reads_unknown(stored: list[str] | None) -> None:
     row: dict[str, Any] = dict(turn_row(_doc(), _chat(), version=1))

@@ -13,7 +13,7 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
-from server.core.listed_names import quoted_name, quoted_names
+from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -55,6 +55,12 @@ class ValidationError(LoomServerError):
     that changes the category or scenario, `fields` for `fields` sent with an action other
     than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
     `review_history_full` for a decision past the review record limit.
+    `grants.create` answers it with `reason` `field_class_undefined`, with `field` and the
+    `defined` classes, for a field class the deployment does not define, and
+    `namespace.restore` for one a snapshot's grant lists; a source profile's apply, dry
+    run or add answers it with that reason for a facet rule's `field_class`, and with
+    `field_class_conflict`, with `field` and `classes`, for a field two rules, or another
+    source of the namespace, give two classes.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -76,7 +82,9 @@ class ValidationError(LoomServerError):
     `namespace.register_ontology` answers it with `reason` `relation_fields_on_kind`,
     `relation_name`, `relation_endpoint`, `relation_direction`, `relation_attribute`,
     `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
-    `relation_unreadable`, with the `field` at fault for a relation field;
+    `relation_unreadable`, with the `field` at fault for a relation field, or
+    `relation_reserved` for relation fields or a derived rule on a decision relation's
+    name, which only decision lineage writes;
     `transitive_on_kind`, `aliases_on_attribute`, `description_too_long`, `code_refs_max`,
     `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
     `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
@@ -122,8 +130,8 @@ class ValidationError(LoomServerError):
     `field` at fault for a `link` whose address field is no string identity field, whose
     title field is no other string field, or that a built-in record kind's schema
     declares, or with the relation's refusal (`relation_unknown`, `relation_retired`,
-    `endpoint_type`, `derived_relation`, `attribute_missing` for a relation that requires
-    an attribute) at `link.relation`; nothing was written.
+    `endpoint_type`, `derived_relation`, `relation_reserved`, `attribute_missing` for a
+    relation that requires an attribute) at `link.relation`; nothing was written.
     `memory.record.write` answers it with `reason` `invalid_address` for a record of a
     schema that declares a `link` whose address field holds no item address or whose key
     makes an address over 2,048 characters, or with the relation's refusal, and nothing
@@ -154,9 +162,10 @@ class ValidationError(LoomServerError):
     was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
     with the `field` at fault, such as `profile.links[0].relation`, and `reason`
     `relation_unknown`, `relation_retired`, `derived_relation` (a derived rule, computed at
-    read and never stored), `profile_endpoint_type`, `profile_attribute`,
-    `profile_template`, `person_edges_off` or `rule_id_reserved`, and for its reference
-    extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
+    read and never stored), `relation_reserved` (a decision relation, which only decision
+    lineage writes), `profile_endpoint_type`, `profile_attribute`, `profile_template`,
+    `person_edges_off` or `rule_id_reserved`, and for its reference extractors with the
+    `extractor` too: `extractor_duplicate` for an id two entries take,
     `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
     `limit`) for more than the deployment runs, `rule_id_shared` for an id a field rule
     has, `profile_key_kind` for a key output's kind longer than 32 characters and
@@ -334,6 +343,10 @@ class ValidationError(LoomServerError):
     `run.begin` answers it with `reason` `parent_is_self` for a `parent_run` that names
     the run it opens, and `parent_chain_too_long` for a begin whose chain of runs, with
     this run and the runs it already continues, would pass 16.
+    `namespace.restore` and `namespace.rollback` answer it with `reason` `forgotten` for
+    rows whose value a previous deletion refuses, with `refused_rows`, the first 50 of
+    them by `memory_key`, `agent`, `user_id` and `session_id`, and `refused_rows_total`,
+    the count of all (`server.memory.domain.refused_rows`): no memory is written.
     `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
@@ -382,8 +395,7 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from; `unstored`, a label this build does not store (`limit` 0).
-    Not retryable."""
+    label is computed from. Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -863,6 +875,16 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     served, but to a bot registered with `require_audience`, refused whatever it names
     (`assistant.ask` refuses such a bot that names none 400 `audience_required` first).
     Ask without one; such a bot cannot ask yet.
+    `knowledge.download` answers `reason: field_class_not_granted` for an original file
+    whose item holds a value of a field class the caller's access does not include: its
+    bytes cannot be masked, and `knowledge.get` serves the masked text. `knowledge.query`,
+    and `knowledge.synthesize` with `datasets`, answer it for a source's dataset whose item
+    holds such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile
+    preview of `knowledge.source.update` (`dry_run`), and an `insights.query` that names
+    `doc_sets` or whose statement may read the documents table, in a namespace with a
+    field of such a class: they mask no value. A search's `facets` condition, and a
+    facets dataset's `where`, answer it, with `field`, for a facet field of such a class:
+    the items a filter keeps would confirm its value.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -2003,7 +2025,11 @@ class OverloadedError(LoomServerError):
     and, once every replica ran this one and an older build serves again, any content
     call, a write such as `memory.set` included, and any `run.begin` by a bot whose reads
     are recorded, before its handler runs (the same reason, retry and text; nothing was
-    stored or served); a `knowledge.source.held` release
+    stored or served); a `memory.set`, `memory.pin` or `knowledge.upsert` whose label
+    names a namespace while a live replica runs a build that does not store labelled rows,
+    or whose label drops a namespace for every reader of its target while one does not
+    apply removals (the same reason, retry and text; nothing was written); a
+    `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
@@ -2034,13 +2060,15 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
-    links or aliases before every live replica runs the link writers, a live source's
-    add, rotate or remove while a live replica lacks the live source tables, and a group
-    consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`); a live source's add, rotate or remove while another change of
-    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
-    written); an archive import while the org already runs
-    `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
+    links or aliases before every live replica runs the link writers, a `grants.create`
+    that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
+    a `namespace.restore` whose snapshot's grants list one before every live replica
+    serves field classes, a live source's add, rotate or remove while a live replica
+    lacks the live source tables, and a group consent
+    (`delegation.admin_consent.set`) or a member's opt-out of one (`delegation.revoke`); a
+    live source's add, rotate or remove while another change of the namespace's live
+    sources holds their claim (`retry_after_s` 1; nothing was written); an archive import
+    while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
@@ -2324,6 +2352,17 @@ class BackendUnavailableError(LoomServerError):
     be read; after it, for a read by a bot that can write and for a person's read whose
     run could not be marked either. Nothing the call found was sent, though a read
     refused after its handler may have left its audit row, so resend the call.
+
+    A knowledge read that masks field class values, or refuses the values it cannot mask,
+    and a page of a stored live result answer it with `reason: "field_classes_unavailable"`
+    and a 5 s wait when the org's field class declarations could not be read or are more
+    than one read takes, or a mirror's owner, the caller's grants or the values the items
+    hold under a classed field could not be read (docs/architecture/sharing.md, Field
+    classes): nothing was served, so resend the call. Values past one read's bound are
+    served: the items' texts read `masked` whole. A write that is stored (a metadata
+    update, a dataset approval, a draft decision, each corrections op but
+    `knowledge.corrections.get`) never answers it: its answer's texts read `masked` whole
+    and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
@@ -3003,7 +3042,9 @@ def items_keeping_non_finite(text: str) -> Iterator[Any]:
 ERRORS_LISTED = 20  # not a setting: a wire bound of a validation refusal
 ERROR_TEXT_CHARS = 500  # not a setting: a wire bound of a validation refusal
 LOC_SEGMENTS = 16  # not a setting: a wire bound of a validation refusal
-LOC_SEGMENT_CHARS = 64  # not a setting: a wire bound of a validation refusal
+# The bytes the `loc`s of the errors after the first take with the first's, as JSON with
+# ASCII escapes: seven keys at the bound of a listed name fit, each under a parent.
+LOC_BYTES = 16_384  # not a setting: a wire bound of a validation refusal
 _CUT = "…"
 
 
@@ -3012,26 +3053,25 @@ def cut_text(text: str, chars: int) -> str:
     return text if len(text) <= chars else text[: chars - 1] + _CUT
 
 
-def _listed_loc(loc: Sequence[Any]) -> list[Any]:
-    kept = [
-        cut_text(segment, LOC_SEGMENT_CHARS) if isinstance(segment, str) else segment
-        for segment in loc[:LOC_SEGMENTS]
-    ]
-    return kept if len(loc) <= LOC_SEGMENTS else [*kept[: LOC_SEGMENTS - 1], _CUT]
+def _loc_bytes(loc: list[Any]) -> int:
+    return len(json.dumps(loc))
 
 
 def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
     listed: dict[str, Any] = {}
     if "type" in error:
         listed["type"] = error["type"]
+    note = ""
     if "loc" in error:
-        listed["loc"] = _listed_loc(error["loc"])
+        loc, hidden = shown_loc(error["loc"])
+        note = KEY_NOT_SHOWN if hidden else ""
+        listed["loc"] = loc if len(loc) <= LOC_SEGMENTS else [*loc[: LOC_SEGMENTS - 1], _CUT]
     if "msg" in error:
         msg = str(error["msg"])
         if error.get("type") == "value_error":
             # A validator's own sentence, without the prefix pydantic puts before it.
             msg = msg.removeprefix("Value error, ")
-        listed["msg"] = cut_text(msg, ERROR_TEXT_CHARS)
+        listed["msg"] = cut_text(msg, ERROR_TEXT_CHARS - len(note)) + note
     ctx = {
         name: cut_text(value, ERROR_TEXT_CHARS) if isinstance(value, str) else value
         for name, value in (error.get("ctx") or {}).items()
@@ -3044,13 +3084,24 @@ def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
 
 def listed_errors(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """The errors a validation refusal lists: the first `ERRORS_LISTED` of `errors`,
-    each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments, a string one at
-    most `LOC_SEGMENT_CHARS` characters), its `msg` (a validator's sentence as raised)
-    and the scalar values of its `ctx`
-    (each text at most `ERROR_TEXT_CHARS` characters). A cut is marked `…`. No error
-    has `input`, and a `msg` or `ctx` text that quotes a value of the call is cut like
-    any other."""
-    return [_listed_error(error) for error in itertools.islice(errors, ERRORS_LISTED)]
+    each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments), its `msg` (a
+    validator's sentence as raised) and the scalar values of its `ctx` (each text at most
+    `ERROR_TEXT_CHARS` characters). A cut is marked `…`. A key the caller chose is never
+    cut: a `loc` ends at the parent of a key no answer can repeat, and its `msg` ends with
+    `KEY_NOT_SHOWN` (`shown_loc`). An error after the first is listed only while the
+    `loc`s listed stay within `LOC_BYTES` together: the list ends before the first that
+    would pass it, and the refusal counts the rest as left out (`errors_more`). No error
+    has `input`, and a `msg` or `ctx` text that quotes a value of the call is cut like any
+    other."""
+    listed: list[dict[str, Any]] = []
+    loc_bytes = 0
+    for error in itertools.islice(errors, ERRORS_LISTED):
+        one = _listed_error(error)
+        loc_bytes += _loc_bytes(one["loc"]) if "loc" in one else 0
+        if listed and loc_bytes > LOC_BYTES:
+            break
+        listed.append(one)
+    return listed
 
 
 def register_exception_handler(app: FastAPI) -> None:

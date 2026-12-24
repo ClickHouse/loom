@@ -91,7 +91,9 @@ class _Deletes(_Writes):
         kw["retire_older"] = set(kw.get("retire_older", ())) - set(tombstones)
         return await super().insert_many(rows, **kw)
 
-    async def count_active_for_doc(self, org: str, namespace: str, uri: str) -> int:
+    async def count_active_for_doc(
+        self, org: str, namespace: str, uri: str, *, label_set_id: int | None = None
+    ) -> int:
         return self._counted(uri, None)
 
     async def count_active_by_uri(

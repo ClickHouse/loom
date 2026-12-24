@@ -117,6 +117,11 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
     assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})
 
 
+async def _no_shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
+    """No shadow holds a label set: the scope reads the removals alone."""
+    return {}
+
+
 async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -140,6 +145,7 @@ async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later
         namespace_labels._unread_at[ORG] -= settings.acl_watermark_poll_seconds
 
     monkeypatch.setattr(namespace_labels, "_load_removals", load)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     caplog.set_level(logging.INFO, logger=namespace_labels.__name__)
     for _ in range(3):
         assert (await ask()).summary_unread
@@ -175,7 +181,7 @@ async def test_an_org_past_the_bound_hides_every_row_that_carries_an_entry(
     ch.install(monkeypatch)
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope.summary_unread
-    (read,) = ch.statements(kind="query_all")
+    (read,) = ch.statements("FROM loom.label_removals", kind="query_all")
     assert "FINAL" in read.sql and read.params == {"org": ORG, "cap": 101}
 
 

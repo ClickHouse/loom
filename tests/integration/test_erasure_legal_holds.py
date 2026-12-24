@@ -208,7 +208,9 @@ async def _census(org: str, scope_type: str, scope: str | list[str]) -> dict[str
         spellings = (
             await saga_steps.folded_spellings(org, str(scope)) if scope_type == "user_id" else None
         )
-        out = await census.residue_census(org, scope_type, scope, spellings=spellings)
+        out = await census.residue_census(
+            org, scope_type, scope, contact_keys=[], spellings=spellings
+        )
     out.pop("loom.read_receipts", None)
     return out
 
@@ -756,7 +758,9 @@ async def test_a_users_name_rewrite_in_pages_blanks_the_name_on_unheld_documents
             lambda: saga_steps._step_scrub_document_people_by_user(api.org, user),
             user_id=user,
         )
-        residue = await census.table_residue(api.org, "user", user, spellings=[user])
+        residue = await census.table_residue(
+            api.org, "user", user, contact_keys=[], spellings=[user]
+        )
     assert _protector(api, held) == f"human:{user}"
     assert _protector(api, free) == "<erased>"
     assert residue["loom.documents"] == 0

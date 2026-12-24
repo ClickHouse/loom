@@ -237,7 +237,7 @@ that moves it.
 | `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, and the Postgres steps that committed (`pg_steps`, each in its step's transaction), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS`                                                                                                                                                                                                       |
+| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, the Postgres steps that committed (`pg_steps`, each in its step's transaction) and a user erasure's pinned person hashes (`person_hashes`), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS`                                                                                                                                               |
 | `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `loom.conversation_threads`             | `(org, namespace, thread_id)`                              | each conversation thread's head: its title, metadata, run, user and times, changed in place, and whether it shows the titler's work; ClickHouse's table of the name is its projection ([storage layout](storage-layout.md#conversation-state))                                                                                                                                                                                                                                                                                                                                                |
 | `loom.threads_backfill`                 | one row                                                    | when the copy of ClickHouse's thread rows into the heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -300,7 +300,11 @@ namespace (`reads.get_by_id`), and an op addressed by the id alone (`memory.get_
 head of it that the caller can reach (`id_namespace.namespace_for_id`). It answers not
 found when the caller reaches more than one, counted by namespace access, so also when
 its own-user read scope hides one of the copies, and when the grant of any holder could
-not be read (the request is then the server's failure). A namespace restored into itself
+not be read (the request is then the server's failure). A soft-deleted namespace is no
+holder (`id_namespace.without_soft_deleted`): deleting a restored copy leaves the id to
+the namespace it was taken from, and an id only a deleted namespace holds answers not
+found, as every held id does while the soft-deleted namespaces could not be read (the
+server's failure too). A namespace restored into itself
 under another agent holds the id under a second key; an op by id then acts on the newest
 head holding it, so such a copy is addressed by its key. `memory.redact` names a
 version, which only one row holds, and acts on that row's key.
@@ -909,7 +913,9 @@ sequenceDiagram
    published watermark: the last revision number below which every revision's memory
    row and search document are in ClickHouse, a parked revision's left out and a stub's
    document counted as in (`pg_memory.capture`), read from the index of the deliveries
-   still owed ([search](#search)). Nothing waits here.
+   still owed ([search](#search)). A labelled `memory.set` captures its derived shadow's
+   watermark too, since its verdict reads the shadow rows of its own label set
+   ([labels](labels.md#storing-a-labelled-write)). Nothing waits here.
 3. **Verdict.** The embedding and the conflict check run outside any transaction.
    Under this authority `memory.set` fetches its peer rows itself
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
@@ -982,18 +988,23 @@ sequenceDiagram
      authority. An erasure's Postgres step and a forget take the refusal locks
      exclusively before they write what these reads see, so those locks order the reads
      and need no generation row;
-   - the commit judges in one statement (`pg_memory._JUDGE`): it reads each namespace's
-     generation at the statement's snapshot, with no row lock, and locks the head of each
-     checked key in key order: each written key, and each guard key, whose head the
-     admission read only to authorize another row's write (`Admission.head_keys`). A head
-     lock that waited for another commit returns the head that commit wrote, whose seq is
-     past the generation read. When every checked key has a head, the commit then reads the
-     generations again in a statement of its own, the heads held, so a write that waited for
-     a head does not miss for it. When a key has none, nothing holds it, and a newer
-     generation could hide a head created since: the write misses and the commit judges
-     again. When a generation had moved past the captured one, the rows committed in the gap
-     are read in this transaction and the admission's gap check runs on them
-     ([admission](#admission-under-concurrency));
+   - the commit judges in one statement (`pg_memory._JUDGE`): it reads the generation of
+     each namespace it judges at the statement's snapshot, with no row lock, and locks the
+     head of each checked key in key order: each written key, and each guard key, whose
+     head the admission read only to authorize another row's write
+     (`Admission.head_keys`). It judges each namespace it writes rows of and, though it
+     writes none there, each whose rows the admission's verdict read (a labelled
+     `memory.set` reads its target's and its shadow's) and that of each guard key read
+     with no head (`Admission.absent_keys`), so a head created there since makes it miss
+     too; a guard key read with a head is held by its row lock alone
+     (`pg_memory._judged_scopes`). A head lock that waited for another commit returns the
+     head that commit wrote, whose seq is past the generation read. When every checked key
+     has a head, the commit then reads the generations again in a statement of its own,
+     the heads held, so a write that waited for a head does not miss for it. When a key
+     has none, nothing holds it, and a newer generation could hide a head created since:
+     the write misses and the commit judges again. When a generation had moved past the
+     captured one, the rows committed in the gap are read in this transaction and the
+     admission's gap check runs on them ([admission](#admission-under-concurrency));
    - each written key's head, locked by the judgement, is rechecked against the row the
      write read: never a delete, a pin, a lock, a status or a redaction the write did not
      see. A `memory.set` or `memory.bulk_set` that found no live row is held to the
@@ -1037,21 +1048,21 @@ sequenceDiagram
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
      nothing committed;
    - one statement (`pg_memory._WRITE`) locks each namespace's generation row where it
-     still holds the judged generation and, only when every one does, advances them by
-     the number of rows, upserts the heads, inserts the revisions and their deliveries,
-     marks the idempotency key, if any, `committed` with the revisions under its lease
-     token, and adds each org's change in live heads to `loom.org_usage_counts`
+     still holds the judged generation and, only when every one does, advances each by the
+     number of rows it writes there, upserts the heads, inserts the revisions and their
+     deliveries, marks the idempotency key, if any, `committed` with the revisions under
+     its lease token, and adds each org's change in live heads to `loom.org_usage_counts`
      ([usage](org-quotas.md#usage)). When a commit landed in one of the namespaces since
-     the judgement, the statement writes nothing but keeps the generation rows it
-     locked: Postgres keeps the lock on a row that fails its recheck after a wait. A
-     commit of one namespace then judges again in the same transaction holding its row
-     and heads, taking each head with `NOWAIT`: no other commit moves a row it holds, so
-     its next write lands, and it never waits for a head while holding the row. When
-     another transaction holds a head, and for a commit of several namespaces, which
-     could deadlock holding one row while it waits for another, the commit rolls back to
-     a savepoint taken before its judgement, letting go of the heads and generation
-     rows, and judges again, so a try that waits takes heads before generation rows. A
-     commit still missing after `LOOM_PG_ADMISSION_DEADLINE_MS` answers 503
+     the judgement, the statement writes nothing but keeps the generation rows it locked:
+     Postgres keeps the lock on a row that fails its recheck after a wait. A commit that
+     judges one namespace then judges again in the same transaction holding its row and
+     heads, taking each head with `NOWAIT`: no other commit moves a row it holds, so its
+     next write lands, and it never waits for a head while holding the row. When another
+     transaction holds a head, and for a commit that judges several namespaces, which
+     could deadlock holding one row while it waits for another, the commit rolls back to a
+     savepoint taken before its judgement, letting go of the heads and generation rows,
+     and judges again, so a try that waits takes heads before generation rows. A commit
+     still missing after `LOOM_PG_ADMISSION_DEADLINE_MS` answers 503
      `ADMISSION_CONTENDED`.
 
    Four writers of what those reads see take no refusal lock: registering an erasure, its
@@ -2282,10 +2293,29 @@ retry runs at once. Keys are kept for 24 hours; a retry after that is a new requ
 
 ## Erasure
 
-The first step that erases is `pg_memory.delete` (`server/erasure/store/steps_pg.py`);
-a namespace erasure only stops the namespace's document sources before it. The step
-(`steps_pg._erase_once`) removes the scope in pages: transactions of at most
-`pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
+A user or namespace erasure runs `memory.refusals` (`server/erasure/store/refusals.py`)
+before every step that deletes (`server/erasure/app/saga_steps.py`); `pg_memory.delete`
+records the refusals of the history each page removes, and `memory.refusals.delivered`
+those of the five tables a delivery writes, as described below. In a user erasure the
+first step that deletes is `pg_memory.delete` (`server/erasure/store/steps_pg.py`). A
+namespace erasure first records the namespace's new incarnation
+(`namespace_incarnations.bump`), which deletes nothing, then runs `memory.refusals`, and
+then these steps, in this order, before `pg_memory.delete`:
+
+- `pg_knowledge_sources.retire`: retires the namespace's document sources, clearing their
+  credentials; deletes their retention controls, changes, kept items, exclusion rules and
+  cards in ClickHouse, and their queued retirements and exclusion lists in Postgres
+  (`knowledge_source_retirements`, `knowledge_source_exclusions`);
+- `knowledge_sources.retire`: retires the source rows a first boot left in ClickHouse, and
+  deletes those controls, changes, kept items, rules and cards again;
+- `media_jobs.cut`: counts the scope's audio and video jobs that wait for or run their
+  transcription, its mirrors' too, and deletes nothing;
+- `archive_imports.delete`: deletes the namespace's archive import jobs and decisions;
+- `knowledge_source_push.delete` and `pg_source_push.delete`: delete the namespace's
+  source push setup in ClickHouse and in Postgres.
+
+`pg_memory.delete` (`steps_pg._erase_once`) removes the scope in pages: transactions of
+at most `pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
 revisions is a page of its own), so a page's hold grows with the page, not the scope,
 except a user page's read of its dependents, which scans the consolidated heads of its
 namespaces (no index on the tags bounds it).
@@ -2681,9 +2711,10 @@ authority, each with its audit row, and the answer does not count them; their
 
 The record of a deleted requirement, hypothesis, experiment or decision row is retired
 once its tombstone is committed, as a target of its delivery of its own
-(`DECISION_RECORD`, apart from the memory row a search reads): the request's publish or
-a publication lane retires it (`pg_publish.retire_kind_records`, a namespace and kind at a
-time, under the kind's schema), so a commit whose answer was lost loses its record too.
+(`DECISION_RECORD`, apart from the memory row a search reads): a publication lane retires
+it, which the writer does not wait for (`pg_publish.retire_kind_records`, a namespace and
+kind at a time, under the kind's schema), so a commit whose answer was lost loses its
+record too.
 The retirement keeps a record whose writer the authority holds live with a row of that
 kind, and copies only records below a version it draws just before reading the live
 writers (within the hosts' clock skew, as every version is), so a row recorded again

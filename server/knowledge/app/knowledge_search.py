@@ -65,6 +65,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     facet_reads,
+    field_masking,
     hit_copies,
     hit_documents,
     hit_evidence,
@@ -312,6 +313,8 @@ class _SearchRenderer:
                 namespace=self.input.namespace,
                 query=self.input.query,
             )
+        # Last before the answer is built: no record taken from it holds a hidden value.
+        await field_masking.mask_search_hits(self.input.org, top)
         output = KnowledgeSearchOutput(
             results=top,
             code_note=mark_notes.once_per_reply(top),
@@ -2548,8 +2551,16 @@ def _as_search_hits(
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
-            # The revision this search read, for a receipt of a hit the answer keeps.
-            note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
+            # The revision this search read, for a receipt of a hit the answer keeps, under
+            # the namespace that stores it with its label (a shadow row records its set).
+            note_document(
+                h.namespace or ns,
+                h.source_uri,
+                revision=h.revision,
+                doc_version=h.doc_version,
+                label_set_id=h.label_set_id,
+                reach_removed=h.reach_removed,
+            )
             ref = hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version)
             matched_by = ordered_matches((*h.matched, *also))
             if noting:
