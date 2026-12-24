@@ -2,20 +2,50 @@
 
 The text is that of the page's `<main>` elements, of its `<article>` elements when it
 has no `<main>`, and of its body otherwise. Scripts, styles, navigation, page headers
-and footers, asides and forms leave no text. Headings, list items, code blocks, table
-rows and link texts stay; an address a link points to does not. A table row is one line
-with ` | ` between its cells: inside a row a paragraph, a line break and a list read as
-a space.
+and footers, asides, forms, images, drawings and embedded frames, media and objects
+leave no text. Headings, list items, code blocks, tables and link texts stay; an address
+a link points to does not. A list inside a list is indented two spaces a level. A code
+block is fenced, with the language a `language-<name>` class of its `<pre>` or `<code>`
+names. A table is a GFM table whose first row is its header. A cell holds one line, so
+inside it a paragraph, a line break, a list, a heading and a code block read as a space,
+and a table inside a cell reads as its text.
+
+What the text leaves out is counted by kind (`DROPPED_KINDS`): each element above that
+leaves no text, and each table inside a table cell (`table_in_cell`). An element inside
+one already left out, and one in the page's head, is not counted, nor is one outside the
+region the text is taken from.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from html.parser import HTMLParser
 from typing import NamedTuple
 
 # Elements whose content is no text of the page.
-_DROPPED = frozenset({"script", "style", "nav", "header", "footer", "aside", "form"})
+_DROPPED = frozenset(
+    {
+        "script",
+        "style",
+        "nav",
+        "header",
+        "footer",
+        "aside",
+        "form",
+        "iframe",
+        "video",
+        "audio",
+        "svg",
+        "canvas",
+        "object",
+    }
+)
+# Elements without content that the text leaves out.
+_VOID_DROPPED = frozenset({"img", "embed"})
+# Every kind a conversion counts. The commit op takes no other: the server holds the
+# same set.
+DROPPED_KINDS = _DROPPED | _VOID_DROPPED | {"table_in_cell"}
 # The elements a page's own text is taken from, the first that the page has.
 _REGIONS = ("main", "article")
 _HEADINGS = {f"h{level}": level for level in range(1, 7)}
@@ -36,45 +66,80 @@ _BLOCKS = frozenset(
         "p",
         "section",
         "summary",
-        "table",
     }
 )
-# Elements that end no line inside a table row: there each reads as a space, so a cell
-# of paragraphs or of a list leaves the row one line. A heading and a code block still
-# start their own.
-_IN_ROW = (_BLOCKS - {"table"}) | {"li", "ol", "ul"}
+# Elements that read as a space inside a table: a cell is one line, and a region inside
+# a table is no region of the page.
+_IN_TABLE = _BLOCKS.union(_HEADINGS, _REGIONS, ("br", "li", "ol", "pre", "td", "th", "tr", "ul"))
 _BACKTICKS = re.compile(r"`+")
+# A code block's language, from a class of its `<pre>` or of the `<code>` inside it.
+_LANGUAGE = re.compile(r"language-([A-Za-z0-9_+-]{1,32})")
 # The deepest indent of a list item, in lists around it. An item below it reads as one
 # at this depth, so the text grows with the page and not with the square of its depth.
 _MAX_INDENT = 8
 
 
 class Converted(NamedTuple):
-    """A page's title, '' when it has none, and its text."""
+    """A page's title, '' when it has none, its text, and how many elements of each kind
+    in `DROPPED_KINDS` the text left out, a kind it left none of absent."""
 
     title: str
     text: str
+    dropped: dict[str, int]
+
+
+def _language(attrs: list[tuple[str, str | None]]) -> str:
+    """The language a `language-<name>` class names, '' for none."""
+    for name, value in attrs:
+        if name == "class" and value:
+            for word in value.split():
+                if match := _LANGUAGE.fullmatch(word):
+                    return match.group(1)
+    return ""
+
+
+def _table(rows: list[list[str]]) -> list[str]:
+    """`rows` as the lines of a GFM table: the first row is its header, as wide as the
+    widest row, so no cell is past the header's last. A shorter row is not filled: GFM
+    reads its missing cells as empty."""
+    width = max(map(len, rows))
+    header = rows[0] + [""] * (width - len(rows[0]))
+    return [_row(header), "|" + " --- |" * width, *map(_row, rows[1:])]
+
+
+def _row(cells: list[str]) -> str:
+    return "|" + "".join(f" {cell} |" if cell else " |" for cell in cells)
 
 
 class _Converter(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.title = ""
-        # Finished lines; '' stands between two blocks, and a code block is one entry.
+        # Finished lines; '' stands between two blocks, and a code block and a table are
+        # one entry each.
         self._lines: list[str] = []
-        # The text of the line being read, and what that line starts with.
+        # The text of the line or the table cell being read, and what that line starts
+        # with.
         self._inline: list[str] = []
         self._prefix = ""
-        self._dropped = 0
+        # How many elements whose content is left out are open.
+        self._skipped = 0
         self._in_head = self._in_body = False
-        # The text of the open `<title>` and of the open `<pre>`.
+        # The text of the open `<title>`, and of the open `<pre>` with its language.
         self._title: list[str] | None = None
         self._pre: list[str] | None = None
+        self._language = ""
         # One number an open list: the last item's for an ordered list, -1 otherwise.
         self._lists: list[int] = []
-        # Whether a table row is open, and the cells it has so far.
-        self._row = False
-        self._cells = 0
+        # How many tables are open; the rows of the outermost, its open row's cells and
+        # whether that row has a cell open, whose text is `_inline`.
+        self._tables = 0
+        self._rows: list[list[str]] = []
+        self._cells: list[str] | None = None
+        self._in_cell = False
+        # What the text left out, by kind: on the page, and while each region was open.
+        self._dropped: Counter[str] = Counter()
+        self._dropped_in: dict[str, Counter[str]] = {name: Counter() for name in _REGIONS}
         # Per region: how many are open, where the outermost began, and the line
         # ranges of those that closed.
         self._open = dict.fromkeys(_REGIONS, 0)
@@ -95,10 +160,25 @@ class _Converter(HTMLParser):
         if self._lines and self._lines[-1]:
             self._lines.append("")
 
+    def _drop(self, kind: str) -> None:
+        """Count an element of `kind` the text leaves out: on the page and in each region
+        open around it. One inside an element already left out, or in the head, is not
+        counted."""
+        if self._skipped or self._in_head:
+            return
+        self._dropped[kind] += 1
+        for name in _REGIONS:
+            if self._open[name]:
+                self._dropped_in[name][kind] += 1
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _VOID_DROPPED:
+            self._drop(tag)
+            return
         if tag in _DROPPED:
-            self._dropped += 1
-        if self._dropped:
+            self._drop(tag)
+            self._skipped += 1
+        if self._skipped:
             return
         if tag == "body":
             self._in_head, self._in_body = False, True
@@ -108,11 +188,33 @@ class _Converter(HTMLParser):
             self._title = []
         if self._in_head:
             return
-        if tag in ("tr", "table"):
-            # A row is open from its `<tr>` to the next one. A table inside a cell
-            # ends the row around it: its rows are lines of their own.
-            self._row = tag == "tr"
-        if tag in _REGIONS:
+        if self._pre is not None:
+            # A code block is its text as written: inside it a line break is the one
+            # element read.
+            if tag == "br":
+                self._pre.append("\n")
+            elif tag == "code" and not self._language:
+                self._language = _language(attrs)
+        elif tag == "table":
+            if self._tables:
+                # A cell holds one line: a table inside one is read as its text.
+                self._drop("table_in_cell")
+                self._inline.append(" ")
+            else:
+                self._break()
+            self._tables += 1
+        elif self._tables:
+            if self._tables == 1 and tag == "tr":
+                self._start_row()
+            elif self._tables == 1 and tag in ("td", "th"):
+                if self._cells is None:
+                    self._start_row()
+                elif self._in_cell:
+                    self._cells.append(self._cell())
+                self._in_cell = True
+            elif tag in _IN_TABLE:
+                self._inline.append(" ")
+        elif tag in _REGIONS:
             self._break()
             if not self._open[tag]:
                 self._began[tag] = len(self._lines)
@@ -120,14 +222,6 @@ class _Converter(HTMLParser):
         elif tag in _HEADINGS:
             self._break()
             self._prefix = "#" * _HEADINGS[tag] + " "
-        elif self._row and tag in _IN_ROW:
-            # A row leaves out a list's line ending and its marker, not its count: a
-            # table inside an item ends the row, and the items after it are numbered on.
-            if tag in ("ul", "ol"):
-                self._lists.append(0 if tag == "ol" else -1)
-            elif tag == "li" and self._lists and self._lists[-1] >= 0:
-                self._lists[-1] += 1
-            self._inline.append(" ")
         elif tag in ("ul", "ol"):
             self._flush()
             self._lists.append(0 if tag == "ol" else -1)
@@ -136,16 +230,13 @@ class _Converter(HTMLParser):
         elif tag == "pre":
             self._break()
             self._pre = []
+            self._language = _language(attrs)
         elif tag == "br":
-            self._newline()
-        elif tag == "tr":
             self._flush()
-            self._cells = 0
         elif tag in ("td", "th"):
-            if self._cells:
-                self._inline.append(" | ")
-            self._cells += 1
-        elif tag in _BLOCKS:
+            # A cell outside a table: its text is apart from the one before it.
+            self._inline.append(" ")
+        elif tag in _BLOCKS or tag == "tr":
             self._break()
 
     def _item(self) -> None:
@@ -158,37 +249,71 @@ class _Converter(HTMLParser):
         else:
             self._prefix = indent + "- "
 
-    def _newline(self) -> None:
-        if self._pre is not None:
-            self._pre.append("\n")
-        elif self._row:
+    def _cell(self) -> str:
+        """The text read since the cell began, as one line of a GFM cell."""
+        text = " ".join("".join(self._inline).split()).replace("|", r"\|")
+        self._inline.clear()
+        return text
+
+    def _start_row(self) -> None:
+        """Start a row of the outermost table, ending the one before. Text read outside a
+        row is a block of its own before the table."""
+        self._end_row()
+        self._break()
+        self._cells, self._in_cell = [], False
+
+    def _end_row(self) -> None:
+        """End the open row; one whose every cell is empty adds nothing."""
+        if self._cells is None:
+            return
+        text = self._cell()
+        if self._in_cell or text:
+            self._cells.append(text)
+        if any(self._cells):
+            self._rows.append(self._cells)
+        self._cells, self._in_cell = None, False
+
+    def _end_table(self) -> None:
+        """End the open table: the outermost one's rows are written as a GFM table."""
+        if self._tables > 1:
+            self._tables -= 1
             self._inline.append(" ")
-        else:
-            self._flush()
+            return
+        self._end_row()
+        self._break()
+        self._tables = 0
+        if self._rows:
+            self._lines += [*_table(self._rows), ""]
+            self._rows = []
 
     def handle_endtag(self, tag: str) -> None:
         if tag in _DROPPED:
-            self._dropped = max(0, self._dropped - 1)
+            self._skipped = max(0, self._skipped - 1)
             return
-        if self._dropped:
+        if self._skipped:
             return
-        if tag in ("tr", "table"):
-            # A page may leave `</tr>` out: a table's end ends its last row.
-            self._row = False
         if tag == "title" and self._title is not None:
             self.title = " ".join("".join(self._title).split())
             self._title = None
         elif tag == "head":
             self._in_head = False
+        elif self._pre is not None:
+            if tag == "pre":
+                self._code("".join(self._pre))
+                self._pre = None
+        elif tag == "table":
+            if self._tables:
+                self._end_table()
+        elif self._tables:
+            if self._tables == 1 and tag == "tr":
+                self._end_row()
+            elif tag in _IN_TABLE:
+                self._inline.append(" ")
         elif tag in _REGIONS and self._open[tag]:
             self._break()
             self._open[tag] -= 1
             if not self._open[tag]:
                 self._ranges[tag].append((self._began[tag], len(self._lines)))
-        elif self._row and tag in _IN_ROW:
-            if tag in ("ul", "ol") and self._lists:
-                self._lists.pop()
-            self._inline.append(" ")
         elif tag in ("ul", "ol"):
             self._flush()
             self._prefix = ""
@@ -199,54 +324,56 @@ class _Converter(HTMLParser):
         elif tag in ("li", "tr"):
             self._flush()
             self._prefix = ""
-        elif tag == "pre" and self._pre is not None:
-            self._code("".join(self._pre))
-            self._pre = None
         elif tag in _HEADINGS or tag in _BLOCKS:
             self._break()
             self._prefix = ""
 
     def _code(self, code: str) -> None:
-        """A code block as written, inside a fence longer than any run of backticks in it."""
+        """A code block as written, inside a fence longer than any run of backticks in it,
+        with its language when it names one."""
         code = code.strip("\n")
         if code.strip():
             longest = max(map(len, _BACKTICKS.findall(code)), default=0)
             fence = "`" * max(3, longest + 1)
-            self._lines += [f"{fence}\n{code}\n{fence}", ""]
+            self._lines += [f"{fence}{self._language}\n{code}\n{fence}", ""]
 
     def handle_data(self, data: str) -> None:
         if self._title is not None:
             self._title.append(data)
-        elif self._dropped or self._in_head:
+        elif self._skipped or self._in_head:
             return
         elif self._pre is not None:
             self._pre.append(data)
         else:
             self._inline.append(data)
 
-    def text(self) -> str:
-        """The text read so far: the first region the page has, else all of it."""
+    def converted(self) -> Converted:
+        """The page read so far: the text of the first region the page has, else all of
+        it, and what that text left out. A table the page never closed ends here."""
+        if self._tables:
+            self._tables = 1
+            self._end_table()
         self._break()
-        ranges = [(0, len(self._lines))]
+        ranges, dropped = [(0, len(self._lines))], self._dropped
         for name in _REGIONS:
             closed = list(self._ranges[name])
             if self._open[name]:
                 # A region the page never closed runs to its end.
                 closed.append((self._began[name], len(self._lines)))
             if closed:
-                ranges = closed
+                ranges, dropped = closed, self._dropped_in[name]
                 break
         kept: list[str] = []
         for start, end in ranges:
             for line in [*self._lines[start:end], ""]:
                 if line or (kept and kept[-1]):
                     kept.append(line)
-        return "\n".join(kept).strip("\n")
+        return Converted(self.title, "\n".join(kept).strip("\n"), dict(dropped))
 
 
 def to_markdown(html: str) -> Converted:
-    """The title and the text of the page `html`."""
+    """The title, the text and the dropped elements of the page `html`."""
     converter = _Converter()
     converter.feed(html)
     converter.close()
-    return Converted(converter.title, converter.text())
+    return converter.converted()

@@ -13707,6 +13707,8 @@ export interface KnowledgeSourceSync {
   paused_until?: string;
   /** Only for a source assigned to a worker subject: what its reader counted in the last sync pass that reported it, by name, such as Markdown fallbacks and redirect */
   reader_stats?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: the elements the HTML conversion of its last sync pass's documents left out, by kind, such as `script`, `img` or */
+  dropped_elements?: Record<string, number>;
   /** Only for a source assigned to a worker subject: the field profile its worker's reader reads through changed after copies were made, so some may hold what the ea */
   profile_changed?: boolean;
   /** Only for a source assigned to a worker subject whose reader has a field profile: what the profile left out, redacted and refused in the last sync pass. Null whe */
@@ -15537,6 +15539,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
+  /** The elements the HTML conversion of the turn's documents left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does not count  */
+  dropped_elements?: Record<string, number>;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */

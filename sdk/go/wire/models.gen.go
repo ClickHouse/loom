@@ -14420,6 +14420,7 @@ type KnowledgeSourceSync struct {
 	NextDueAt                     *string                             `json:"next_due_at,omitempty"`
 	PausedUntil                   *string                             `json:"paused_until,omitempty"`
 	ReaderStats                   *map[string]int64                   `json:"reader_stats,omitempty"`
+	DroppedElements               *map[string]int64                   `json:"dropped_elements,omitempty"`
 	ProfileChanged                *bool                               `json:"profile_changed,omitempty"`
 	Fields                        Optional[KnowledgeSourceSyncFields] `json:"fields,omitempty"`
 	SlackChangesReflectedAt       *string                             `json:"slack_changes_reflected_at,omitempty"`
@@ -14937,6 +14938,7 @@ type KnowledgeSourceWorkerCommitInput struct {
 	LinkPattern      Optional[string]                                `json:"link_pattern,omitempty"`
 	LinkPatternCheck Optional[KnowledgeSourceWorkerLinkPatternCheck] `json:"link_pattern_check,omitempty"`
 	RevisionContract Optional[DeclaredContract]                      `json:"revision_contract,omitempty"`
+	DroppedElements  *map[string]int64                               `json:"dropped_elements,omitempty"`
 	BudgetWantRps    Optional[float64]                               `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer         `json:"rate_limit_answers,omitempty"`
 }

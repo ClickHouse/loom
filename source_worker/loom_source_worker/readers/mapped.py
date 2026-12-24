@@ -971,9 +971,10 @@ class MappedReader:
             modified = date_at(value, fetch.modified_path, fetch.date_format)
             created = date_at(value, fetch.created_path, fetch.date_format)
             author = optional(value, fetch.author_path)
+        dropped: dict[str, int] = {}
         if mime_type == "text/html":
             converted = to_markdown(text)
-            text, mime_type = converted.text, "text/markdown"
+            text, mime_type, dropped = converted.text, "text/markdown", converted.dropped
             title = title or converted.title
         if size(text) > self._mapping.limits.max_text_bytes:
             raise ReaderError("too_large")
@@ -994,6 +995,7 @@ class MappedReader:
             created_at=created or (listed.created_at if listed and fills else ""),
             author=author or (listed.author if listed and fills else ""),
             fields_digest=self.fields_digest,
+            dropped=dropped,
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> Reply:

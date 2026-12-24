@@ -48,7 +48,8 @@ mapping and no tool channel.
   opens over it.
 - `source_worker/loom_source_worker/readers/sitemap.py` (`SitemapSite`,
   `SitemapReader`): lists a site's sitemap and fetches its pages, and
-  `readers/html_text.py` (`to_markdown`): a page's title and text.
+  `readers/html_text.py` (`to_markdown`, `DROPPED_KINDS`): a page's title, its text
+  and the elements the text left out ([HTML conversion](#html-conversion)).
 - `source_worker/loom_source_worker/readers/table.py` (`TableSource`, `TableReader`):
   lists and fetches the rows of a table over ClickHouse's HTTP interface.
 - `source_worker/loom_source_worker/sync_types.py`: `SourceReader`, `ToolCaller`, the
@@ -482,6 +483,44 @@ past the server's bound. A `text` result names no access path.
 
 What the engine does with the list is in [access lists](#access-lists).
 
+With `fetch.media_type: text/html` the fetched text is HTML: the document's text is its
+[conversion](#html-conversion) and its media type `text/markdown`, and a title the fetch
+did not give is the page's `<title>`.
+
+## HTML conversion
+
+`to_markdown` turns an HTML page into Markdown text, for the sitemap reader's pages and
+a mapping's `text/html` fetch. It reads the page in one pass with the standard library's
+parser, and the bounds below keep the text within a small multiple of the page's size.
+
+- **Region.** The text is that of the page's `<main>` elements, of its `<article>`
+  elements when it has no `<main>`, and of its body otherwise.
+- **Left out.** Scripts, styles, navigation, page headers and footers, asides, forms,
+  images, `<svg>` and `<canvas>` drawings, and `<iframe>`, `<video>`, `<audio>`,
+  `<object>` and `<embed>` elements leave no text, nor does an address a link points to.
+- **Headings and lists.** A heading keeps its level. A list inside a list is indented
+  two spaces a level, eight levels at most, and an ordered list's items keep their
+  numbers.
+- **Code blocks.** A `<pre>` is a fenced block as written, inside a fence longer than any
+  run of backticks in it. A `language-<name>` class of the `<pre>` or of its `<code>`,
+  whose name matches `[A-Za-z0-9_+-]{1,32}`, is the fence's info string.
+- **Tables.** A table is a GFM table: its first row is the header, then a `| --- |`
+  row. The header is as wide as the widest row; a shorter row is not filled, as GFM
+  reads its missing cells as empty. A row whose cells are all empty is left out, and a
+  `|` in a cell is written `\|`. A GFM cell is one line, so inside it a paragraph, a
+  line break, a list, a heading and a code block read as a space, and a table inside a
+  cell reads as its text. Text inside a table but in no row is a block before the
+  table.
+
+`Converted.dropped` counts what the text left out, by kind: each element the second item
+above names, by its tag (`img`, `script`, `svg` and the rest), and each table inside a
+table cell as `table_in_cell`. The kinds are `DROPPED_KINDS`, a set the commit op holds
+too. An element inside one already left out is not counted, nor is one in the page's
+head or outside the region the text is taken from, so a site's navigation around a
+page's `<main>` counts nothing. The reader gives the counts to the engine as
+`SyncDocument.dropped`, and each commit carries the turn's total
+([the engine's turn](#the-engines-turn)).
+
 ## Removal
 
 `removed` answers `gone`, `present` or `unknown` and raises nothing. With
@@ -745,14 +784,14 @@ to another origin, to a path not admitted, or to a second redirect refuses with
 `protocol`, as does every redirect under `never`. A status other
 than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
 set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
-body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and
-the text. With `drop_leading_blockquote_prefix`, a quoted block at the top of a
+body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title, the
+text and the elements it left out ([HTML conversion](#html-conversion)). With
+`drop_leading_blockquote_prefix`, a quoted block at the top of a
 Markdown source, after blank lines and one level-one heading, whose first line starts
 with the prefix is removed with the blank lines after it, before the revision is taken.
 The conversion writes no `>` for a quote, so the rule never reads a page's HTML, and
-`_Config` refuses the prefix without `markdown_alternate`. A list
-item is indented by the lists around it, eight levels at most, so the text stays within
-a small multiple of the page's size. The revision is the listed `<lastmod>`, and the
+`_Config` refuses the prefix without `markdown_alternate`. The revision is the listed
+`<lastmod>`, and the
 SHA-256 of the text when the listing gave none. The document's media type is
 `text/markdown`. Its tags are `path:<segment>` for each of the first `path_tag_segments`
 segments of its path, in lower case, without a segment whose tag would be over 64
@@ -1064,7 +1103,12 @@ A turn, in order:
    `backend.still_bound`; `false` ends the turn with `reconnect_required`. After each
    page, the uploads still waiting for a batch are sent, then one `commit` carries the
    next `seq`, the page's checkpoint and the counts so far, so no checkpoint passes a
-   document whose upload was not answered. A batch holds `SyncLimits.batch_entries`
+   document whose upload was not answered. Once a fetched document's conversion left an
+   element out, each commit also carries `dropped_elements`, the turn's total by kind so
+   far, with no feature word: a server that does not read it names it in
+   `ignored_args`, and the next commit to one that does carries the whole total. The
+   server refuses a kind outside `DROPPED_KINDS` with 422 and shows the last commit's
+   total as the source's `sync.dropped_elements`. A batch holds `SyncLimits.batch_entries`
    uploads (500) and 16 MiB at most, and goes under the `Idempotency-Key`
    `<claim digest>:<n>`, the first 32 hex digits of the claim's SHA-256 and the batch's
    number in the turn, so neither the key nor the replay cache names the claim. A batch

@@ -1783,6 +1783,14 @@ class KnowledgeSourceSync(BaseModel):
         "in the last sync pass that reported it, by name, such as Markdown fallbacks and "
         "redirects followed or refused. Empty for every other source.",
     )
+    dropped_elements: dict[str, int] = Field(
+        default_factory=dict,
+        description="Only for a source assigned to a worker subject: the elements the HTML "
+        "conversion of its last sync pass's documents left out, by kind, such as `script`, "
+        "`img` or `table_in_cell` (a table inside a table cell, read as the cell's text). "
+        "Empty when it left none out, for every other source, and for a source whose copies "
+        "are in a mirror.",
+    )
     profile_changed: bool = Field(
         default=False,
         description="Only for a source assigned to a worker subject: the field profile its "

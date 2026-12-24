@@ -92,6 +92,30 @@ EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list cou
 # `qualify`): it waits until a turn claimed after it reports on the assigned digest
 # (`server.knowledge.app.conformance.requested`).
 QUALIFY_REQUESTED_KEY = "qualify_requested_at"
+# The kinds of element a worker's HTML conversion leaves out and counts, which a commit's
+# `dropped_elements` names: the worker's converter holds the same set, and a kind outside
+# it is a defect of the converter, never a new key of the wire.
+DROPPED_KINDS = frozenset(
+    {
+        "script",
+        "style",
+        "nav",
+        "header",
+        "footer",
+        "aside",
+        "form",
+        "img",
+        "iframe",
+        "video",
+        "audio",
+        "svg",
+        "canvas",
+        "object",
+        "embed",
+        # A table inside a table cell, read as the cell's text.
+        "table_in_cell",
+    }
+)
 
 
 def _text(value: Any) -> str:
@@ -578,8 +602,9 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     copies were last retired for their age, when a full listing last completed, the
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
-    names them, the counts its reader last reported, whether a changed profile is still
-    to be rewritten, what the turn's field profile did (None for nothing), and with
+    names them, the counts its reader last reported, the elements the HTML conversion
+    of the turn's documents left out, whether a changed profile is still to be
+    rewritten, what the turn's field profile did (None for nothing), and with
     `upstream_disabled` what an admin of the upstream does."""
     state = turn_state(detail)
     counts = state.counts
@@ -612,6 +637,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
         "reader_stats": reader_stats(detail),
+        "dropped_elements": _counts(detail, "dropped_elements"),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
@@ -635,9 +661,14 @@ def reader_options(detail: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
-    """The counts the source's reader reported with the last turn that sent them; one
-    that is no whole number of 0 or more is left out, never shown as 0."""
-    counts = detail.get("reader_stats")
+    """The counts the source's reader reported with the last turn that sent them."""
+    return _counts(detail, "reader_stats")
+
+
+def _counts(detail: dict[str, Any], key: str) -> dict[str, int]:
+    """The counts by name the sync state holds under `key`; one that is no whole number
+    of 0 or more is left out, never shown as 0."""
+    counts = detail.get(key)
     if not isinstance(counts, dict):
         return {}
     return {
@@ -961,6 +992,7 @@ def identities_held(detail: dict[str, Any], *, until: datetime) -> dict[str, Any
 
 __all__ = [
     "BLOCKED",
+    "DROPPED_KINDS",
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",

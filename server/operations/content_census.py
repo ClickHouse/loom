@@ -1222,6 +1222,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceSetRetentionOutput.restored": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceSetRetentionOutput.retention_scope": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceSetRulesOutput.removed": "server_text",
+    "server.knowledge.api.models_sources:KnowledgeSourceSync.dropped_elements": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.extract_error": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.facet_rules": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.links_refused": "count",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
@@ -160,7 +160,9 @@ class SyncDocument:
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
     states of the document, which the conformance harness judges (`relations`,
-    `facets`); a put carries neither."""
+    `facets`); a put carries neither. `dropped` counts, by kind, the elements the
+    HTML conversion of its text left out (`html_text.DROPPED_KINDS`); empty for a
+    document no conversion made."""
 
     id: str
     title: str
@@ -176,6 +178,7 @@ class SyncDocument:
     fields_digest: str = ""
     links: tuple[LinkOut, ...] = ()
     facets: tuple[FacetOut, ...] = ()
+    dropped: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -592,9 +592,13 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   a [Markdown source](#markdown-sources) is stored as that source. Otherwise the title is
   the page's `<title>`. The text is that of `<main>`, of the `<article>` elements in a
   page without `<main>`, and of the body otherwise, without scripts, styles,
-  navigation, page headers and footers, asides and forms. Headings, lists, code blocks,
-  table rows and link texts are kept. A page without a `<lastmod>`, or with one that is
-  not a date, is fetched every turn and uploaded when the SHA-256 of its text changed.
+  navigation, page headers and footers, asides, forms, images and embedded media.
+  Headings, nested lists, code blocks with their language, tables (as GFM tables) and
+  link texts are kept, and the source's `sync.dropped_elements` counts by kind what the
+  last turn's pages left out
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)). A page without
+  a `<lastmod>`, or with one that is not a date, is fetched every turn and uploaded when
+  the SHA-256 of its text changed.
 - **It retires what the site removed.** A copy is retired when its page answers 404 or
   410 while the sitemap answers before and after that answer, or when a sitemap that
   one turn read whole no longer names the page. A sitemap file that answered an error,

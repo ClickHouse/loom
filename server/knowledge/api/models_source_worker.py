@@ -43,7 +43,7 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TITLE_CHARS,
     MIME_TYPES,
 )
-from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
+from server.knowledge.domain.source_worker_schedule import DROPPED_KINDS, MAX_CHECKPOINT_BYTES
 from server.memory.api.models_labels import LABELS_MAX, LabelName
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
@@ -693,6 +693,17 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, on a turn whose claim named `qualify.revision`: the "
         "contract the revision declares, sent in place of `contract`, which such a turn "
         "does not store.",
+    )
+    dropped_elements: dict[
+        Annotated[str, StringConstraints(max_length=32)], Annotated[int, Field(ge=0)]
+    ] = Field(
+        default_factory=dict,
+        max_length=len(DROPPED_KINDS),
+        fail_fast=True,
+        description="The elements the HTML conversion of the turn's documents left out so "
+        "far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does "
+        "not count refuses the commit. Stored with each commit and shown on the source as "
+        "`sync.dropped_elements`; empty when the turn left none out.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
