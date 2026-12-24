@@ -444,6 +444,22 @@ async def test_a_head_follows_clickhouses_row_and_keeps_its_text_as_a_copy(conn:
     assert await _documents_counted(conn) == 0
 
 
+async def test_a_hold_leaves_a_delivery_the_publication_withheld(conn: Any) -> None:
+    """A delivery of a head's version parked with `PURGED_NOT_PUBLISHED` is left as it is
+    by the window hold and by the hold of named heads, and neither counts its head."""
+    after = await conn.fetchval("SELECT now() - interval '1 hour'")
+    await _commit(_row("n", "kb://a", "u1", content="text", version=V1))
+    await conn.execute(
+        "UPDATE loom.knowledge_deliveries SET last_error = $1, lease_until = 'infinity', "
+        "fenced_until = now()",
+        pg_documents.PURGED_NOT_PUBLISHED,
+    )
+    assert await pg_documents.hold_for_republish(after) == 0
+    assert await pg_documents.hold_heads([("o", "n", "kb://a")]) == 0
+    [left] = await conn.fetch("SELECT last_error FROM loom.knowledge_deliveries")
+    assert left["last_error"] == pg_documents.PURGED_NOT_PUBLISHED
+
+
 async def test_the_window_hold_takes_a_copy_published_since_the_heads_commit(
     conn: Any,
 ) -> None:
