@@ -151,11 +151,12 @@ async def wait(
         "parts_received": 0,
         "total_parts": 0,
     }
-    ask = {"namespace": namespace, "batch_id": batch_id}
     try:
         async with timeout(seconds) as bound:
             while True:
-                answer = await agent.client.code.scip_status(ask)
+                answer = await agent.client.code.scip_status(
+                    {"namespace": namespace, "batch_id": batch_id}
+                )
                 if answer["status"] != "pending":
                     break
                 await sleep(POLL_S)
