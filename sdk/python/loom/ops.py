@@ -27013,6 +27013,7 @@ class SourceProfile(TypedDict, total=False):
     blocks: NotRequired[list["BlockRule"]]
     boilerplate: NotRequired[list["BoilerplateRule"]]
     unresolvable_schemes: NotRequired[list[str]]
+    backports: NotRequired[list["BackportRule"]]
 
 
 class LinkFieldRule(TypedDict, total=False):
@@ -27334,6 +27335,16 @@ class BoilerplateRule(TypedDict, total=False):
     id: Required[str]
     heading: NotRequired[Optional[str]]
     pattern: NotRequired[Optional[str]]
+
+
+class BackportRule(TypedDict, total=False):
+    "A rule naming a `github` source's pull requests that carry another to an older line:"
+
+    name: Required[str]
+    head_branch: NotRequired[Optional[str]]
+    title: NotRequired[Optional[str]]
+    labels: NotRequired[list[str]]
+    reference: Required[Literal["head_branch", "title"]]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):

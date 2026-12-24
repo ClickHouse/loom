@@ -340,7 +340,7 @@ async def test_a_key_apply_rewrites_with_stored_vectors_and_stamps_the_rest(
         held = await chunks_store.live_keys_by_uri(org, NS, [keyed, plain], embedding_model=model)
         records = await links_store.derivation_records(org, NS, [keyed, plain])
         after = await documents_store.get_many_by_uris(org, NS, [keyed, plain])
-        wanted = class_digests(sent, item_links_write.applied_classes())[KEYS_CLASS]
+        wanted = class_digests(sent, item_links_write.WRITE_PATH_CLASSES)[KEYS_CLASS]
     assert embedded == []
     assert held.get(keyed) == {"error_code:62"} and not held.get(plain)
     assert {u: digest_parts(r.profile_digest).get(KEYS_CLASS) for u, r in records.items()} == {

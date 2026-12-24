@@ -17993,6 +17993,34 @@ in ClickHouse as before.
      `tests/unit/test_catalog_admin.py` the card's; the mixed-version gate does not
      check this rule.
 
+765. **A `github` item's structured facts become links and aliases, and a profile keeps
+     backport rules** (`388_github_links_gate.sql`, no statement;
+     `kinds.github.GITHUB_LINKS_MIGRATION`). N's GitHub turn stores more metadata on
+     each document: a pull request's closed issues, commits and omitted commit count,
+     and an issue's duplicate targets and closing pull requests, each a `source_` key
+     N-1 keeps as stored and reads as plain metadata. A derive of a `github` item
+     applies the kind's default field rules, trust entries, `commit_references`
+     extractor and container rule, and runs the kind's own derive (commit `external_key`
+     aliases and backport links), only once `machines.fleet_at` says every live process
+     runs the gate migration; before that N derives as N-1 does, under the same class
+     digests (a stored `backports` key left out of them, as N-1 reads none), so neither
+     build retracts the other's `field:` or `extractor:` links or aliases. While the
+     fleet cannot be read N derives no `github` item under either answer, and its record
+     reads `pending`. Once the gate opens, the class digests of each `github` source
+     move, so its stored items derive again, as after a profile change.
+     `knowledge.source.update` and `knowledge.source.add` store a profile with
+     `backports` only then too (503 `OVERLOADED`, `retry_after_s` 30; a dry run is
+     answered while the fleet can be read): N-1 keeps the profile row's `backports` key
+     as a key it does not know but derives no backport link. The field `backports` of
+     the wire profile is additive: N-1 refuses it as an unknown field (422), and the
+     dashboard names it a key the server does not serve. A profile without backport
+     rules digests alike on both builds, since the key is left out while empty. Rolled
+     back to N-1: its derive retracts the default rules' links and the backport links at
+     each item's next derive, keeps the stored metadata, and N writes them again once
+     the fleet runs N. `tests/unit/test_backport_rules.py` and
+     `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

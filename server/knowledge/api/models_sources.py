@@ -410,9 +410,10 @@ _PROFILE_IN = (
     "Changes to the source's link profile: metadata fields that declare links, URL links "
     "from text, person edges (off by default), reference extractors and the container "
     "rule bare references resolve in, trusted origins, facet rules that read typed "
-    "field values of each item, machine blocks that set facets and state links, and strip "
-    "rules that remove template text before an item is stored. Each key sent replaces "
-    "that part, a key left out keeps it, [] clears a list and container null clears the "
+    "field values of each item, machine blocks that set facets and state links, strip "
+    "rules that remove template text before an item is stored, and, for a github source, "
+    "backport rules that link a backport to its original. Each key sent replaces that "
+    "part, a key left out keeps it, [] clears a list and container null clears the "
     "container rule. Changing it needs a namespace admin."
 )
 

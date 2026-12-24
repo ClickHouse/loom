@@ -798,6 +798,15 @@ type BacklinkVersion struct {
 	CreatedAt *string `json:"created_at,omitempty"`
 }
 
+// BackportRule is a model used by Loom operations.
+type BackportRule struct {
+	Name       string           `json:"name"`
+	HeadBranch Optional[string] `json:"head_branch,omitempty"`
+	Title      Optional[string] `json:"title,omitempty"`
+	Labels     *[]string        `json:"labels,omitempty"`
+	Reference  string           `json:"reference"`
+}
+
 // BindingIn is a model used by Loom operations.
 type BindingIn struct {
 	Path   string           `json:"path"`
@@ -27310,6 +27319,7 @@ type SourceProfile struct {
 	Blocks              *[]BlockRule            `json:"blocks,omitempty"`
 	Boilerplate         *[]BoilerplateRule      `json:"boilerplate,omitempty"`
 	UnresolvableSchemes *[]string               `json:"unresolvable_schemes,omitempty"`
+	Backports           *[]BackportRule         `json:"backports,omitempty"`
 }
 
 // SourceRef is a model used by Loom operations.

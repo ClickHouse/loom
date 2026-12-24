@@ -477,7 +477,16 @@ operation.
   the items or the installation, and a pull request once an ignore list leaves it out,
   its item no longer sets `pulls` or its repository leaves; an issue or pull request a
   failing or rate-limited read left out stays
-  ([a GitHub source](../architecture/document-sources.md#a-github-source)).
+  ([a GitHub source](../architecture/document-sources.md#a-github-source)). Its items
+  link without a profile: a pull request, open or merged, to the issues it closes and
+  an issue to those pull requests, under one strong `fixes` link, an issue closed as a
+  duplicate to the item kept (`duplicate_of`), and an item to each commit it names by
+  its full hash, which reaches the pull request holding that commit, since each pull
+  request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
+  of it. Backport rules in its profile link a pull request to the original it carries
+  (`backport_of`): Library → Sources → the source's details → **Content** → **Link
+  profile** → **Backport rules**. An issue's links follow its facts at its next change
+  ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
   with `--credential-file <file>`, or `--item workspace` for every team the key sees;
@@ -3008,9 +3017,10 @@ or entities (`links`, field rules), whether the absolute URLs in their prose are
 `references` links (`link_edges`, on by default), whether a field rule may name people
 (`person_edges`, off by default), which reference rules read each item's title and body
 for references and mentions (`extractors`, Loom's shipped rules by id or rules of your
-own, with `container` reading an item's own container from its address), and which
+own, with `container` reading an item's own container from its address), which
 origins make a link strong (`trust`; a field rule's link of a relation whose authority
-class is `strong` is strong too, and any other link is a lead). Each item's links are
+class is `strong` is strong too, and any other link is a lead), and, for a `github`
+source, which pull requests carry another to an older line (`backports`). Each item's links are
 derived from its stored copy, and `knowledge.get` and a search's `expand.links` read
 them. An extractor's `key` output writes no link: the sync's write of an item gives the
 chunks that hold each match the exact key `<kind>:<value>`
