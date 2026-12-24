@@ -224,6 +224,17 @@ def discard_publication(owner: object) -> None:
         target.pop(id(owner), None)
 
 
+def retains_publication() -> bool:
+    """Whether the call in progress retained strict final-response evidence: in its open
+    publication group, else on the request's tail. A proof retained under
+    `streaming_scope`, which keeps it on the tail, is not read while a group is open."""
+    held = _publication_group.get()
+    if held is None:
+        tail = _tail.get()
+        held = tail.publications if tail is not None else None
+    return bool(held)
+
+
 async def _publication_check(context: Context, check: Callable[[], Awaitable[Any]]) -> None:
     async def renew() -> None:
         deadline = min(
@@ -566,6 +577,7 @@ __all__ = [
     "publication_group",
     "retain_publication",
     "discard_publication",
+    "retains_publication",
     "deferred",
     "drain_required",
     "required_active",

@@ -152,6 +152,16 @@ def test_an_own_object_has_its_type_and_its_module_and_a_library_type_is_no_toke
     assert _receivers(f'import {{ bus }} from "{"x" * MAX_KEY}"; bus.emit("k");', "a.ts") == [""]
 
 
+@pytest.mark.parametrize(
+    "receiver", ["api.events", "api?.events", "api ?. events", "api\n  .events"]
+)
+def test_a_receiver_written_with_an_optional_chain_or_spaces_has_its_dotted_name(
+    receiver: str,
+) -> None:
+    source = f'import * as api from "./bus";\n{receiver}.emit("k");\n'
+    assert _receivers(source, "src/a.ts") == [EVENTS]
+
+
 @pytest.mark.parametrize("top", ['import { bus } from "./bus";\n', "const bus = new Bus();\n"])
 def test_a_name_a_function_binds_is_not_the_modules(top: str) -> None:
     for hides in (

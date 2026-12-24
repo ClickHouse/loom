@@ -52,6 +52,7 @@ _FILTER_VALUES = {
     "kinds": ["web"],
     "linked_to": {"address": "docs/runbook.md"},
     "not_linked": {"relations": ["fixes"], "direction": "in"},
+    "facets": {"component": "billing"},
 }
 
 

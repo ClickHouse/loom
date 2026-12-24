@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core import errors
+from server.core import errors, label_scope
 from server.identity.api.models_namespace_catalog import NamespaceValidateInput
 from server.identity.app import namespace_validate as nv
 from server.memory.app import code_link_reads, event_ref_reads
@@ -96,6 +96,8 @@ async def test_clean_namespace_is_healthy_and_lists_every_check(
     divergent_sql = next(s for s in ch.sqls if "a.ents != b.ents" in s)
     assert "a.session_id = b.session_id" in divergent_sql
     assert "a.memory_key = b.memory_key" in divergent_sql
+    # every label place is filled before a statement is sent
+    assert not any(label_scope._PLACE.search(s) for s in ch.sqls)
 
 
 @pytest.mark.asyncio

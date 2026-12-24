@@ -202,12 +202,12 @@ describe("Runs page", () => {
 
   it("the replay of a hollow run says what each empty field would have needed", async () => {
     listRuns.mockResolvedValue([row()]);
+    getRun.mockResolvedValue(detail({ run: row() }));
     render(<Runs />);
     fireEvent.click(await screen.findByText("Show runs with no memory activity"));
     fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
     const dialog = await screen.findByRole("dialog");
-    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
-    expect(within(dialog).getByText(/reported no memory activity/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/reported no memory activity/)).toBeInTheDocument();
     expect(within(dialog).getByText(EMPTY_WHY.used)).toBeInTheDocument();
     expect(within(dialog).getByText(EMPTY_WHY.written)).toBeInTheDocument();
     // No top-level session: turns and cost cannot be joined, and the page says so.
@@ -218,13 +218,16 @@ describe("Runs page", () => {
   });
 
   it("the replay of a hollow run the sweep closed does not say its agent completed it", async () => {
-    listRuns.mockResolvedValue([row({ metadata: { closed_by: "idle" }, duration_ms: 1 })]);
+    const run = row({ metadata: { closed_by: "idle" }, duration_ms: 1 });
+    listRuns.mockResolvedValue([run]);
+    getRun.mockResolvedValue(detail({ run }));
     render(<Runs />);
     fireEvent.click(await screen.findByText("Show runs with no memory activity"));
     fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
     const dialog = await screen.findByRole("dialog");
-    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
-    expect(within(dialog).getByText(/the agent started it and never completed it, naming nothing/)).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText(/the agent started it and never completed it, naming nothing/),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText("Idle-closed")).toBeInTheDocument();
   });
 
@@ -243,7 +246,7 @@ describe("Runs page", () => {
     const dialog = await screen.findByRole("dialog", { name: "Goal withheld: off the record" });
     await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
     expect(within(dialog).getByText("Off the record")).toBeInTheDocument();
-    // An off-the-record run relied on and wrote nothing by design: it is not said to be hollow.
+    // An off-the-record run used and wrote nothing by design: it is not said to be hollow.
     expect(within(dialog).queryByText(/reported no memory activity/)).toBeNull();
   });
 
@@ -557,7 +560,7 @@ describe("Runs page", () => {
     expect(within(dialog).getByText("key_from_y")).toBeInTheDocument();
   });
 
-  it("shows what the run read after the memories the agent relied on", async () => {
+  it("shows what the run read after the memories the agent used", async () => {
     listRuns.mockResolvedValue([full]);
     getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
     render(<Runs />);
@@ -568,8 +571,8 @@ describe("Runs page", () => {
     const headings = within(dialog)
       .getAllByRole("heading", { level: 3 })
       .map((h) => h.textContent);
-    expect(headings.indexOf("Memories the agent relied on")).toBeGreaterThanOrEqual(0);
-    expect(headings.indexOf("What this run read")).toBeGreaterThan(headings.indexOf("Memories the agent relied on"));
+    expect(headings.indexOf("Memories the agent used")).toBeGreaterThanOrEqual(0);
+    expect(headings.indexOf("What this run read")).toBeGreaterThan(headings.indexOf("Memories the agent used"));
     // The reported key is still a chip of its own section, beside the item's row above.
     expect(within(dialog).getAllByRole("button", { name: "fact_a" })).toHaveLength(2);
   });
@@ -595,15 +598,17 @@ describe("Runs page", () => {
   });
 
   it("an inferred run with reads on record is not said to have recalled nothing", async () => {
-    listRuns.mockResolvedValue([row({ metadata: { implicit: true } })]);
+    const run = row({ metadata: { implicit: true } });
+    listRuns.mockResolvedValue([run]);
+    getRun.mockResolvedValue(detail({ run }));
     getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
     render(<Runs />);
     fireEvent.click(await screen.findByText("Show runs with no memory activity"));
     fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByRole("table", { name: "What this run read" })).toBeInTheDocument();
-    const alert = within(dialog).getByText(/inferred from a connection/);
-    expect(alert).toHaveTextContent("the agent named nothing it relied on and wrote nothing under it");
+    const alert = await within(dialog).findByText(/inferred from a connection/);
+    expect(alert).toHaveTextContent("the agent named nothing it used and wrote nothing under it");
     expect(dialog).not.toHaveTextContent(/recalled and wrote nothing|did no memory work/);
   });
 
@@ -624,7 +629,7 @@ describe("Runs page", () => {
     render(<Runs />);
     fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText("3 served to this run · 2 reported as relied on")).toBeInTheDocument();
+    expect(await within(dialog).findByText("3 served to this run · 2 reported as used")).toBeInTheDocument();
     expect(within(dialog).queryByText("Recalled", { selector: "dt" })).toBeNull();
     expect(dialog).not.toHaveTextContent("n/a");
   });
@@ -722,12 +727,14 @@ describe("Runs page", () => {
 
   // Fails when a close the client sent is said to be Loom's: a `closed_by` Loom never writes.
   it("says an inferred run its client closed was closed by its client", async () => {
-    listRuns.mockResolvedValue([row({ metadata: { implicit: true, closed_by: "sdk_close" } })]);
+    const run = row({ metadata: { implicit: true, closed_by: "sdk_close" } });
+    listRuns.mockResolvedValue([run]);
+    getRun.mockResolvedValue(detail({ run }));
     render(<Runs />);
     fireEvent.click(await screen.findByText("Show runs with no memory activity"));
     fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
     const dialog = await screen.findByRole("dialog");
-    const alert = within(dialog).getByText(/inferred from a connection/);
+    const alert = await within(dialog).findByText(/inferred from a connection/);
     expect(alert).toHaveTextContent("its client closed it rather than the agent completing it");
     // The client's close reported the status, so the banner does not deny it.
     expect(alert).not.toHaveTextContent(/Loom closed it|not a reported outcome/);
@@ -735,12 +742,14 @@ describe("Runs page", () => {
 
   // Fails when a run Loom closed at its MCP session's end is said to have closed on idle.
   it("says a hollow inferred run closed when its session ended", async () => {
-    listRuns.mockResolvedValue([row({ metadata: { implicit: true, closed_by: "mcp_session_end" } })]);
+    const run = row({ metadata: { implicit: true, closed_by: "mcp_session_end" } });
+    listRuns.mockResolvedValue([run]);
+    getRun.mockResolvedValue(detail({ run }));
     render(<Runs />);
     fireEvent.click(await screen.findByText("Show runs with no memory activity"));
     fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
     const dialog = await screen.findByRole("dialog");
-    const alert = within(dialog).getByText(/inferred from a connection/);
+    const alert = await within(dialog).findByText(/inferred from a connection/);
     expect(alert).toHaveTextContent("Loom closed it when its session ended");
     expect(alert).not.toHaveTextContent(/idle/);
     expect(within(dialog).getByText("Session ended")).toBeInTheDocument();
@@ -757,6 +766,23 @@ describe("Runs page", () => {
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByRole("button", { name: "note_late" })).toBeInTheDocument();
     expect(within(dialog).queryByText(/reported no memory activity/)).toBeNull();
+  });
+
+  // Fails when a run that reported only a misleading memory is said to have reported none
+  // until run.get answers: its list row does not name that memory.
+  it("says nothing of memory activity before run.get answers", async () => {
+    listRuns.mockResolvedValue([row()]);
+    let answer: (v: RunGetResponse) => void = () => {};
+    getRun.mockImplementation(() => new Promise((r) => (answer = r)));
+    render(<Runs />);
+    fireEvent.click(await screen.findByText("Show runs with no memory activity"));
+    fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
+    const dialog = await screen.findByRole("dialog");
+    const none = () => within(dialog).queryByText(/reported no memory activity/);
+    expect(none()).toBeNull();
+    answer(detail({ run: row({ misled: ["old_port"] }) }));
+    expect(await within(dialog).findByRole("button", { name: "old_port" })).toBeInTheDocument();
+    expect(none()).toBeNull();
   });
 
   // Fails when what the run did on the way comes before what it was asked, how it ended,
@@ -777,7 +803,7 @@ describe("Runs page", () => {
       "User request",
       "Final response",
       "Did it hold up?",
-      "Memories the agent relied on",
+      "Memories the agent used",
       "Memories this run wrote",
       "Observations and cost",
       "Summary",

@@ -427,6 +427,7 @@ UNTIMED_CACHES: dict[str, str] = {
     "identity.autoregistered": "none: the namespaces registered",
     "identity.vocabulary_generations": "none: a generation count per namespace",
     "insights.incident_locks": "none: a lock per incident read",
+    "knowledge.mirror_owners": "none: the namespace a mirror belongs to, fixed when it is made",
     "knowledge.query_history_breakers": "none: a circuit per source",
     "live.breakers": "none: a circuit per source",
     "live.spec_tables": "none: the names of the tables each operation of an approved spec reads",
@@ -437,6 +438,7 @@ UNTIMED_CACHES: dict[str, str] = {
     "memory.webhook_health": "none: a webhook's failure count and cooldown",
     "slack.config_lost": "none: a source whose lost config was logged",
     "storage.frontend_assets": "assets: the dashboard's content-addressed files",
+    "tracker.loom_store_projections": "none: a statement's text by its shape, every value bound",
     "tracker.registered": "none: the tracker namespaces registered",
     "tracker.upstream_logged": "none: a namespace logged once",
     "transport.budget_windows": "none: a suppressed-row count per key",
@@ -505,6 +507,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/auth/keyring.py::_key_id": "none: a signing key's public PEM",
     "server/auth/keyring.py::_pem_root": "none: the signing secret a setting holds",
     "server/clients/bedrock.py::_connection": "none: a region a setting names",
+    "server/clients/github_issues.py::_exist_query": (
+        "none: a count of issues, at most `EXIST_BATCH`"
+    ),
     "server/code/app/index/shards.py::_listed": "none: a setting's value",
     "server/code/app/search/priors.py::_compiled_globs": "none: a setting's value",
     "server/code/domain/declaration.py::parser_for": "none: a grammar",
@@ -519,6 +524,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
     "server/core/credential_fields.py::_fields": "none: a model class",
     "server/core/credential_fields.py::carries_credential": "none: a model class",
+    "server/core/field_classes.py::_with_custom": "none: a setting's value",
     "server/core/governance_journal.py::_ch_target": "none: a statement, values bound apart",
     "server/core/governance_journal.py::_pg_targets": "none: a statement, values bound apart",
     "server/core/object_store.py::_client_for": "none: an endpoint and timeouts the settings give",
@@ -540,6 +546,12 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/knowledge/domain/extraction.py::container_of": (
         "none: a source profile's container rule"
     ),
+    "server/knowledge/domain/kinds/github.py::_backport_regex": (
+        "none: the pattern of a source profile's backport rule"
+    ),
+    "server/knowledge/domain/link_audits.py::labels_to_promote": (
+        "none: an origin, label counts and the precision floor settings"
+    ),
     "server/knowledge/domain/near_duplicates.py::projection_matrix": "none: a dimension and a seed",
     "server/knowledge/domain/reference_rules.py::compiled_json": "none: a configured rule",
     "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",
@@ -551,9 +563,14 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: the pattern of a schema an admin registered, approved or set"
     ),
     "server/observability/event_args.py::_ledger_hidden": "none: a model class",
+    "server/observability/event_args.py::_ledger_withheld": "none: a model class",
+    "server/observability/event_args.py::_vocabulary_fields": "none: a model class, or None",
+    "server/operations/arguments.py::_nested_fields": "none: a model class",
     "server/operations/arguments.py::known_fields": "none: a model class",
     "server/operations/content.py::_holds_content": "none: a model class",
     "server/operations/content.py::_verdicts": "none: a model class",
+    "server/operations/content.py::content_names": "none: a model class",
+    "server/operations/read_projection.py::wire_names": "none: a model class",
     "server/settings/_describe.py::descriptions": "none: a settings class",
     "server/settings/_env.py::json_map_items": "none: a setting's value",
     "server/settings/_live.py::_adapter": "none: a settings class and a field",
@@ -567,6 +584,8 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/settings/catalog.py::rerank_options": "none: a setting's value",
     "server/settings/catalog.py::rerank_tokens": "none: a setting's value",
     "server/tracker/domain/bisect.py::_bot_signature_res": "none: a setting's value",
+    "server/tracker/domain/store_loom.py::_report": "none: the tables a stored spec maps",
+    "server/tracker/domain/store_loom.py::parse_spec": "none: a binding's stored spec",
     "server/transport/epoch_nulls.py::_plan": "none: a model class",
     "server/transport/lean_results.py::coverage_field": "none: a model class",
     "server/transport/mcp_schemas.py::_generated_schema": "none: a model class",

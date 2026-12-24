@@ -461,6 +461,26 @@ async def test_the_verified_owner_is_the_accounts_handle_as_stored(
 
 
 @pytest.mark.asyncio
+async def test_an_accounts_handle_is_read_as_stored_whatever_its_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A password account whose handle has capitals, with no address of its own.
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'lee', 'Lee', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.verified_owner(ORG, "lee") is None  # no verified email
+    assert await aliases.account_handle(ORG, "lee") == "Lee"
+    assert await aliases.account_handle(ORG, "MALLORY") == "mallory"  # an unverified email
+    assert await aliases.account_handle(ORG, "u-frank") is None  # deactivated
+    assert await aliases.account_handle(ORG, "carol@corp.example") is None  # an email alone
+    assert await aliases.account_handle(ORG, "nobody") is None
+
+
+@pytest.mark.asyncio
 async def test_revoking_an_address_whose_handle_is_it_leaves_a_squatters_row_and_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -995,6 +1015,33 @@ async def test_only_a_verified_alias_is_a_spelling_of_its_person(
     # A grant is matched under the accounts' spellings alone, as the grant map reads them.
     assert await aliases.read_aliases(ORG, "dave", client) == ["dave", "dave@corp.example"]
     assert await aliases.read_aliases(ORG, "dave@acme.example", client) == ["dave@acme.example"]
+
+
+@pytest.mark.asyncio
+async def test_a_deactivated_account_ties_its_spellings_and_alias_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """u-frank's account is deactivated: no read that admits ties anything to it, while a
+    caller that keys a departed person reads its handle, its verified email and its
+    verified alias. An active account ties as before either way."""
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', 'u-frank', 'f@acme.example', 'admin', 'verified', 'admin', now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    for spelling in ("frank@corp.example", "f@acme.example"):
+        assert await aliases.verified_tie(ORG, spelling, ch=client) == ([spelling], False)
+    tied, known = await aliases.verified_tie(
+        ORG, "frank@corp.example", ch=client, include_inactive=True
+    )
+    assert known
+    assert sorted(tied) == ["f@acme.example", "frank@corp.example", "u-frank"]
+    for include_inactive in (False, True):
+        assert await aliases.verified_tie(
+            ORG, "u-carol", ch=client, include_inactive=include_inactive
+        ) == (["u-carol", "carol@corp.example"], True)
 
 
 async def _named(client: Any, subject: str) -> list[str]:

@@ -90,20 +90,20 @@ never named, and an item whose access list excludes the caller is counted nowher
 
 ### Legs
 
-| Field                        | Meaning                                                                                                                                                                                                                                                                                                        |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `skills`, `code`, `live`, `live:<name>`, `links_expand` (the linked items a search's `expand` adds to its hits: [expanding hits with links](../features/knowledge.md#expanding-hits-with-links)), or a `context.pack` section's name. |
-| `state`                      | The leg state below.                                                                                                                                                                                                                                                                                           |
-| `reason`                     | A leg reason below, or the error code of a leg that failed.                                                                                                                                                                                                                                                    |
-| `hits`                       | Hits the leg returned, when it reports them. For `links_expand`, the hits the expansion gave linked items, counted before the reply budget, which may leave a counted hit with neither `linked` nor `linked_cut`.                                                                                              |
-| `ms`                         | Milliseconds the leg took.                                                                                                                                                                                                                                                                                     |
-| `retry_after_s`              | Seconds until a rate-limited or broken upstream takes the leg's next call.                                                                                                                                                                                                                                     |
-| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                                                                                                                                                                                                                     |
-| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                                                                                                                                                                                                                                 |
-| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                                                                                                                                                                                                                     |
-| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.                                                                                                                                                                                                                 |
-| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                                                                                                                                                                                                                                |
-| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                                                                                                                                                                                                                              |
+| Field                        | Meaning                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `skills`, `code`, `live`, `live:<name>`, `links_expand` (the linked items a search's `expand` adds to its hits: [expanding hits with links](../features/knowledge.md#expanding-hits-with-links)), a `context.pack` section's name, or `facet_counts`. |
+| `state`                      | The leg state below.                                                                                                                                                                                                                                                                                                           |
+| `reason`                     | A leg reason below, or the error code of a leg that failed.                                                                                                                                                                                                                                                                    |
+| `hits`                       | Hits the leg returned, when it reports them. For `links_expand`, the hits the expansion gave linked items, counted before the reply budget, which may leave a counted hit with neither `linked` nor `linked_cut`.                                                                                                              |
+| `ms`                         | Milliseconds the leg took.                                                                                                                                                                                                                                                                                                     |
+| `retry_after_s`              | Seconds until a rate-limited or broken upstream takes the leg's next call.                                                                                                                                                                                                                                                     |
+| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                                                                                                                                                                                                                                     |
+| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                                                                                                                                                                                                                                                 |
+| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                                                                                                                                                                                                                                     |
+| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.                                                                                                                                                                                                                                 |
+| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                                                                                                                                                                                                                                                |
+| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                                                                                                                                                                                                                                              |
 
 A leg or a source leaves out its null fields. The documents leg's `lexical` says how its
 keyword ranking scored: `exhaustive` (every posting or every chunk's text), `pruned` (the
@@ -148,9 +148,10 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `namespace_bound`         | A bound trimmed a `searched` leg; `namespaces` names those past it.             | no      |
 | `not_configured`          | The leg is not configured.                                                      | no      |
 | `sources_unread`          | Source states could not be read.                                                | no      |
+| `access_lists`            | Too many access lists to check; the items of the rest are left out.             | no      |
 | `cards_unread`            | Source cards could not be read.                                                 | no      |
 | `lexical_capped`          | Very common words were ranked over a sample of the chunks.                      | no      |
-| `owner`                   | The live source is a connected account that only its owner's own session reads. | yes     |
+| `owner`                   | The live source is a connected account, which no one except its owner may read. | yes     |
 | `kind`                    | The live source's kind is not searched live.                                    | no      |
 | `budget`                  | The org ran too many live legs at once.                                         | no      |
 | `source_limit`            | The live source is past the limit of sources one search reads.                  | no      |
@@ -459,6 +460,10 @@ stored epoch, reads `null`.
 | `alternates`        | list of objects | The readable [copies](../features/knowledge.md#copies-seen-hits-and-one-hit-per-document) folded into the hit, each with its `ref`, `namespace`, `source_uri`, `chunk_idx`, `revision`, `title`, `synced_from` and `why`; absent when none did.                                                                         |
 | `snippet_truncated` | boolean         | `true` when `snippet_chars` cut the hit's text to a window of its passage ([shaping a reply](../features/knowledge.md#shaping-a-reply)); absent otherwise.                                                                                                                                                              |
 | `next`              | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)). On a cut hit (`snippet_truncated`) whose `text_range` is known, the `knowledge.get` that reads its whole passage by `chars`. |
+| `audience_label`    | string          | The audience the namespace that stores the item declares: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`, `item_access`, `labelled`, or `unknown` when it could not be read ([result labels](../architecture/security.md#result-labels)).                                                        |
+| `machine_authored`  | boolean         | True when the passage's stored author kind (`author_kind`) is `bot` or `agent`, or a program wrote a turn the hit cites, as its meeting's or chat's turn map stores the author.                                                                                                                                         |
+| `source_class`      | string          | How the writer came by the text: `asserted`, `derived`, `external` or `imported`; `""` for a row stored before its class was kept.                                                                                                                                                                                      |
+| `_meta`             | object          | `{ifc: {source_class, audience_label, machine_authored}}`, the hit's information-flow label, `source_class` `unknown` when empty.                                                                                                                                                                                       |
 
 A search about another time (`known_as_of`) serves what its hits' documents say today
 (`created_at`, `synced_from`, the item's author) and reads neither the hidden passages
@@ -486,9 +491,11 @@ written again. `synced_from.synced_at` is a string, `""` when unknown, never `nu
 | `meaning` | the query's meaning, in the vector leg                                                                                |
 | `key`     | an identifier the query names, in the exact-key leg                                                                   |
 | `title`   | the item's title; no leg of `knowledge.search` reports it                                                             |
+| `filter`  | only the request's filters: a hit of a listing by date whose query holds no word and that sends no `contains`         |
 
 A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
-kind, and a search ordered by date lists `words` when its query has words.
+kind, and a search ordered by date lists `words` when its query has words, else `literal`
+under `contains` and `filter` without it.
 
 `ranked_by` is `fusion` for a hit in the fused order, `rerank:<reranker>` for one the
 reranker ordered, and `null` on a search ordered by date (`order: "recent"`). A reranker
@@ -506,6 +513,13 @@ lines from 1, both ends inclusive: `line_end` is the line of the hit's last char
 `body_total`, the characters of the whole text, `range`, the span the page serves, and
 `complete`, `true` when the pages of the read, this one included, cover the whole text of
 one version ([reading ranges and pages](../features/knowledge.md#reading-ranges-and-pages)).
+An answer that found a document carries the same label fields as a hit, from the row it
+read: `audience_label`, `source_class`, `_meta`, and `machine_authored`, true when the
+document's stored author kind is `bot` or `agent` and `machine_authored: exclude` left
+none of its text out, or when a program wrote a turn of a meeting or chat that shares a
+character with `range`. Only a read with `include_turns` reads the turns' authors: without
+it, a turn is not known to be machine-written. A read of several documents (`items`)
+labels each item it finds the same way; a missing or deferred item carries no label.
 
 | Field        | Meaning                                                                   |
 | ------------ | ------------------------------------------------------------------------- |

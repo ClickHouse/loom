@@ -5,7 +5,9 @@ user's scope reads originals from every stored version of a document, a namespac
 the heads. A document held only through a head committed in Postgres and not yet
 published is read from Postgres, and what ClickHouse stores at its address is read by
 that address. The deliveries not yet settled at the address of a held head not yet
-published are read by that address too, for either scope.
+published are read by that address too, for either scope. A user's release runner
+also reads the user's writes of its namespace that are no stored version yet
+(`_users_unstored`).
 
 SELECTs only, so they carry the hold subqueries a mutation cannot (`HELD_DOCUMENTS_SQL`).
 Every read is sequentially consistent and a decision read (`ch.decision_reads`: a short
@@ -38,6 +40,7 @@ from server.erasure.domain.held_scope import (
 from server.erasure.store.mutations import DOC_FILTER_KINDS
 from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, ORG_UID, person_ends
 from server.erasure.store.steps_item_links import ALIAS_USER, FACET_USER, LINK_USER, SPELLED
+from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.legal_holds import (
     HELD_DOCUMENTS_SQL,
     HeldSet,
@@ -57,6 +60,11 @@ from server.knowledge.domain.legal_holds import (
 # (loom.item_link_ends, loom.address_aliases, loom.document_facets) is read through that
 # table, which every delete reaches after it, so a stopped run leaves its rows there: its
 # sort key puts an address key or a field before the owner, which no page read prunes.
+# loom.link_target_checks is the exception, read although its sort key puts the source
+# name before the owner: the link steps delete check rows after their links, so a run
+# stopped between the two leaves check rows no other table names. Each page of a held
+# namespace therefore reads that namespace's check rows whole, about as many as its link
+# rows (the cost: docs/architecture/legal-holds.md#erasures-and-legal-holds).
 ADDRESS_TABLES: tuple[str, ...] = (
     "loom.documents",
     "loom.chunks",
@@ -77,6 +85,7 @@ ADDRESS_TABLES: tuple[str, ...] = (
     "loom.document_facet_items",
     "loom.item_derivations",
     "loom.item_links",
+    "loom.link_target_checks",
     "loom.address_alias_owners",
 )
 _HELD_NS = "{held_ns:Array(String)}"
@@ -87,14 +96,15 @@ _LINK_USER = f"({_UIDS} OR lowerUTF8(target_user_id) IN {{uids:Array(String)}})"
 # link row naming them as its target's writer, a draft they acted on, decided or
 # authorized (`DRAFT_PERSON`), a document version naming them as its publisher,
 # protector or hidden-passage reviewer (`DOCUMENT_PERSON`), whose names the documents
-# step blanks, and an item's links, aliases and facet values naming their person entity
-# or asserted by them (`steps_item_links`).
+# step blanks, and an item's links, link target checks, aliases and facet values naming
+# their person entity or asserted by them (`steps_item_links`).
 _USER_ROWS = {
     "loom.document_links": _LINK_USER,
     "loom.document_link_targets": _LINK_USER,
     "loom.document_drafts": DRAFT_PERSON,
     "loom.documents": f"({_UIDS} OR {DOCUMENT_PERSON})",
     "loom.item_links": LINK_USER,
+    "loom.link_target_checks": LINK_USER,
     "loom.address_alias_owners": ALIAS_USER,
     "loom.document_facet_items": FACET_USER,
     "loom.item_derivations": SPELLED,
@@ -591,6 +601,47 @@ async def _unsettled_at(org: str, pairs: Sequence[tuple[str, str]]) -> list[dict
         raise HoldsUnreadable(type(e).__name__) from e
 
 
+# The originals a user's writes of one namespace name that ClickHouse does not store as
+# a document version: an unexpired upload, and for an open ingestion job the file it was
+# uploaded with, the transcript it reads and the artifact it stored ('' for a job with
+# none, which names no original).
+_USERS_UNSTORED = (
+    "SELECT DISTINCT namespace, sha FROM ("
+    "SELECT namespace, toString(sha256) AS sha FROM loom.knowledge_uploads "
+    f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND expires_at > now64(3) "
+    "UNION ALL SELECT namespace, "
+    "arrayJoin([toString(sha256), transcript_sha256, artifact_sha256]) AS sha "
+    "FROM loom.knowledge_ingestions FINAL "
+    f"WHERE {ORG_UID} AND namespace = {{ns:String}} AND state IN {{open:Array(String)}}) "
+    "WHERE sha != ''"
+)
+
+
+async def _users_unstored(
+    org: str, namespace: str, user_id: str, *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """(namespace, sha) of the originals that the writes of `user_id` in `namespace`
+    name while ClickHouse stores no document version of them. Under the ClickHouse
+    authority one statement: the user's unexpired uploads and open ingestion jobs.
+    Under the Postgres authority one Postgres statement and no ClickHouse one
+    (`steps_pg.users_unstored_originals`): the user's deliveries not yet settled, open
+    jobs and unexpired uploads. An open job names the file it was uploaded with, the
+    transcript it reads and the artifact it stored. Bound by org, user and namespace:
+    another user's write, one in another namespace or org, an expired upload, an ended
+    job and a settled delivery answer nothing. HoldsUnreadable when the read fails."""
+    if pg.enabled():
+        from server.erasure.store import steps_pg
+
+        try:
+            rows = await steps_pg.users_unstored_originals(org, user_id, namespace)
+        except Exception as e:  # an unread write of the user's may name an original to keep
+            raise HoldsUnreadable(type(e).__name__) from e
+    else:
+        bound = {"org": org, "uid": user_id, "ns": namespace, "open": list(OPEN_STATES)}
+        rows = await _read(_USERS_UNSTORED, bound, ch=ch)
+    return {(str(r["namespace"]), str(r["sha"])) for r in rows}
+
+
 async def _stored_at(
     org: str, unpublished: Unpublished, *, user: bool, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -1039,8 +1090,9 @@ class ReleaseKeys:
     versions: Mapping[int, str] = field(default_factory=dict)  # version_id -> source_uri
     # (namespace, sha) -> the documents that name the original: at their heads, or for a
     # user's runner in any stored version. A namespace's runner holds those no other head
-    # names; a user's, those no document still held and no other document of the user's
-    # names, whoever else names the bytes.
+    # names; a user's, those no document still held, no other document of the user's and
+    # no write of the user's not yet stored as a document version names, whoever else
+    # names the bytes.
     originals: Mapping[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
 
 
@@ -1084,8 +1136,9 @@ async def _filter_of(
     originals, so the caller hands in what it does not store or list as held: `kept`,
     which stay (a release runner's: the originals the held heads not yet published
     name, and for a user's those the versions stored or not yet settled at such heads'
-    addresses name), or `erasable`, the only originals the filter may carry (a page's:
-    `HeldScope.erasable_blobs`, with the kept ones already taken out)."""
+    addresses name and those the user's writes not yet stored name), or `erasable`,
+    the only originals the filter may carry (a page's: `HeldScope.erasable_blobs`, with
+    the kept ones already taken out)."""
     if not docs:
         empty = include(chunks, (), (), (), ())
         assert empty is not None
@@ -1246,11 +1299,17 @@ async def release_keys(
     is held again too, for either runner: ClickHouse does not store that version yet,
     so the filter would lack what it names, and the row waits for the pass after the
     delivery lands. Those deliveries are read before any stored version as well.
+    A user's runner then reads, once a call and before any stored version, the
+    originals the user's writes of the namespace name that are no stored version yet
+    (`_users_unstored`), so a write published between the reads is in one of them.
+    Each stays out of the filter, with the user's upload record of it, its catalog row
+    and its bytes.
     FilterOverflow past one filter: the caller halves `docs`."""
     owners = await _owners_of(org, [namespace], ch=ch)
     unpublished = await _unpublished(org, [namespace], (), owners=owners, ch=ch)
     heads = (*unpublished.mine, *unpublished.others)
     owed = await _unsettled_at(org, [(namespace, uri) for uri in dict.fromkeys(docs)])
+    unstored = await _users_unstored(org, namespace, user_id, ch=ch) if user_id else set()
     held = await _read(
         f"SELECT source_uri FROM ({HELD_DOCUMENTS_SQL}) WHERE source_uri IN {{uris:Array(String)}}",
         {**held_params(org, [namespace], owners=owners), "uris": list(docs)},
@@ -1267,7 +1326,7 @@ async def release_keys(
         user_id=user_id,
         ch=ch,
         owners=owners,
-        kept=_named_originals(at_heads, unpublished),
+        kept=_named_originals(at_heads, unpublished) | unstored,
     )
     if f is None:
         raise FilterOverflow(f"{len(docs)} documents overflow one filter")

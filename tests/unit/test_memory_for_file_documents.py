@@ -56,6 +56,8 @@ _ROW = {
     "pinned": 0,
     "status": "active",
     "agent": "claude-code",
+    "user_id": "-",
+    "session_id": "-",
     "namespace": "ns",
     "matched_files": [PATH],
 }

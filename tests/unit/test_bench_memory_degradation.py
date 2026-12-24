@@ -1,5 +1,5 @@
-"""bench/memory_degradation.py: what each tier holds, when a run has no score, and the request
-of the prompt hook it measures."""
+"""bench/memory_degradation.py: what each tier holds, when a run has no score, the marks on notes
+that name a replaced decision, and the request of the prompt hook it measures."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ import re
 import shutil
 import subprocess
 import threading
-from collections import defaultdict
-from collections.abc import Callable
+from collections import Counter, defaultdict
+from collections.abc import Callable, Set
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import pairwise
@@ -20,12 +20,17 @@ from typing import Any
 import pytest
 
 from bench import memory_degradation as noise
+from bench import replaced_mark
 from server.code.domain.index.remote import reference_tag
+from server.memory.domain.replaced_names import dropped, named
 from server.memory.workers.usage_fold import UsageFoldResult
 
 DATA = json.loads(noise.DATASET.read_text())
 FACTS = DATA["facts"]
 TIERS = noise.corpora(FACTS, DATA["control"], plain=True)
+DECISIONS = DATA["outdated"][: noise.SMALL_DECISIONS]
+NOTES = {note["key"]: note["kind"] for d in DECISIONS for note in d["notes"]}
+OUTDATED = {key for key, kind in NOTES.items() if kind == "outdated"}
 HOOK = noise.BENCH_DIR.parent / "integrations/claude-code-plugin/hooks/loom-prompt-recall.mjs"
 
 
@@ -89,18 +94,29 @@ def _coverage(**states: str) -> dict[str, Any]:
 
 class _Server:
     """The ops a run sends, over rows in memory. Every search and pack finds every row, and
-    `answer` is added to each."""
+    `answer` is added to each. One with `marks` marks the notes that a mark belongs on."""
 
     def __init__(
-        self, store: Callable[[noise.Row], dict[str, Any]] = _stored, **answer: Any
+        self,
+        store: Callable[[noise.Row], dict[str, Any]] = _stored,
+        *,
+        marks: bool = True,
+        **answer: Any,
     ) -> None:
         self.store = store
+        self.marks = marks
         self.answer = {"coverage": _coverage()} | answer
         self.rows: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self.prompts: dict[str, list[str]] = defaultdict(list)
+        self.headers: dict[str, Any] = {}
+
+    def _names_replaced(self, namespace: str, key: str) -> list[str]:
+        older = key.startswith(("outdated", "still_right")) and namespace.endswith("-replaced")
+        return ["`Redis`. A decision about "] * (self.marks and older)
 
     def __call__(self, op: str, body: dict[str, Any], headers: Any = None) -> dict[str, Any]:
         rows = self.rows[body["namespace"]]
+        self.headers[op] = headers
         if op in ("memory.bulk_set", "memory.set"):
             entries = body.get("entries", [body])
             for e in entries:
@@ -119,10 +135,26 @@ class _Server:
         if op == "memory.search":
             if body.get("search_mode") != "semantic":
                 self.prompts[body["namespace"]].append(body["query"])
-            return {"results": [{"memory_key": key} for key in rows]} | self.answer
+            hits = [
+                {"memory_key": k, "names_replaced": self._names_replaced(body["namespace"], k)}
+                for k in rows
+            ]
+            return {"results": hits} | self.answer
         if op == "context.pack":
             self.prompts[body["namespace"]].append(body["prompt"])
-            return {"cites": [f"memory:{body['namespace']}/{key}" for key in rows]} | self.answer
+            cites = {f"memory:{body['namespace']}/{key}": key for key in rows}
+            records = [
+                {"cite": cite, "text": " ".join(self._names_replaced(body["namespace"], key))}
+                for cite, key in cites.items()
+            ]
+            return {"cites": list(cites), "records": records} | self.answer
+        if op == "namespace.worklist":
+            unknown = [] if self.marks else body["kinds"]
+            return {"unknown_kinds": unknown, "kinds": [{"capped": False}]}
+        if op == "memory.verify":
+            # With sign-in off, a server that other machines reach refuses a call without one.
+            assert body["actor"].startswith("process:")
+            return {}
         assert op == "/v1/namespace.register"
         return {}
 
@@ -149,6 +181,8 @@ def test_facts_and_prompts_are_the_same_at_every_tier() -> None:
     assert seen["embedding_models"] == ["local"]
     assert len(scores) == 20
     assert {s.degraded for s in scores.values()} == {0}
+    # A search names its repository and conversation, as the plugin's MCP connection does.
+    assert server.headers["memory.search"] == noise.CONNECTION
     prompts = sorted([f["prompt"] for f in FACTS[:12]] * 2)
     for asked in server.prompts.values():
         assert sorted(asked) == prompts
@@ -282,6 +316,112 @@ def test_the_gate_compares_each_tier_with_the_clean_one() -> None:
         noise.missed(_scores(12, "search", 9, 9, 0), small=True)
 
 
+def test_every_outdated_note_has_its_four_controls() -> None:
+    assert len(DATA["outdated"]) == 12
+    for decision in DATA["outdated"]:
+        notes = {note["kind"]: note["text"] for note in decision["notes"]}
+        assert sorted(notes) == sorted(("outdated", "still_right", *noise.CONTROLS))
+        assert len(decision["notes"]) == len(notes)
+        # A note that did not name what was replaced would control nothing.
+        gone = dropped(decision["old"], decision["new"])
+        naming = {kind for kind, text in notes.items() if any(named(text, n) for n in gone)}
+        assert naming == notes.keys() - {"past"}, decision["id"]
+        assert any(n.shown.lower() in notes["past"].lower() for n in gone), decision["id"]
+
+
+def _missed(
+    marked: Set[str],
+    *,
+    kept: Set[str] = frozenset(),
+    shown: Set[str] = NOTES.keys(),
+    shown_kept: Set[str] = NOTES.keys(),
+    order: int = 1,
+) -> list[str]:
+    """The gates a read misses that shows the notes `shown`, those `marked` with the mark, and in
+    the namespace `kept` the notes `shown_kept`, those of `kept` with it. `order` -1 turns the
+    notes of `replaced` round."""
+
+    def answers(shown: Set[str], marked: Set[str], order: int = 1) -> list[noise.Answer]:
+        pages = [[n["key"] for n in d["notes"] if n["key"] in shown] for d in DECISIONS]
+        return [noise.Answer(p[::order], degraded=False, marked=marked & set(p)) for p in pages]
+
+    ours, theirs = answers(shown, marked, order), answers(shown_kept, kept)
+    return noise.missed_marks({"hook": noise.score_marks(NOTES, ours, theirs)})
+
+
+@pytest.mark.parametrize("control", noise.CONTROLS)
+def test_the_gate_fails_on_one_marked_control(control: str) -> None:
+    assert _missed(OUTDATED) == []
+    assert _missed(OUTDATED | {"still_right-o01"}) == []  # printed, not judged
+    assert _missed(OUTDATED | {f"{control}-o01"}) == [
+        f"hook: 1 marks on what is not outdated ({control})"
+    ]
+
+
+def test_each_other_gate_of_the_marks_fails_on_its_case() -> None:
+    assert _missed(OUTDATED - {"outdated-o01"}) == ["hook: 3 of 4 outdated notes are marked"]
+    assert _missed(OUTDATED, kept={"outdated-o01"}) == [
+        "hook: 1 marks where no decision was replaced"
+    ]
+    assert _missed(OUTDATED, order=-1) == ["hook: 4 prompts have their notes reordered"]
+    # Three outdated notes for four prompts are enough to judge, two are not.
+    assert _missed(OUTDATED, shown=NOTES.keys() - {"outdated-o01"}) == []
+    with pytest.raises(noise.NotValidError, match="hook shows too few notes for 4 prompts"):
+        _missed(OUTDATED, shown=NOTES.keys() - {"outdated-o01", "outdated-o02"})
+    with pytest.raises(noise.NotValidError, match="too few notes"):
+        _missed(OUTDATED, shown={key for key, kind in NOTES.items() if kind != "past"})
+    # Nothing shown where nothing was replaced has no mark and no other order.
+    with pytest.raises(noise.NotValidError, match="too few notes"):
+        _missed(OUTDATED, shown_kept=frozenset())
+    with pytest.raises(noise.NotValidError, match="no two notes in both namespaces"):
+        _missed(OUTDATED, shown_kept=OUTDATED)
+
+
+@pytest.mark.usefixtures("without_node")
+def test_the_marks_are_read_where_a_decision_was_replaced_and_where_none_was() -> None:
+    server = _Server()
+    scores = noise.measure_marks(server, "o", small=True)
+    # Each of the four prompts finds the notes of all four decisions.
+    each = Counter(dict.fromkeys(("outdated", "still_right", *noise.CONTROLS), 16))
+    marked = Counter(outdated=16, still_right=16)
+    expected = noise.MarkScore(
+        4, each, marked, shown_kept=each, marked_kept=0, compared=4, same_order=4, degraded=0
+    )
+    assert scores == {"search": expected, "hook": expected}
+    assert "16 of 16" in noise.mark_table(scores)
+    replaced, kept = server.rows.values()
+    assert replaced.keys() == NOTES.keys() | {d["key"] for d in DECISIONS}
+    # The old text keeps its key there, and the newer notes follow the new one.
+    assert kept.keys() - replaced.keys() == {f"{d['key']}-new" for d in DECISIONS}
+    assert [key.split("-")[0] for key in list(kept)[-8:]] == ["choice"] * 4 + ["newer"] * 4
+
+
+@pytest.mark.usefixtures("without_node")
+def test_an_answer_that_may_lack_a_mark_is_counted() -> None:
+    late = _Server(degraded=["memory.search: names_replaced_unread (TimeoutError)"])
+    scores = noise.measure_marks(late, "o", small=True)
+    # Four prompts in two namespaces.
+    assert {score.degraded for score in scores.values()} == {8}
+    assert [row.split()[-1] for row in noise.mark_table(scores).splitlines()[1:]] == ["8", "8"]
+
+
+def test_a_server_without_the_marks_is_not_scored() -> None:
+    server = _Server(marks=False)
+    assert noise.measure_marks(server, "o", small=True) == {}
+    assert noise.missed_marks({}) == []
+    assert not server.prompts
+
+
+@pytest.mark.parametrize("kinds", [[{"capped": True}], []], ids=["partial", "unavailable"])
+def test_a_list_that_is_never_whole_ends_the_run(
+    monkeypatch: pytest.MonkeyPatch, kinds: list[dict[str, bool]]
+) -> None:
+    monkeypatch.setattr(replaced_mark, "LIST_WAIT_S", 0)
+    answer = {"unknown_kinds": [], "kinds": kinds}
+    with pytest.raises(TimeoutError, match="not listed"):
+        replaced_mark.wait_listed(lambda _op, _body: answer, {"org": "o", "namespace": "n"})
+
+
 PACK = {
     "section_meta": {
         "memories": {
@@ -371,5 +511,7 @@ def test_the_hook_request_is_the_plugins_own(tmp_path: Path) -> None:
     printed = json.loads(ran.stdout)["hookSpecificOutput"]["additionalContext"]
     (rendered,) = noise.recall_body("render", [PACK])
     assert rendered["cites"] == ["memory:n/a", "memory:n/b"]
+    assert [record["cite"] for record in rendered["records"]] == rendered["cites"]
+    assert all(record["text"] in rendered["text"] for record in rendered["records"])
     block_id = re.compile(r'id="[0-9a-f]{16}"')
     assert block_id.sub("", rendered["text"]) == block_id.sub("", printed)

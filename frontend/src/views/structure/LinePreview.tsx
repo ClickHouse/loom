@@ -1,5 +1,11 @@
 import { type ReactNode, useEffect, useId, useState } from "react";
-import { previewOntologyEntry, type OntologyKind, type TryPreview, type TryTerm } from "../../api/structure";
+import {
+  previewOntologyEntry,
+  type LayerEffect,
+  type OntologyKind,
+  type TryPreview,
+  type TryTerm,
+} from "../../api/structure";
 import { docsCount, docsText, type DocsTextKey } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
@@ -81,6 +87,9 @@ export interface PreviewState<R> {
   refused: R | null;
   /** The current ask's other failure, in words. */
   failed: string | null;
+  /** On a seed relation, what a save of the form as asked does; null while no answer to the
+   *  current ask holds it. */
+  layerEffect: LayerEffect | null;
 }
 
 /**
@@ -100,8 +109,13 @@ export function useLinePreview<R>(
   const key = ask ? JSON.stringify(ask) : "";
   const [good, setGood] = useState<Rendered | null>(null);
   const [refused, setRefused] = useState<R | null>(null);
-  // The last ask answered, by its key, with its failure's words when it failed.
-  const [answered, setAnswered] = useState<{ key: string; failed: string | null } | null>(null);
+  // The last ask answered, by its key, with its failure's words when it failed and what a
+  // save does to a seed relation when it did not.
+  const [answered, setAnswered] = useState<{
+    key: string;
+    failed: string | null;
+    effect?: LayerEffect | null;
+  } | null>(null);
   const [gone, setGone] = useState(false);
   useEffect(() => {
     if (!ask) {
@@ -114,11 +128,11 @@ export function useLinePreview<R>(
     const ctl = new AbortController();
     const wait = window.setTimeout(() => {
       previewOntologyEntry(scope, ask.entry, { signal: ctl.signal })
-        .then(({ preview, budget_tokens }) => {
+        .then(({ preview, budget_tokens, layer_effect }) => {
           if (ctl.signal.aborted) return;
           setGood({ preview, budget: budget_tokens });
           setRefused(null);
-          setAnswered({ key, failed: null });
+          setAnswered({ key, failed: null, effect: layer_effect ?? null });
         })
         .catch((e: unknown) => {
           if (ctl.signal.aborted) return;
@@ -142,6 +156,7 @@ export function useLinePreview<R>(
     updating: ask !== null && !typing && latest === null,
     refused,
     failed: latest?.failed ?? null,
+    layerEffect: latest?.effect ?? null,
   };
 }
 

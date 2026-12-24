@@ -18,7 +18,11 @@ from server.memory.app.ask.reader import _AskReader
 from server.memory.app.ask.result import _keys_cited, _keys_of
 from server.memory.app.ask.retrieval_legs import _order_window_turns
 from server.memory.app.ask.source_context import cancel_and_drain
-from server.memory.app.ask.state import _LAST_SYNTH_MODEL, _retain_task_result
+from server.memory.app.ask.state import (
+    _LAST_SYNTH_MODEL,
+    _premise_verdict_of_last_call,
+    _retain_task_result,
+)
 from server.memory.app.ask.synthesis import _not_recorded_second, _synthesize
 from server.memory.domain.ask_definitions import evidence_rows, holds_definitions_of_one_name
 from server.memory.domain.query_planner import technical_identifiers
@@ -28,7 +32,8 @@ from server.observability import degradations
 @dataclass(slots=True)
 class _AskAnswer:
     """The answer as the synthesis cascade revises it: the tier and client
-    that wrote it, what it cites, and how the deep-evidence pass ran."""
+    that wrote it, what it cites, its premise verdict, and how the deep-evidence
+    pass ran."""
 
     tier: str
     reason: str
@@ -36,6 +41,7 @@ class _AskAnswer:
     escalated: bool = False
     answer: str = ""
     cited: list[str] = dc_field(default_factory=list)
+    premise_verdict: str = ""
     first_skipped: bool = False  # the deep-first order served no excerpt answer
     when_turns_used: int = 0  # the not-recorded second reading
     # The pre-started deep selection and the client it runs on.
@@ -53,6 +59,15 @@ class _AskAnswer:
     deep_selector_used: str = ""
     deep_block_served: str = ""
     deep_extra: list[Any] = dc_field(default_factory=list)
+
+    def serve(self, answer: str, cited: list[str], premise_verdict: str | None = None) -> None:
+        """Take `answer` as the one to return, with the premise verdict its own call wrote:
+        the last call's, unless given. A later call's answer may be dropped, and its verdict
+        with it."""
+        self.answer, self.cited = answer, cited
+        self.premise_verdict = (
+            _premise_verdict_of_last_call() if premise_verdict is None else premise_verdict
+        )
 
 
 def _route_tier(
@@ -223,11 +238,11 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
     if ans.first_skipped:
         ans.answer, ans.cited = "", []
     else:
-        ans.answer = await _synthesize(
+        first = await _synthesize(
             ans.client, question, run.memories, reader.answer_chars, **reader.first_kwargs()
         )
         # Cite what the answer USED, not everything it saw — its [key] markers.
-        ans.cited = _keys_cited(ans.answer, run.memories)
+        ans.serve(first, _keys_cited(first, run.memories))
 
     # An answer that says the memories "do not record" the
     # asked fact is asked again over the dated raw turns that carry it.
@@ -243,11 +258,8 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
             answer=ans.answer,
         )
         if second.strip():
-            ans.answer, ans.cited, ans.when_turns_used = (
-                second,
-                _keys_cited(second, run.memories),
-                _nr_n,
-            )
+            ans.serve(second, _keys_cited(second, run.memories))
+            ans.when_turns_used = _nr_n
 
     # Cascade verifier: a cheap (or mid) answer that is empty,
     # cites nothing, or hedges did not do the job — pay for the strong model
@@ -261,27 +273,14 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
     ):
         failed = _policy.cheap_answer_failed(ans.answer, ans.cited, tier=ans.tier)
         if failed:
-            ans.answer = await _synthesize(
+            strong = await _synthesize(
                 llm,
                 question,
                 run.memories,
                 reader.answer_chars,
-                hedge_ident=reader.hedge_ident,
-                stage="ask_synthesize_strong",
-                recent_block=reader.recent_block,
-                presupposition=reader.presupposition,
-                record_note=reader.record_note,
-                inference_note=reader.inference_note,
-                temporal_derive=reader.temporal_derive,
-                chain_note=reader.chain_note,
-                knowledge_block=reader.knowledge_block,
-                intent=run.intent,
-                omitted=reader.omitted,
-                timeline=reader.timeline,
-                premise_system=reader.premise_system,
-                world_knowledge=reader.world_knowledge,
+                **reader.later_kwargs("ask_synthesize_strong"),
             )
-            ans.cited = _keys_cited(ans.answer, run.memories)
+            ans.serve(strong, _keys_cited(strong, run.memories))
             ans.tier, ans.reason, ans.escalated, ans.client = (
                 _policy.STRONG,
                 f"{ans.reason}:{failed}",
@@ -382,21 +381,10 @@ async def _deep_answer(
                 question,
                 run.memories + extra,
                 reader.answer_chars,
-                hedge_ident=reader.hedge_ident,
-                stage="ask_synthesize_deep",
-                recent_block=reader.recent_block,
-                presupposition=reader.presupposition,
-                record_note=reader.record_note,
-                inference_note=reader.inference_note,
-                temporal_derive=reader.temporal_derive,
-                chain_note=reader.chain_note,
-                knowledge_block=reader.knowledge_block,
-                intent=run.intent,
-                omitted=reader.omitted,
-                timeline=reader.timeline,
-                raw_evidence=deep.block,
-                world_knowledge=reader.world_knowledge,
+                **reader.later_kwargs("ask_synthesize_deep", deep.block),
             )
+            # Read before the excerpt call below writes its own.
+            deep_verdict = _premise_verdict_of_last_call()
             deep_cited = _keys_cited(deep_answer, run.memories + extra)
             ans.deep_block_served, ans.deep_extra = deep.block, extra
             if ans.first_skipped:
@@ -408,21 +396,21 @@ async def _deep_answer(
                     ans.deep_first_state = "single"
                 else:
                     ans.deep_first_state = "deep_failed"
-                    ans.answer = await _synthesize(
+                    excerpt = await _synthesize(
                         ans.client,
                         question,
                         run.memories,
                         reader.answer_chars,
                         **reader.first_kwargs(),
                     )
-                    ans.cited = _keys_cited(ans.answer, run.memories)
+                    ans.serve(excerpt, _keys_cited(excerpt, run.memories))
             # Keep the deeper answer unless it is strictly worse: empty, or it
             # hedges where the excerpt answer did not.
             if deep_answer.strip() and not (
                 _policy.cheap_answer_failed(deep_answer, deep_cited)
                 and not _policy.cheap_answer_failed(ans.answer, ans.cited)
             ):
-                ans.answer, ans.cited = deep_answer, deep_cited
+                ans.serve(deep_answer, deep_cited, deep_verdict)
                 ans.answered_depth = "raw"
             if ans.first_skipped and not ans.when_turns_used:
                 # The deep-first order served the deep
@@ -438,16 +426,16 @@ async def _deep_answer(
                     answer=ans.answer,
                 )
                 if second.strip():
-                    ans.answer, ans.cited = second, _keys_cited(second, run.memories)
+                    ans.serve(second, _keys_cited(second, run.memories))
                     ans.when_turns_used = _nr_n
         elif ans.first_skipped:
             # The selection produced nothing to open after all (a read that
             # returned no turns): the excerpt synthesis is the answer.
             ans.deep_first_state = "empty_block"
-            ans.answer = await _synthesize(
+            excerpt = await _synthesize(
                 ans.client, question, run.memories, reader.answer_chars, **reader.first_kwargs()
             )
-            ans.cited = _keys_cited(ans.answer, run.memories)
+            ans.serve(excerpt, _keys_cited(excerpt, run.memories))
 
 
 async def _answer_with_deep_pass(
@@ -510,10 +498,10 @@ async def _mid_verify(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, llm:
             _esc_kwargs["stage"] = "ask_synthesize_strong"
             if ans.deep_block_served:
                 _esc_kwargs["raw_evidence"] = ans.deep_block_served
-            ans.answer = await _synthesize(
+            strong = await _synthesize(
                 llm, question, run.memories + ans.deep_extra, reader.answer_chars, **_esc_kwargs
             )
-            ans.cited = _keys_cited(ans.answer, run.memories + ans.deep_extra)
+            ans.serve(strong, _keys_cited(strong, run.memories + ans.deep_extra))
             ans.tier, ans.reason, ans.escalated, ans.client = (
                 _policy.STRONG,
                 f"{ans.reason}:{failed}",

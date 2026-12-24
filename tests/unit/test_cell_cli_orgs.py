@@ -1201,14 +1201,14 @@ def test_a_code_command_for_an_unconfigured_entry_records_nothing(
     "repos,remedy",
     [
         ([("beta", "main"), ("acme", "feature")], "pass --namespace feature,"),
-        ([("beta", "main")], "pass --org beta for beta/main,"),
+        ([("beta", "main")], "pass --org beta --namespace main,"),
     ],
 )
 def test_an_org_with_no_entry_at_its_default_namespace_is_told_its_own_entries(
     monkeypatch: pytest.MonkeyPatch, repos: list, remedy: str
 ) -> None:
     """With no --namespace, an org whose entries are at other namespaces is told those,
-    not another org's entry."""
+    and one with no entry is told the flags of another org's entry."""
     import argparse
     from types import SimpleNamespace
 

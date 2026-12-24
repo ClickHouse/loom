@@ -389,9 +389,14 @@ def test_no_such_session_exits_1(wired, capsys) -> None:
 
 
 @pytest.mark.parametrize("action", [("show", SID), ("list",)])
-def test_an_older_server_is_named(wired, capsys, action: tuple[str, ...]) -> None:
-    unserved = {"detail": {"code": "UNKNOWN_OP", "message": "no operation of that name"}}
-    wired(lambda _: httpx.Response(404, json=unserved))
+@pytest.mark.parametrize(
+    "detail",
+    # The second is FastAPI's own, from a server that does not answer a missed route itself.
+    [{"code": "UNKNOWN_OP", "message": "no operation of that name"}, "Not Found"],
+    ids=["coded", "uncoded"],
+)
+def test_an_older_server_is_named(wired, capsys, detail: object, action: tuple[str, ...]) -> None:
+    wired(lambda _: httpx.Response(404, json={"detail": detail}))
     assert _run(capsys, *action) == (
         1,
         "",

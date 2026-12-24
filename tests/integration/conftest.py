@@ -65,6 +65,7 @@ import pytest_asyncio
 from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables
+from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
 from tests.integration._redact import redact
 from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
     three_replica_shape,
@@ -115,12 +116,6 @@ def pytest_configure(config: pytest.Config) -> None:
         config.addinivalue_line("markers", f"{name}: {doc}")
     config.addinivalue_line(
         "markers",
-        "lite_zero_server_uuid: starts a second Loom process on the store, whose "
-        "session-protection proof refuses while the engine reports a zero serverUUID(); "
-        "skips under the Lite harness while it does",
-    )
-    config.addinivalue_line(
-        "markers",
         "oldest_clickhouse: asserts behaviour that depends on the ClickHouse release; "
         "CI runs it once more on the oldest release Loom runs on",
     )
@@ -134,24 +129,14 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     # Under the Lite harness, a test that needs what Lite does not have by design
-    # (another ClickHouse user, a second writer killed mid-insert) skips with its
-    # reason, and one that starts a second Loom process on the store skips while the
-    # engine reports a zero serverUUID() (the harness says so).
+    # (another ClickHouse user, a second writer killed mid-insert) skips with its reason.
     lite = os.environ.get("LOOM_IT_LITE") == "1"
-    zero_uuid = lite and os.environ.get("LOOM_IT_LITE_ZERO_SERVER_UUID") == "1"
     for item in items:
         for fixture, tier in _TIER_BY_FIXTURE.items():
             if fixture in getattr(item, "fixturenames", ()):
                 item.add_marker(tier)
         if lite and (differs := item.get_closest_marker("lite_differs")):
             item.add_marker(pytest.mark.skip(reason=f"Loom Lite: {differs.args[0]}"))
-        if zero_uuid and item.get_closest_marker("lite_zero_server_uuid"):
-            item.add_marker(
-                pytest.mark.skip(
-                    reason="Loom Lite: a second Loom process's session-protection proof "
-                    "refuses (LatchUnavailable) while chdb-core reports a zero serverUUID()"
-                )
-            )
 
 
 @pytest.fixture(scope="session")

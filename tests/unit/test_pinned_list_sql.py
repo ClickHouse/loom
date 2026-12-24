@@ -13,6 +13,21 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
+_KEYS = "(agent, user_id, session_id, memory_key) IN ("
+
+
+def keys_subquery(sql: str) -> str:
+    """The subquery of `sql` that finds the keys holding a pinned version: the text after
+    `_KEYS` up to the parenthesis that closes it, past those of its own terms (a namespace
+    list's `Array(String)`)."""
+    _, _, rest = sql.partition(_KEYS)
+    depth = 1
+    for i, c in enumerate(rest):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth == 0:
+            return rest[:i]
+    raise AssertionError(f"no key subquery: {sql}")
+
 
 def _row(key: str, version: int, pinned: int) -> str:
     return (
@@ -58,8 +73,7 @@ async def test_a_pinned_list_collapses_only_keys_with_a_pinned_version() -> None
     assert count == 2
     # The keys are found without FINAL, and a set past the cap filters without pruning.
     for sql in ch.sql:
-        _, _, keys = sql.partition("(agent, user_id, session_id, memory_key) IN (")
-        subquery = keys.split(")", 1)[0]
+        subquery = keys_subquery(sql)
         assert "pinned = 1" in subquery and "FINAL" not in subquery, sql
         assert sql.rstrip().endswith(
             "SETTINGS use_index_for_in_with_subqueries_max_values = 10000"

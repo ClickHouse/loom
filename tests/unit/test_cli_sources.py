@@ -524,6 +524,28 @@ def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
     assert lines[7] == "Recording links: on."
 
 
+# Fails when the deletions Zoom made that Loom holds go unsaid, or the commands out of
+# the hold are missing; a source that does not follow prints none.
+def test_show_prints_the_held_store_deletions_and_the_way_out(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _admin_view() | {"follow_store": True, "sync": {"store_deleted_held": 4}}
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    at = lines.index("Delete transcripts Zoom has deleted: on.")
+    assert code == 0
+    assert lines[at + 1] == (
+        "  Zoom deleted 4 copies at once, more than Loom removes on its own: none was removed."
+    )
+    assert "--name board-calls --no-follow-store" in lines[at + 2]
+    assert "--name board-calls --check-store" in lines[at + 3]
+    assert "--name board-calls --follow-store --dry-run" in lines[at + 4]
+    wired(ScriptedServer(knowledge_source_inspect=[view | {"follow_store": False}]))
+    _, out, _ = _run(capsys, "show")
+    assert "Zoom deleted" not in out
+
+
 @pytest.mark.parametrize(
     ("kind", "scope", "clause"),
     [

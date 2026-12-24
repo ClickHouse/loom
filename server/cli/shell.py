@@ -175,14 +175,15 @@ def _print_text(
     args: argparse.Namespace,
 ) -> None:
     """The text form. Standard output: the line of an abstaining answer, the hits, then
-    the namespaces the search did not read. Standard error, after them: the fields the
+    the namespaces the search did not read. With no hit, the server's sentence on where it
+    looked (`searched`) stands in their place. Standard error, after them: the fields the
     server did not apply and what the answer is missing (`print_notes`)."""
     if data.get("abstain") is True:
         reason = _one_line(data.get("abstain_reason"))[:200]
         nearest = ": the hits below are the nearest memories, not matches." if results else "."
         print(f"  No confident match{f' ({reason})' if reason else ''}{nearest}")
     if not results and not taken_up and not notes:
-        print("  (no hits)")
+        print(f"  {_one_line(data.get('searched')) or '(no hits)'}")
     else:
         _print_home(results, args)
         _print_beside(taken_up, "taken up", args.explain)
@@ -205,9 +206,12 @@ def _strings(data: dict[str, Any], name: str) -> list[str]:
 
 
 def _left_out(data: dict[str, Any]) -> dict[str, Any]:
-    """The `--json-agent` envelope's keys for what the answer skipped, could not match
-    with confidence, fell back on or did not apply, each only when the answer has it."""
+    """The `--json-agent` envelope's keys for where an answer with no hit looked, and what
+    the answer skipped, could not match with confidence, fell back on or did not apply, each
+    only when the answer has it."""
     out: dict[str, Any] = {}
+    if searched := data.get("searched"):
+        out["searched"] = searched
     if skipped := _strings(data, "namespaces_skipped"):
         out["namespaces_skipped"] = skipped
     if data.get("abstain") is True:
@@ -279,7 +283,8 @@ def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
 
 def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None:
     """The hits of the addressed namespace, numbered, each with its excerpt, which opens
-    with the hit's label (`_hit_label`) under one legend line naming the labels printed.
+    with the hit's label (`_hit_label`) under one legend line naming the labels printed and
+    ends with what became of its code (`_code_note`).
     Under a definition whose guidance carries a dispute object, one item per other claim: data
     with its own writer, under a lead that prefers no claim, its body on one line. A
     claim that is itself a hit is printed once: its excerpt starts with the lead. A
@@ -321,8 +326,10 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
         excerpt = _one_line(h.get("content_excerpt"))[:160]
         sim = h.get("similarity", 0.0)
         print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
-        # The label opens the excerpt's line, so the cut at 160 characters never drops it.
-        lines = [f"{served_label.lead(label)}{_one_line(lead) + ' ' if lead else ''}{excerpt}"]
+        # The label opens the excerpt's line and the code note follows it, so the cut at 160
+        # characters drops neither.
+        opening = f"{served_label.lead(label)}{_one_line(lead) + ' ' if lead else ''}"
+        lines = [f"{opening}{excerpt}{_code_note(h)}"]
         for claim in claims:
             lines.append(_one_line(dispute_item_line(claim, body_chars=160, read=not read_named)))
             read_named = True
@@ -354,12 +361,25 @@ def _hit_label(h: dict[str, Any]) -> str:
     return _one_line(label)
 
 
+def _code_note(h: dict[str, Any]) -> str:
+    """What a hit's line says after its excerpt of the code its memory is about
+    (`code_change.note`): changed, gone or moved since the memory was written; "" for code
+    that stands and for a memory that names none."""
+    from server.memory.domain import code_change
+
+    state, commit = str(h.get("code_state") or ""), str(h.get("code_changed_since") or "")
+    return _one_line(code_change.note(state, commit, h.get("code_moved") or []))
+
+
 def _agent_hit(h: dict[str, Any], explain: bool) -> dict[str, Any]:
     """One hit of the `--json-agent` envelope, with its use guidance as served. An
-    undecided hit keeps its `stage` and `said_by`, as an MCP result does, and an out-of-date
-    one its `event`: the PR or issue, the day and, on a server with sign-in, the writer.
-    Under `--explain` a hit with a reason for its rank carries it as `why`, the key an MCP
-    result uses."""
+    undecided hit keeps its `stage` and `said_by`, as an MCP result does, an out-of-date
+    one its `event`: the PR or issue, the day and, on a server with sign-in, the writer, one
+    whose code is not what it was written against its `code_state` and the commit, and one
+    kept for a session, a branch or a person its scope's label. Under `--explain` a hit with
+    a reason for its rank carries it as `why`, the key an MCP result uses."""
+    from server.memory.domain.code_change import STALE
+
     hit = {
         "memory_key": h.get("memory_key"),
         "content": h.get("content_excerpt"),
@@ -375,6 +395,11 @@ def _agent_hit(h: dict[str, Any], explain: bool) -> dict[str, Any]:
         hit["said_by"] = h.get("said_by") or ""
     if h.get("event"):
         hit["event"] = h["event"]
+    if h.get("code_state") in STALE:
+        hit["code_state"] = h["code_state"]
+        hit["code_changed_since"] = h.get("code_changed_since") or ""
+    if h.get("fact_scope_label"):
+        hit["fact_scope_label"] = h["fact_scope_label"]
     if why := _why(h, explain):
         hit["why"] = why
     return hit
@@ -389,8 +414,9 @@ def _one_line(text: object) -> str:
 def _print_beside(hits: list[dict[str, Any]], what: str, explain: bool) -> None:
     """The hits a search answers beside its own, in the order answered, each namespace's
     under one heading line that says `what` they are, each excerpt opening with the hit's
-    label (`_hit_label`), under one legend line naming the labels printed. With `explain` a
-    hit's last line says why it ranked there."""
+    label (`_hit_label`), under one legend line naming the labels printed, and ending with
+    what became of its code (`_code_note`). With `explain` a hit's last line says why it
+    ranked there."""
     from server.memory.domain import served_label
 
     labels = [_hit_label(h) for h in hits]
@@ -409,7 +435,7 @@ def _print_beside(hits: list[dict[str, Any]], what: str, explain: bool) -> None:
             sim = float(h.get("similarity") or 0.0)
             print(f"  {i:2d}. {_one_line(h.get('memory_key'))}  (sim={sim:.3f}){by}")
             excerpt = _one_line(h.get("content_excerpt"))[:160]
-            print(f"      {served_label.lead(label)}{excerpt}")
+            print(f"      {served_label.lead(label)}{excerpt}{_code_note(h)}")
             if why := _one_line(_why(h, explain)):
                 print(f"      why: {why}")
 

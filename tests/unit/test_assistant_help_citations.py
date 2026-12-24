@@ -81,7 +81,7 @@ def test_with_no_docs_a_help_citation_is_unchecked_and_no_name_is_called_unknown
     docs.reset()
     (only,) = _verify("[help:features/sharing.md]")
     assert not only["verified"] and only["reason"] == "this answer did not read this source"
-    assert asyncio.run(citations.unknown_names("`memory.frobnicate`")) == []
+    assert asyncio.run(citations.unknown_names("`memory.frobnicate`", [])) == []
     docs.reset()
 
 
@@ -91,7 +91,7 @@ def test_a_name_is_unknown_only_when_the_build_neither_serves_nor_documents_it(s
         "`grant.created` is documented, `loom.agent_events` and `agent.yaml` are not ops. "
         "Set LOOM_LLM_MODEL, LOOM_BASE_URL, LOOM_SHARING_MODE, LOOM_MADE_UP or a LOOM_SHARING_ one."
     )
-    assert asyncio.run(citations.unknown_names(answer)) == ["memory.frobnicate", "LOOM_MADE_UP"]
+    assert asyncio.run(citations.unknown_names(answer, [])) == ["memory.frobnicate", "LOOM_MADE_UP"]
 
 
 def test_candidates_are_code_spans_of_op_shape_and_every_loom_variable() -> None:

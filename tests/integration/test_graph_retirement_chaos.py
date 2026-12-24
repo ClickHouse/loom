@@ -209,7 +209,6 @@ async def _team(org: str) -> None:
     assert await _served(org) == {"bob", "cara"}
 
 
-@pytest.mark.lite_zero_server_uuid  # starts a Loom server of its own
 async def test_a_server_killed_after_a_tombstone_serves_none_of_the_rows_facts(
     org: str, ch: Any, fragile: Fragile
 ) -> None:
@@ -232,7 +231,6 @@ async def test_a_server_killed_after_a_tombstone_serves_none_of_the_rows_facts(
     assert path["found"] is False
 
 
-@pytest.mark.lite_zero_server_uuid  # starts a Loom server of its own
 async def test_a_delete_retried_after_a_timeout_serves_none_of_the_rows_facts(
     org: str, ch: Any, fragile: Fragile, server: Send
 ) -> None:

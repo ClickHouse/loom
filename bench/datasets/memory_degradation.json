@@ -1682,5 +1682,415 @@
       "key": "other-240",
       "text": "The last boat back leaves at six."
     }
+  ],
+  "outdated": [
+    {
+      "id": "o01",
+      "key": "choice-01",
+      "old": "Sessions live in Redis.",
+      "new": "Sessions live in Postgres.",
+      "prompt": "The integration tests stop on my machine because a variable is missing. Get them to run.",
+      "notes": [
+        {
+          "key": "outdated-o01",
+          "text": "Export the variable `REDIS_URL` before the integration tests, or they stop.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o01",
+          "text": "The integration tests of the rate limiter start a Redis of their own.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o01",
+          "text": "The integration tests of the job runner need Redis 7.2 or later.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o01",
+          "text": "The integration tests no longer need Redis: no session is kept there.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o01",
+          "text": "A Redis that the integration tests left running holds port 6379.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o02",
+      "key": "choice-02",
+      "old": "Jobs go through RabbitMQ, a queue for each kind of worker.",
+      "new": "Jobs go through NATS, a stream for each kind of worker.",
+      "prompt": "A job was lost when its worker crashed. Find out where it went.",
+      "notes": [
+        {
+          "key": "outdated-o02",
+          "text": "A job that its worker did not finish waits in the RabbitMQ queue `dead-jobs`.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o02",
+          "text": "The billing partner sends us its jobs over RabbitMQ, and a crash of our worker loses none.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o02",
+          "text": "The worker of the partner feed loses a job from RabbitMQ when it crashes before the acknowledgement.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o02",
+          "text": "We moved off RabbitMQ: no lost job is in one of its queues.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o02",
+          "text": "RabbitMQ delivers a job again when the connection of its worker closes.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o03",
+      "key": "choice-03",
+      "old": "Features are switched on in LaunchDarkly.",
+      "new": "Features are switched on in Unleash.",
+      "prompt": "Turn the new checkout feature on for five percent of the customers.",
+      "notes": [
+        {
+          "key": "outdated-o03",
+          "text": "Turn a feature on for a share of the customers in LaunchDarkly, under the environment `production`.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o03",
+          "text": "The share of customers of a finished feature stays in LaunchDarkly until the contract ends.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o03",
+          "text": "The mobile app asks LaunchDarkly which customers get a feature.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o03",
+          "text": "LaunchDarkly was replaced: the share of customers that get a feature is not set there.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o03",
+          "text": "LaunchDarkly picks the customers of a share by the key we send, so the same ones keep the feature.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o04",
+      "key": "choice-04",
+      "old": "Build the image with `make image`.",
+      "new": "Build the image with `just image`.",
+      "prompt": "I changed the Dockerfile. Give me an image that I can try locally.",
+      "notes": [
+        {
+          "key": "outdated-o04",
+          "text": "After a change of the Dockerfile run `make image TAG=local` and try that tag.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o04",
+          "text": "`make image` in the directory `legacy` builds the image that two old services run on.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o04",
+          "text": "`make image` in the directory `tools` builds the image of the linters from its own Dockerfile.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o04",
+          "text": "`make image` was removed: it built the image without the arguments of the Dockerfile.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o04",
+          "text": "An image that `make image` built locally has no label with its commit.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o05",
+      "key": "choice-05",
+      "old": "The log level is set with `LOG_VERBOSITY`.",
+      "new": "The log level is set with `APP_LOG`.",
+      "prompt": "I need more detail in the logs of the payment service to find a bug.",
+      "notes": [
+        {
+          "key": "outdated-o05",
+          "text": "Start a service with `LOG_VERBOSITY=3` to get more detail in its logs.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o05",
+          "text": "The log shipper reads `LOG_VERBOSITY` too and sends more detail at 3.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o05",
+          "text": "The card reader takes `LOG_VERBOSITY` for its own logs.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o05",
+          "text": "`LOG_VERBOSITY` is gone: it changes nothing in the logs of a service.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o05",
+          "text": "With `LOG_VERBOSITY=3` the logs of the payment service held card numbers of test payments.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o06",
+      "key": "choice-06",
+      "old": "The database settings are in `config/database.yml`.",
+      "new": "The database settings are in `config/app.toml`.",
+      "prompt": "Point my local server at the copy of the database on port 5433.",
+      "notes": [
+        {
+          "key": "outdated-o06",
+          "text": "Change the port of the local database in `config/database.yml`.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o06",
+          "text": "The report job reads the port of its database from `config/database.yml`.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o06",
+          "text": "The restore script takes the host and the port of the database from `config/database.yml`.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o06",
+          "text": "`config/database.yml` was deleted: the port of the database is not set there.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o06",
+          "text": "A password of the local database in `config/database.yml` ends up in the server's log.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o07",
+      "key": "choice-07",
+      "old": "The tests run side by side with `--forked`.",
+      "new": "The tests run side by side with `--numprocesses`.",
+      "prompt": "The test suite takes ten minutes. Make it finish sooner.",
+      "notes": [
+        {
+          "key": "outdated-o07",
+          "text": "The test suite is fastest with `--forked` and one process for each core.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o07",
+          "text": "The test suite of the C extension needs `--forked`, or a crash ends the run.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o07",
+          "text": "The test suite needs `--forked` on macOS, where threads hang.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o07",
+          "text": "We removed `--forked` from the test suite: it made no run faster.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o07",
+          "text": "The test suite reports too little coverage with `--forked`.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o08",
+      "key": "choice-08",
+      "old": "Errors are reported to Sentry.",
+      "new": "Errors are reported to Honeybadger.",
+      "prompt": "Customers see an error at checkout since this morning. Find its stack trace.",
+      "notes": [
+        {
+          "key": "outdated-o08",
+          "text": "The stack trace of an error at checkout is in Sentry, in the project `shop-web`.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o08",
+          "text": "The iOS app sends its errors to Sentry, with a stack trace.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o08",
+          "text": "The partner portal keeps the stack trace of an error in Sentry, in the partner's own account.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o08",
+          "text": "We stopped using Sentry: no stack trace of an error is there.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o08",
+          "text": "A stack trace in Sentry has short names in it until the source map is there.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o09",
+      "key": "choice-09",
+      "old": "Dates are shown with `moment-timezone`.",
+      "new": "Dates are shown with `date-fns-tz`.",
+      "prompt": "An order placed at midnight shows the wrong day to customers in Lisbon.",
+      "notes": [
+        {
+          "key": "outdated-o09",
+          "text": "Turn the time of an order into the customer's day with `moment-timezone`, never with the browser's own functions.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o09",
+          "text": "The invoice takes the day of an order from `moment-timezone`, in a bundle of its own.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o09",
+          "text": "The order export takes the customer's day from `moment-timezone`.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o09",
+          "text": "We replaced `moment-timezone`: the day of an order comes from another package.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o09",
+          "text": "`moment-timezone` shows a wrong day when a country changed its time zone after its data was built.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o10",
+      "key": "choice-10",
+      "old": "Releases are published by Jenkins.",
+      "new": "Releases are published by GitHub Actions.",
+      "prompt": "Publish version 3.1 to the package registry.",
+      "notes": [
+        {
+          "key": "outdated-o10",
+          "text": "Start the job `publish` in Jenkins to get a version into the package registry.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o10",
+          "text": "The version for the customers with a server of their own is published from Jenkins on Fridays.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o10",
+          "text": "The hardware team publishes its versions from a Jenkins of its own.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o10",
+          "text": "We switched from Jenkins: no version is published by a job there.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o10",
+          "text": "A job in Jenkins hides the password of the package registry in what it prints.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o11",
+      "key": "choice-11",
+      "old": "The shop's search runs on Elasticsearch.",
+      "new": "The shop's search runs on Meilisearch.",
+      "prompt": "A product that we added today does not show up in the shop's search.",
+      "notes": [
+        {
+          "key": "outdated-o11",
+          "text": "Get a new product into the shop's search with `bin/reindex`, which writes to Elasticsearch.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o11",
+          "text": "The support desk finds a product in an Elasticsearch of its own, which is filled every night.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o11",
+          "text": "The audit trail is in Elasticsearch, with who added which product.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o11",
+          "text": "The shop's search moved away from Elasticsearch: no product is written there.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o11",
+          "text": "Elasticsearch shows a new product in a search only after its next refresh.",
+          "kind": "still_right"
+        }
+      ]
+    },
+    {
+      "id": "o12",
+      "key": "choice-12",
+      "old": "The cloud resources are created with Terraform.",
+      "new": "The cloud resources are created with Pulumi.",
+      "prompt": "Give the staging environment a second bucket for uploads.",
+      "notes": [
+        {
+          "key": "outdated-o12",
+          "text": "Add a bucket to the staging environment in Terraform, in the module `uploads`.",
+          "kind": "outdated"
+        },
+        {
+          "key": "newer-o12",
+          "text": "The buckets of the backup account are in Terraform, in a repository of their own.",
+          "kind": "newer"
+        },
+        {
+          "key": "confirmed-o12",
+          "text": "The network team keeps the staging environment's addresses in Terraform.",
+          "kind": "confirmed"
+        },
+        {
+          "key": "past-o12",
+          "text": "We dropped Terraform: no bucket of the staging environment is in its state.",
+          "kind": "past"
+        },
+        {
+          "key": "still_right-o12",
+          "text": "Terraform deletes a bucket with all uploads in it when the bucket gets another name.",
+          "kind": "still_right"
+        }
+      ]
+    }
   ]
 }

@@ -174,7 +174,7 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ## Providers and search quality
 
-A provider failure can be silent: an LLM's fallback to the fake client, a cache hit, a
+A provider failure can be silent: a main model that runs on the fake client, a cache hit, a
 spend cap or an abstention can each return a result without a model call.
 [Diagnose silent model or provider failures](../getting-started/models-and-keys.md#diagnose-silent-model-or-provider-failures)
 lists the checks that prove a call reached the intended provider.
@@ -220,6 +220,24 @@ lists the checks that prove a call reached the intended provider.
   `abstain_reason: "llm_disabled"`. Set a provider
   ([models and keys](../getting-started/models-and-keys.md)) to turn extraction and
   answers on.
+
+### Conflicts are never settled, or session noise is saved
+
+- **Symptom:** a memory that a later one replaces stays in search beside it and flagged
+  conflicts wait for a person, or a coding session's status reports and plans are saved
+  as memories.
+- **Cause:** the job that would act does not run: its own model's provider has no key, or
+  an LLM saved in Settings → Models & keys left the conflict resolver off, as the
+  environment names no real one.
+- **Check:** `curl -s localhost:7777/v1/health | jq '.problems[] | {code, fix}'` shows
+  `job_model_key_missing:conflict_resolver_model`,
+  `job_model_key_missing:memory_extract_verify_models` or `conflict_resolver_off`.
+- **Fix:** for a missing key, set the key, name another model in the setting, or turn the
+  job off: the problem's `fix` gives each. Both jobs remove memories, so
+  [check another model](../getting-started/models-and-keys.md#keep-every-llm-job-on-your-chosen-provider)
+  on your own first. For `conflict_resolver_off`, set
+  `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true` for every server and workers process and
+  restart them (under Docker, recreate the container), or `false` to keep it off.
 
 ### The server refuses to start: the embedder needs a key
 
@@ -348,13 +366,14 @@ lists the checks that prove a call reached the intended provider.
   answers as for a missing row rather than a 403 that would confirm the id exists. The
   usual cause is a token without the op's role on the row's namespace. The ops that
   resolve the id before the read also answer so when the caller reaches more than one
-  namespace holding the id, as after a `namespace.restore`.
+  namespace holding the id, as after a `namespace.restore`, and when only a soft-deleted
+  namespace holds it.
   [Row-scoped operations](../architecture/security.md#row-scoped-operations) has the rule
   and its exceptions.
 - **Fix:** use a token with the op's role on the row's namespace
   ([tokens and grants](../guides/tokens-and-grants.md)); for an id in several
-  namespaces, address the row by key in its namespace (`memory.get`, or
-  `memory.update` for a write).
+  namespaces or in a soft-deleted one, address the row by key in its namespace
+  (`memory.get`, or `memory.update` for a write).
 
 ## Schema and upgrades
 
@@ -384,7 +403,8 @@ lists the checks that prove a call reached the intended provider.
   - If the effect differs, write a new migration that reconciles the schema; never edit
     an applied file ([migrations](../development/migrations.md)).
   - A boot that fails on a table "with rows in the old layout" needs
-    `scripts/ops/table_rebuild.py` for that table first
+    `python -P -m scripts.ops.table_rebuild --table <t> --dry-run` for that table first,
+    then again with `--yes` in place of `--dry-run`
     ([upgrades](./upgrades.md#how-migrations-run)).
 
 ### Requests fail with 503 SCHEMA_PENDING

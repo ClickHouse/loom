@@ -135,9 +135,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   graph: ["seed", "mode", "component", "severity", "issue", "path", "panel"],
   // Repositories carries the open repository and its tab (`?tab=`), the Catch up tab's area
   // and starting point (`?scope=`, `?since=`), the PR whose review brief is open (`?pr=`),
-  // and a session's timeline (`?session=`, the session it is compared with and the hours it
-  // reads).
-  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours"],
+  // and a session's timeline (`?session=`, the session it is compared with, the hours it reads
+  // and the kind of step it shows).
+  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours", "show"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
@@ -146,10 +146,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // address to the keys its view owns, so a reload or a copied link keeps the filters only
   // while they are listed here.
   "admin:activity": ["period", "actor", "event", "term"],
-  // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filter
-  // (`?filter=retired|stale`) and the term a worklist link opens at (`?term=<kind>/<name>`),
-  // which Structure drops once the term's row has the focus.
-  setup: ["tab", "filter", "term"],
+  // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filters
+  // (`?filter=retired|stale`, `?origin=namespace|seed`) and the term a worklist link opens at
+  // (`?term=<kind>/<name>`), which Structure drops once the term's row has the focus. The
+  // filters mean the same in every namespace, so a switch keeps them (not in SWITCH_CLEARS).
+  setup: ["tab", "filter", "origin", "term"],
   // Health carries its open tab, or a section, which opens on its tab scrolled to it
   // (`?tab=good`, `?tab=projections`).
   "admin:health": ["tab"],
@@ -163,6 +164,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
+  // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
   "admin:review_queue": [
     "tab",
     "key",
@@ -175,6 +177,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "term",
     "check_state",
     "upstream",
+    "audit_source",
+    "audit_extractor",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
@@ -193,8 +197,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
   // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
-  // once and drops), the list's date range (`from`, `to`) and the filter row of its
-  // passage search (the `passage_` keys).
+  // once and drops), the list's date range (`from`, `to`) and the filter row and facet
+  // filters of its passage search (the `passage_` keys).
   knowledge: [
     "doc",
     "mark",
@@ -219,6 +223,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_folder",
     "passage_source",
     "passage_date",
+    "passage_facets",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
@@ -780,6 +785,7 @@ export interface AppState {
       sessionId?: string;
       namespace?: string;
       exact?: boolean;
+      memoryId?: string;
       versions?: [string, string];
       from?: "session";
     },
@@ -1008,7 +1014,10 @@ export const useStore = create<AppState>((set, get) => ({
     const agent = opts?.agent || "";
     const owner =
       opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
-    const scope = opts?.namespace || opts?.exact ? { namespace: opts.namespace, exact: !!opts.exact } : null;
+    const scope =
+      opts?.namespace || opts?.exact || opts?.memoryId
+        ? { namespace: opts.namespace, exact: !!opts.exact, memoryId: opts.memoryId }
+        : null;
     set({
       inspectedMemoryKey,
       inspectedAgent: agent,

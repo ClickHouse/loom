@@ -1,0 +1,16 @@
+# Source extractors whose audited precision is below the floor: their links serve as leads
+# until a new version passes. The knowledge_source_governance pass counts them, and its
+# process reports the count for an hour after each pass.
+groups:
+  - name: loom-links
+    rules:
+      - alert: LoomExtractorBelowPrecisionFloor
+        expr: max(loom_extractors_below_floor{job="__JOB__"}) > 0
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Source extractor versions below the precision floor: {{ $value }}"
+          description: "Their audited precision's Wilson lower bound is under knowledge_extractor_precision_floor, so their links serve as leads. The admins' worklist names each one (extractor_audit_due)."
+          runbook_url: __RUNBOOK_URL__#loomextractorbelowprecisionfloor

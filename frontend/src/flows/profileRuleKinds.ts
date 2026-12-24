@@ -12,7 +12,7 @@ export interface ProfileRulePreset {
 }
 
 export interface ProfileRuleKind {
-  key: "links" | "trust" | "extractors" | "container" | "facets";
+  key: "links" | "trust" | "extractors" | "container" | "facets" | "blocks" | "boilerplate" | "backports";
   /** The list's heading. */
   label: string;
   /** What the list is for, under its heading. */
@@ -32,6 +32,10 @@ export interface ProfileRuleKind {
   /** Whole rules "Add rule" offers in a menu, each opening the dialog prefilled with it, in
    *  place of `template`'s one. */
   templates?: readonly ProfileRulePreset[];
+  /** The source kinds whose profile holds the key; every kind when absent. */
+  kinds?: readonly string[];
+  /** What the dialog says of a rule `name` gives no name; "A rule needs an id" when absent. */
+  unnamed?: string;
 }
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -79,10 +83,25 @@ function extractorPresets(
     .map((d) => ({ label: `Default ${d.id} v${d.version}`, rule: { default: d.id } }));
 }
 
-/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it. */
+/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it,
+ *  with `, class contact` for a field whose values a field class masks. */
 function facetSummary(rule: ProfileRule): string {
   const inner = (rule.rule ?? {}) as Record<string, unknown>;
-  return `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+  const line = `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+  return text(rule.field_class) ? `${line}, class ${text(rule.field_class)}` : line;
+}
+
+const BACKPORT_PATTERNS = [
+  ["head_branch", "head branch"],
+  ["title", "title"],
+] as const;
+
+/** `head branch backport/(?P<n>[0-9]+), labels backport; number from head_branch`. */
+function backportSummary(rule: ProfileRule): string {
+  const parts = BACKPORT_PATTERNS.filter(([key]) => text(rule[key])).map(([key, word]) => `${word} ${text(rule[key])}`);
+  const labels = Array.isArray(rule.labels) ? rule.labels.map(text).filter(Boolean) : [];
+  if (labels.length > 0) parts.push(`labels ${labels.join(", ")}`);
+  return `${parts.join(", ")}; number from ${text(rule.reference)}`;
 }
 
 /** One whole rule per facet rule kind, in the order the server lists the kinds. */
@@ -162,6 +181,58 @@ const FACET_TEMPLATES: readonly ProfileRulePreset[] = [
       rule: { kind: "capture", pattern: "\\b(?P<value>[A-Z]{2,5}-[0-9]{1,6})\\b" },
     },
   },
+  {
+    label: "block",
+    rule: {
+      id: "outcome",
+      field: "outcome",
+      type: "keyword",
+      rule: { kind: "block", block: "verdict", key: "outcome" },
+    },
+  },
+  {
+    label: "stack_signature",
+    rule: {
+      id: "crash",
+      field: "crash_signature",
+      type: "keyword",
+      rule: { kind: "stack_signature", heading: "Stack trace", frames: 5 },
+    },
+  },
+  {
+    label: "dictionary",
+    rule: {
+      id: "error_name",
+      field: "error_name",
+      type: "keyword",
+      rule: {
+        kind: "dictionary",
+        input: "error_code",
+        source_uri: "kb://acme/error-codes.csv",
+        dataset_id: "ds_...",
+        key_column: "code",
+        value_column: "name",
+      },
+    },
+  },
+];
+
+/** `verdict (kv): outcome, related; 1 author`: the marker, format, keys and listed authors. */
+function blockSummary(rule: ProfileRule): string {
+  const fields = Object.keys((rule.fields ?? {}) as Record<string, unknown>);
+  const authors = Array.isArray(rule.authors) ? rule.authors.length : 0;
+  return `${text(rule.marker)} (${text(rule.format)}): ${fields.join(", ")}; ${authors} ${authors === 1 ? "author" : "authors"}`;
+}
+
+/** `heading Sent from the tracker` or `pattern <re>`. */
+function boilerplateSummary(rule: ProfileRule): string {
+  return text(rule.heading) ? `heading ${text(rule.heading)}` : `pattern ${text(rule.pattern)}`;
+}
+
+/** One whole strip rule per way of naming the text. */
+const BOILERPLATE_TEMPLATES: readonly ProfileRulePreset[] = [
+  { label: "Heading", rule: { id: "footer", heading: "Sent from the tracker" } },
+  { label: "Pattern", rule: { id: "unsubscribe", pattern: "(?m)^To unsubscribe, .*$" } },
 ];
 
 export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
@@ -220,5 +291,48 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
     name: byId,
     summary: facetSummary,
     templates: FACET_TEMPLATES,
+  },
+  {
+    key: "blocks",
+    label: "Blocks",
+    caption:
+      "Machine blocks, such as a bot's verdict, read of each item: the last valid block by a listed author sets facets of kind block, and a key's link states links.",
+    template: {
+      id: "verdict",
+      version: 1,
+      marker: "verdict",
+      format: "kv",
+      fields: { outcome: { type: "keyword" } },
+      required: ["outcome"],
+      authors: ["review-bot@example.com"],
+    },
+    name: byId,
+    summary: blockSummary,
+  },
+  {
+    key: "boilerplate",
+    label: "Boilerplate",
+    caption:
+      "Template text removed from each item before it is stored: a heading's section, or each match of a pattern.",
+    template: BOILERPLATE_TEMPLATES[0].rule,
+    name: byId,
+    summary: boilerplateSummary,
+    templates: BOILERPLATE_TEMPLATES,
+  },
+  {
+    key: "backports",
+    label: "Backport rules",
+    caption:
+      "Pull requests that carry another to an older line: the first rule whose head branch and title patterns match, with every label it names, links the pull request to the original numbered by the group n of its reference pattern.",
+    template: {
+      name: "release-backport",
+      head_branch: "backport/[^/]+/(?P<n>[0-9]+)",
+      labels: [],
+      reference: "head_branch",
+    },
+    name: (rule) => text(rule.name),
+    summary: backportSummary,
+    kinds: ["github"],
+    unnamed: "A rule needs a name",
   },
 ];

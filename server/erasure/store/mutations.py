@@ -192,6 +192,8 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.item_link_ends": "owner_doc",
     "loom.address_aliases": "owner_doc",
     "loom.address_alias_owners": "owner_doc",
+    # A link's target check goes with the link: a held owner keeps it.
+    "loom.link_target_checks": "owner_doc",
     # An item's facet values and the record of what was derived from it.
     "loom.document_facets": "doc",
     "loom.document_facet_items": "doc",
@@ -475,6 +477,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions
         "loom.speaker_suppressions",  # a namespace's entries, a few KB each
+        # The older versions of a membership row that named an erased user, beside the
+        # rewrite that left them out: a few rows among every source's memberships.
+        "loom.knowledge_group_members",
         # A code hook's events: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.code_hook_events",
@@ -506,12 +511,13 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Copies of a code namespace's declaration heads and member lines: every version
         # goes at once, and the table has no projection.
         "loom.ontology_code_refs",
-        # Links, aliases, facet values, derivation records and audit samples: unpartitioned,
-        # so a namespace's rows sit in every part and a mutation would rewrite them all; the
-        # user steps and the privacy purge delete them lightweight too. No projection, for
-        # good.
+        # Links, their target checks, aliases, facet values, derivation records and audit
+        # samples: unpartitioned, so a namespace's rows sit in every part and a mutation
+        # would rewrite them all; the user steps and the privacy purge delete them
+        # lightweight too. No projection, for good.
         "loom.item_links",
         "loom.item_link_ends",
+        "loom.link_target_checks",
         "loom.address_aliases",
         "loom.address_alias_owners",
         "loom.document_facets",

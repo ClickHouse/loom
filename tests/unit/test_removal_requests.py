@@ -250,8 +250,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     from server.memory.app import handlers as memory_handlers
 
-    async def by_id(input: Any) -> Any:
-        return w.memories.get(input.memory_id, SimpleNamespace(found=False, namespace=None))
+    async def by_id(input: Any, *, in_namespace: str) -> Any:
+        # As the read by id answers it: the row of the namespace the request names.
+        held = w.memories.get(input.memory_id)
+        found = held is not None and held.namespace == in_namespace
+        return held if found else SimpleNamespace(found=False)
 
     monkeypatch.setattr(memory_handlers, "handle_memory_get_by_id", by_id)
 
@@ -1050,7 +1053,6 @@ async def test_a_failed_registration_hands_back_under_the_erasures_since_the_rea
 
     monkeypatch.setattr(speaker_saga, "authorize", AsyncMock(return_value="scope"))
     monkeypatch.setattr(speaker_saga, "prepare", prepare)
-    monkeypatch.setattr(erasure_handlers, "require_speaker_rollout", AsyncMock())
     refused = AsyncMock(side_effect=RuntimeError("not registered"))
     monkeypatch.setattr(erasure_handlers, "run_erasure_detached", refused)
     body = ErasureRequestInput(

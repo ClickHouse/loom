@@ -6,21 +6,22 @@ writes it (`source_sync_notion.read_page`, `write_page`).
 Every turn first handles again the pages a failure that may pass put off, then reads what
 changed since the stamp: the search's pages edited after it, newest first, in a round
 that resumes where the last turn's end left it. Rows are pages, so the search lists an
-edited row too. Then it goes on with the generation, the reading of the whole workspace
-that spans turns (`kinds.notion` tells its state): the search's every page, then its
-every data source, then a queue of the pages, databases, data sources and windows of a
+edited row too. Then it goes on with the source's id pass when it is due
+(`source_sync_notion_unshare`), and with the generation, the reading of the whole
+workspace that spans turns (`kinds.notion` tells its state): the search's every page, then
+its every data source, then a queue of the pages, databases, data sources and windows of a
 data source's rows by creation time found on the way. Each page is looked up once a
 generation (a query's row arrives whole); a read page's child pages and child databases
-join the queue, and a page whose stored copy has its revision has no block read: the
-pages and data sources it held when last read join the queue in its place. A window's
-rows are read a result page at a time; a query the store answers incomplete is split by
-creation time until it answers whole, and one that fails is tried again by a later turn.
-Each page is handled once a generation, and its mark is written after its outcome, so a
-page a turn stops at is handled again. A turn stops between items once the pass's budget
-is spent, and is marked cut; the next one resumes from the stored queue. A generation
-starts when the last one is done and a full reading is due, or when a full sync is asked
-for (once a request); a request to retry given-up pages gives them one more try in the
-current generation.
+join the queue, and a page whose stored copy has its revision has no block read, unless
+`source_sync_notion.refetch_unchanged` asks for it: the pages and data sources it held
+when last read join the queue in its place. A window's rows are read a result page at a
+time; a query the store answers incomplete is split by creation time until it answers
+whole, and one that fails is tried again by a later turn. Each page is handled once a
+generation, and its mark is written after its outcome, so a page a turn stops at is
+handled again. A turn stops between items once the pass's budget is spent, and is marked
+cut; the next one resumes from the stored queue. A generation starts when the last one is
+done and a full reading is due, or when a full sync is asked for (once a request); a
+request to retry given-up pages gives them one more try in the current generation.
 
 A page an exclusion keeps out, or one under a page or data source one keeps out, is not
 written and not read further; one whose place cannot be told (a refused or failed
@@ -49,6 +50,7 @@ from server.clients._checked_access import Credential
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
+from server.knowledge.app import source_sync_notion_unshare as unshare
 from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.notion import (
@@ -170,8 +172,9 @@ async def walk(
     """One workspace turn into `result`: the pages a failure put off, the changes since the
     stamp, then the generation as far as the pass's budget lets it go. Its state goes into
     `result.kind_state`."""
-    # The call keeps its read of every copy, searchable or not, as `result.copies`.
-    await sync.stored_copies_with_room(src, result)
+    # The call keeps its read of every copy, searchable or not, as `result.copies`, each
+    # searchable one whose revision has no turn map marked (`pages.stored_pages`).
+    await pages.stored_pages(src, result)
     copies = result.copies
     assert copies is not None  # a turn that names no listed addresses reads every copy
     queue = _stored_map(detail.get(QUEUE))
@@ -214,6 +217,14 @@ async def walk(
             began = parse_iso_aware(t.trav.started_at) or listed_at
             at = began - timedelta(seconds=pages.SETTLE_S)
             t.changes = Changes(since=sync.capped(iso_utc_ms(at), at))
+    except pages.TurnStop as stop:
+        pages.fail_turn(result, stop.error)
+    # Before the generation, whose budget would otherwise hold the source's bound back; the
+    # generation's retirement leaves the pages the pass retired, and they leave the map of
+    # pages, as the ones a generation finds gone do, so the next generation reads none.
+    for page_id in await unshare.id_pass(src, token, detail, run, result):
+        t.children.pop(page_id, None)
+    try:
         if t.trav.phase == "listing" and _goes_on(t):
             await _advance(t)
         if t.trav.phase == "retiring" and _goes_on(t):
@@ -336,7 +347,7 @@ def _retry_granted(t: _WorkspaceTurn, stored: Any) -> None:
 
 def _ends(e: notion.VendorError) -> None:
     """A rate limit or a refused token ends the turn."""
-    if pages.ends_turn(e):
+    if notion.ends_turn(e):
         raise pages.TurnStop(e) from e
 
 
@@ -584,15 +595,11 @@ async def _handle(
     f = pages.page_item(obj)
     uri = sync.bound_source_uri(t.src, sync.source_uri_of(f))
     prior = t.stored.get(page_id)
-    unsettled = bool(
-        prior
-        and prior["source_uri"] == uri
-        and not pages.settled(f["modifiedTime"], prior.get("read_at", ""))
-    )
     read = _Read()
     fetch_and_write = functools.partial(_fetch_and_write, t, f, uri, read)
+    refetch = pages.refetch_unchanged(f, prior, uri)
     if not await sync.sync_item(
-        t.src, f, uri, prior, t.run, t.result, fetch_and_write, refetch=unsettled
+        t.src, f, uri, prior, t.run, t.result, fetch_and_write, refetch=refetch
     ):
         return False
     if not read.done:
@@ -611,14 +618,13 @@ async def _fetch_and_write(t: _WorkspaceTurn, f: dict[str, Any], uri: str, read:
     if isinstance(found, str):
         outcome = found
     else:
-        blocks, content, skipped = found
         read.done = True
-        for child_id in convert.child_page_ids(blocks):
+        for child_id in convert.child_page_ids(found.blocks):
             _enqueue_page(t, child_id, f["id"])
-        for database_id in convert.child_database_ids(blocks):
+        for database_id in convert.child_database_ids(found.blocks):
             if notion.valid_id(database_id) and database_id not in t.queue:
                 t.queue[database_id] = f"db:{f['id']}"
-        outcome = await pages.write_page(t.src, t.result, f, uri, (content, skipped), read_at)
+        outcome = await pages.write_page(t.src, t.result, f, uri, found, read_at)
         if outcome == "written":
             t.written[f["id"]] = uri
     # A stop `sync_item` goes on from is a run of waits whose dependencies answered.
@@ -641,11 +647,11 @@ async def _changes(t: _WorkspaceTurn, since: str, listed_at: datetime) -> None:
     """What changed since `since`: the search's pages edited after it less the settle
     margin, newest first, in a round that the pass's bound, a failed request or a stop
     leaves for the next turn to resume (`Changes`). A page whose stored copy holds the
-    listed edit costs no read, and a row of an excluded data source none at all. Once the
-    round meets an edit before the margin, or the search's end, the newest edit its first
-    page listed is the next `since`, unless a search page of the round answered
-    incomplete: that turn is marked, and `since` stays for the next round to list the
-    same edits again."""
+    listed edit and has a turn map costs no read, and a row of an excluded data source
+    none at all. Once the round meets an edit before the margin, or the search's end, the
+    newest edit its first page listed is the next `since`, unless a search page of the
+    round answered incomplete: that turn is marked, and `since` stays for the next round
+    to list the same edits again."""
     margin = timedelta(seconds=pages.SETTLE_S)
     after = iso_utc_ms((parse_iso_aware(since) or listed_at) - margin)
     ch = t.changes
@@ -692,8 +698,9 @@ async def _edited(t: _WorkspaceTurn, obj: dict[str, Any], edited: str) -> bool:
         prior
         and edited == prior["source_revision"]
         and pages.settled(edited, prior.get("read_at", ""))
+        and not prior.get(pages.UNMAPPED)
     ):
-        return True  # its stored copy holds the edit
+        return True  # its stored copy holds the edit and its map
     return await _handle(t, page_id, _holder(obj, ""), again=True)
 
 
@@ -852,7 +859,7 @@ async def _window(
                 t.token, data_source_id, created_from=start, created_before=end, cursor=cursor
             )
         except notion.VendorError as e:
-            if pages.ends_turn(e):
+            if notion.ends_turn(e):
                 put_back(_window_entry(end, failed))  # the next turn runs it
                 raise pages.TurnStop(e) from e
             if e.refused:
@@ -940,7 +947,7 @@ async def _page_gone(t: _WorkspaceTurn, page_id: str) -> bool | None:
             return True
         holder = _holder(obj, "")
     except notion.VendorError as e:
-        if pages.ends_turn(e):
+        if notion.ends_turn(e):
             pages.fail_turn(t.result, e)
             return None
     except pages.TurnStop as stop:

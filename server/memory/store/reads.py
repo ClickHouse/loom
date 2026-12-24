@@ -72,6 +72,7 @@ from server.memory.store.sql import (
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
     PINNED_KEYS_CAP,
+    PROCEDURE_GUIDANCE_FIELDS,
     SERVED_VALUE,
     _is_full_row,
     attested_sql,
@@ -159,7 +160,8 @@ async def get_by_key(
     Under the wildcard agent several agents may hold the key: a live served row
     (`active`, `conflicted`) answers before a retired, proposed, duplicate or deleted
     one, the newest first within each, so an op that names a key and no agent acts on
-    the row a read serves, not on a namesake a resolve retired after it.
+    the row a read serves, not on a namesake a resolve retired after it. The key is read
+    over the namespace and the shadow rows the request may read, picked in the same order.
 
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most
@@ -286,7 +288,10 @@ async def _get_by_key(
         identity_clause = (
             "AND agent = {agent:String} AND user_id = {uid:String} AND session_id = {sid:String}"
         )
-        order_clause = ""
+        # A key may hold a head under the namespace and one under a shadow it reads: one
+        # is picked as the wildcard read picks it, and as the Postgres authority does.
+        shadowed = label_scope.reads_shadows(label, [identity.namespace])
+        order_clause = f"ORDER BY {WILDCARD_KEY_ORDER}" if shadowed else ""
     identity_clause += scope_and(scope, params)
     # The sort key goes in PREWHERE, applied per
     # part before the FINAL merge, so only the granules that hold the key
@@ -649,7 +654,11 @@ async def get_by_id(
             return None
         hydrated = _hydrate(head)
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
-    params: dict[str, Any] = {"mid": memory_id, "org": org}
+    try:
+        mid = str(UUID(memory_id))
+    except ValueError:
+        return None  # a text that is no id names no row, as under the other authority
+    params: dict[str, Any] = {"mid": mid, "org": org}
     label = await label_scope.scope(org, [namespace])
     names = label_scope.key_sql(label, params)  # the namespace names alone
     org_pred = f"AND org = {{org:String}} AND {names}" + scope_and(scope, params)
@@ -942,16 +951,33 @@ async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[
 
 
 async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
-    """Current guidance metadata and procedure lifecycle fields."""
-    from server.memory.store.sql import PROCEDURE_GUIDANCE_FIELDS
-
+    """Current guidance metadata. The heads Postgres serves also carry the procedure
+    lifecycle fields; from ClickHouse a reader that decides a procedure's guidance reads
+    them apart (`procedure_fields`)."""
     if not keys:
         return {}
     if pg.enabled():
         return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
-    columns = ", ".join(_GUIDANCE_COLUMNS)
-    rows = await _head_columns(keys, f"{columns}, {PROCEDURE_GUIDANCE_FIELDS}")
+    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS))
     return {identity_key(r): r for r in rows}
+
+
+async def procedure_fields(versions: Mapping[IdentityKey, int]) -> dict[IdentityKey, str]:
+    """Each key's `procedure_fields` (`sql.PROCEDURE_GUIDANCE_FIELDS`, '' for a head that is
+    no procedure) from ClickHouse, read only for the keys a caller found procedural: the
+    expression reads `value_json`, and reading that JSON column reads every dynamic path
+    stored in each granule it touches, whatever the row holds. A key whose head is no longer
+    the version `versions` names is left out: its fields are another revision's. Postgres
+    serves them with the head (`pg_memory.guidance_heads`)."""
+    if not versions:
+        return {}
+    rows = await _head_columns(list(versions), f"version, {PROCEDURE_GUIDANCE_FIELDS}")
+    fields: dict[IdentityKey, str] = {}
+    for r in rows:
+        key = identity_key(r)
+        if int(r["version"]) == versions.get(key):
+            fields[key] = r["procedure_fields"]
+    return fields
 
 
 # What a row is dated by: when it happened, as its writer stated it, else its write time.
@@ -1240,7 +1266,7 @@ KIND_HEAD_TEXT_CHARS = 400
 _KIND_HEADS_SQL = """
 SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
        memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
-       substringUTF8(value, 1, {chars:UInt32}) AS head_value, reach_removed
+       substringUTF8(value, 1, {chars:UInt32}) AS head_value, reach_removed, source_class
 FROM loom.memory FINAL
 WHERE org = {org:String} AND /*label*/
   AND memory_key IN {keys:Array(String)}
@@ -1282,6 +1308,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         # A value cut mid-escape is no JSON: claim_text keeps its raw text.
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
         reach_removed=tuple(r.get("reach_removed") or ()),
+        source_class=str(r["source_class"]),
     )
 
 
@@ -1296,8 +1323,8 @@ async def kind_heads(
     ch: _CHClient | None = None,
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
-    tags, writer, creation time, removal entries and the first 400 characters of their
-    value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
+    tags, writer, creation time, removal entries, class and the first 400 characters of
+    their value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
     duplicate or a proposal too), expired or past its validity or not, as a worklist
     ranking lists them.
     At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
@@ -1727,9 +1754,10 @@ async def get_many_by_keys(
     exclude_high_sensitivity: bool = False,
     max_value_chars: int | None = None,
 ) -> list[MemoryRow]:
-    """Bulk read: one round trip for N keys under one identity tuple. Under Postgres the
-    authority's heads (`pg_memory.heads_for_identity`), so a write ClickHouse has not
-    published reads as memory.get reads it.
+    """Bulk read under one identity tuple: locates N keys in one statement, then fetches the
+    located rows by `(memory_id, version)`. Under Postgres the authority's heads
+    (`pg_memory.heads_for_identity`), so a write ClickHouse has not published reads as
+    memory.get reads it.
 
     Used by memory.bulk_get, by procedure.match and procedure.list for their
     candidate bodies, by a search's `bodies="unit"` read, by the extraction
@@ -1777,8 +1805,8 @@ async def get_many_by_keys(
         columns=f"{_LOCATE_COLUMNS}, created_at",
     )
     rows = await _located(ch, body, params, memory_keys, strong=strong)
-    if not rows or all(_is_full_row(r) for r in rows):
-        return _hydrate_bulk(rows, max_value_chars)
+    if not rows:
+        return []
     # `strong`: the heads feed a write — memory.touch writes
     # a version row from each — so the fetch takes whole rows (every column
     # the builder carries forward), never bulk_get's subset: a missing column
@@ -1914,12 +1942,14 @@ def _keys_locate(
     if identity.session_id != "*" and not (wildcard_agent and identity.session_id == "-"):
         session_clause = "AND session_id = {sid:String}"
         params["sid"] = identity.session_id
-    # With any axis open, several identities may hold the same key: one row per
-    # key answers, picked as `get_by_key`'s wildcard read picks it
-    # (`WILDCARD_KEY_ORDER`), so memory.bulk_get answers each key as memory.get does.
+    # With any axis open, several identities may hold the same key, and a key may hold a
+    # head under the namespace and one under a shadow the request reads: one row per key
+    # answers, picked as `get_by_key` picks it (`WILDCARD_KEY_ORDER`), so memory.bulk_get
+    # answers each key as memory.get does.
     one_per_key = (
         f"ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
         if not (agent_clause and user_clause and session_clause)
+        or label_scope.reads_shadows(label, [identity.namespace])
         else ""
     )
     session_clause += scope_and(scope, params)
@@ -2200,7 +2230,7 @@ async def find_related_by_entities(
         """,
         params=related_params,
     )
-    if not rows or all("content_excerpt" in r for r in rows):
+    if not rows:
         return (source_entities, rows)
     # The scanned versions passed the whole condition; their excerpts need the names alone.
     excerpt_params: dict[str, Any] = {

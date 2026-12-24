@@ -7,8 +7,9 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { RecallLab } from "./RecallLab";
 
 // Recall with a time in the address: the search carries the time fields and makes no
-// read of today's text, each hit says what matched it and what happened to its key since,
-// and an answer without `coverage` is an error, never shown as the hits of then.
+// read of today's text, each hit says how its similarity was measured and what happened
+// to its key since, and an answer without `coverage` is an error, never shown as the
+// hits of then.
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -132,7 +133,7 @@ describe("Recall at another time", () => {
     expect(listMemories).toHaveBeenCalledTimes(1);
   });
 
-  it("marks each hit with what matched it, what happened since and when it was recorded", async () => {
+  it("marks each hit with how its similarity was measured, what happened since and when it was recorded", async () => {
     at("?known_as_of=2030-01-01T09:00:00Z");
     render(<RecallLab />);
     const table = await score();
@@ -146,7 +147,7 @@ describe("Recall at another time", () => {
     expect(within(words).getByText("by words")).toBeInTheDocument();
     expect(within(words).getByText("changed since")).toBeInTheDocument();
     expect(within(words).getByText("recorded 2029-12-29T08:00:00Z")).toBeInTheDocument();
-    // A hit matched by its words has no measured similarity.
+    // A `words` hit has no measured similarity.
     expect(within(words).queryByText("0.000")).not.toBeInTheDocument();
 
     // A withheld hit shows why, and no text.
@@ -184,7 +185,7 @@ describe("Recall at another time", () => {
     expect(screen.queryByText(/more versions than one read counts/)).not.toBeInTheDocument();
   });
 
-  it("says which kind a search cut short may miss, the private rows or the shared copies", async () => {
+  it("says which kind a search cut short may miss, the namespace's own rows or the shared copies", async () => {
     // A search lists `cut` for each kind whose candidates may be missing.
     vi.mocked(searchMemory).mockResolvedValue({
       results: HITS,

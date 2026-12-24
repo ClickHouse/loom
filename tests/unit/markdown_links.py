@@ -56,6 +56,11 @@ def links(path: Path) -> list[str]:
     return LINK.findall(FENCE.sub("", path.read_text()))
 
 
+def prose(page: str) -> str:
+    """A page's words outside its fences and code spans, on one line."""
+    return " ".join(re.sub(CODE_SPAN, "`", FENCE.sub("", page), flags=re.DOTALL).split())
+
+
 def rendered(heading: str) -> str:
     """A heading's text as the docs site renders it: the text of its inline CommonMark."""
     tokens = _COMMONMARK.parseInline(heading)[0].children or []

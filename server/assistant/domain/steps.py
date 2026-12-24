@@ -1,7 +1,7 @@
 """What an assistant answer is doing, as steps a person follows: one per tool call, plus
 the host's own steps, each with a phase and a one-line label. A label is built only from
 catalogue source names a search resolved, the title of the document a read returned and
-fixed words per op and per corpus, never from the model's text or a result's body. A SQL
+fixed words per op and per corpus, never from the model's text or a result's body. A
 query's step also shows the statement it ran, never its rows. Pure: authenticated calls
 and receipts belong to the app layer (docs/architecture/assistant.md#steps)."""
 
@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from server.assistant.domain.citations import statement_ran
+from server.assistant.domain.citations import query_statement
 from server.assistant.domain.searched import page_handle, skips_documents
 
 Phase = Literal[
@@ -25,8 +25,8 @@ LABEL_MAX: Final = 80  # not a setting: one line of a progress display
 class Step:
     """One step of an answer: the op it called ("" for a host step), whether it succeeded,
     who started it (`host_context`, `model_tool` or `host`), how long it took, its phase,
-    and its label, plain text of at most `LABEL_MAX` characters. A SQL query's step also
-    carries the statement it ran, as its result returned it (`statement_ran`)."""
+    and its label, plain text of at most `LABEL_MAX` characters. A query's step also
+    carries the statement it ran, as its result returned it (`query_statement`)."""
 
     op: str
     ok: bool
@@ -76,6 +76,7 @@ PHASE_BY_OP: Final[Mapping[str, Phase]] = {
     "grants.list": "reading",
     "memory.aggregate": "counting",
     "insights.query": "counting",
+    "knowledge.query": "counting",
 }
 
 # The fixed words of each op's step, for a call whose label names nothing it read.
@@ -116,6 +117,7 @@ LABEL_BY_OP: Final[Mapping[str, str]] = {
     "grants.list": "Reading the grants",
     "memory.aggregate": "Counting memories",
     "insights.query": "Running a SQL query",
+    "knowledge.query": "Counting documents",
 }
 
 # A failed step's words: its phase alone, never what it asked for.
@@ -166,7 +168,7 @@ def step_of(
     result = result or {}
     label = _label(op, arguments, result)
     # The statement alone, never the result's rows.
-    statement = statement_ran(arguments, result) if op == "insights.query" else ""
+    statement = query_statement(op, arguments, result)
     return Step(op, True, origin, duration_ms, phase, label, statement or None)
 
 

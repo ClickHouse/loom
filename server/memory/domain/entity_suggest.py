@@ -110,10 +110,21 @@ class PairRow:
     decided_at: datetime | None
     revoked_at: datetime | None
     version: int
+    # A decision row's principals and class, read only where a decision is served or
+    # written again; '' on every other read.
+    actor: str = ""
+    source_class: str = ""
+    revoked_by: str = ""
+    revoke_reason: str = ""
 
     @property
     def ends(self) -> tuple[str, str]:
         return (self.left, self.right)
+
+    @property
+    def in_force(self) -> bool:
+        """A decision row not revoked."""
+        return bool(self.decision_id) and self.revoked_at is None
 
 
 @dataclass(frozen=True, slots=True)

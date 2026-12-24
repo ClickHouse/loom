@@ -410,7 +410,8 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
                 distance=0.0,
                 similarity=0.0,
                 rank_score=0.0,
-                valid_at=str(r.get("created_at") or "")[:19],
+                # The fact's own date: its write date would show an imported old fact as the newest.
+                valid_at=str(r.get("valid_at") or r.get("created_at") or "")[:19],
                 created_at=str(r.get("created_at") or "")[:10],
                 version=int(r.get("version") or 0),
                 status=str(r.get("status") or "active"),

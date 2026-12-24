@@ -18,12 +18,13 @@ An add of follow and propose items alone needs none, since nothing of a followed
 offered channel is read before its notice is confirmed, and an offered one is read once
 a person adds the app; Loom never joins a channel. `add --private-channels
 members|namespace` reads private channels on a restricted namespace, and `namespace`
-access needs `--audience-attested`; both are set when the source is added. A field an
-older server did not apply ends the command with 1. `add --retention-days` and
-`--retention-scope` set the retention a source starts with, `add --rule-json` the
-exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
-read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
-retention` and `loom sources rules` change them later.
+access needs `--audience-attested`; both are set when the source is added, as is a
+`linear` source's `--private-teams-attested`, which its `private_teams` access `namespace`
+(`--kind-option`) needs. A field an older server did not apply ends the command with 1.
+`add --retention-days` and `--retention-scope` set the retention a source starts with,
+`add --rule-json` the exclusion rules, and `--follow-store` makes a recording source
+delete what Zoom deleted, read back with `knowledge.source.inspect` after the add; the SDK
+CLI's `loom sources retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
@@ -38,7 +39,9 @@ copies withheld for a stale access list and documents not stored without one. `a
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
-the command prints the preview and the command that confirms it, and exits 2. `exclude`
+the command prints the preview and the command that confirms it, and exits 2.
+`--identity-stream` turns on the identity turns that read the source's users and groups,
+and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
 again. A pause, a resume, a refresh and a removal of a worker source, and the pause of a
@@ -199,6 +202,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         metavar="SECONDS",
         help="With --access mirrored: seconds a copy's access list is trusted after the worker "
         "read it; left out, the deployment's default",
+    )
+    p_assign.add_argument(
+        "--identity-stream",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Whether the worker also reads the source's users and groups, in identity turns "
+        "of their own: users become entity records of --identity-kind, and with --access "
+        "mirrored a group entry admits the group's members. Left out: off for a new source, "
+        "and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
+        "--identity-kind",
+        default=None,
+        metavar="KIND",
+        help="The entity kind the source's users are recorded as, one the namespace defines. "
+        "Left out: person for a new source, and an assigned source keeps its own",
     )
     p_assign.add_argument(
         "--preview-sha256",
@@ -392,6 +411,7 @@ def _register_add(ssub: Any) -> None:
     )
     _attesting(p_add)
     _private_channels(p_add)
+    _private_teams(p_add)
     _kind_option(p_add)
     _rating(p_add)
     p_add.set_defaults(func=_cmd_add)
@@ -417,25 +437,42 @@ def _private_channels(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _private_teams(p: argparse.ArgumentParser) -> None:
+    # On add only: a source's access is set when it is added.
+    p.add_argument(
+        "--private-teams-attested",
+        action="store_true",
+        default=False,
+        help="linear: attest that every reader of the namespace may read the issues of the "
+        'private teams the source reads, which --kind-option private_teams:=\'{"access": '
+        '"namespace"}\' needs; only a person gives it',
+    )
+
+
 def _private_options(args: argparse.Namespace) -> dict[str, Any]:
-    """The `kind_options` the private-channel and private-repository flags give."""
+    """The `kind_options` the private-channel, private-team and private-repository flags
+    give."""
     out: dict[str, Any] = {}
     if access := getattr(args, "private_channels", None):
         out["private_channels"] = {"access": access}
     if getattr(args, "audience_attested", False):
         out["audience_attested"] = True
+    if getattr(args, "private_teams_attested", False):
+        out["private_teams_attested"] = True
     if getattr(args, "private_repositories_attested", None):
         out["private_repositories_attested"] = True
     return out
 
 
 def _private_flags(args: argparse.Namespace) -> list[str]:
-    """The run's private-channel and private-repository flags, for a command that runs it
-    again."""
+    """The run's private-channel, private-team and private-repository flags, for a command
+    that runs it again."""
     access = getattr(args, "private_channels", None)
     flags = option("--private-channels", access) if access else []
     if getattr(args, "audience_attested", False):
         flags.append("--audience-attested")
+    if getattr(args, "private_teams_attested", False):
+        flags.append("--private-teams-attested")
     if getattr(args, "private_repositories_attested", None):
         flags.append("--private-repositories-attested")
     return flags
@@ -2801,9 +2838,12 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--max-documents", args.max_documents),
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
+        ("--identity-kind", args.identity_kind),
     ):
         if given is not None:
             words += option(flag, str(given))
+    if args.identity_stream is not None:
+        words.append("--identity-stream" if args.identity_stream else "--no-identity-stream")
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -2876,11 +2916,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     }
     if args.max_documents is not None:
         body["max_documents"] = args.max_documents
-    # Sent only when given: a re-sent assignment keeps the source's access and bound.
-    if args.access is not None:
-        body["access"] = args.access
-    if args.permission_lag_bound_s is not None:
-        body["permission_lag_bound_s"] = args.permission_lag_bound_s
+    # Sent only when given: a re-sent assignment keeps the source's access, bound and
+    # identity options.
+    for field in ("access", "permission_lag_bound_s", "identity_stream", "identity_kind"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -3552,6 +3592,24 @@ def _key_line(key: Mapping[str, Any]) -> str:
     return _one_line(f"    key {key.get('kind')}:{key.get('value')} {_span(key)}")
 
 
+def _strip_line(strip: Mapping[str, Any]) -> str:
+    """One passage a previewed strip rule removes from an item's stored text, as
+    `start-end` characters of it."""
+    return _one_line(
+        f"    strip {strip.get('rule')} {strip.get('start')}-{strip.get('end')} "
+        f"{strip.get('excerpt')!r}"
+    )
+
+
+def _block_line(block: Mapping[str, Any]) -> str:
+    """One machine block a previewed block rule reads, with its author and whether it
+    counts."""
+    state = str(block.get("reason") or block.get("state"))
+    if block.get("state") == "valid" and not block.get("trusted"):
+        state = "untrusted"
+    return _one_line(f"    block {block.get('block')} by {block.get('author') or '?'}: {state}")
+
+
 def _facet_line(facet: Mapping[str, Any]) -> str:
     sign = {"added": "+", "removed": "-"}.get(str(facet.get("change")), " ")
     return _one_line(
@@ -3577,8 +3635,10 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     """A profile preview in words: how many items it read, the rule changes, the totals,
     then each listed item with its added (+), rewritten (~) and removed (-) links, its
     facet values (+ added, - removed, unchanged), what it dropped, its reference
-    extractors' matches (*) and the exact keys its chunks would get (key), then the
-    stored items the apply's backfill would re-derive, where the answer counts any."""
+    extractors' matches (*), the exact keys its chunks would get (key), the passages its
+    strip rules remove (strip), its machine blocks (block) and whether only a fetch makes
+    it whole, then the stored items the apply's backfill would re-derive, where the
+    answer counts any."""
     sampled = int(preview.get("sampled") or 0)
     lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
     for key, changes in sorted((preview.get("rules") or {}).items()):
@@ -3606,8 +3666,12 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
         lines += [_key_line(k) for k in keys]
         if (more := int(item.get("keys_total") or 0) - len(keys)) > 0:
             lines.append(f"    {more} more key{'' if more == 1 else 's'}")
+        lines += [_strip_line(strip) for strip in item.get("stripped") or ()]
+        lines += [_block_line(block) for block in item.get("blocks") or ()]
+        if item.get("refetch"):
+            lines.append("    refetch: a changed strip rule left text only a fetch restores")
     if preview.get("truncated"):
-        lines.append("  more items, links, facets or keys than listed")
+        lines.append("  more items, links, facets, keys, strips or blocks than listed")
     backfill = preview.get("backfill")
     n = backfill.get("items") if isinstance(backfill, dict) else None
     # 0 when no class changes, and where the source's sync counts are not shown

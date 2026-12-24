@@ -54,9 +54,10 @@ from pydantic.fields import FieldInfo
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
+from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
-from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
@@ -155,6 +156,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # How many top per-item hits a search asked to recheck live, as sent; a bounded number.
         # A request that rechecked a hit read mirrored copies, so its marked row drops it.
         "recheck_permissions",
+        # The facet fields a search counted: field names a source profile declares, never
+        # values (`facets`, whose values may name people, is not one).
+        "facet_counts",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -752,7 +756,7 @@ def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> di
 
 # The keys a call carries whatever its op declares: its identity, the keys the transports
 # read, and the mark `redact_args` adds.
-_ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
+_ANY_OP_KEYS = CARRIED_KEYS | {_RESTRICTED}
 
 
 def _read_of_any_op(key: Any, value: Any) -> bool:
@@ -1067,19 +1071,49 @@ def bounded_error(error: BaseException | str) -> tuple[str, str]:
         return "unknown", ""
 
 
+# What `validation_error_text` ends with when it leaves out an error that does not fit.
+_MORE_ERRORS = "; …"
+
+
+def _row_keeps(place: list[Any]) -> bool:
+    """Whether an error text `bounded_error` bounds holds `place` as it is: written with
+    `.` between its segments, within `LINE_PLACE_CHARS`, and holding nothing the bound
+    changes (white space other than single spaces between words, a quote mark)."""
+    text = ".".join(str(x) for x in place)
+    return (
+        len(text) <= LINE_PLACE_CHARS
+        and " ".join(text.split()) == text
+        and not ("'" in text or '"' in text)
+    )
+
+
 def validation_error_text(errors: list[dict[str, Any]]) -> str:
     """`field: message` per pydantic error, '; '-joined, the failing field
     first so it survives `bounded_error`'s first-line, 200-character bound
-    (a VALIDATION_FAILED row says which field). Takes the
-    JSON-safe list `validation_errors()` builds for the 422 body, so the
-    response and the two ledgers describe the failure in the same words."""
+    (a VALIDATION_FAILED row says which field). A field names each segment whole or not
+    at all: a key, field name or label the bound would cut or change (`_row_keeps`) ends
+    the field at its parent, and an index never ends it. A note after the field says so,
+    as does the note a listed message ends with (`line_place`); the bound then cuts only
+    the message. The errors after the first follow in order while each fits the bound
+    whole: the text ends at the first that does not, and `; …` ends a text that leaves
+    errors out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so
+    the response and the two ledgers describe the failure in the same words."""
     parts: list[str] = []
     for err in errors or []:
         if not isinstance(err, dict):
             continue
-        loc = ".".join(str(x) for x in (err.get("loc") or ())) or "body"
-        parts.append(f"{loc}: {err.get('msg') or err.get('type') or 'invalid'}")
-    return "; ".join(parts)
+        said = str(err.get("msg") or err.get("type") or "invalid")
+        at, note, msg = line_place(err.get("loc") or (), said, fits=_row_keeps)
+        loc = ".".join(str(x) for x in at) or "body"
+        parts.append(f"{loc}{note}: {msg}")
+    text = parts[0] if parts else ""
+    for count, part in enumerate(parts[1:], start=2):
+        # Room for the mark the text ends with when a later error does not fit.
+        mark = _MORE_ERRORS if count < len(parts) else ""
+        if len(text) + len("; ") + len(part) + len(mark) > _MAX_ERROR_CHARS:
+            return text + _MORE_ERRORS
+        text += "; " + part
+    return text
 
 
 def _retrieval_work_columns(work: Any) -> dict[str, str]:
@@ -1680,6 +1714,15 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "insights.query": {
         "columns": "the columns of `rows`",
         "doc_sets": "the document sets the statement read",
+    },
+    "knowledge.query": {
+        "columns": "the columns of `rows`",
+        "row_ids": "the dataset row ids of each of `rows`",
+        "incomplete": "why the result may not cover the source, one reason per dataset",
+    },
+    "grants.list": {
+        "defined_field_classes": "the field classes the deployment defines, built in and "
+        "named in `field_classes_custom`, which a grant may list; not the grants of `rows`",
     },
     "namespace.audit": {"skipped": _SKIPPED},
     "namespace.validate": {"skipped": _SKIPPED},

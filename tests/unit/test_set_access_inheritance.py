@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -1047,7 +1048,7 @@ async def test_a_restricted_branch_reads_its_own_new_join_policy_at_once(
     monkeypatch.setattr(nc, "branch_access", BRANCH_ACCESS)
     rules = {ns: (True, False, policy) for ns, policy in world.policies.items()}
     try:
-        nc._kept(ORG, rules, None)
+        nc._kept(ORG, rules, None, time.monotonic())
         with pytest.raises(ValidationError):
             await _call(B1, inherits_trunk_access=True, dry_run=True)
         await _call(B1, join_policy="approval")

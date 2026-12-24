@@ -24,13 +24,15 @@ Name who answers for a shared memory or a document and how often it is reviewed,
 | `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
 | `steward` | `str \| None` | `None` | A Loom account that holds a writer or admin grant on the namespace, or `group:<id>` of a live group. '' names nobody. |
 | `review_every_days` | `int \| None` | `None` | Days between reviews: 30 to 730, or 0 to end stewardship of the item. |
+| `dry_run` | `bool` | `False` | True to judge the assignment and write nothing: the answer is what the call would leave, and a refusal is the one it would get. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `changed` | `bool` | False when the stored assignment already says what was sent: nothing was written. |
-| `item` | `StewardshipItem \| None` | The target as it reads now; null for a target that was never assigned. |
+| `changed` | `bool` | True when the call wrote the assignment, or a dry run of it would; false when the stored assignment already says what was sent. |
+| `item` | `StewardshipItem \| None` | The target as it reads after the call, or as a dry run would leave it; null for a target that was never assigned. |
+| `dry_run` | `bool` | True when the call was a dry run: nothing was written. |
 
 ## `stewardship.get`
 

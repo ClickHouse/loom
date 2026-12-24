@@ -390,6 +390,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_params=params,
         event_type=input.event_type,
         actors=input.actor,
+        resolver_memory_ids=input.resolver_memory_ids,
         since=input.since,
         until=input.until,
         document=document,

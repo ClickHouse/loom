@@ -519,7 +519,9 @@ class _World:
                 world.rows = [r for r in world.rows if r.memory_key != key]
                 world.add(key, source_resource_id=inp.source_resource_id, version=9)
 
-        async def mem_update(inp):
+        async def mem_update(inp, *, in_namespace):
+            # The write names the namespace of the row the run read.
+            assert in_namespace in {r.namespace for r in world.rows if r.memory_id == inp.memory_id}
             if world.refuse_update:
                 raise world.refuse_update
             if inp.memory_id in world.value_moved:
@@ -2327,8 +2329,9 @@ async def test_each_write_leaves_the_audit_row_the_transport_would(monkeypatch) 
     ]
     record_subject = next(s for e, _, s in world.audits if e == "decision.record")
     assert record_subject["agent"] == "loom-decisions"
-    # The decision's text is hashed, never stored: the audit log is not erased.
-    assert set(record_subject["scenario"]) == {"sha256", "chars"}
+    # The decision's text keeps its length alone, never the text or a hash of it: the audit
+    # log is not erased and a hash of a short text confirms a guess of it.
+    assert set(record_subject["scenario"]) == {"chars"}
     assert len(world.updates) == 1
 
 
@@ -2918,27 +2921,6 @@ async def test_a_refused_record_is_listed_once_and_counted(monkeypatch, capsys) 
     assert f"dropped [{SECTION}] {_key(c)}: refused: BLACKLISTED" in out
 
 
-def _fake_fallback(monkeypatch, answers: list[str]) -> None:
-    """A real provider configured (inferred `openai`) whose fallback with no key answered:
-    each window's reply comes from the provider named in `answers`."""
-    from server.llm import client as llm_client
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "llm_provider", "openai")
-    monkeypatch.setattr(llm_client, "provider_key_missing", lambda provider: False)
-
-    class _Primary:
-        async def complete(self, *a: Any, **k: Any) -> Any:
-            provider = answers.pop(0)
-            return SimpleNamespace(
-                text=json.dumps({"decisions": [_candidate()]}),
-                stop_reason="",
-                provider=provider,
-            )
-
-    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _Routed(_Primary()))
-
-
 def test_a_document_that_fits_the_window_is_read_whole_across_its_sections() -> None:
     # 2,000 characters before the second heading: past a third of a 3,000-character window,
     # where windows() alone would close the window at the section change.
@@ -2962,31 +2944,6 @@ async def _two_windows(monkeypatch) -> None:
         ]
 
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
-
-
-@pytest.mark.asyncio
-async def test_a_window_the_fallback_fake_answered_is_dropped(monkeypatch) -> None:
-    world = _World(monkeypatch, [])
-    await _two_windows(monkeypatch)
-    _fake_fallback(monkeypatch, ["fake", "openai"])
-    report = await _run(window_chars=len(BODY) + 1)
-    assert [d.reason for d in report.dropped] == [de._FAKE_ANSWER]
-    assert len(world.recorded) == 1 and report.error == ""
-
-
-@pytest.mark.asyncio
-async def test_a_run_the_fallback_fake_answered_wholly_reads_nothing(monkeypatch) -> None:
-    world = _World(monkeypatch, [])
-    world.record("decision:gone", {"reasoning": "gone"})
-    await _two_windows(monkeypatch)
-    _fake_fallback(monkeypatch, ["fake", "fake"])
-    report = await _run(window_chars=len(BODY) + 1)
-    assert report.error == (
-        "no window was read: every model call failed, was answered by the fake model, came "
-        "back unreadable, or answered nothing and failed when read again"
-    )
-    assert cli.exit_code(report) == 1
-    assert world.recorded == [] and world.deletes == []
 
 
 @pytest.mark.asyncio
@@ -3171,12 +3128,24 @@ async def test_a_frozen_restatement_below_keys_of_many_rows_still_blocks(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("answers", "code"), [(["fake", "openai"], 2), (["openai", "openai"], 0)])
-async def test_a_partly_read_document_exits_2(monkeypatch, answers, code) -> None:
-    _World(monkeypatch, [])
+@pytest.mark.parametrize(("first_fails", "code"), [(True, 2), (False, 0)])
+async def test_a_partly_read_document_exits_2(monkeypatch, first_fails, code) -> None:
+    from server.llm import client as llm_client
+
+    world = _World(monkeypatch, [])
     await _two_windows(monkeypatch)
-    _fake_fallback(monkeypatch, answers)
+    failures = [httpx.ConnectError("down")] if first_fails else []
+
+    class _Model:
+        async def complete(self, *a: Any, **k: Any) -> Any:
+            if failures:
+                raise failures.pop()
+            text = json.dumps({"decisions": [_candidate()]})
+            return SimpleNamespace(text=text, stop_reason="")
+
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _Routed(_Model()))
     report = await _run(window_chars=len(BODY) + 1)
+    assert len(world.recorded) == 1
     assert report.error == "" and cli.exit_code(report) == code
 
 

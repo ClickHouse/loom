@@ -83,6 +83,9 @@ PASSTHROUGH: Final = (
     "snippet_chars",
     "linked_to",
     "not_linked",
+    "facets",
+    "facet_counts",
+    "facet_values",
 )
 
 
@@ -241,8 +244,9 @@ async def build_plan(
     knowledge scope and source access are prepared after the consent is narrowed,
     unless the knowledge section does not run; at a record time the knowledge section
     reads the addressed namespace's passages then, and what that read cannot honour is
-    refused here. The link filters are compiled before the knowledge scope is prepared
-    (`compile_links`), so a filter they refuse refuses the request."""
+    refused here. The link filters and facets are compiled before the knowledge scope is
+    prepared (`compile_links`, `compile_facets`), so a filter or facet they refuse refuses
+    the request."""
     from server.knowledge.app import past_time as knowledge_past
     from server.knowledge.app.knowledge_search import resolve_scope
 
@@ -525,6 +529,8 @@ def knowledge_input(
         rewrite=input.rewrite,
         known_as_of=known_as_of,
         recheck_permissions=recheck_permissions,
+        # The one hit field the search reads only when named; the transport projects the rest.
+        fields=["facets"] if "facets" in (input.fields or ()) else None,
         **{name: getattr(input, name) for name in PASSTHROUGH},
     )
 
@@ -532,14 +538,25 @@ def knowledge_input(
 async def _linked_knowledge(
     input: KnowledgeSearchInput, repo_namespace: str, scope: SearchScope | None
 ) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
-    """`_prepare_knowledge`, with `input`'s link filters compiled onto it first, outside
-    the preparation, whose error only the knowledge section would report: a filter they
-    refuse refuses the request. The search reads the scope they were compiled over."""
-    from server.knowledge.app.knowledge_search import compile_links, link_filtered, resolve_scope
+    """`_prepare_knowledge`, with `input`'s link filters and facets compiled onto it first,
+    outside the preparation, whose error only the knowledge section would report: a
+    filter or facet they refuse refuses the request, as on knowledge.search. The search
+    reads the scope they were compiled over."""
+    from server.knowledge.app.knowledge_search import (
+        compile_facets,
+        compile_links,
+        faceted,
+        link_filtered,
+        resolve_scope,
+    )
 
-    if link_filtered(input):
+    links, facets = link_filtered(input), faceted(input)
+    if links or facets:
         scope = scope or await resolve_scope(input)
-        await compile_links(input, scope=scope)
+        if links:
+            await compile_links(input, scope=scope)
+        if facets:
+            await compile_facets(input, scope=scope)
     return await _prepare_knowledge(input, repo_namespace, scope)
 
 

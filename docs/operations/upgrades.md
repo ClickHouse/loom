@@ -58,11 +58,14 @@ The journal, numbering, runner directives and the rules for writing a migration 
   stops the boot with the file named in the log. The next boot finds a mutation still
   running in `system.mutations` and waits on it instead of issuing its statement again
   ([migrations](../development/migrations.md)).
-- **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
-  itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
-  table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
-  instead: the boot takes time in proportion to the table and needs free disk about its
-  size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Key changes.** A migration that changes a sort or partition key rebuilds an empty
+  table itself and fails the boot on one with rows. Run
+  `python -P -m scripts.ops.table_rebuild --table <t> --dry-run` for that table before the
+  deploy, then again with `--yes` in place of `--dry-run`
+  ([upgrade procedure](#upgrade-procedure), step 2); the strict dry run catches it. Loom
+  Lite copies the rows at boot instead: the boot takes time in proportion to the table and
+  needs free disk about its size
+  ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -212,12 +215,12 @@ a claim holds only what a pod derives again from the remotes and ClickHouse
 ## The stub index on memory_embeddings
 
 Migration 173 adds a minmax index on `memory_embeddings.embedding_dim` and builds it for
-the parts the table already has, so the `embedding_worker`'s stub read skips every granule
-whose rows all carry a vector. Below ClickHouse 26.12, where Loom turns the query condition
-cache off, the read otherwise takes the column of the whole table on every pass. From 26.12
-the cache skips those granules on a repeated pass over unchanged parts, and the index
-covers what the cache does not: the first pass after a restart, every part written or
-merged since the last pass, and entries the cache has evicted.
+the parts the table already has, so the `embedding_worker`'s scan for stubs skips every
+granule whose rows all carry a vector. Below ClickHouse 26.12, where Loom turns the query
+condition cache off, the read otherwise takes the column of the whole table on every pass.
+From 26.12 the cache skips those granules on a repeated pass over unchanged parts, and the
+index covers what the cache does not: the first pass after a restart, every part written
+or merged since the last pass, and entries the cache has evicted.
 
 The build reads the two-byte `embedding_dim` column of each part and rewrites no column.
 On 50 million rows in five parts of 10 million, with the data in memory, it took about 3 s
@@ -540,6 +543,25 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Field classes
+
+Migration 393 adds the field classes a grant lists, and Postgres migration 160 adds them
+to the Postgres grants ([field classes](../architecture/sharing.md#field-classes)). A
+build without them serves a classed value in clear and drops the classes of a grant it
+writes, so a `grants.create` that lists `field_classes`, and a source profile whose facet
+rule gains a `field_class`, answer 503 `rollout_incomplete` with `retry_after_s: 30`
+until every live replica runs migration 393. Finish the rollout, then declare classes.
+
+Before a rollback below migration 393, remove `field_class` from every source profile's
+facet rules (`knowledge.source.update`): the older build refuses a profile whose stored
+rule names one, so it derives nothing for that source. The older build also masks
+nothing, so first restrict each namespace whose readers must not see the values. The
+grant column stays, and the older build ignores it. Under the Postgres authority, also
+clear each grant's classes (`grants.create` with `field_classes: []`; `grants.list`
+names them): the older build's write of a grant keeps the classes stored on it, so a
+grant it revokes and writes again would list them once this build serves again. Grant
+the classes again after the upgrade.
+
 ## Access lists on a worker's uploads
 
 Migration 306 marks the first release that stores the access list a source worker sends
@@ -751,6 +773,25 @@ returned, and printed by `loom code stats`, without the user info of its URL, wh
 build stored it
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 731).
 
+## The entry a `loom code` command runs
+
+A `loom code` command that reads an entry, as `init`, `backfill`, `scip-full` and
+`backfill-prs` do, runs the entry of the org and namespace it addresses, passed or the
+defaults `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and exits with an error when no
+configured entry holds them. The exit gives the reason the configuration holds no such
+entry, or the flags of the entries the command can mean. An older build ran the first
+configured entry, where it was the org's, for a default namespace the org had no entry
+for, and its `init`, `backfill` and `scip-full` wrote that repository's index under the
+default namespace.
+
+Where `LOOM_CODE_NAMESPACE` names a namespace the org has no entry for, a script that
+runs such a command with no `--namespace` exits with that error after the upgrade: pass
+`--namespace` with the entry's namespace. `loom code stats` with no `--namespace`
+prints the state keys and the live row count of each table under the default namespace;
+rows there are the first entry's repository where an older command wrote them. An
+erasure of that namespace removes them with everything else stored under it
+([erase an index](code-index-operations.md#rollout-and-shutdown)).
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,
@@ -870,6 +911,21 @@ mapped source and the tracker feeds derive it so, and an edge end is the id over
    `tracker.contract` returns only once every replica runs this release: an earlier
    replica resolves an edge's far end by row id, and drops it when the row's id follows
    `upstream_id`.
+
+## Tracker bindings on Loom's store
+
+Migration 400 adds `qa_sources.store` and `qa_sources.store_spec`, which a
+[tracker binding on Loom's store](../features/tracker/loom-store.md) needs, and the
+materialized `documents.host_document_id` and `documents.host_created_at` columns, which
+fill on merge. An older replica reads every registry row as an external source and leaves a
+row with no host out of its snapshot. So `tracker.source.add` with `store: loom` answers
+503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, until every live replica
+runs migration 400 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 788).
+
+Before a rollback below this release, remove each binding on Loom's store with
+`tracker.source.remove` while this release serves. An older build drops its row from the
+registry snapshot, so its tracker namespaces read as unconfigured there, and that build
+cannot remove it. The columns the migration adds stay, and an older build ignores them.
 
 ## The reserved subject `public`
 
@@ -1027,8 +1083,8 @@ previous build, move what each holds to a namespace of another name, erase it
 Migration 350 adds the label columns to the head and dependent tables and creates the
 label state tables, and Postgres migration 151 adds their Postgres twins and the
 working-memory columns. While a replica of the previous build serves, it writes version
-rows without the columns; no build writes a label yet, so nothing is lost.
-`ops.capabilities` reports `write_labels: pending`. An op that is not read-only refuses an
+rows without the columns; no labelled row is written before every replica carries them, so
+nothing is lost. An op that is not read-only refuses an
 unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
 nothing, so a dry run sent to a replica that does not know it is never run for real.
 
@@ -1113,6 +1169,42 @@ refuses the reads of every bot that can write, and every `run.begin` whose run i
 recorded, a person's too, since its begin row is that insert; `loom doctor` and
 `/v1/health` say so (`run_reads_durability`). Configure the Postgres authority, or add a
 third replica.
+
+## Labelled writes
+
+`memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
+namespace in the target's derived shadow
+([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
+once every live replica runs migration 373. Until then such a write answers 503
+`OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
+whose label only removes namespaces waits for migration 350 the same way. The previous
+build runs migration 373 too, so labelled rows are stored while its replicas still serve.
+A replica of the previous build serves no shadow row to any read, so a labelled row stays
+hidden from it, but it computes no label: it stores the same write unlabelled in the
+target, where every reader of the target reads it, and names the label fields in
+`ignored_args`. `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending`
+until every live replica runs migration 394, which the previous build does not carry,
+and `enforced` after. A bot whose labelled writes must wait builds its client with
+`require_write_labels`, which holds those three ops until it reads `enforced`; every other
+write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
+whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
+Do not roll back below migration 350 once a labelled row is stored: a build before it
+reads a shadow as an ordinary namespace.
+
+## Person entries and people's writes
+
+A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
+`namespace.register` takes `label_person_writes`
+([rolling upgrades of labels](../architecture/labels.md#rolling-upgrades)). Two steps
+follow from builds that predate them:
+
+- Turn `label_person_writes` on only once every replica runs this release. An older
+  replica ignores the setting and stores a person's write in that namespace without what
+  their run read.
+- Once every replica runs this release, run again each user erasure that ran during the
+  rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
+  a label set that holds the user's entry in a bot's form, and its census does not count
+  that set.
 
 ## The speaker erasure request
 
@@ -1294,32 +1386,137 @@ Upgrading to the first release after 1.4 does not roll: it is
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
    for operator steps (new settings, backfills a deployment must run) and the
    client-visible wire changes.
-2. From the new build's checkout, against the production ClickHouse, run
-   `loom migrate --dry-run --strict`. It lists what the boot will apply and stops on
-   ledger problems ([troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)).
-   If the release declares a table rebuild, run `scripts/ops/table_rebuild.py` for that
-   table now. When the dry run lists a migration and the deployment takes
+2. From the new build's checkout, or a container of the new image with the deployment's
+   settings, against the production ClickHouse, run `loom migrate --dry-run --strict`. It
+   lists what the boot will apply and stops on ledger problems
+   ([troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)) and at
+   the first file that fails. If it refuses a table rebuild, run the tool it names for that
+   table now, the same way:
+
+   - `python -P -m scripts.ops.table_rebuild --table <t> --dry-run`, then again with
+     `--yes` in place of `--dry-run`.
+   - A `--yes` run stopped part way ends with a `next:` line; for a killed run,
+     `--dry-run` prints it. Follow it, except after the exchange: when it reads `swapped:`
+     or asks for the rename the exchange left undone, and the run's log does not show both
+     of its `post-swap delta rows:` lines, rows written during the exchange may be only in
+     the old table. Run that rename first, then `--rollback --yes`, which copies the rows
+     written since the swap back, then `--drop-pre-rebuild --yes` and `--yes` again. What
+     a rollback checks, and each stop after the exchange, is in
+     [after a table rebuild stops](#after-a-table-rebuild-stops).
+   - Some refusals wait for an earlier pending file. A `--yes` that stops on
+     `does not restate its columns (differs on [...])` can need a column that file adds,
+     as migration 272's rebuild of `operator_edges` needs migration 257's. A precheck can
+     name a command that reads a table that file creates, as migration 200's names one
+     that needs migration 199's. Apply the files before the refused one with
+     `loom migrate --target <n>`, `<n>` the number of the file before it, then run
+     `--restart --yes` or the precheck's command. From 1.4, do that only after step 5 of
+     [the full stop](#the-full-stop-from-14). Under the Postgres authority it applies the
+     release's Postgres files too: first run the lock check of step 3 until it lists no
+     holder. A column changed by hand, such as its codec or default, stops `--yes` on the
+     same `differs on`, and `--target` does not clear that: set the column back to what the
+     migrations declare, then run `--restart --yes`.
+
+   Then run the dry run again, the same way, until it passes: a later file's refusal shows
+   only once the files before it pass. With the installer, `X.Y.Z` being the new release:
+
+   ```bash
+   dir=${LOOM_INSTALL_DIR:-$HOME/.loom}
+   new_image() {
+     LOOM_VERSION=X.Y.Z docker compose --project-directory "$dir" run --rm --no-deps loom "$@"
+   }
+   new_image loom migrate --dry-run --strict
+   # If it refuses a table rebuild, run these two for that table, then the dry run again:
+   new_image python -P -m scripts.ops.table_rebuild --table <t> --dry-run
+   new_image python -P -m scripts.ops.table_rebuild --table <t> --yes
+   ```
+
+   With `compose.yaml` from a checkout, the same there without `--project-directory`. On
+   Helm, with release `loom` in namespace `loom`, run each in a Job made from the web pod's
+   spec, as [restoring one store](./backup-and-recovery.md#restoring-one-store) runs the
+   reconcile, with `image` set to the new tag of the release's own `image.repository`,
+   which names its mirror or private registry if it pulls from one. The `reconcile` label
+   keeps the Job out of the Service while the web pods serve, and the Job's `cache` volume
+   is an empty one: with `cache.volume: existingClaim` the serving pod holds that
+   ReadWriteOnce claim, and with `ephemeral` the Job would provision a claim it never reads.
+
+   ```bash
+   image=ghcr.io/clickhouse/loom:X.Y.Z
+   # new_job NAME COMMAND: COMMAND in a Job from the web pod's spec at $image, split on
+   # spaces and run with no shell, so the Job's SIGTERM reaches it. It refuses while a Job
+   # of that name exists, deletes the Job once `wait` reads it complete, and otherwise
+   # returns 1.
+   new_job() {
+     if kubectl -n loom get job "$1" >/dev/null 2>&1; then
+       echo "job/$1 exists: delete it once it is not active or its pod never started" >&2
+       return 1
+     fi
+     kubectl -n loom get deploy/loom -o json |
+       jq --arg name "$1" --arg cmd "$2" --arg image "$image" '
+       {apiVersion: "batch/v1", kind: "Job", metadata: {name: $name}, spec: {
+         backoffLimit: 0, template: {metadata: {labels: (.spec.selector.matchLabels
+           | .["app.kubernetes.io/component"] = "reconcile")},
+         spec: (.spec.template.spec | .restartPolicy = "Never"
+           | .volumes |= map(if .name == "cache" then {name: "cache", emptyDir: {}} else . end)
+           | .containers |= [.[0] | del(.livenessProbe, .readinessProbe, .startupProbe)
+             | .image = $image | .command = ($cmd | split(" "))])}}}' |
+       kubectl -n loom apply -f -
+     kubectl -n loom logs -f --pod-running-timeout=10m "job/$1"
+     kubectl -n loom wait --for=condition=complete --timeout=10s "job/$1" || return 1
+     kubectl -n loom delete job "$1"
+   }
+   new_job loom-migrate-check 'loom migrate --dry-run --strict'
+   # If it refuses a table rebuild, its failed Job is kept: read its log, delete it, run
+   # these two for that table, then the dry run again:
+   kubectl -n loom delete job loom-migrate-check
+   new_job loom-table-rebuild 'python -P -m scripts.ops.table_rebuild --table <t> --dry-run'
+   new_job loom-table-rebuild 'python -P -m scripts.ops.table_rebuild --table <t> --yes'
+   new_job loom-migrate-check 'loom migrate --dry-run --strict'
+   ```
+
+   A dropped log stream ends `logs -f` early, so read the Job's status, not its log. When
+   `wait` fails and `kubectl -n loom get job <name> -o jsonpath='{.status.active}'` reads
+   `1`, its pod is pending or running. When
+   `kubectl -n loom describe pod -l job-name=<name>` shows a pull or scheduling failure,
+   the Job ran nothing: delete it, fix the cause, such as `image`, and run it again.
+   Otherwise follow its logs again, and delete it only once
+   `kubectl -n loom wait --for=condition=complete job/<name>` passes. When
+   `.status.failed` reads `1`, the Job exited non-zero, as a dry run that refuses does.
+   Read its log, then run `kubectl -n loom delete job <name>`. Until then `new_job` refuses
+   that name.
+
+   When `loom migrate --dry-run` lists a migration and the deployment takes
    [native backups](./backup-and-recovery.md#native-backups), run
    `loom backup run --group content --full` now: a governance or memory backup at the new
    head restores only with a content backup at that head, and the full makes the one after
    the deploy (step 4) an incremental of what the migration rewrote. Until that backup
    completes a restore takes the backups from before the deploy, and `LoomBackupOld` fires
    for governance and memory once they pass an hour; a migration that rewrites content
-   tables makes that window as long as the content backup. A deployment of the Postgres
-   authority moving to a build that keeps knowledge document heads in Postgres unsets
-   `LOOM_RETENTION_DOCUMENTS_DAYS` now, by hand: the newer build refuses to boot with it
-   set, and under that authority no retention TTL reaches `loom.documents`, and a
-   namespace's `retention_days` does not reach `loom.chunks` either
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). A
-   [cell](../architecture/cells.md) moving to a build that marks its sessions and
-   carries the org triggers (rule 47) first points its `LOOM_PG_DSN` straight at
-   Postgres, past any pooler ([Postgres](./postgres.md)), and a later cell prepared and
-   then backed out by unsetting `LOOM_CELL` is cleared first
-   ([troubleshooting](./troubleshooting.md#a-process-with-loom_cell-unset-is-gated)):
-   the newer build gates its processes on its state. On a later cell already prepared,
-   the newer build's first migrating boot creates the org triggers, so an older pod
-   still running there has every insert of a tenant org's row refused (an unmapped
-   error to its callers) until it is replaced: roll the cell out in one step.
+   tables makes that window as long as the content backup.
+
+   A deployment of the Postgres authority moving to a build that keeps knowledge document
+   heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by hand: the newer build
+   refuses to boot with it set, and under that authority no retention TTL reaches
+   `loom.documents`, and a namespace's `retention_days` does not reach `loom.chunks`
+   either ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). A
+   [cell](../architecture/cells.md) moving to a build that marks its sessions and carries
+   the org triggers (rule 47) first points its `LOOM_PG_DSN` straight at Postgres, past
+   any pooler ([Postgres](./postgres.md)), and a later cell prepared and then backed out
+   by unsetting `LOOM_CELL` is cleared first
+   ([troubleshooting](./troubleshooting.md#a-process-with-loom_cell-unset-is-gated)): the
+   newer build gates its processes on its state. On a later cell already prepared, the
+   newer build's first migrating boot creates the org triggers, so an older pod still
+   running there has every insert of a tenant org's row refused (an unmapped error to its
+   callers) until it is replaced: roll the cell out in one step.
+
+   The swap keeps the old table as `loom.<t>_pre_rebuild`, which step 5 drops. A namespace
+   erasure does not reach `loom.operator_edges_pre_rebuild`, which holds link explanations
+   and evidence, and an org deletion's delete waits there on the copy's stopped merges:
+   drop that one with `--drop-pre-rebuild --yes` once the result is checked, before an
+   erasure runs
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 481). The
+   content backup above takes the copy as one more table, though a restore never brings it
+   back, so that backup takes longer by the copy's size.
+
 3. Complete the write pause and settlement steps of the
    [memory writer fence cutover](#memory-writer-fence-cutover) before starting a
    fence-aware build over writers that do not take those fences.
@@ -1422,6 +1619,29 @@ Upgrading to the first release after 1.4 does not roll: it is
    that server never writes the analyst user, and the probe does not flag an older
    stored version, so an upgrade can need it with no finding
    ([provisioning](../architecture/assistant.md#provisioning)).
+
+   If step 2 rebuilt a table, drop its rollback copy, `loom.<t>_pre_rebuild`, once the
+   result is checked. It is a second full copy whose merges are stopped. An org deletion
+   waits on it, as its delete reaches every table with an `org` column, and for a `code_*`
+   table so do a namespace's erasure and a repository retirement: their purge reaches every
+   `code_*` table keyed by org and namespace. The tool's `--rollback` holds only until
+   a later file of the release alters the table, as migration 234 does `code_chunks` from
+   1.4; after that, do not run `--rollback`: restore a backup taken before the upgrade.
+   A `--rollback` there refuses over the column the file added and says the same. Drop it
+   from a serving container:
+
+   ```bash
+   # The installer; with compose.yaml from a checkout, the same without --project-directory:
+   docker compose --project-directory "${LOOM_INSTALL_DIR:-$HOME/.loom}" exec loom \
+     python -P -m scripts.ops.table_rebuild --table <t> --drop-pre-rebuild --yes
+   # Helm:
+   kubectl -n loom exec deploy/loom -- \
+     python -P -m scripts.ops.table_rebuild --table <t> --drop-pre-rebuild --yes
+   # The zero-downtime pair, in the serving colour's container:
+   docker exec loom-<colour> \
+     python -P -m scripts.ops.table_rebuild --table <t> --drop-pre-rebuild --yes
+   ```
+
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager
    (`claude plugin update clickhouse-loom@loom` for Claude Code; an install listed as `loom@loom`
@@ -1514,7 +1734,10 @@ Upgrading to the first release after 1.4 does not roll: it is
     text stays in `loom.knowledge_heads` until the erasure runs again, and a delivery it
     left is published again by the delivery worker
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). Do it before
-    retrying a parked delivery.
+    retrying a parked delivery or running
+    `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
+    head ClickHouse holds no row of except that of a document whose privacy removal is
+    purged.
 12. A deployment of the Postgres authority that moves to a build keeping knowledge
     ingestion jobs (`005_knowledge_jobs.sql`) or the dataset catalog
     (`007_knowledge_datasets.sql`) in Postgres, a roll forward after a rollback
@@ -1841,6 +2064,124 @@ While a migration applies, the old build keeps serving: every migration is addit
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
 
+### After a table rebuild stops
+
+A rollback stopped part way names `--rollback --since <v> --yes` in its `next:` line, with
+the version its `rollback:` line printed: run it before the drop and before an erasure.
+After a rollback's exchange the drop runs the rollback's checks first: it keeps the copy,
+and names what to run, while the copy holds a key the live table lacks or holds at an
+older version, or a delete or update reached one of the two tables alone. Most erasures
+after the rollback reach the live table alone, so each of those blocks the drop until the
+statement its `next:` line names runs on the copy too. While a mutation listing may be
+cut, the drop refuses as the rollback does, until the check by hand below and
+`--drop-pre-rebuild --history-checked --yes`.
+
+A `--rollback` copies back the rows of the new layout at or above the old table's
+newest version at its exchange, which its `rollback:` line prints. It then copies back
+each old key the new-layout copy holds at a newer version than the live table, or that
+the live table lacks: a row written after the swap at an older version, as an edge that
+`memory.move` carries to a new key keeps its `created_at`. It reads both tables for
+that, and logs `ROLLED BACK:` only when no such key is left. A row written after the
+swap below that version and at exactly the version the live table holds for its old key
+stays in the copy.
+
+Most erasures reach one of the two tables alone, while an org deletion and a `code_*`
+namespace purge reach both, so before its exchange, before each copy and after its last
+read the rollback checks that each delete or update `system.mutations` lists on one
+table ran on the other too, and that none still runs on the new layout. One erasure
+saga's delete on both tables reads as one, and a later erasure of the same rows as
+another; an org deletion's runs outside a saga, so the rollback names each table's for
+the other, which deletes nothing more there. On the old table it reads those since the
+new layout's metadata time: its creation, or a later `ALTER` of it (an index, a setting,
+a TTL), which leaves a delete on the old table before that `ALTER` uncompared. These
+times come from the replicas' clocks, which it takes to agree.
+
+A table keeps its last `finished_mutations_to_keep` finished mutations (100 by default, 0
+keeps all), so the rollback refuses once the new layout lists that many, or the old table
+that many since. It refuses too once the new layout's setting changed since its creation,
+since raising it does not bring back what a lower value dropped (one lowered and then
+reset to its default reads as unchanged), when a Replicated new layout's oldest listed
+mutation id is not `0000000000` (one dropped or killed), and when the old table was
+altered since that creation, as a setting lowered and raised again leaves it. Check by
+hand that each erasure since the time the swapping run's `swap:` line says its checks
+cover from reached both tables (`system.query_log` lists the statements while its TTL
+keeps them, each under the name its table had when it ran, which the exchange swapped, and
+each node its own: on a cluster read `clusterAllReplicas('<cluster>', system.query_log)`,
+with `--session_timezone=UTC`, the zone of every time the tool prints), then run the
+command its `next:` line names with `--history-checked`, or restore a backup taken before
+the upgrade. A resume that command names later keeps the flag once the command read its
+start or when it was given a time. The check covers each erasure until the command starts,
+or until the earlier of that start and the time the flag is given, in UTC as one word, as
+a `next:` line names it for the time its run's check covered to
+(`--history-checked 2000-01-31T23:59:59Z`; step 2's `new_job` passes it as it is). Past
+that flag a listing that may have dropped a mutation created since that time, or a table
+altered since, refuses, naming a new check by hand and the flag bare, and a listing cut
+before it cannot show that its table lacks a delete the other took, so the command leaves
+one from before that time to the check and names one since to run only if the query log
+shows the table lacks it.
+
+When a delete or update reached one table alone or still runs on the new layout, or a
+listing may be cut, the rollback's first check refuses (exit 3), on a `--since` resume
+too, and a later one stops it (exit 6). After a stop past its exchange keep the rollback
+copy, which alone holds the rows written since the swap. For a delete or update its
+`next:` line names the `ALTER TABLE` statements to run (once it has exchanged, a
+delete on the live table again too, for the rows a copy back wrote after it) and, for
+a lightweight update the old layout took since the run started (a `--since` resume does
+not see one from before it started), the `UPDATE` to run on the copy, found in the query
+log; then the wait for the new layout's mutations, and the command to run after it. For
+a cut listing it names the check by hand above and the command with `--history-checked`.
+A statement on the old-layout table is accepted while its merges are stopped and runs
+once the rollback starts them; a rollback that could not start them exits 7 and names
+the `SYSTEM START MERGES` to run before its `--since`, as a later stop's `next:` line
+does first. A delete run again removes every row its condition matches then, so run it
+before the application writes to that scope again.
+
+A rebuild stops after the swap (exit 6) when its old table took a delete after the
+run's last check that the live table did not, or when the live table took one from the
+exchange on, before the post-swap copies and steps brought rows from the old table. Its
+`next:` line names each statement to run on the live table, and a lightweight update to
+run again by hand, then what the swap leaves. An org deletion in that window reaches
+both tables under a tag of its own on each and is named too. A `--yes` run that exited
+6 made that check: run the statements its `next:` line names, not `--yes`. Once the
+live table lists as many finished mutations as it keeps, its listing may be cut: the
+stop then names the run again by hand of each delete the live table took since the
+exchange that its `next:` line does not name, and an old-table delete the listing does
+not name only to run if the live table took no such statement, unless the old table had
+not finished it when the steps began.
+
+A run interrupted after its exchange, before the check, leaves it to `--yes` again,
+which compares the old table from the new layout's metadata time: its creation, unless
+an ALTER since the swap moved it. On a table with steps it runs them again and names
+each delete the live table took since its creation too, which its `system.mutations`
+listing starts at. On a table without steps it checks the old table alone: run again by
+hand each delete the live table took between the exchange time on the swapping run's
+`swap:` line and the interruption.
+
+The resume refuses when the two tables differ on a column, as after an ALTER that
+added, dropped or changed one; while the old table's listing may have dropped a delete
+since the new layout's metadata time, as the rollback checks; or, with steps, while
+`system.mutations` may have dropped one of the live table's deletes.
+`--history-checked` then runs it: after a column difference or an old-table cut once
+the old table's deletes are checked by hand, from the times on the swapping run's
+`swap:` line (the server's, in UTC with the date), and with a cut live listing on the
+understanding that each live delete its `next:` line does not name is run again by hand
+after it, as that line says. A listing found cut after the resume's first check stops
+the run (exit 6): the live table's, on a table with steps, with the same step, and the
+old table's, with steps or without, naming the check by hand of both tables.
+
+With a cut live listing, on a table with steps or without, a delete the old table took
+that the live table's listing does not name is named to run only if the query log shows
+the live table took no such statement (the same condition: an erasure step's carries
+the same `erasure:<saga>:` tag with a digest of its own, and a lightweight one reads
+`DELETE FROM`), unless the old table had not finished it when the steps began, which
+brought its rows back.
+
+Another ALTER since the swap (an index, a setting, a TTL, a column's comment) moves the
+new layout's metadata time with no column difference, and the run does not refuse: its
+`next:` line names the time it read from, and when that is later than the exchange time
+on the `swap:` line, check by hand that each delete or update since the time that line
+says its checks cover from is on both tables.
+
 ### Upgrading ClickHouse
 
 ClickHouse upgrades go forward only. For 24 hours after the last replica runs a new
@@ -1998,9 +2339,25 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 [memory writer fence cutover](#memory-writer-fence-cutover) these steps leave out.
 
 1. While the old build serves, run steps 1 and 2 of the
-   [upgrade procedure](#upgrade-procedure). Under the Postgres authority, also list the
-   unfinished erasures whose scope is a namespace list or of a type the new build does not
-   know:
+   [upgrade procedure](#upgrade-procedure). Leave a refusal that waits for a pending file,
+   as step 2 there describes, until after step 5: no 1.4 process may serve on the new
+   build's schema. From 1.4, migration 272's rebuild of `operator_edges` needs the column
+   migration 257 adds, and the command migration 200's check names past a million turns
+   needs the table migration 199 creates. After step 5, clear each with step 2's
+   `loom migrate --target` from the new build, then run the dry run again until it passes.
+   Size the stop first: past a million turns, which this counts as migration 200's check
+   does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
+   per 100 million turns. Put the database `LOOM_CH_DATABASE` sets in place of
+   `<LOOM_CH_DATABASE>`:
+
+   ```sql
+   SELECT sum(rows) FROM system.parts
+   WHERE active AND database = '<LOOM_CH_DATABASE>'
+     AND table IN ('conversations', 'memory_evidence')
+   ```
+
+   Under the Postgres authority, also list the unfinished erasures whose scope is a
+   namespace list or of a type the new build does not know:
 
    ```sql
    SELECT org, id, scope_type, scope_value
@@ -2841,9 +3198,10 @@ An erasure the previous build completes once entity types exist leaves the type 
 its scope, which hold entity names from the erased memories; once the newer build serves
 again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
 (rule 206).
-The knowledge gaps, read receipts, knowledge reports and corrections steps below delete
-a table's rows twice: before the rollback, and again once every process of the newer
-build has exited and the send bound has passed since the last one exited. Removing a
+The knowledge gaps, read receipts, knowledge reports, corrections and link target
+checks steps below delete a table's rows twice: before the rollback, and again once
+every process of the newer build has exited and the send bound has passed since the last
+one exited. Removing a
 replica from the load balancer alone does not stop its background workers, and a
 process leaves the list of live replicas before its shutdown drains send their last
 rows, so record when the last newer process exits. The send bound is 15 s plus the
@@ -2897,6 +3255,25 @@ Before rolling back to a build without corrections, do the same for `loom.correc
 ([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). The deletes
 are permanent: once the newer build serves again, every org's reports and corrections
 are gone, open reports and plans awaiting review included.
+Before rolling back to a build without link target checks (one before
+`381_link_target_checks.sql`), run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.link_target_checks SETTINGS max_table_size_to_drop = 0`,
+then run it again once every process of the newer build has exited, the send bound (80 s
+by default) has passed since the last one exited and the check above finds no insert into
+the table, for the rows written in between: that build's erasure has no step for the
+table, so an erasure it completes leaves the erased user's or namespace's check rows,
+which hold the links' target addresses, and reports no residue. With the second
+truncate, delete the check worker's cursors
+(`DELETE FROM <LOOM_CH_DATABASE>.code_index_state WHERE org = '' AND namespace = 'link_target_check'`),
+so that the newer build checks every namespace's links again once it serves
+([links](../architecture/links.md#target-checks), rule 751).
+Before rolling back to a build without derived rules (one before
+`385_namespace_ontology_derived.sql`), tombstone every derived rule: in each namespace,
+`namespace.list_ontology` with `kind: relation_verb` lists them with `derived` set, and
+`namespace.register_ontology` with `status: tombstoned` retires one. That build reads a
+rule as a relation verb with no relation fields, accepts links stated under its name, and
+a register it serves clears the rule
+([links](../architecture/links.md#derived-rules), rule 761).
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it

@@ -35,6 +35,9 @@ import {
   exclusionsUnreadable,
   folderIds,
   formFollowStore,
+  groupEvidenceLine,
+  NO_IDENTITY_SOURCE_LINE,
+  noIdentitySource,
   hasExclusionList,
   hasMiningSwitch,
   isRolling,
@@ -54,6 +57,7 @@ import {
   databaseIds,
   meetingIds,
   missingScopeLine,
+  missingScopesLines,
   notionExclusionProblems,
   pageIds,
   pageStoreDashedId,
@@ -99,6 +103,13 @@ import {
   retireRetentionLines,
   waitingLine,
   DEPENDENCY_WORDS,
+  cadenceRefusal,
+  cadenceRefusalLine,
+  hoursMinutes,
+  unshareBoundOf,
+  unshareFields,
+  unshareLine,
+  unshareSeconds,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 
@@ -936,6 +947,31 @@ describe("the add form's other kinds", () => {
     expect(RECORDING_LINKS_HELP).toContain("The link opens the recording at its start.");
   });
 
+  it("words each option scope a recording credential lacks, apart from the participants scope", () => {
+    const transcripts = "cloud_recording:read:meeting_transcript:admin";
+    const summaries = "meeting:read:summary:admin";
+    expect(
+      missingScopesLines({
+        missing_scopes: [
+          { feature: "meeting_transcripts", scope: transcripts },
+          { feature: "summaries", scope: summaries },
+        ],
+      }),
+    ).toEqual([
+      `Without ${transcripts}, meetings with no cloud recording are not copied (counted as no transcript yet).`,
+      `Without ${summaries}, meeting summaries are not read.`,
+    ]);
+    expect(missingScopesLines({})).toEqual([]);
+    // A summary scope never reads as the participants sentence.
+    expect(
+      missingScopeLine({
+        participants: "available",
+        missing_scope: "",
+        missing_scopes: [{ feature: "summaries", scope: summaries }],
+      } as Parameters<typeof missingScopeLine>[0]),
+    ).toBe("");
+  });
+
   it("sends only the chosen kind's config, so switching kinds keeps the other kinds' ids out of the body", () => {
     const f = { ...named, folders: FOLDER, projects: PROJECT };
     expect(idConfig(f)).toEqual({
@@ -1178,6 +1214,93 @@ describe("a rolling Drive source", () => {
     // Before the governance pass read the copies, and from an older server: no line.
     expect(rollingAgeLine({ ...drive, sync: {} })).toBe("");
     expect(rollingAgeLine({ ...drive, sync: null })).toBe("");
+  });
+});
+
+describe("a page store source's unshare bound", () => {
+  it("is answered only for a page store source whose server states it", () => {
+    expect(unshareBoundOf({ kind: "notion", kind_options: { author_tags: null, unshare_bound_s: 7200 } })).toBe(7200);
+    expect(unshareBoundOf({ kind: "notion", kind_options: { author_tags: null } })).toBeNull();
+    expect(unshareBoundOf({ kind: "notion", kind_options: null })).toBeNull();
+    expect(unshareBoundOf({ kind: "gdrive", kind_options: { unshare_bound_s: 7200 } })).toBeNull();
+  });
+
+  it("reads hours and minutes as seconds within 15 minutes and 7 days", () => {
+    expect(unshareSeconds("2", "30")).toBe(9000);
+    expect(unshareSeconds("", "15")).toBe(900);
+    expect(unshareSeconds("168", "")).toBe(604_800);
+    expect(
+      [
+        ["0", "14"],
+        ["168", "1"],
+        ["1.5", "0"],
+        ["x", "0"],
+        ["", ""],
+      ].map(([h, m]) => unshareSeconds(h, m)),
+    ).toEqual([null, null, null, null, null]);
+    expect(unshareFields(9000)).toEqual({ hours: "2", minutes: "30" });
+    expect(unshareFields(null)).toEqual({ hours: "", minutes: "" });
+  });
+
+  it("words a span in hours and minutes", () => {
+    expect([9000, 7200, 2700, 720, 30].map(hoursMinutes)).toEqual(["2 h 30 min", "2 h", "45 min", "12 min", "30 s"]);
+  });
+
+  it("names the smallest bound a refusal gives and what sets it, and nothing for another error", () => {
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 5340, binds: "rate" } })).toEqual({
+      smallest_s: 5340,
+      binds: "rate",
+    });
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 9600, binds: "turns" } })).toEqual({
+      smallest_s: 9600,
+      binds: "turns",
+    });
+    expect(cadenceRefusalLine({ smallest_s: 5340, binds: "rate" })).toBe(
+      "This source's rate budget holds an unshare bound of 1 h 29 min at the least for the pages an id pass lists. Set at least 1 h 29 min.",
+    );
+    expect(cadenceRefusalLine({ smallest_s: 9600, binds: "turns" })).toBe(
+      "The server's sync turns hold an unshare bound of 2 h 40 min at the least. Set at least 2 h 40 min.",
+    );
+    expect(cadenceRefusal({ detail: { reason: "kind_options" } })).toBeNull();
+    // A refusal that does not say what sets the smallest bound falls back to its message.
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 5340 } })).toBeNull();
+    expect(cadenceRefusal(new Error("x"))).toBeNull();
+  });
+
+  it("says in its details the bound, the last pass's age, the pages left and a bound it cannot hold", () => {
+    const held = {
+      bound_s: 7200,
+      last_pass_at: "",
+      pass_age_s: 720,
+      listed: 100_000,
+      pages: 100_000,
+      smallest_bound_s: 5340,
+      binds: "rate" as const,
+      deferred: 0,
+      missed: 0,
+    };
+    expect(unshareLine({ sync: { unshare: held } })).toEqual({ text: "2 h · last id pass 12 min ago", warn: "" });
+    expect(unshareLine({ sync: { unshare: { ...held, deferred: 1_200 } } })?.text).toBe(
+      "2 h · last id pass 12 min ago · 1,200 pages left to a later pass",
+    );
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pass_age_s: null, pages: 200_000, smallest_bound_s: 10_680 } } }),
+    ).toEqual({
+      text: "2 h · no id pass yet",
+      warn: "The unshare bound 2 h is below the smallest this source's rate budget holds for the 200,000 pages an id pass lists (2 h 58 min).",
+    });
+    // A source that stores a few of the pages its integration shares: the pass lists them all.
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pages: 1_000, listed: 500_000, smallest_bound_s: 13_380 } } })?.warn,
+    ).toBe(
+      "The unshare bound 2 h is below the smallest this source's rate budget holds for the 500,000 pages an id pass lists (3 h 43 min).",
+    );
+    // A raised sync interval sets the smallest bound, whatever the source stores.
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pages: 40, smallest_bound_s: 9600, binds: "turns" } } })?.warn,
+    ).toBe("The unshare bound 2 h is below the smallest the server's sync turns hold (2 h 40 min).");
+    expect(unshareLine({ sync: { unshare: null } })).toBeNull();
+    expect(unshareLine({ sync: null })).toBeNull();
   });
 });
 
@@ -2268,5 +2391,25 @@ describe("a private channel's listing state and members read", () => {
 
   it("shows a code this build does not know as it is", () => {
     expect(containerStateWords("withheld")).toBe("withheld");
+  });
+});
+
+describe("groupEvidenceLine", () => {
+  const org = { mode: "org" as const, authoritative_directory: false, identity_source: null, identity_read_at: "" };
+  it("says where group entries find their members", () => {
+    expect(groupEvidenceLine({ ...org, mode: "source" })).toBe("Group entries admit the members this source reads.");
+    expect(groupEvidenceLine(org)).toBe("Group entries admit the members of the org directory's group by group id.");
+    expect(groupEvidenceLine({ ...org, authoritative_directory: true, identity_source: ["it", "directory"] })).toBe(
+      "Group entries admit the members of the org directory's group by group id or address, read from directory in it.",
+    );
+  });
+
+  it("tells only the place's administrator that no identity source is designated", () => {
+    expect(NO_IDENTITY_SOURCE_LINE).toBe("No identity source is designated, so group entries admit nobody.");
+    expect(noIdentitySource(org, true)).toBe(true);
+    // The server names the identity source to the administrator alone.
+    expect(noIdentitySource(org, false)).toBe(false);
+    expect(noIdentitySource({ ...org, identity_source: ["it", "directory"] }, true)).toBe(false);
+    expect(noIdentitySource({ ...org, mode: "source" }, true)).toBe(false);
   });
 });

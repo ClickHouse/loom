@@ -39,11 +39,12 @@ ROW_COLUMNS: Final = (
     "transitive",
     "ever_accepted",
     "entity_spec",
+    "derived_json",
 )
 _RELATION = "inverse, direction, authority_class, from_types, to_types, attributes, aliases"
 _ENTRY = (
     "kind, name, status, description, cardinality, created_by, created_at, updated_at, "
-    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec"
+    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, derived_json"
 )
 
 
@@ -69,18 +70,25 @@ async def read_entries(
     status: str | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The namespace's entries, by kind and then name. `kind` filters when set, and
-    `status` filters every kind but relation verbs, which are read at every status: a
-    namespace's pending or retired relation hides the seed relation of its name."""
+    """The rows a list of `kind` at `status` (None: every one) derives its answer from, by
+    kind and then name. The list filters the merged view itself, so a relation verb of the
+    kind is read at every status (a seed relation's row serves a status it does not store,
+    `ontology_layers.served_status`), and the accepted entity types under any filter,
+    which the answer's extraction offer and warnings count."""
     ch = ch or _default_client()
     where = "org = {org:String} AND namespace = {ns:String}"
     params: dict[str, Any] = {"org": org, "ns": namespace}
+    listed: list[str] = []
     if kind is not None:
-        where += " AND kind = {kind:String}"
+        listed.append("kind = {kind:String}")
         params["kind"] = kind
     if status is not None:
-        where += " AND (status = {status:String} OR kind = 'relation_verb')"
+        listed.append("(status = {status:String} OR kind = 'relation_verb')")
         params["status"] = status
+    if listed:
+        where += (
+            f" AND (({' AND '.join(listed)}) OR (kind = 'entity_type' AND status = 'accepted'))"
+        )
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT {_ENTRY} FROM {TABLE} FINAL WHERE {where} ORDER BY kind, name",
         params=params,
@@ -91,14 +99,14 @@ async def read_entries(
 async def read_live_code_refs(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The code refs of the namespace's entries that are not retired, by kind and then
-    name, each entry's in its order: the code its vocabulary is about. Reads only the
-    refs."""
+    """The code refs of the namespace's entries that are neither retired nor hidden
+    (`ontology_layers.is_hidden`), by kind and then name, each entry's in its order: the
+    code its vocabulary is about. Reads only the refs."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT code_refs FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND status != 'tombstoned' AND notEmpty(code_refs) ORDER BY kind, name",
+        "AND NOT startsWith(status, 'tombstoned') AND notEmpty(code_refs) ORDER BY kind, name",
         params={"org": org, "ns": namespace},
     )
     return [ref for r in rows for ref in r["code_refs"]]
@@ -135,15 +143,15 @@ async def read_snapshot(
 ) -> list[dict[str, Any]]:
     """What the ontology cache holds: the accepted and pending entries of every kind, an
     entity type's description cut to `chars` (the extraction prompt shows that much) and
-    its entity spec, a relation verb's transitive flag, and every relation verb whatever
-    its status, so a retired relation still renders stored links. A pending entry is read
-    for the notes a write answers (a pending type or verb); readers of the accepted
-    vocabulary test `status` themselves."""
+    its entity spec, a relation verb's transitive flag and derived rule, and every relation
+    verb whatever its status, so a retired relation still renders stored links. A pending
+    entry is read for the notes a write answers (a pending type or verb); readers of the
+    accepted vocabulary test `status` themselves."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, "
         "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
-        f"transitive, {_RELATION}, entity_spec FROM {TABLE} FINAL "
+        f"transitive, {_RELATION}, entity_spec, derived_json FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status IN ('accepted', 'pending') OR kind = 'relation_verb') "
         "ORDER BY kind, name",
@@ -162,8 +170,8 @@ async def read_relation_verbs(
     ch = ch or _default_client()
     within, params = ch_params.one_of("namespace", namespaces, "namespaces")
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT namespace, kind, name, status, cardinality, transitive, {_RELATION} "
-        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {within} "
+        f"SELECT namespace, kind, name, status, cardinality, transitive, {_RELATION}, "
+        f"derived_json FROM {TABLE} FINAL WHERE org = {{org:String}} AND {within} "
         "AND kind = 'relation_verb' ORDER BY namespace, name",
         params={"org": org, **params},
     )
@@ -185,8 +193,9 @@ async def read_layers(
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, created_by, created_at, updated_at, "
         f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, "
-        "multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, description, "
-        "kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description "
+        "derived_json, multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, "
+        "description, kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') "
+        "AS description "
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status = 'accepted' OR kind = 'relation_verb' "
@@ -198,23 +207,40 @@ async def read_layers(
 
 
 async def entity_kind_namespaces(
-    org: str, kind: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    kind: str,
+    *,
+    limit: int,
+    after: str = "",
+    namespaces: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """The namespaces of the org whose accepted entity type `kind` carries a spec, by
-    name, at most `limit`."""
+    name, after `after` and, given `namespaces`, among them alone, at most `limit`."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "kind": kind, "limit": limit}
+    scope = ""
+    if after:
+        scope += "AND namespace > {after:String} "
+        params["after"] = after
+    if namespaces is not None:
+        scope += "AND namespace IN {reach:Array(String)} "
+        params["reach"] = sorted(set(namespaces))
     rows = await ch.query_all(
         f"SELECT namespace FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND kind = 'entity_type' AND name = {kind:String} "
+        f"WHERE org = {{org:String}} {scope}AND kind = 'entity_type' AND name = {{kind:String}} "
         "AND status = 'accepted' AND entity_spec != '' "
         "ORDER BY namespace LIMIT {limit:UInt32}",
-        params={"org": org, "kind": kind, "limit": limit},
+        params=params,
     )
     return [str(r["namespace"]) for r in rows]
 
 
-# The rows agents may be told: accepted, with usage notes or code refs.
-_DELIVERABLE = "status = 'accepted' AND (usage_notes != '' OR notEmpty(code_refs))"
+# The rows agents may be told: accepted, or a seed relation's row that applies
+# (`ontology_layers.refs_live`), with usage notes or code refs.
+_DELIVERABLE = (
+    "status IN ('accepted', 'follows', 'unused') AND (usage_notes != '' OR notEmpty(code_refs))"
+)
 
 
 async def any_vocabulary(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
@@ -246,6 +272,21 @@ async def read_vocabulary(
         params={"org": org, "ns": namespace, "chars": chars, "cap": cap},
     )
     return rows
+
+
+async def person_kind_specs(
+    org: str, *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """(namespace, kind, spec) of each accepted entity type of the org whose spec marks
+    its records people, by namespace and kind, at most `limit`."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, entity_spec FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND kind = 'entity_type' AND status = 'accepted' "
+        "AND entity_spec != '' AND JSONExtractBool(entity_spec, 'person') "
+        "ORDER BY namespace, name LIMIT {limit:UInt32}",
+        params={"org": org, "limit": limit},
+    )
+    return [(str(r["namespace"]), str(r["name"]), str(r["entity_spec"])) for r in rows]
 
 
 async def next_entity_namespace(

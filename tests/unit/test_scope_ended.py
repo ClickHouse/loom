@@ -274,6 +274,23 @@ async def test_merged_branch_out_of_line_on_branch(
     assert len(world.ch.statements("FROM loom.code_pr_history")) == 1
 
 
+@pytest.mark.parametrize("branch", ["fix/#12", "Feature/Retry"])
+async def test_merged_branch_whose_tag_names_no_branch_reads_merged(
+    world: World, branch: str
+) -> None:
+    """A hand-tagged branch row whose `branch:` tag is no branch name in a line's form is
+    served no `fact_branch`, but the merge read matches its tag lowercased: once that
+    branch's pull request merged, its label says merged without naming the branch."""
+    world.merges[ascii_lower(branch)] = NOW - timedelta(days=2)
+    tags = ["scope:branch", f"branch:{branch}", REPO_TAG]
+    hit = _hit("hand_tagged", tags, created_at="2026-12-09T09:00:00")
+    assert (hit.fact_scope, hit.fact_branch) == ("branch", "")
+    serve_line.mark_hits("o", [hit], LINE)
+    assert hit.fact_scope_label == "(applies to one branch)"
+    await _mark([hit])
+    assert hit.fact_scope_ended and hit.fact_scope_label == "(branch merged)"
+
+
 async def test_branch_of_an_unreadable_repository_never_merges(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -729,7 +746,7 @@ async def test_search_op_reader_block_says_ended(
         found = MemorySearchOutput(results=hits, embedding_model="fake")
         found._reader_rows = tuple(hits)
         found._settled_input = settled
-        found.reader_block, _ = output._reader_block(hits, settled)
+        output._render_reader_block(found, settled)
         assert "(branch feat/x only)" in found.reader_block
         return found
 

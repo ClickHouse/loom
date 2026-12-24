@@ -261,3 +261,14 @@ def test_a_union_of_models_is_raw_json_and_any_other_one_of_is_refused() -> None
     assert em.render(union) == sdk_go_gen._RAW
     with pytest.raises(ValueError, match="unsupported Go wire schema"):
         em.render({"oneOf": [{"type": "string"}, {"type": "integer"}]})
+
+
+def test_a_map_whose_keys_match_one_pattern_is_a_go_map() -> None:
+    """A search's facet conditions: keys the server checks against one pattern, values of
+    one schema. Fails when such an object is refused, or one with typed fields beside the
+    pattern is taken."""
+    em = sdk_go_gen.Emitter({}, {})
+    keyed = {"type": "object", "patternProperties": {"^[a-z]+$": {"type": "integer"}}}
+    assert em.render(keyed) == "map[string]int64"
+    with pytest.raises(ValueError, match="unsupported Go object schema"):
+        em.render({**keyed, "properties": {"a": {"type": "string"}}})

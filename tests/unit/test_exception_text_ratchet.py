@@ -167,10 +167,8 @@ BASELINE = {
     # failure names: each a name of the client's checked shape (any other reads
     # `unrecognised_permission`) and a level of its checked shape (any other reads
     # `unrecognised_level`), the whole cut to 200 characters, and none of the answer's
-    # other text. A comment page's `comments_stuck` wait: page_step.PageStuck's text,
-    # Loom-written (the page, its size, its tries and its last status), with nothing of
-    # the answer.
-    "server/knowledge/app/source_sync_github.py": 2,
+    # other text.
+    "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
     "server/knowledge/app/sources.py": 5,
@@ -180,6 +178,9 @@ BASELINE = {
     # a string check: `_target`'s ValueError is one of two Loom-written words, and the
     # word only picks the counter a dropped value is counted under.
     "server/knowledge/domain/declared_links.py": 1,
+    # a string check: the ValueError of a person or an address is compared with one
+    # Loom-written word, which only picks the reason the value is dropped under.
+    "server/knowledge/domain/facets.py": 1,
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,

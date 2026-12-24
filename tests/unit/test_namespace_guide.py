@@ -227,7 +227,7 @@ def test_clearing_a_namespace_that_never_had_a_guide_writes_nothing(guides: _Gui
     assert guides.rows == []
 
 
-def test_a_save_is_audited_by_its_hash_and_outcome_never_its_text() -> None:
+def test_a_save_is_audited_by_its_length_and_outcome_never_its_text() -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["namespace.guide_set"]
@@ -242,7 +242,8 @@ def test_a_save_is_audited_by_its_hash_and_outcome_never_its_text() -> None:
     assert op.audit and op.audit_subject is not None
     landed = op.audit_subject(body, {"written": True, "conflict": False, "revision": 1})
     refused = op.audit_subject(body, {"written": False, "conflict": True, "revision": 4})
-    assert landed["chars"] == 20 and len(landed["content_sha256"]) == 64
+    # The text's length, and no hash of it, which would confirm a guess of a short one.
+    assert landed["chars"] == 20 and "content_sha256" not in landed
     assert (landed["written"], landed["revision"]) == (True, 1)
     assert (refused["written"], refused["conflict"], refused["revision"]) == (False, True, 4)
     for subject in (landed, refused):

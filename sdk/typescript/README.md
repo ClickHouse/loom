@@ -35,7 +35,7 @@ const pack = new Datapack("dev", "local", {
 });
 const bot = pack.agent("assistant");
 
-// write: dedup, conflict detection and bitemporal validity are the server's job
+// write: dedup, conflict detection and validity dates are the server's job
 await bot.remember("seat_pref", "Prefers an aisle seat on long flights.", {
   userId: "u-42",
   tags: ["travel"],
@@ -361,7 +361,7 @@ Bot sign-in is Node-only. `transport.apiKeyHint` reads `bot:<client id>`; pass `
 
 ### Your tokens
 
-`loom.account` (and `bot.account` on an `Agent`) makes, lists and revokes your own tokens, as the dashboard's Settings → Tokens does. A new token is never wider than your own grants. `namespaces` is `"*"` by default: every namespace you belong to, now and later. A list without `"*"` reads exactly those, in read order, each a bare name or `{ namespace, role }`. `ttlDays` defaults to 90, `0` never expires. The token is in the answer once, with `saves_to` and each MCP client's setup in `clients`. `toolset` names the MCP listing those setups mount, such as `"context"` or `"coding+context"`; it is a setup, never a grant, and an answer that does not echo it throws `NotAppliedError` whose `answer` holds the token. `personal: true` makes a "My coding agent" token, which acts as you, from a sign-in session.
+`loom.account` (and `bot.account` on an `Agent`) makes, lists and revokes your own tokens, as the dashboard's Settings → Tokens does. A new token is never wider than your own grants. `namespaces` is `"*"` by default: every namespace you belong to, now and later. A list without `"*"` reads exactly those, in read order, each a bare name or `{ namespace, role }`. `ttlDays` defaults to 90, `0` never expires. The token is in the answer once, with `saves_to` and each MCP client's setup in `clients`. `toolset` names the MCP listing those setups mount, such as `"context"` or `"coding+context"`; it is a setup, never a grant, and an answer that does not echo it throws `NotAppliedError` whose `answer` holds the token. `personal: true` makes a "My coding agent" token, which acts as you, from a sign-in session, and searches your connected accounts live unless `liveAccounts: false`, which only a personal token takes; a personal token's answer that does not echo `live_accounts: true` throws `NotAppliedError` the same way, unless `liveAccounts: false` was given.
 
 ```ts
 const loom = new LoomClient({ baseUrl, apiKey });
@@ -430,7 +430,13 @@ for (const call of completion.choices[0].message.tool_calls ?? []) {
 can correct. `loom_remember` preserves the server receipt, including no-op merges,
 canonical keys and conflict peers; `stored` confirms a persisted row. `loom_recall`
 preserves abstention, code freshness, row status, provenance and verification metadata
-when supplied. `retrieval_risk` and `retrieval_confidence` score non-governed hits;
+when supplied. A memory says how far it holds in `code_changed_since`, `upstream_changed`,
+`names_replaced`, `contradicted_by_user`, `protected`, `fact_scope_label`, `fact_branch`
+and `fact_scope_ended`, each present only when set. The caller's own
+[private notes](https://github.com/ClickHouse/loom/blob/main/docs/features/namespaces-and-sharing.md#private-notes)
+are placed among the memories by similarity, each with `private: true`; `abstain` judges
+the team's memories alone. `searched` says where a search that found nothing looked.
+`retrieval_risk` and `retrieval_confidence` score non-governed hits;
 `governed` identifies authoritative definitions and `term_leg` reports the definition
 lookup status. Memory results remain valid JSON under `maxResultChars`: whole omitted
 memories are counted in `omitted`, and metadata that cannot fit returns `insufficient`

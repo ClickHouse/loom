@@ -10,7 +10,7 @@ type Scope = Pick<Identity, "org" | "namespace">;
 export interface MemoryHealth {
   live: number;
   recalled_ever: number;
-  /** Live rows not recalled in the last `silent_after_days` days. */
+  /** Live rows not served in the last `silent_after_days` days. */
   silent: number;
   /** The silent rows that are also older than `silent_after_days` days. */
   silent_older: number;

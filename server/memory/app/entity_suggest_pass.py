@@ -29,7 +29,7 @@ from dataclasses import dataclass, field, replace
 from itertools import batched
 from typing import Any, Final
 
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
@@ -582,5 +582,6 @@ async def _age_out(ch: _CHClient, org: str, namespace: str) -> int:
         org, namespace, keep_days=DROPPED_KEEP_DAYS, limit=PAIRS_PER_PASS_MAX, ch=ch
     )
     if cuts:
-        await entity_pairs.delete_suggestions(org, namespace, cuts, ch=ch)
+        with governance_journal.not_journalled("entity.suggestion_expiry"):
+            await entity_pairs.delete_suggestions(org, namespace, cuts, ch=ch)
     return len(cuts)

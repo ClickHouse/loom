@@ -23,7 +23,8 @@ import socket
 from typing import Any
 
 _INSTANCE_LABEL_ENV = "LOOM_INSTANCE_LABEL"
-# What the label of a server `loom lite` starts begins with, unless its settings name one.
+# What the label of a server that `loom lite` starts begins with, unless the environment
+# `loom lite` runs in sets `LOOM_INSTANCE_LABEL`.
 LITE_LABEL_PREFIX = "lite:"
 
 _cache: dict[str, Any] = {}

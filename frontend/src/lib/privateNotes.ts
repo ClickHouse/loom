@@ -24,7 +24,7 @@ export function privateSwitch(whoami: WhoAmI | null, namespace: string): { avail
 
 /** Whether a row of `namespace`'s list is a private note beside its rows, not one of them. On
  *  the person's own namespace their notes are the rows. */
-export function isBeside(namespace: string, row: MemoryListEntry): boolean {
+export function isBeside(namespace: string, row: Pick<MemoryListEntry, "private" | "namespace">): boolean {
   return !!row.private && !!row.namespace && row.namespace !== namespace;
 }
 

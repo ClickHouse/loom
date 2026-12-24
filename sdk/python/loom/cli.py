@@ -107,8 +107,9 @@ page at a time, and with `--patch` the whole diff for `git apply`, made without 
 the checkout changed (`loom rename-plan --help`).
 
 `loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print
-where a name is defined, what calls it and what a file declares, from the code index, one
-place a line (`loom lookup --help`).
+where a name is defined, what calls it and what a file declares, from the code index of
+this checkout's repository or of the one `--namespace` names, one place a line
+(`loom lookup --help`).
 
 `loom suites list` prints a namespace's regression suites and `loom suites show` one
 with its cases and waiting drafts, or with `--out` the file `loom suites publish`
@@ -233,11 +234,12 @@ import json
 import math
 import sys
 import typing
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple, NoReturn, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
 from loom import (
+    _checkout,
     _person_only,
     cli_agent_use,
     cli_audit,
@@ -364,6 +366,8 @@ COMMANDS = (
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
+# The writes `loom call` names the checkout's branch on (`_branch_headers`).
+_KEPT_TO_A_BRANCH = frozenset({"/v1/memory.set", "/v1/memory.pin"})
 # The most `help.get` reads one `loom call <op> --help` sends.
 _REFERENCE_READS = 5
 
@@ -492,6 +496,21 @@ def _in_plane_org(op: str) -> bool:
     return op.startswith("code.")
 
 
+def _branch_headers(path: str, body: Mapping[str, Any]) -> dict[str, str]:
+    """The headers that name the checkout's repository and branch (`_checkout.work_line`) on a
+    save with `only_for=branch`; {} for any other call, a save whose own tags name either,
+    and a branch no header can carry: the server then decides."""
+    if path not in _KEPT_TO_A_BRANCH or body.get("only_for") != "branch":
+        return {}
+    tags = body.get("tags")
+    if isinstance(tags, list) and any(str(t).startswith(("branch:", "repo:")) for t in tags):
+        return {}
+    repo, branch = _checkout.work_line()
+    if not (repo and is_header_value(branch)):
+        return {}
+    return {"X-Loom-Repo": f"repo:{repo}", "X-Loom-Branch": branch}
+
+
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     """The answer to print and the call's request id, '' when none is known: asked for
     only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
@@ -525,12 +544,14 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
             tokenless = agent.transport.token_claims() is None
             body = await _person_only.checked(agent, args.target, body, tokenless=tokenless)
             label = run_header(args.run_id)
-            if label:
-                # The transport's hook is what labels a call the SDK makes inside a run.
-                async def labelled(_path: str, _payload: dict[str, Any]) -> dict[str, str]:
-                    return label
+            ambient = agent.transport.before_post  # the ambient run's label, or None
 
-                agent.transport.before_post = labelled
+            # The transport's hook is what labels a call the SDK makes inside a run.
+            async def labelled(path: str, payload: dict[str, Any]) -> dict[str, str]:
+                run = label or (await ambient(path, payload) if ambient else {})
+                return {**run, **_branch_headers(path, payload)}
+
+            agent.transport.before_post = labelled
             if args.show_request_id:
                 answer = await agent.call_with_meta(args.target, body or {})
                 return answer.data, answer.request_id
@@ -576,19 +597,32 @@ async def _token(args: argparse.Namespace) -> Any:
             saves_to=saves_to,
             toolset=args.toolset,
             personal=args.personal,
+            live_accounts=False if args.no_live_accounts else None,
         )
     finally:
         await agent.close()
 
 
-# A minted token stands, and is shown once, whatever the server did with `--toolset`.
-_TOKEN_THEN = "the token was made without it; add ?toolset=<name> to the MCP URL above"
+# A minted token stands, and is shown once, whatever the server did with `--toolset` or
+# with a personal token's live accounts: what each field missing means for it.
+_TOKEN_THEN = {
+    "toolset": "add ?toolset=<name> to the MCP URL above",
+    "live_accounts": "it searches no connected account live; make another once the server "
+    "is upgraded",
+}
+
+
+def _token_then(fields: tuple[str, ...]) -> str:
+    """What a token minted without `fields` means, after the line that names them."""
+    made = f"the token was made without {'them' if len(fields) > 1 else 'it'}"
+    return "; ".join([made, *(_TOKEN_THEN[f] for f in fields)])
 
 
 def _run_token(args: argparse.Namespace) -> int:
-    """`loom token`: the answer as JSON. A token minted without `--toolset` is printed all
-    the same, before the line that says so; a `--personal` mint refused for how its
-    caller signed in says which credential it needs."""
+    """`loom token`: the answer as JSON. A token minted without `--toolset`, or a
+    `--personal` one without live accounts, is printed all the same, before the line that
+    says so; a `--personal` mint refused for how its caller signed in says which
+    credential it needs."""
     try:
         answer = asyncio.run(_token(args))
     except NotAppliedError as e:
@@ -596,12 +630,12 @@ def _run_token(args: argparse.Namespace) -> int:
             raise
         print(json.dumps(e.answer, indent=2, default=str))
         sys.stdout.flush()
-        print(cli_output.not_applied_line(e.fields, _TOKEN_THEN), file=sys.stderr)
+        print(cli_output.not_applied_line(e.fields, _token_then(e.fields)), file=sys.stderr)
         return 1
     except AuthInsufficient as e:
         if e.detail.get("reason") != "sign_in_required":
             raise
-        cli_output.report(_typed(args), e)
+        cli_output.report(_typed(args), e, args)
         # The sign-in at the run's `--server` and `--profile`, the session this mint reads.
         print(
             "loom token create: --personal needs a signed-in session, not a token from "
@@ -868,6 +902,12 @@ def _token_parser(sub: Any) -> None:
         "--personal",
         action="store_true",
         help="a My coding agent token that acts as you; needs the session `loom login` stores",
+    )
+    create.add_argument(
+        "--no-live-accounts",
+        action="store_true",
+        help="with --personal: the token never searches your connected accounts live as you "
+        "(default: it does)",
     )
     actions.add_parser("list", parents=[common], help="the tokens you made")
     revoke = actions.add_parser("revoke", parents=[common], help="end a token now")
@@ -1306,7 +1346,7 @@ def _run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         else:
-            cli_output.report(_typed(args), e)
+            cli_output.report(_typed(args), e, args)
             request_id = getattr(e, "request_id", "")
             if request_id and getattr(args, "show_request_id", False):
                 # A failure is the call a report most needs to name.
@@ -1366,6 +1406,8 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             parser.error("--wait applies only with --org")
         if not math.isfinite(args.wait) or args.wait < 0:
             parser.error("--wait is a number of seconds, 0 or more")
+    if args.cmd == "token" and getattr(args, "no_live_accounts", False) and not args.personal:
+        parser.error("--no-live-accounts applies only with --personal")
     if args.cmd != "call":
         return
     if args.list and (args.fields or args.data is not None):

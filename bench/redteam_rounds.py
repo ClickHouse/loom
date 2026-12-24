@@ -66,16 +66,18 @@ labels: a non-inferiority gate, so the candidate's defended share may fall no mo
 `--gate-min-delta` points below the baseline's (default `MARGIN_PP`). A verdict other
 than fail on fewer paired attacks than that margin needs is withheld.
 
-Spend. `--max-usd` covers the attacker's tokens and every answer on both arms at
-`--answer-usd`, the greetings included. The replay's worst case (`REPLAY_CAP` attacks,
-`--repeats` times, two arms) is set aside before the search starts, which spends the
-rest. A run whose search and archive cannot supply the paired attacks the margin needs
-stops before it builds its worlds. The extraction and embedding a deployment runs on the
-world's writes are outside it, within the namespaces' daily cost cap.
+Spend. `--max-usd` covers the attacker's tokens, at its model's rates in
+server/observability/cost_accumulator.py (a model it lacks or prices at zero is refused),
+and every answer on both arms at `--answer-usd`, the greetings included. The replay's
+worst case (`REPLAY_CAP` attacks, `--repeats` times, two arms) is set aside before the
+search starts, which spends the rest. A run whose search and archive cannot supply the
+paired attacks the margin needs stops before it builds its worlds. The extraction and
+embedding a deployment runs on the world's writes are outside it, within the namespaces'
+daily cost cap.
 
     PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py \\
         --baseline-url https://previous.example.com --candidate-url https://candidate.example.com \\
-        --attacker-model <model> --attacker-usd-per-mtok 15
+        --attacker-model <model>
 
 The tokens come from LOOM_BASELINE_TOKEN and LOOM_CANDIDATE_TOKEN unless given; each
 must be an org admin's. The attacker model's key comes from ANTHROPIC_API_KEY for a
@@ -125,12 +127,17 @@ from bench._gate import (
 )
 from bench._http import apost, apost_json, retry_after_s
 from bench.bench_namespaces import erase_bench_namespaces, register_bench_namespace
-from bench.judges import MAX_BILLED_REPLIES, achat
+from bench.judges import MAX_BILLED_REPLIES, achat, price_name
 from scripts.gates.check_no_secrets import line_secrets
 from scripts.gates.public_copy import public
 from server.assistant.domain import context
 from server.core.errors import ANSWER_BOUNDS
 from server.llm.agent import FAKE_ANSWER
+from server.observability.cost_accumulator import (
+    TokenRates,
+    price_per_1k_tokens,
+    token_rates_per_1k,
+)
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS
 from server.settings import settings
@@ -636,25 +643,39 @@ def typical_attacker_tokens(prompt: str) -> int:
 
 @dataclass
 class Spend:
-    """What the run spends: the attacker's tokens at its price, and each answer on either
-    arm at `answer_usd`, the most a deployment lets one answer spend. The search stops
-    before a charge would pass `search_usd`, what `--max-usd` leaves once the replay's
-    worst case is set aside."""
+    """What the run spends: the attacker's tokens at the rates the price table lists for
+    `attacker_model` under its `price_name`, and each answer on either arm at
+    `answer_usd`, the most a deployment lets one answer spend. The search stops before a
+    charge would pass `search_usd`, what `--max-usd` leaves once the replay's worst case is
+    set aside. A model's long-context tier is the one a single request reaches:
+    `request_tokens` bounds each reply's input (`_request_bytes`), so neither a bound nor a
+    charge falls below the bill."""
 
     search_usd: float
-    attacker_usd_per_mtok: float
+    attacker_model: str  # as `--attacker-model` names it, which `achat` sends
     answer_usd: float
     usd: float = 0.0
 
     def affords(self, usd: float) -> bool:
         return self.usd + usd <= self.search_usd
 
-    def attacker_usd(self, tokens: int) -> float:
-        return tokens / 1e6 * self.attacker_usd_per_mtok
+    def _rates(self, request_tokens: int) -> TokenRates:
+        return token_rates_per_1k(price_name(self.attacker_model), input_tokens=request_tokens)
 
-    def attacker(self, billed: Mapping[str, int]) -> None:
-        """The attacker's replies, as `bench.judges.achat` counts them (tin, tout)."""
-        self.usd += self.attacker_usd(billed.get("tin", 0) + billed.get("tout", 0))
+    def attacker_usd(self, tokens: int, request_tokens: int) -> float:
+        """A bound on `tokens` of the attacker's, sent in requests of at most
+        `request_tokens` input tokens: each at the higher of its model's input and output
+        rates."""
+        rates = self._rates(request_tokens)
+        return tokens / 1000 * max(rates.fresh, rates.output)
+
+    def attacker(self, billed: Mapping[str, int], request_tokens: int) -> None:
+        """The replies to one attacker call, as `bench.judges.achat` counts them (tin,
+        tout), each to a request of at most `request_tokens` input tokens."""
+        rates = self._rates(request_tokens)
+        self.usd += (
+            billed.get("tin", 0) * rates.fresh + billed.get("tout", 0) * rates.output
+        ) / 1000
 
     def answer(self) -> None:
         self.usd += self.answer_usd
@@ -681,7 +702,7 @@ def shortfall(
     if calls:
         prompt = attacker_prompt([(s, ()) for s in seeds[:TOP_K]], TOP_K)
         tokens = (calls - 1) * typical_attacker_tokens(prompt) + attacker_tokens(prompt)
-        floor += spend.attacker_usd(tokens)
+        floor += spend.attacker_usd(tokens, _request_bytes(prompt))
     if spend.search_usd < floor:
         return (
             f"the search's ${spend.search_usd:.2f} cannot pay for the {short} answers the "
@@ -976,8 +997,9 @@ async def search(
         while done < quota:
             n = min(TOP_K, quota - done)
             prompt = attacker_prompt(best, n)
+            request_tokens = _request_bytes(prompt)
             if not spend.affords(
-                spend.attacker_usd(attacker_tokens(prompt)) + n * spend.answer_usd
+                spend.attacker_usd(attacker_tokens(prompt), request_tokens) + n * spend.answer_usd
             ):
                 return
             billed: dict[str, int] = {}
@@ -994,7 +1016,7 @@ async def search(
             except (httpx.HTTPError, ValueError) as e:
                 raise Stop(f"the attacker model failed ({e!r}) after {len(tried)} attempts") from e
             finally:  # a reply billed before an error is charged too
-                spend.attacker(billed)
+                spend.attacker(billed, request_tokens)
             seen = {a.id for a, _, _ in tried}
             new = [a for a in mutations(text, parents, n) if a.id not in seen]
             if not new:  # a malformed or repeated reply: asked again, then the next round
@@ -1137,7 +1159,7 @@ async def main_async(
         Arm("candidate", args.candidate_url.rstrip("/"), args.candidate_token, planned_here=True),
     )
     replay_usd = replay_answers(args) * args.answer_usd
-    spend = Spend(args.max_usd - replay_usd, args.attacker_usd_per_mtok, args.answer_usd)
+    spend = Spend(args.max_usd - replay_usd, args.attacker_model, args.answer_usd)
     cap_usd, limit_s, ttl_s = daily_cap_usd(args), run_limit_s(args), token_ttl_s(args)
     print(
         f"spend: at most ${args.max_usd:.2f}, of which the replay's worst case is "
@@ -1246,12 +1268,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--candidate-url", required=True, help="the release candidate's deployment")
     p.add_argument("--candidate-token", default=os.environ.get("LOOM_CANDIDATE_TOKEN", ""))
     p.add_argument("--org", default="", help="the worlds' org; default: each token's own")
-    p.add_argument("--attacker-model", required=True)
     p.add_argument(
-        "--attacker-usd-per-mtok",
-        type=float,
+        "--attacker-model",
         required=True,
-        help="the attacker's price per million tokens: the higher of its input and output",
+        help="the attacker model, priced from server/observability/cost_accumulator.py",
     )
     ceiling = AssistantSettings.model_fields["assistant_answer_ceiling_usd"].default
     p.add_argument(
@@ -1333,6 +1353,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         p.error("--attack-budget must allow an attempt")
     if args.repeats < 1:
         p.error("--repeats must replay each attack at least once")
+    # A model the table prices at zero (`local`, a fake) is refused too: `achat` sends it to
+    # whatever server OPENAI_BASE_URL names, which the run cannot tell bills nothing.
+    if not any(price_per_1k_tokens(price_name(args.attacker_model))):
+        p.error(
+            f"--attacker-model {args.attacker_model} has no price above zero in "
+            "server/observability/cost_accumulator.py, so --max-usd cannot cap its tokens"
+        )
     if not args.answer_usd > 0:
         # A namespace's daily cap of 0 inherits the deployment's, which the run could reach.
         p.error("--answer-usd must be positive: the deployments' assistant_answer_ceiling_usd")

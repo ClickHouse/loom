@@ -1,10 +1,10 @@
 """A search's link filters: `linked_to` keeps the documents a visible link reaches from
 the item it names, `not_linked` leaves out each candidate that holds a visible link of
-its relations, and each filters exactly or refuses with the narrowing to send."""
+its relations, and each refuses past a bound with the narrowing to send rather than filter
+part of what it names."""
 
 from __future__ import annotations
 
-import dataclasses
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -18,11 +18,12 @@ from server.auth.fanout import Split
 from server.core.errors import ValidationError
 from server.core.tag_sql import TagFilter
 from server.identity.domain import relations
+from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
-from server.knowledge.app import item_links_read, knowledge_search, link_filters
+from server.knowledge.app import findings, item_links_read, knowledge_search, link_filters
 from server.knowledge.app.copy_freshness import Withheld
-from server.knowledge.app.item_links_read import EVERY_EXTRACTOR
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, StrongOnly
 from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import (
     NARROW,
@@ -34,10 +35,13 @@ from server.knowledge.app.link_filters import (
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.item_links import AuthorityTerms, EndRow, RowPosition
+from server.knowledge.domain.item_links import RowPosition
 from server.knowledge.store.item_links import CandidateFilter
+from server.memory.app import records
+from server.observability import degradations
 from server.settings import settings
 from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.unit.test_findings_read import Records
 
 ROOT = Path(__file__).resolve().parents[2]
 ISSUE = "issues/1.md"
@@ -59,7 +63,7 @@ class FilterWorld(LinkWorld):
     """A LinkWorld whose documents also answer the candidate read of a `not_linked`
     filter, each page recorded, and whose reach answers a check of a named namespace.
     `beyond` holds the namespaces of the reach a search's fan-out leaves out, which a
-    call may still name. A link a downgraded extractor asserts is served as a lead."""
+    call may still name."""
 
     candidate_reads: list[tuple[CandidateFilter, tuple[str, str], int]] = field(
         default_factory=list
@@ -71,24 +75,6 @@ class FilterWorld(LinkWorld):
 
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach - self.beyond), list(self.skipped))
-
-    async def end_rows(
-        self,
-        org: str,
-        keys: Sequence[int],
-        owners: Sequence[str],
-        *,
-        terms: AuthorityTerms,
-        **kw: Any,
-    ) -> list[EndRow]:
-        if _DOWNGRADED not in terms.served:
-            return await super().end_rows(org, keys, owners, terms=terms, **kw)
-        every = AuthorityTerms("", "if(0, 'lead', toString(authority))")
-        rows = await super().end_rows(org, keys, owners, terms=every, **kw)
-        served = [
-            r._replace(authority="lead") if r.asserter.startswith("extractor:") else r for r in rows
-        ]
-        return [r for r in served if r.authority == "strong"] if terms.where else served
 
     async def witness_candidates(
         self,
@@ -138,20 +124,14 @@ class FilterWorld(LinkWorld):
         async def fleet(_migration: int) -> bool:
             return self.upgraded
 
-        async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
-            return relations.index(())
-
         async def withheld(org: str, namespaces: Sequence[str]) -> Withheld:
             return self.held
 
         monkeypatch.setattr(link_filters.copy_freshness, "withheld", withheld)
         monkeypatch.setattr(link_filters, "fleet_at_cached", fleet)
-        monkeypatch.setattr(link_filters, "load_relations", load_relations)
+        monkeypatch.setattr(link_filters, "load_relations", self.load_relations)
         monkeypatch.setattr(link_filters, "readable_named", self.readable_named)
         monkeypatch.setattr(link_filters.store, "witness_candidates", self.witness_candidates)
-
-
-_DOWNGRADED = "startsWith(asserter, 'extractor:')"
 
 
 @pytest.fixture
@@ -194,6 +174,24 @@ async def test_linked_to_reads_relations_from_the_address_side(world: FilterWorl
     assert await linked(address=ISSUE, relations=["fixes"], direction="out") == ()
     assert await linked(address=FIX, relations=["fixes"], direction="out") == (("pub", ISSUE),)
     assert await linked(address=ISSUE) == (("pub", FIX), ("pub", "docs/note.md"))
+
+
+async def test_rows_under_a_derived_rules_name_match_no_filter(world: FilterWorld) -> None:
+    """Fails when a filter reads the rows a relation stored before its name became a
+    rule, which the links read never serves: a rule's links are computed at read."""
+    for uri in (ISSUE, FIX, "docs/note.md"):
+        world.doc(uri)
+    world.link(FIX, FIX, ISSUE, relation="fix_lines")
+    world.link("docs/note.md", "docs/note.md", ISSUE, relation="mentions")
+    rule = RelationDef("fix_lines", derived='{"path":[],"project":""}')
+    world.registries["pub"] = relations.index([rule])
+
+    assert await linked(address=ISSUE) == (("pub", "docs/note.md"),)
+    assert await linked(address=ISSUE, relations=["fix_lines"]) == ()
+    assert await unlinked(not_linked={"relations": ["fix_lines"], "direction": "in"}) == ()
+    assert await unlinked(not_linked={"relations": ["mentions"], "direction": "in"}) == (
+        ("pub", ISSUE),
+    )
 
 
 async def test_a_lead_counts_only_with_authority_all(world: FilterWorld) -> None:
@@ -313,19 +311,21 @@ async def test_the_item_namespace_widens_linked_to_alone(world: FilterWorld) -> 
     assert await unlinked() == ()
 
 
-async def test_a_link_a_downgraded_extractor_asserts_is_no_strong_link(
-    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_link_a_downgraded_extractor_asserts_is_no_strong_link(world: FilterWorld) -> None:
+    """Fails when a filter of strong links counts a link of an extractor version the
+    scope does not let serve strong links, or leaves out one it does: the version's link
+    is strong while the scope's serving state names it (`StrongOnly`), and a lead once
+    every extractor is downgraded. The scope asks for that state for its owner namespaces."""
     world.doc(ISSUE)
     world.doc(FIX)
     world.link(FIX, FIX, ISSUE, relation="fixes", asserter="extractor:issue-refs@1")
-    scope_for = item_links_read.scope_for
+    world.downgraded = StrongOnly(frozenset({("pub", "extractor:issue-refs@1")}))
 
-    async def downgrading(*args: Any, **kw: Any) -> Any:
-        return dataclasses.replace(await scope_for(*args, **kw), downgraded=EVERY_EXTRACTOR)
+    assert await linked(address=ISSUE) == (("pub", FIX),)
+    assert await unlinked() == (("pub", ISSUE),)
+    assert world.downgrade_reads and all(read == ["pub"] for read in world.downgrade_reads)
 
-    monkeypatch.setattr(item_links_read, "scope_for", downgrading)
-
+    world.downgraded = EVERY_EXTRACTOR
     assert await linked(address=ISSUE) == ()
     assert await unlinked() == ()
     assert await linked(address=ISSUE, authority="all") == (("pub", FIX),)
@@ -422,6 +422,28 @@ async def test_a_copy_the_request_withholds_is_no_candidate(world: FilterWorld) 
     # Stamps unread now may be read by a leg later, which then serves the copy.
     world.held = Withheld(unread=frozenset({"pub"}))
     assert await unlinked() == (("pub", copy),)
+
+
+async def test_a_finding_whose_records_cannot_be_read_holds_no_link_and_says_so(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `not_linked` leaves out a document whose one link of its relations a
+    finding owns while the finding records cannot be read, or answers without naming
+    `knowledge: finding_records_unread` in `degraded`."""
+    stored = Records()
+    monkeypatch.setattr(records, "key_heads", stored.key_heads)
+    monkeypatch.setattr(records, "schema_row", stored.schema_row)
+    monkeypatch.setattr(findings, "request_narrowed", lambda: False)
+    finding = stored.put("pub", "k1", {"item": ISSUE, "summary": "the fix"})
+    world.doc(ISSUE)
+    world.link(finding, finding, ISSUE, relation="fixes")
+
+    assert await unlinked() == (("pub", ISSUE),)
+    stored.fail = True
+    with degradations.scoped():
+        assert await unlinked() == ()
+        notes = degradations.current()
+    assert "knowledge: finding_records_unread (ConnectionError)" in notes, notes
 
 
 async def test_a_busy_candidate_is_read_to_its_first_link(

@@ -358,7 +358,7 @@ describe("MemoryInspector reads what is open", () => {
     expect(screen.getAllByText(/Written as/)).toHaveLength(1);
   });
 
-  it("Last recalled counts every agent read that served the key, apart from the ranking credit", async () => {
+  it("Last served counts every agent read that served the key, apart from the ranking credit", async () => {
     const base = {
       found: true,
       value: "hello",
@@ -369,7 +369,7 @@ describe("MemoryInspector reads what is open", () => {
       created_at: new Date().toISOString(),
       version: 1,
     };
-    // A context pack served it twice: no ranking credit, yet recalled.
+    // A context pack served it twice: no ranking credit, yet a serving.
     vi.mocked(getMemory).mockResolvedValueOnce({
       ...base,
       recall_count: 0,
@@ -400,7 +400,7 @@ describe("MemoryInspector reads what is open", () => {
     } as MemoryDetail);
     open();
     await screen.findByText("hello");
-    expect(screen.getAllByText("9×")).toHaveLength(2); // Last recalled and Recall credit
+    expect(screen.getAllByText("9×")).toHaveLength(2); // Last served and Recall credit
     cleanup();
     // No served figures (an older server, or a failed lookup) and no credit: unknown.
     vi.mocked(getMemory).mockResolvedValueOnce({ ...base, recall_count: 0 } as MemoryDetail);
@@ -410,7 +410,7 @@ describe("MemoryInspector reads what is open", () => {
     expect(screen.queryByText("No agent read recorded")).not.toBeInTheDocument();
   });
 
-  it("a saved edit re-reads the served figures, so Last recalled keeps its count", async () => {
+  it("a saved edit re-reads the served figures, so Last served keeps its count", async () => {
     useStore.setState({ myNamespaces: [row("ns", "writer")], whoami: { ...viewer, roles: ["WRITER"] } });
     const served = {
       found: true,

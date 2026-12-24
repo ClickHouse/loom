@@ -34,6 +34,17 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
 
+@pytest.fixture(autouse=True)
+def no_verified_emails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user census reads the user's verified emails for the person keys of their entity
+    rows: these users have none."""
+
+    async def none(org: str, user_id: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(saga_steps, "verified_contact_keys", none)
+
+
 class _CH:
     """Records every statement; counts come from `count`, mutations poll done."""
 
@@ -85,7 +96,7 @@ async def _run(
         if audits is not None:
             audits.append(kw)
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         calls.append(f"census:{st}")
         if census is not None:
             return census(org, st, sv)
@@ -266,7 +277,7 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
         await h._do_step(step_name="memory.tombstone", step_fn=_boom, completed=completed, row=row)
         return []
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         calls.append(f"{st}:{sv}")
         counted_to.append(erasure_mutations.recorded_at())
         return {"loom.memory": 0}
@@ -811,7 +822,7 @@ async def test_the_census_counts_a_draft_of_an_erased_report(tmp_path) -> None:
             return run([], sql, named, path=tmp_path)[0]
 
     residue = await erasure_census.table_residue(
-        "o", "user_id", "alice", ch=_Local(rows=[]), spellings=["alice"]
+        "o", "user_id", "alice", ch=_Local(rows=[]), contact_keys=[], spellings=["alice"]
     )
     assert residue["loom.learnings_queue"] == 1
     assert "learnings_queue.delete" in erasure_census.steps_to_reopen(residue, "user_id")
@@ -890,6 +901,7 @@ async def test_entity_vectors_delete_sits_beside_the_graph_steps(monkeypatch) ->
 
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _async_noop)  # no directory to read
     calls = _record_steps(monkeypatch)
     await h._saga_user_id("o", "alice", completed=set(), row={})
     # the user saga's graph rows and communities go in graph_links.delete, which reads
@@ -940,7 +952,7 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         calls.append(("list", org))
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         calls.append(("census", st, sv, erasure_mutations.recorded_at()))
         return {"loom.entity_edges": 3, "loom.memory": 0}
 
@@ -1013,7 +1025,7 @@ async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, caps
     async def fake_list(*, org=None, ch=None):
         return [_ledger_row(attempts=5)]
 
-    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         return {"loom.memory": 0}
 
     async def pg_down(*args: Any, **kw: Any) -> dict[str, int]:
@@ -2833,7 +2845,7 @@ async def test_re_verify_run_reports_an_unread_directory_and_goes_on(monkeypatch
         user = _ledger_row(id="e1", scope_type="user_id", scope_value="alice")
         return [user, _ledger_row(id="e2", attempts=5)]
 
-    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         return {"loom.memory": 0}
 
     async def no_pg(*args: Any, **kw: Any) -> dict[str, int]:
@@ -2882,7 +2894,7 @@ async def test_re_verify_counts_session_tables(monkeypatch) -> None:
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         counted.append((st, sv, list(spellings)))
         return {"loom.memory_evidence": 2}
 

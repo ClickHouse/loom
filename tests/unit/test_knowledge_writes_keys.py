@@ -4,12 +4,14 @@ is not the sync's keys nothing unless the stored row keeps the sync as its autho
 head that moves before the claim and gives or takes that author refuses the write, a
 failed profile read fails the write, the bulk path keys each entry, keys stay out of the
 embedding input, the write hands its `keys` digest to the derive, a hidden passage gives
-no key, a stored row's `document_keys` are the key outputs' keys its write stored (none
-for an ingested file), and a recheck that cuts a synced text again keys its chunks
-again. A defect these fail on: keys on a pushed write, a sync write that stores unkeyed
-chunks when the profile is unreadable, a rewrite of a synced item's unchanged text by
-another writer that drops its keys, chunks keyed for an author the row no longer keeps,
-a key in a hidden passage, a value hidden first that keys no chunk where it shows, a
+no key and a match across a cut one keys as the text a read serves reads it, a stored
+row's `document_keys` are the key outputs' keys its write stored (none for an ingested
+file), and a recheck that cuts a synced text again keys its chunks again. A defect these
+fail on: keys on a pushed write, a sync write that stores unkeyed chunks when the
+profile is unreadable, a rewrite of a synced item's unchanged text by another writer
+that drops its keys, chunks keyed for an author the row no longer keeps, a key in a
+hidden passage, a key the stored text gives before a cut passage, a value hidden first
+that keys no chunk where it shows, a
 vector embedded again for a change of keys alone, a long text matched on the event loop,
 and a key range check that does not read the stored highest number the derive's reads,
 or reads one only a link output checks."""
@@ -135,7 +137,7 @@ async def _keyed(
         content=content,
         metadata={},
         chunks=[Chunk(idx=0, text=content)],
-        hidden=(),
+        spans=(),
     )
 
 
@@ -358,6 +360,29 @@ def test_document_keys_matches_the_write(monkeypatch: pytest.MonkeyPatch) -> Non
     written = {k for c in store.chunks for k in c["keys"]}
     assert written == {"error_code:62", "error_code:9"}
     assert _document_keys(store, KEYED) == written
+
+
+def test_a_key_across_a_cut_passage_keys_as_the_served_text_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key outputs read the text a read serves, which joins the text either side of
+    a passage it leaves out: the match across that place keys the chunk it starts in,
+    and `document_keys` lists it, as the dry run does. A defect: the stored text before
+    the passage gives `error_code:6`."""
+    _governed(monkeypatch)
+    content = f"Failed with error 6[x]2 today.\n\n{FILLER}"
+    start = content.index("[x]")
+    passage = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256("[x]"), "vanish", "", start, start + len("[x]")
+    )
+    store = _sync_write(
+        monkeypatch, content, hidden=hidden_text.HiddenMarks((passage,), checked=True)
+    )
+    keyed = [(c["content"], c["keys"]) for c in store.chunks if c["keys"]]
+    assert [(text.startswith("Failed with error 6"), keys) for text, keys in keyed] == [
+        (True, ["error_code:62"])
+    ]
+    assert _document_keys(store, KEYED) == {"error_code:62"}
 
 
 def test_a_value_hidden_first_keys_the_chunk_where_it_shows(

@@ -20,7 +20,7 @@ to a form field, and the decision read pages on so no decision is cut."""
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -104,6 +104,8 @@ class World:
         self.marked: frozenset[str] = frozenset()
         # (kind, groups) of each decisions read
         self.decision_reads: list[tuple[str, list[tuple[str, list[str]]]]] = []
+        # (kind, namespace -> ends) of each read of the decisions naming a record
+        self.naming_reads: list[tuple[str, dict[str, list[str]]]] = []
         self.form_reads: list[tuple[list[str], list[str], list[str]]] = []
         self.facet_reads: list[tuple[list[tuple[str, str]], list[str]]] = []
         self.sequential: list[str] = []
@@ -167,6 +169,18 @@ class World:
                 )
             ]
 
+        async def record_decisions_naming(
+            org: str, kind: str, groups: Mapping[str, Sequence[str]], **kw: Any
+        ) -> list[PairRow]:
+            self.naming_reads.append((kind, {ns: list(ends) for ns, ends in groups.items()}))
+            return [
+                d
+                for d in self.decisions
+                if d.kind == kind
+                and d.pair_kind == "record_record"
+                and not set(d.ends).isdisjoint(groups.get(d.namespace, ()))
+            ]
+
         async def open_suggestion_forms(
             org: str, nss: Sequence[str], kinds: Sequence[str], forms: Sequence[str], **kw: Any
         ) -> dict[str, list[str]]:
@@ -206,6 +220,7 @@ class World:
         monkeypatch.setattr(entity_read, "context_facets", context_facets)
         monkeypatch.setattr(entity_read.entity_key, "ensure", ensure)
         monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)
+        monkeypatch.setattr(pairs_store, "record_decisions_naming", record_decisions_naming)
         monkeypatch.setattr(pairs_store, "open_suggestion_forms", open_suggestion_forms)
         monkeypatch.setattr(
             entity_read.namespace_write_marks, "identity_keys_within", identity_keys_within
@@ -260,6 +275,31 @@ async def test_an_address_resolves_by_its_key_a_declared_alias_or_a_lookup_alias
             ("entity:service/search",), "strong", "verified"
         ),
         "entity:service/nothing": entity_read.UNRESOLVED,
+    }
+
+
+async def test_the_holders_of_an_address_are_the_namespaces_of_its_live_records(
+    world: World,
+) -> None:
+    """With no reach filter: the link target check asks with no caller."""
+    retired = dataclasses.replace(_record("ops", "search"), state="retired")
+    world.records += [_record("secret", "billing"), _record("eng", "billing"), retired]
+    world.alias(
+        "ops", "entity:service/payments", "entity:service/billing", AliasReason.EXTERNAL_KEY
+    )
+    world.records += [_record("ops", "billing")]
+    got = await entity_read.holders(
+        "acme",
+        [
+            "entity:service/billing",
+            "entity:service/payments",
+            "entity:service/search",
+            "https://example.com/not-an-entity",
+        ],
+    )
+    assert got == {
+        "entity:service/billing": ("eng", "ops", "secret"),
+        "entity:service/payments": ("ops",),
     }
 
 
@@ -767,13 +807,13 @@ def _fits_a_field(calls: Sequence[Any]) -> bool:
     )
 
 
-async def test_the_decision_read_binds_whole_groups_a_form_field_at_a_time() -> None:
+async def test_the_decision_read_binds_every_group_in_one_read_a_form_field_a_parameter() -> None:
     """Records with long keys outgrow one form field: the decisions read binds the records
-    one address reached whole, a field's worth of addresses a read, so no decision between
-    two of them is lost, and serves a decision two reads find once."""
+    every address reached in one read, their ends in as many parameters as they need, so
+    no decision between two of them is lost, and serves each decision once."""
     long = "entity:service/" + "x" * 500
     groups = [("eng", [f"{long}-{i:03}a", f"{long}-{i:03}b"]) for i in range(150)]
-    groups.append(groups[0])  # an address read again with another read's records
+    groups.append(groups[0])  # a group named twice, its decisions served once
     stored = [
         pairs_store.pair_row(
             "acme",
@@ -791,16 +831,17 @@ async def test_the_decision_read_binds_whole_groups_a_form_field_at_a_time() -> 
     ]
 
     def among(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        ends = {e for name, part in params.items() if name.startswith("ends") for e in part}
         return [
             d
             for d in stored
-            if d["namespace"] in params["nss"]
-            and {d["left_address"], d["right_address"]} <= set(params["ends"])
+            if d["namespace"] in params["nss"] and {d["left_address"], d["right_address"]} <= ends
         ]
 
     ch = RecordingCH().on("decision_id != ''", among)
     got = await pairs_store.decisions_among("acme", "service", groups, ch=ch)  # type: ignore[arg-type]
-    assert len(ch.calls) > 2 and _fits_a_field(ch.calls)
+    (read,) = ch.calls
+    assert sum(name.startswith("ends") for name in read.params) > 2 and _fits_a_field(ch.calls)
     assert sorted(d.decision_id for d in got) == [d["decision_id"] for d in stored]
 
 
@@ -842,7 +883,7 @@ async def test_the_decision_read_pages_past_a_full_page_and_cuts_none() -> None:
         ("", "", "", ""),
         last,
     ]
-    flat = " ".join(pairs_store.DECISIONS_AMONG.split())
+    flat = " ".join(ch.calls[0].sql.split())
     assert flat.endswith(
         "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
     )

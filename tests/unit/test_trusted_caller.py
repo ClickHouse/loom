@@ -215,6 +215,77 @@ def test_a_strict_caller_acts_for_nobody_with_a_delegated_token(
     assert gateway.effective_auth(_strict(creator="bob"), "").subject == "sa:gateway"
 
 
+_RESTRICTED = "r-secret"
+
+
+class _Directory:
+    """`_RESTRICTED` is the org's one restricted namespace, with no trunk or repository."""
+
+    async def is_restricted(self, org: str, ns: str) -> bool:
+        return ns == _RESTRICTED
+
+    async def restricted_set(self, org: str) -> frozenset[str]:
+        return frozenset({_RESTRICTED})
+
+    def config_classification(self, org: str, ns: str) -> str:
+        return "restricted" if ns == _RESTRICTED else "standard"
+
+    def code_entry(self, org: str, ns: str) -> None:
+        return None
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
+
+
+@pytest.mark.parametrize(("acting_for", "admin"), [("strict", False), ("attribution", True)])
+def test_a_strict_caller_never_administers_a_restricted_namespace_for_its_admin(
+    monkeypatch: pytest.MonkeyPatch, acting_for: str, admin: bool
+) -> None:
+    """Fails when a strict caller at `admin` on a restricted namespace, acting for a person
+    who holds a direct admin grant there, passes the real gate at admin: it carries the
+    person as its creator, so its own role there counts as `writer` at most
+    (`authz.restricted_own_role`). A caller that is not strict gets no creator from the
+    header and keeps the role its operator gave it, so it administers there."""
+    from dataclasses import replace
+
+    from server.auth import authz, delegation, gateway
+    from server.auth.bot_flags import BotFlags
+    from server.auth.jwt import Role
+    from server.transport import http as http_mod
+
+    async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
+        return Role.ADMIN if (org, ns, subject) == ("clickhouse", _RESTRICTED, "alice") else None
+
+    async def active(org: str, creator: str) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(authz, "directory", lambda: _Directory())
+    monkeypatch.setattr(delegation, "creator_account_active", active)
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    bot = replace(
+        _auth(),
+        namespaces=(_RESTRICTED,),
+        roles=(Role.ADMIN,),
+        bot_flags=BotFlags(acting_for=acting_for),
+    )
+    acting = gateway.effective_auth(bot, "alice")
+    assert acting.creator == ("alice" if acting_for == "strict" else "")
+
+    async def admitted(role: Role) -> bool:
+        try:
+            await authz.check_authorized(acting, role, "clickhouse", _RESTRICTED)
+        except PermissionError:
+            return False
+        return True
+
+    assert asyncio.run(admitted(Role.ADMIN)) is admin
+    assert asyncio.run(admitted(Role.WRITER))
+
+
 def test_agent_event_carries_impersonated_by() -> None:
     """The audit row serializes the field for the agent_events column."""
     from datetime import UTC, datetime
@@ -716,7 +787,7 @@ def test_a_stored_address_that_spells_a_subject_key_is_not_held(
 
         async def query_one(self, sql: str, params: dict[str, Any], **k: Any) -> dict[str, Any]:
             held = [params["sub"], *pairs[params["sub"]]]  # the subject, then its pair
-            return {"grants": [("team-x", 2)], "spellings": held, "held": held}
+            return {"grants": [("team-x", 2, [])], "spellings": held, "held": held}
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key, "lee@corp.com"}))

@@ -133,8 +133,9 @@ Preview one person's words and items across the sources of one or more namespace
 | `leads_with_unchecked` | `bool` | Nothing matched and something could not be checked: an unchecked line, a namespace left unsearched, or a mirror line whose count the caller may not see. |
 | `as_of` | `datetime` |  |
 | `truncated` | `bool` | more matches than listed, or namespaces left unchecked |
-| `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more chat member ids stored beside the person's emails than one read answers a namespace, holding more documents waiting for delivery to ClickHouse than one read… |
+| `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more chat member ids stored beside the person's emails than one read answers a namespace, holding more than 100 accounts whose identity names the person's email… |
 | `search_forms` | `list[str]` | Every form a text may name the person by, each once: what an identifier search reads. |
+| `derived_line` | `str` | How the erasure judges derived rows, the same words on every preview and receipt. |
 
 ## `erasure.status`
 
@@ -188,7 +189,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
-| `copies_purged` | `int \| None` | More counts of a `speaker` erasure: listed documents whose head no longer held the person while an older version or a deleted head did (every version purged), listed documents no copy held the person's words in any more, listed documents… |
+| `copies_purged` | `int \| None` | More counts of a `speaker` erasure: documents whose head no longer held the person while an older version or a deleted head did (every version purged), listed or found by an older version naming them by email, Slack id or upstream id… |
 | `already_removed` | `int \| None` |  |
 | `left_out` | `int \| None` |  |
 | `code_rows_stripped` | `int \| None` |  |
@@ -198,6 +199,12 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `held_outside` | `list[str] \| None` | The copies of the person's words Loom keeps no record of, which no erasure reaches: a table source owner's raw copy, a chat app's posted answers, conversations a browser assistant keeps, results a caller kept. |
 | `unattributed` | `str \| None` | What the erasure leaves inside a message, comment or block credited to another author; the same words on every receipt. |
 | `scope_sentence` | `str \| None` | What the erasure covered, worded for the kind of view its requester confirmed it from; the same words on every receipt of that kind. |
+| `derived_erased` | `dict[str, int] \| None` | A `speaker` erasure's documents, memories and shadow rows built from the person's items that it erased with every version, by kind; a held document counts once its hold is released, in a namespace you administer. |
+| `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
+| `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place. |
+| `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
+| `held_sentence` | `str \| None` | What a legal hold keeps of the derived documents and when the census covers them: the same words on every person receipt. |
+| `derived_line` | `str \| None` | How the erasure judges derived rows: the same words on every person preview and receipt. |
 
 ## `erasure.suppressions_list`
 

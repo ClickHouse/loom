@@ -61,7 +61,7 @@ LOCKED: dict[str, Callable[..., Any]] = {
     "knowledge.add": writes._plan,
     "knowledge.bulk_add": writes._plan,
     "knowledge.ingest": ingest.handle_knowledge_ingest,
-    "knowledge.update_metadata": writes.handle_knowledge_update_metadata,
+    "knowledge.update_metadata": writes._update_metadata,
     "knowledge.delete": writes.handle_knowledge_delete,
     "knowledge.bulk_delete": writes.handle_knowledge_bulk_delete,
     "knowledge.move": move.handle_knowledge_move,
@@ -83,7 +83,6 @@ NOT_LOCKED = {
 EXEMPT = {
     "knowledge.source.worker.put": "writes at its own source's addresses only",
     "knowledge.source.worker.commit": "writes at its own source's addresses only",
-    "knowledge.source.worker.stored": "writes at its own source's addresses only",
     "knowledge.source.worker.claim": "writes at its own source's addresses only",
     "knowledge.source.remove": "retires its source's copies, which a card is not",
     "knowledge.source.exclude": "retires its source's copies, which a card is not",

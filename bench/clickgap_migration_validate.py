@@ -8,8 +8,7 @@ The defining difference from the agent-memory-export validator: the ClickGap
 export carries NO embeddings, so there is no offline cosine baseline /
 neighbour-Jaccard to compute. ClickGap's native ranking is instead `recall_count DESC` — its
 dominant signal (the top ~8% of lessons hold ~half of all recalls). So the
-baseline this harness checks Loom against is the recall_count ordering, and
-the headline metric is whether Loom's retrieval order AGREES with it.
+baseline this harness compares Loom with is the recall_count ordering.
 
 Metrics per probe (the probe query is a lesson's own assertion text):
 
@@ -20,9 +19,8 @@ Metrics per probe (the probe query is a lesson's own assertion text):
 
   • recall-order agreement (Kendall-τ) — for the returned keys that exist in
     the corpus, τ between Loom's rank order and the source recall_count
-    order. ≈0 means Loom is recall-blind (the default before the
-    reinforcement weight is enabled); rising toward 1 means recall is
-    driving the ranking. This is the direct measure of the #1 migration gap.
+    order. A diagnostic: an imported recall_count ranks nothing in Loom, so
+    a high τ is not expected.
 
   • recall-weighted recall@k (recallw) — known-item recall weighted by
     log1p(recall_count), so missing a hot lesson costs far more than missing
@@ -34,8 +32,7 @@ sensitive and never written to the report (pass --show-queries to opt in
 for local debugging). Querying Loom sends probe text to the server's
 embedder; point LOOM_BASE_URL at a trusted endpoint.
 
-Run (after `loom import-clickgap`, and after enabling the reinforcement
-weight per docs/guides/importing-clickgap-memory.md to test recall ranking):
+Run (after `loom import-clickgap`; docs/guides/importing-clickgap-memory.md):
 
     LOOM_BASE_URL=http://localhost:7777 LOOM_JWT_SECRET=... \\
     python3 bench/clickgap_migration_validate.py \\
@@ -44,8 +41,8 @@ weight per docs/guides/importing-clickgap-memory.md to test recall ranking):
       --probes 200 --top-k 10 --min-recall 0.9
 
 Read-only: every memory.search passes `auto_touch: false`, so the probes do
-not feed the recall/reinforcement signal τ measures. LOOM_BASE_URL has no
-default; the run refuses to start without it.
+not count as recalls of the lessons. LOOM_BASE_URL has no default; the run
+refuses to start without it.
 
 Exits non-zero if --min-recall / --min-recallw / --min-tau gates fail, or if
 any probe's search failed (a failed search is excluded from the ratios and
@@ -353,7 +350,7 @@ def report(all_results: list[ProbeResult], args: argparse.Namespace) -> int:
     if args.min_tau > 0.0 and (mean_tau is None or mean_tau < args.min_tau):
         print(
             f"  FAIL: recall-order τ {tau_text} < --min-tau {args.min_tau} "
-            f"(enable LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT — see runbook)"
+            "(an imported recall_count ranks nothing in Loom)"
         )
         ok = False
     print("\n✓ gates passed" if ok else "\n✗ gates failed")
@@ -387,7 +384,7 @@ def main() -> int:
         type=float,
         default=0.0,
         help="Fail if recall-order agreement τ below this "
-        "(0=report-only; use to prove recall ranking is wired)",
+        "(0=report-only; a diagnostic: an imported recall_count ranks nothing)",
     )
     p.add_argument(
         "--show-queries",

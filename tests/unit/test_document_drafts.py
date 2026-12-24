@@ -1216,3 +1216,40 @@ async def test_a_trunk_code_draft_under_an_unread_writer_check_is_not_the_server
     for writer in (None, False):
         unread = await _served(monkeypatch, named, writer=writer, trunk=RegistryUnread("o"))
         assert unread.draft is None and fail_closed.answered_unverified() is True
+
+
+async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the audit row of a draft decision holds the note, or a hash of it that a
+    reader of `audit.list` computes from a guess: the row keeps the note's length alone."""
+    import hashlib
+
+    from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
+    from server.knowledge.app import drafts as drafts_app
+    from server.observability import audit
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit_strict(event_type: str, **kw: Any) -> None:
+        emitted.append({"event_type": event_type, **kw})
+
+    monkeypatch.setattr(audit, "emit_strict", emit_strict)
+    note = "fine by me"
+    sent = KnowledgeDraftDecideInput(
+        org="o",
+        namespace="ns",
+        source_uri="a.md",
+        draft_id=_row().draft_id,
+        decision="reject",
+        note=note,
+    )
+    await drafts_app._record(sent, _row(), PERSON, "http")
+    [row] = emitted
+    assert (row["event_type"], row["subject"]["note_chars"]) == (
+        "knowledge.draft_decide",
+        len(note),
+    )
+    written = json.dumps(row["subject"])
+    assert note not in written and hashlib.sha256(note.encode()).hexdigest() not in written
+    assert "note_sha256" not in row["subject"]

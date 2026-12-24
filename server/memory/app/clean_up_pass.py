@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any, Final
 
+import server.memory.store as memory_repo
 from server.core import org_registry
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, utc_now
@@ -31,7 +32,6 @@ from server.core.leases import LeaseBusy, cluster_lease
 from server.identity.app import restricted_access
 from server.identity.domain.clean_up import CleanUpAuto, clean_up_auto_of
 from server.insights.app.audit import namespace_events
-from server.memory import store as memory_repo
 from server.memory.app import apply, clean_up, curator_gates, past_time, private_notes
 from server.memory.app.auto_resolution import (
     CLEAN_UP_MISLEADING,
