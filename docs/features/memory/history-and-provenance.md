@@ -810,10 +810,11 @@ newest mark alone in `names_replaced`, with a shorter `text`, and count the othe
 `memory.for_file` and the coding-agent plugins that print them) say it after the label and
 before the memory's own text: "names `REDIS_URL`; a decision about Redis was replaced on 3
 December (acme/decisions/session-store)". On a memory copied from outside Loom that sentence
-opens the fenced text over MCP, since the names it quotes are text that writers chose. In the
-dashboard, the
-memory's drawer has a line for each mark with a link to the decision. The memories of a
-namespace that carry one are listed by
+is fenced with the text, since the names it quotes are text that writers chose: it opens the
+fenced text on the lines of `memory.for_file` and `loom_search` and in the reader block of
+`memory.search`, on every transport, and sits inside the fence of the section that prints it
+in `context.pack`. In the dashboard, the memory's drawer has a line for each mark with a link
+to the decision. The memories of a namespace that carry one are listed by
 [`namespace.worklist`](../namespaces-and-sharing.md#names-of-a-replaced-decision-in-the-worklist),
 `loom worklist --kind names_replaced` and the Review queue. `memory.ask`, a read for a past
 time and the rows a search answers in `taken_up_results` carry none. A
@@ -1120,6 +1121,14 @@ act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of 
 item. A namespace holds at most 500 items under stewardship, memories and documents
 together.
 
+`dry_run:=true` judges an assignment and writes nothing: the answer is the one the call
+would get, with `dry_run: true`, and so is a refusal, such as the 422 for a steward who
+holds no grant. `loom stewardship assign` without `--apply` sends it and prints the
+change, or that `--apply` would change nothing, or that refusal with exit 1. A server
+that does not list `dry_run` among the fields of `stewardship.assign`
+(`ops.capabilities`) does not judge an assignment without storing it, so the command
+sends it nothing, says so and exits 2.
+
 Each item carries a `state`, the first of these that holds, and a `problem` when its
 steward cannot act:
 
@@ -1281,8 +1290,11 @@ hash of a `high` row). Hourly checkpoints chain the log. See
   scrubbed either way.
 - **History is only as complete as the mirror.** A column added to `loom.memory` must be
   added to `loom.memory_versions` and its view in the same migration.
-- **The record clock is the version history.** A read or a search at a record time
-  reads `loom.memory_versions`; there is no separate transaction-time table.
+- **A past-time read reconstructs what the mirrors hold.** Memory, shared copies,
+  documents, skills, guides and a run's served items are read as recorded. The entity
+  graph is read as projected today, and conversations, the code index and tracker
+  observations are not reconstructed. Each answer's coverage statement says so
+  ([past-time reads](./past-time-reads.md)).
 - **`thread_exists=false` is not an error.**
 - **A rollback does not restore hard-deleted keys** (`skipped_no_head`), and an agent's
   leaves [protected memories](./conflicts-and-refusal.md#protected-memories) as they are

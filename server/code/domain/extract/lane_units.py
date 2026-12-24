@@ -41,6 +41,7 @@ from server.code.domain.extract.chunker import (
 from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE, Edge
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
+from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
 from server.code.domain.extract.treesitter import FileUnit, ParsedFile, Symbol
 from server.core.ttl_cache import memo
 
@@ -77,10 +78,12 @@ class SiteRule:
 
 def dotted_scope(path: str) -> str:
     """The dotted scope a lane file's definitions are qualified by: `lib/a/b.rb` → `lib.a.b`,
-    `Rakefile` → `root.Rakefile`. Always dotted, because the name gate classes a definition
-    by the shape of its scope and reads one without a `.` as native."""
+    `Rakefile` → `/.Rakefile`. Always dotted, because the name gate classes a definition
+    by the shape of its scope and reads one without a `.` as native. An undotted scope is a
+    top-level file's, behind the top level's name, which no directory's scope holds: `app.rb`
+    is `/.app` and `root/app.rb` is `root.app`."""
     scope = module_scope(path)
-    return scope if "." in scope else f"root.{scope}"
+    return scope if "." in scope else f"{TOP_LEVEL_SCOPE}.{scope}"
 
 
 def lane_file_unit(pf: ParsedFile) -> FileUnit:

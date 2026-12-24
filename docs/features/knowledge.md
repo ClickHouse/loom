@@ -377,8 +377,10 @@ operation.
   allows them and the namespace is restricted, or with
   `loom knowledge source add --private-channels members|namespace [--audience-attested]`
   ([private channels](../guides/slack-channels.md#private-channels)). A tracker source's
-  private teams are chosen with the `private_teams` kind option, and the attestation
-  that namespace access needs with `loom knowledge source add --private-teams-attested`
+  private teams are chosen in the dashboard's **Private teams** choice, whose members
+  option is shown where the deployment offers it, or with the `private_teams` kind
+  option. The attestation that namespace access needs is the statement ticked under that
+  choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
@@ -477,7 +479,16 @@ operation.
   the items or the installation, and a pull request once an ignore list leaves it out,
   its item no longer sets `pulls` or its repository leaves; an issue or pull request a
   failing or rate-limited read left out stays
-  ([a GitHub source](../architecture/document-sources.md#a-github-source)).
+  ([a GitHub source](../architecture/document-sources.md#a-github-source)). Its items
+  link without a profile: a pull request, open or merged, to the issues it closes and
+  an issue to those pull requests, under one strong `fixes` link, an issue closed as a
+  duplicate to the item kept (`duplicate_of`), and an item to each commit it names by
+  its full hash, which reaches the pull request holding that commit, since each pull
+  request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
+  of it. Backport rules in its profile link a pull request to the original it carries
+  (`backport_of`): Library → Sources → the source's details → **Content** → **Link
+  profile** → **Backport rules**. An issue's links follow its facts at its next change
+  ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
   with `--credential-file <file>`, or `--item workspace` for every team the key sees;
@@ -3013,9 +3024,10 @@ or entities (`links`, field rules), whether the absolute URLs in their prose are
 `references` links (`link_edges`, on by default), whether a field rule may name people
 (`person_edges`, off by default), which reference rules read each item's title and body
 for references and mentions (`extractors`, Loom's shipped rules by id or rules of your
-own, with `container` reading an item's own container from its address), and which
+own, with `container` reading an item's own container from its address), which
 origins make a link strong (`trust`; a field rule's link of a relation whose authority
-class is `strong` is strong too, and any other link is a lead). Each item's links are
+class is `strong` is strong too, and any other link is a lead), and, for a `github`
+source, which pull requests carry another to an older line (`backports`). Each item's links are
 derived from its stored copy, and `knowledge.get` and a search's `expand.links` read
 them. An extractor's `key` output writes no link: the sync's write of an item gives the
 chunks that hold each match the exact key `<kind>:<value>`
@@ -3059,10 +3071,11 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. Over MCP a copied document's facet
-values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
-answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
-pass ([facets](../guides/source-profiles.md#facets)).
+served text for a value read from the revision served, and the block and its author for
+a value read from a machine block. Over MCP a copied document's facet values, excerpts and
+block authors are fenced as its text is. A dry run lists each sampled item's facet changes
+and drops; `knowledge.source.list` answers each source's `facets_written`, `facets_dropped`
+and per-rule counts of its last pass ([facets](../guides/source-profiles.md#facets)).
 
 A profile's `blocks` read machine blocks, such as a bot's verdict in a fenced block or
 an HTML comment, as typed keys: the last valid block by an author the rule lists sets
@@ -5108,7 +5121,12 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   customer requests no public team of the source reaches. A team that drops out of what
   the key's account sees, and none of whose issues the key can open any more, is taken
   as private too: that is how a team made private to accounts the key's is not among
-  looks. To read private teams, choose at add who reads their issues:
+  looks. To read private teams, choose at add who reads their issues, in the dashboard or
+  with the CLI. Add a source's **Private teams** choice offers **Members of each private
+  team** where the deployment runs sign-in and mirrored sources, to a namespace admin
+  only, and never in a dialog with a **Destination** select, such as the one **My files**
+  opens; **Every reader of the namespace** comes with the attestation to tick. With the
+  CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -5125,12 +5143,15 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   and a team with more members than `knowledge_source_acl_max_entries`, or whose members
   could not be read, admits nobody (`acl_state`). The choice is fixed: to withdraw an
   attestation or change who reads private teams, remove the source and add a new one.
-  The source's details list each team with its status: a private team in full to its
-  members and to a platform admin, by its name and state to a namespace admin.
+  Edit items shows the choice without a control to change it. The source's details list
+  each team with its status, a private team with a lock: in full, with how its members
+  were read, to its members and to a platform admin, by its name and state to a
+  namespace admin.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
-  removes archived issues too, and can be set on update:
+  removes archived issues too, and can be set on update: in the dashboard, the
+  **Archived issues** choice of Add a source and Edit items, or
   `loom knowledge source update --namespace eng --name tracker --kind-option archived=retire`.
 - **Deleted comments.** A deleted comment leaves its issue's copy at the next comment
   reconcile, every `knowledge_source_linear_comment_reconcile_days` (7) per team; a team
@@ -6826,14 +6847,15 @@ or `lead` for records it ties between), `outcome` (`exact`, `verified`, `tied`,
 `suggested` or `unresolved`) and the `rule` that picked one record when one did
 ([entity suggestions](entity-graph.md#entity-suggestions)). Each node names its
 `address` (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind
-of source that wrote it, `document`, or an entity's kind), `namespace`, `source_class`
-(where its text came from, as a document read names it; left out for an entity) and
-`state`: `live`; `revised` when a link that found it names an older revision of it;
-`gone` when it is deleted; or `unresolved` for an entity that resolves to no record, or
-only to leads. A node whose item moved names the address the link holds in
-`moved_from`. An address is one node: when the links to one address find items in
-different namespaces, all of them name the first live item a link finds in key order
-(below), else the first deleted one.
+of source that wrote it, `document`, an entity's kind, or `record` for an agent's finding,
+read with `memory.record.query`: [findings as links](memory/writing.md#findings-as-links)),
+`namespace`, `source_class` (where its text came from, as a document read names it; left
+out for an entity) and `state`: `live`; `revised` when a link that found it names an
+older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
+resolves to no record, or only to leads. A node whose item moved names the address the
+link holds in `moved_from`. An address is one node: when the links to one address find
+items in different namespaces, all of them name the first live item a link finds in key
+order (below), else the first deleted one.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -6949,7 +6971,9 @@ read, so a derived link never names or goes through one you cannot. `links.relat
 names the rules to walk; unset walks the first 16 by name. A paged read carries the
 derived links on its first page, whole: a graph the reply budget cuts leaves out stored
 links instead. With `as_of`, the rules walk the links as they stood then, and a
-projected facet's values are the item's now. Nothing is stored: each read computes the
+projected facet's values are the item's now. Over MCP the projected values are fenced
+as data whatever the item's class, as an edge's attributes are, since the edge keeps no
+class of the item that holds them. Nothing is stored: each read computes the
 links again, so a changed or deleted link or item changes the next answer. A search's
 [link filters](#link-filters) read stored links alone, so one that names a rule matches
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
@@ -7936,6 +7960,13 @@ sources, or those the set's `sources` and `kinds` select, before any document is
 holds the items a search ordered by date with the same filters lists, the items the same
 filters count.
 
+**People.** A count over a field the sources declare as `person` is refused with
+`person_grouping_denied` where a namespace the search reads turned
+[person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
+`fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
+row. A filter on one person still works there: `facets: {"assignee": "<address>"}`
+keeps that person's items, and the other fields are counted.
+
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` (null when they could not be read), and
 `facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
@@ -8001,8 +8032,10 @@ for a field no selected source declares, with `declared` and `declared_more`;
 `facet_type_conflict` for a field the selected sources declare as two types, with `types`
 (`sources` names the ones that agree); `facet_filter_op` for a filter other than those
 above; `aggregate_type` for an aggregate over a field of a type it does not take, with
-`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
-filter.
+`field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a search's facet
+filter; and `person_grouping_denied` for a `group_by` over a person field where the
+namespace turned [person grouping](namespaces-and-sharing.md#person-grouping) off, while a
+`where` on one person and an aggregate over the field are served.
 
 ```bash
 loom call knowledge.query \
@@ -8262,8 +8295,9 @@ identifier read and a text read, and four under the
 [Postgres authority](../architecture/storage-authority.md), where each read also reads
 the namespace's document heads. The text read is the one `knowledge.get` uses: under the
 Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
-confirms that with one more read and removes the head, as it does for every caller.
-Beyond that, a call leaves only its ledger row and the audit rows above. It leaves no
+confirms that with one more read and leaves the document out of its answer, as it does
+for every caller; it writes nothing to Postgres. A call leaves only its ledger row and
+the audit rows above. It leaves no
 [read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
 part of the document.
 

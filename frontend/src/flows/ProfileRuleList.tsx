@@ -35,7 +35,7 @@ function parsed(text: string, kind: ProfileRuleKind): ProfileRule | string {
   }
   if (!isRecord(value)) return "Not valid JSON: a rule is one JSON object";
   const rule = value as ProfileRule;
-  return kind.name(rule) ? rule : "A rule needs an id";
+  return kind.name(rule) ? rule : (kind.unnamed ?? "A rule needs an id");
 }
 
 export interface ProfileRuleListProps {

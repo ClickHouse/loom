@@ -54,6 +54,8 @@ FacetType = Literal[
 ]
 # The value types, in the order of the stored Enum8.
 VALUE_TYPES: Final[tuple[str, ...]] = get_args(FacetType)
+# A person's address: a namespace may deny counting and grouping by a field of this type.
+PERSON_TYPE: Final[FacetType] = "person"
 FIELD_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
 RULE_ID_PATTERN: Final = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 # A block or strip rule's id, at most 58 characters so a trust entry's `rule` names a
@@ -857,8 +859,8 @@ def _fenced(text: str, info: str) -> tuple[int, list[str]] | None:
 
 def _frame_lines(item: FacetInput, start: int, lines: Iterable[str]) -> list[tuple[str, int, int]]:
     """The first STACK_LINES_MAX lines of a section whose body starts at `start` that may
-    be frames, each with its span in the item's text: neither blank, a fence line nor in
-    a passage the text hides."""
+    be frames, each with its span in the item's text: neither blank, a fence line, in a
+    passage the text hides nor a line a cut falls inside (`_hidden`)."""
     out: list[tuple[str, int, int]] = []
     offset = start
     for line in lines:
@@ -877,7 +879,8 @@ def _stack_signature(
     """The signature of the rule's section's top frames, its span from the first frame
     line read to the last; None when the section is not found, holds no frame, or a
     passage was cut out between those lines (`_spans_cut`), which the span would cover.
-    A cut elsewhere in the section leaves the value as it is: no hidden text gives it."""
+    A line a cut falls inside is no frame (`_frame_lines`), and a cut elsewhere in the
+    section leaves the value as it is: no hidden text gives it."""
     if rule.heading is not None:
         wanted = norm_heading(rule.heading)
         sec = next((s for s in item.sections if norm_heading(_title(s)) == wanted), None)
@@ -889,27 +892,23 @@ def _stack_signature(
     candidates = _frame_lines(item, *found)
     if pattern is not None:
         candidates = [c for c in candidates if pattern.search(c[0])]
-    read = _read_frames([line for line, _, _ in candidates], rule.frames)
+    read = _read_frames(candidates, rule.frames)
     if not read:
         return None
-    start, end = candidates[read[0][1]][1], candidates[read[-1][1]][2]
+    start, end = read[0][1], read[-1][2]
     if _spans_cut(item, start, end):
         return None
-    frames = [frame for frame, _ in read]
+    frames = [frame for frame, _, _ in read]
     return [(stack_signature(frames), {"input": INPUT_TEXT, "span": [start, end]})]
 
 
-def stack_frames(lines: Iterable[str], n: int) -> list[str]:
-    """The first `n` non-empty frames of `lines`, each normalised (`normal_frame`)."""
-    return [frame for frame, _ in _read_frames(lines, n)]
-
-
-def _read_frames(lines: Iterable[str], n: int) -> list[tuple[str, int]]:
-    """`stack_frames`, each with the index in `lines` of the line it was read from."""
-    out: list[tuple[str, int]] = []
-    for i, line in enumerate(lines):
+def _read_frames(lines: Iterable[tuple[str, int, int]], n: int) -> list[tuple[str, int, int]]:
+    """The first `n` non-empty frames of `lines` (`_frame_lines`), each normalised
+    (`normal_frame`), with the span of the line it was read from."""
+    out: list[tuple[str, int, int]] = []
+    for line, start, end in lines:
         if frame := normal_frame(line):
-            out.append((frame, i))
+            out.append((frame, start, end))
             if len(out) == n:
                 break
     return out
