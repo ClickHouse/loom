@@ -3038,7 +3038,7 @@ async def sources_leases(
     """`sources_lease` of each of `namespaces`, taken in name order so two writes that
     cross never each hold one and wait for the other. Under Postgres their source locks
     share one lock session: a write holds one short session however many namespaces it
-    locks. Every wait shares the one `wait_s`."""
+    locks. Their queue, lease and lock waits share the one `wait_s`."""
     end = time.monotonic() + wait_s
     names = sorted(set(namespaces))
     async with contextlib.AsyncExitStack() as held:
