@@ -176,28 +176,51 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
-def _rows_sql(hits: Sequence[Any], search_input: MemorySearchInput, params: dict[str, Any]) -> str:
-    """The rows of loom.memory that `hits` are. A hit names its row by identity and key. A
-    typed record's leg read no identity, so it stands for the rows of its key that the
-    search's own agent, user and session filters admit."""
-    named = sorted({hit_row_key(h)[1:] for h in hits if names_row(h)})
-    records = sorted({str(h.memory_key) for h in hits if not names_row(h)})
+def _row_terms(
+    hits: Sequence[Any], search_input: MemorySearchInput, params: dict[str, Any]
+) -> list[str]:
+    """The rows of loom.memory that `hits` are, as one condition for each way a hit names
+    its row, so that each is read by its own index. A hit names its row by identity and key. A
+    typed record stands for the memory it cites, else for its writer's row of its key. A
+    cited id, and a writer that named no agent, do not say whose row the search could
+    serve, so there its own agent, user and session filters bind the read too."""
+    rows: set[tuple[str, ...]] = set()
+    cited: set[str] = set()
+    agentless: set[tuple[str, ...]] = set()
+    for h in hits:
+        if names_row(h):
+            rows.add(hit_row_key(h)[1:])
+            continue
+        memory_id, agent, *who = h._record_parent
+        if memory_id:
+            cited.add(memory_id)
+        elif agent:
+            rows.add((agent, *who, h.memory_key))
+        else:
+            agentless.add((*who, h.memory_key))
+    asked: list[str] = []
+    if cited or agentless:
+        asked = _read_scope_where(search_input, params, alias="")
+        if agent := agent_filter(search_input.agent):
+            params["agent"] = agent
+            asked.append("agent = {agent:String}")
     terms: list[str] = []
-    if named:
-        params["rows"] = named
+    if rows:
+        params["rows"] = sorted(rows)
         terms.append(
             "(agent, user_id, session_id, memory_key)"
             " IN {rows:Array(Tuple(String, String, String, String))}"
         )
-    if records:
-        params["records"] = records
-        where = ["memory_key IN {records:Array(String)}"]
-        where += _read_scope_where(search_input, params, alias="")
-        if agent := agent_filter(search_input.agent):
-            params["agent"] = agent
-            where.append("agent = {agent:String}")
-        terms.append(" AND ".join(where))
-    return " OR ".join(f"({t})" for t in terms)
+    if cited:
+        params["cited"] = sorted(cited)
+        terms.append(" AND ".join(["memory_id IN {cited:Array(UUID)}", *asked]))
+    if agentless:
+        params["agentless"] = sorted(agentless)
+        of_writer = (
+            "(user_id, session_id, memory_key) IN {agentless:Array(Tuple(String, String, String))}"
+        )
+        terms.append(" AND ".join([of_writer, *asked]))
+    return terms
 
 
 # The link rows behind a set of memory rows. `memory_belief_sources` is a
@@ -207,24 +230,29 @@ def _rows_sql(hits: Sequence[Any], search_input: MemorySearchInput, params: dict
 # the granules the primary key already selected. The tombstone filter sits
 # outside so a tombstoned latest version cannot let an older live one through.
 # A key repeats across users, agents and sessions and the link table has no identity
-# columns, so the read keeps the links of the memory rows `rows` selects (`_rows_sql`), any
+# columns, so the read joins the links to the memory rows of `terms` (`_row_terms`), any
 # version of them, under `key`, the namespace names of the request's label condition, and
-# inside a narrowed read's predicates (`in_scope`).
-def _links_sql(rows: str, in_scope: str, key: str) -> str:
+# inside a narrowed read's predicates (`in_scope`). Each link carries its row's identity: a
+# row written again after its delete has a new `memory_id`, and both ids are that one row's.
+def _links_sql(terms: Sequence[str], in_scope: str, key: str) -> str:
+    memories = " UNION ALL ".join(
+        f"""
+                SELECT memory_id, agent, user_id, session_id FROM loom.memory
+                WHERE org = {{org:String}} AND {key} AND {term}{in_scope}"""
+        for term in terms
+    )
     return f"""
-        SELECT memory_key, toString(memory_id) AS memory_id, support_type, char_start, char_end,
+        SELECT memory_key, agent, user_id, session_id, support_type, char_start, char_end,
                toString(evidence_id) AS evidence_id
         FROM (
-            SELECT memory_key, memory_id, support_type, char_start, char_end, evidence_id,
-                   tombstoned_at
+            SELECT memory_key, agent, user_id, session_id, support_type, char_start, char_end,
+                   evidence_id, tombstoned_at
             FROM loom.memory_belief_sources
+            LEFT SEMI JOIN ({memories}
+            ) AS m USING (memory_id)
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND memory_key IN {{keys:Array(String)}}
-              AND memory_id IN (
-                  SELECT memory_id FROM loom.memory
-                  WHERE org = {{org:String}} AND {key} AND ({rows}){in_scope}
-              )
             ORDER BY memory_key, evidence_id, created_at DESC
             LIMIT 1 BY memory_key, evidence_id
         )
@@ -262,8 +290,8 @@ def join_links_to_evidence(
 ) -> list[dict[str, Any]]:
     """The rows a one-statement FINAL JOIN FINAL would return, built from the two
     keyed reads: one row per live link whose evidence row is live and
-    non-empty, ordered by memory row (its key, then its id), scoped support types first, a
-    real span before a (0,0) one, then oldest first, capped at `cap` rows."""
+    non-empty, ordered by memory row (its key, then its identity), scoped support types
+    first, a real span before a (0,0) one, then oldest first, capped at `cap` rows."""
 
     by_id = {str(e.get("evidence_id") or ""): e for e in evidence}
     out: list[dict[str, Any]] = []
@@ -275,8 +303,9 @@ def join_links_to_evidence(
         char_end = int(link.get("char_end") or 0)
         out.append(
             {
-                "memory_key": str(link.get("memory_key") or ""),
-                "memory_id": str(link.get("memory_id") or ""),
+                "row": tuple(
+                    str(link.get(c) or "") for c in ("memory_key", "agent", "user_id", "session_id")
+                ),
                 "support_type": str(link.get("support_type") or ""),
                 "scoped_span": char_end > char_start + 1,
                 "role": str(ev.get("role") or ""),
@@ -286,8 +315,7 @@ def join_links_to_evidence(
         )
     out.sort(
         key=lambda r: (
-            r["memory_key"],
-            r["memory_id"],
+            r["row"],
             r["support_type"] not in _SCOPED_SUPPORT,
             not r["scoped_span"],
             r["observed_at"],
@@ -325,7 +353,7 @@ async def fetch_raw_evidence(
         h
         for h in hits
         if (getattr(h, "namespace", "") or namespace) == namespace
-        and (names_row(h) or h.source == "record")
+        and (names_row(h) or h._record_parent is not None)
     ]
     if not hits:
         return []
@@ -335,10 +363,10 @@ async def fetch_raw_evidence(
     base: dict[str, Any] = {"org": org, "ns": namespace}
     in_scope = scope_and(request_scope(), base)
     linked = {**base, "keys": sorted({str(h.memory_key) for h in hits})}
-    rows_sql = _rows_sql(hits, search_input, linked)
+    terms = _row_terms(hits, search_input, linked)
     try:
         key = label_scope.key_sql(await label_scope.scope(org, [namespace]), linked)
-        links = await client.query_all(_links_sql(rows_sql, in_scope, key), params=linked)
+        links = await client.query_all(_links_sql(terms, in_scope, key), params=linked)
         ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
         evidence = (
             await client.query_all(_evidence_sql(in_scope), params={**base, "ids": ids})
@@ -353,14 +381,14 @@ async def fetch_raw_evidence(
 
     out: list[EvidenceTurn] = []
     # By row, not by key: two of the rows can share one.
-    used_per_row: dict[str, int] = {}
-    seen: set[tuple[str, str]] = set()
+    used_per_row: dict[tuple[str, ...], int] = {}
+    seen: set[tuple[tuple[str, ...], str]] = set()
     total = 0
     # A memory that has any scoped row never opens its window rows: the
     # window is the fallback and only worth reading when it is all
     # there is.
     has_scoped = {
-        r["memory_id"]
+        r["row"]
         for r in rows
         if str(r.get("support_type") or "") in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
     }
@@ -370,7 +398,7 @@ async def fetch_raw_evidence(
         without_high, rows, lambda r: str(r.get("content") or "").strip()
     )
     for r in rows:
-        row = r["memory_id"]
+        row = r["row"]
         support = str(r.get("support_type") or "")
         scoped = support in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
         if row in has_scoped and not scoped:
@@ -392,7 +420,7 @@ async def fetch_raw_evidence(
         seen.add(sig)
         out.append(
             EvidenceTurn(
-                memory_key=r["memory_key"],
+                memory_key=row[0],
                 role=str(r.get("role") or ""),
                 observed_at=str(r.get("observed_at") or "")[:19],
                 content=piece,

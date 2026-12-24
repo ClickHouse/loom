@@ -852,7 +852,11 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
         ),
         hits=[
             SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-")),
-            SimpleNamespace(memory_key="k2", source="record"),
+            SimpleNamespace(
+                memory_key="k2",
+                _record_parent=("00000000-0000-0000-0000-000000000002", "a", "u", "s"),
+            ),
+            SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "s")),
         ],
         max_chars_per_memory=500,
         max_chars_total=2000,

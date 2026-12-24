@@ -28,6 +28,7 @@ from server.memory.app.deep_evidence import (
     parse_picks,
     render_raw_evidence,
 )
+from server.memory.domain.search_types import RecordParent
 
 
 class _ScriptedLLM:
@@ -279,7 +280,9 @@ class _FakeCH:
             return [
                 {
                     "memory_key": r["memory_key"],
-                    "memory_id": r["memory_id"],
+                    "agent": "a",
+                    "user_id": r["user_id"],
+                    "session_id": "-",
                     "support_type": r["support_type"],
                     "char_start": 0,
                     "char_end": 10 if r["scoped_span"] else 0,
@@ -304,11 +307,11 @@ def _row(
     scoped: bool,
     content: str,
     ts: str = "2026-01-01 00:00:00",
-    memory_id: str = "",
+    user_id: str = "alice",
 ):
     return {
         "memory_key": key,
-        "memory_id": memory_id or f"id-{key}",
+        "user_id": user_id,
         "support_type": support,
         "scoped_span": scoped,
         "role": "user",
@@ -429,7 +432,7 @@ def test_join_orders_like_the_final_join_did_and_drops_dead_or_empty_evidence() 
         {"evidence_id": "e5", "role": "user", "observed_at": "2026-01-01 00:00:03", "content": "z"},
     ]
     out = join_links_to_evidence(links, evidence)
-    assert [(r["memory_key"], r["content"]) for r in out] == [
+    assert [(r["row"][0], r["content"]) for r in out] == [
         ("m1", "a"),  # scoped, oldest
         ("m1", "b"),  # scoped
         ("m1", "w"),  # extracted_from but a (0,0) span
@@ -478,24 +481,49 @@ async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_
     ch = _FakeCH([])
     await _fetch(ch, _search(user_id="alice"), _row_hit("home", "alice"))
     sql, params = ch.calls[0]
-    assert "AND memory_id IN (" in sql
+    assert "USING (memory_id)" in sql
     assert "(agent, user_id, session_id, memory_key) IN {rows:" in sql
     assert params["rows"] == [("a", "alice", "-", "home")]
-    assert "records" not in params
+    assert "cited" not in params and "agentless" not in params
+    # Each link comes back with its row's identity, which one row keeps over a rewrite of a
+    # deleted key; the row's id does not.
+    head = sql.split("FROM", 1)[0]
+    assert "memory_key, agent, user_id, session_id" in head and "memory_id" not in head
 
 
-async def test_a_typed_record_opens_the_rows_of_its_key_the_search_could_serve() -> None:
+def _record_hit(key: str, *parent: str) -> _MemorySearchHit:
+    hit = _hit(key, "x").model_copy(update={"source": "record"})
+    hit._record_parent = RecordParent(*parent)
+    return hit
+
+
+async def test_a_typed_record_opens_its_writers_row_of_its_key() -> None:
+    """The request names nobody: the record alone says whose row it stands for."""
     ch = _FakeCH([])
-    asked = _search(user_id="alice", session_id="s1", agent="a")
-    record = _hit("record-key", "x").model_copy(update={"source": "record"})
-    await _fetch(ch, asked, record, _row_hit("home", "alice"))
+    record = _record_hit("record-key", "", "a", "bob", "s1")
+    await _fetch(ch, _search(), record, _row_hit("home", "alice"))
     sql, params = ch.calls[0]
-    assert (
-        "(memory_key IN {records:Array(String)} AND user_id = {rs_user_id:String}"
-        " AND session_id = {rs_session_id:String} AND agent = {agent:String})"
-    ) in sql
-    assert params["records"] == ["record-key"] and params["rows"] == [("a", "alice", "-", "home")]
+    assert params["rows"] == [("a", "alice", "-", "home"), ("a", "bob", "s1", "record-key")]
+    assert params["keys"] == ["home", "record-key"]
+    assert "memory_id IN" not in sql and "{agentless:" not in sql
+
+
+async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests_filters() -> None:
+    ch = _FakeCH([])
+    cited = "00000000-0000-0000-0000-00000000000c"
+    hits = _record_hit("cites", cited, "a", "alice", "s1"), _record_hit("k", "", "", "alice", "s1")
+    await _fetch(ch, _search(user_id="alice", session_id="s1", agent="a"), *hits)
+    sql, params = ch.calls[0]
+    asked = (
+        " AND user_id = {rs_user_id:String} AND session_id = {rs_session_id:String}"
+        " AND agent = {agent:String}"
+    )
+    assert "memory_id IN {cited:Array(UUID)}" + asked in sql
+    agentless = "(user_id, session_id, memory_key) IN {agentless:"
+    assert agentless + "Array(Tuple(String, String, String))}" + asked in sql
+    assert (params["cited"], params["agentless"]) == ([cited], [("alice", "s1", "k")])
     assert (params["rs_user_id"], params["rs_session_id"], params["agent"]) == ("alice", "s1", "a")
+    assert "rows" not in params
 
 
 async def test_a_hit_that_is_no_memory_row_adds_nothing_to_the_read() -> None:
@@ -505,7 +533,7 @@ async def test_a_hit_that_is_no_memory_row_adds_nothing_to_the_read() -> None:
     ch = _FakeCH([])
     await _fetch(ch, _search(), computed, _row_hit("home", "alice"))
     assert ch.params is not None
-    assert ch.params["keys"] == ["home"] and "records" not in ch.params
+    assert ch.params["keys"] == ["home"] and ch.params["rows"] == [("a", "alice", "-", "home")]
 
 
 async def test_a_hit_of_another_namespace_opens_no_row_of_this_one() -> None:
@@ -517,8 +545,8 @@ async def test_a_hit_of_another_namespace_opens_no_row_of_this_one() -> None:
 async def test_two_rows_of_one_key_keep_their_turns_and_their_caps_apart() -> None:
     ch = _FakeCH(
         [
-            _row("home", "extracted_from", True, "b" * 60, memory_id="id-bob"),
-            _row("home", "window", False, "a" * 60, memory_id="id-alice"),
+            _row("home", "extracted_from", True, "b" * 60, user_id="bob"),
+            _row("home", "window", False, "a" * 60, user_id="alice"),
         ]
     )
     hits = _row_hit("home", "alice"), _row_hit("home", "bob")
@@ -555,7 +583,7 @@ async def test_fetch_is_fail_open() -> None:
     )
 
 
-async def test_fetch_with_no_keys_does_not_query() -> None:
+async def test_fetch_with_no_hits_does_not_query() -> None:
     ch = _FakeCH([_row("m1", "extracted_from", True, "x")])
     assert (
         await fetch_raw_evidence(

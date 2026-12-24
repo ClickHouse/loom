@@ -1093,16 +1093,21 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads behind hits that name their row, behind a typed record, and both."""
+    """The two reads behind hits that name their row, behind records that cite a memory or
+    name no agent, and behind both."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
+    cited = "00000000-0000-0000-0000-000000000002"
     named = SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))
-    record = SimpleNamespace(memory_key="k2", source="record")
+    records = [
+        SimpleNamespace(memory_key="k2", _record_parent=(cited, "a", "u", "-")),
+        SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "-")),
+    ]
     asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     await fetch_raw_evidence(
         search_input=MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
-        hits={"named": [named], "record": [record], "both": [named, record]}[c["hits"]],
+        hits={"named": [named], "record": records, "both": [named, *records]}[c["hits"]],
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,

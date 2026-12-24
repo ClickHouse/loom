@@ -19,6 +19,7 @@ from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _rec
 from server.memory.domain.search_sql import _build_where, names_sql
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
 from server.memory.domain.search_types import (
+    RecordParent,
     SearchHit,
     SearchQuery,
     _CHClient,
@@ -273,6 +274,9 @@ async def _search_memory_records(
         SELECT
             record_id,
             parent_memory_key,
+            cited_memory_id,
+            identity_agent,
+            user_id,
             session_id,
             schema_name,
             record_json,
@@ -295,6 +299,9 @@ async def _search_memory_records(
             SELECT
                 record_id,
                 parent_memory_key,
+                cited_memory_id,
+                identity_agent,
+                user_id,
                 session_id,
                 schema_name,
                 record_json,
@@ -312,6 +319,9 @@ async def _search_memory_records(
                 SELECT
                     toString(r.record_id) AS record_id,
                     ifNull(r.memory_key, '') AS parent_memory_key,
+                    ifNull(toString(r.memory_id), '') AS cited_memory_id,
+                    r.identity_agent AS identity_agent,
+                    r.user_id AS user_id,
                     r.session_id AS session_id,
                     toString(r.schema_name) AS schema_name,
                     r.record_json AS record_json,
@@ -349,6 +359,9 @@ async def _search_memory_records(
                 GROUP BY
                     r.record_id,
                     r.memory_key,
+                    r.memory_id,
+                    r.identity_agent,
+                    r.user_id,
                     r.session_id,
                     r.schema_name,
                     r.record_json,
@@ -402,6 +415,12 @@ def _record_hits(rows: list[dict[str, Any]]) -> list[SearchHit]:
                 source_resource_id=record_id,
                 # no identity: a record names no loom.memory row; its session is provenance
                 session_id=str(row.get("session_id") or ""),
+                record_parent=RecordParent(
+                    *(
+                        str(row.get(c) or "")
+                        for c in ("cited_memory_id", "identity_agent", "user_id", "session_id")
+                    )
+                ),
                 score_components={
                     "record_lexical": float(row.get("lexical_score") or 0.0),
                     "rank_score": rank_score,
