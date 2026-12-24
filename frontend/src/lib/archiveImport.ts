@@ -7,6 +7,7 @@
 import type { Identity } from "../api";
 import STATES from "./archiveImportStates.json";
 import WORDS from "./archiveImportWords.json";
+import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { fmtInt, sentenceCase } from "./format";
 
@@ -141,7 +142,8 @@ export function canCancel(state: string): boolean {
  *  `confirmed_at`: until then the counts hold the preview's plan, which a job stopped or
  *  stalled while queued keeps. */
 export function imported(job: KnowledgeSourceArchiveImport): boolean {
-  return Boolean(job.confirmed_at) && Date.parse(job.started_at) > Date.parse(job.confirmed_at);
+  const at = (time: string) => parseChTime(time)?.getTime() ?? NaN;
+  return Boolean(job.confirmed_at) && at(job.started_at) > at(job.confirmed_at);
 }
 
 /** How the job's last undo ended when it did not finish, and so gave the job back the
