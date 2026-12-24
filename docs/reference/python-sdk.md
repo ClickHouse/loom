@@ -1023,6 +1023,7 @@ whose body has neither, or one the SDK raised itself:
 | `LoomError`            | `INVALID_RESPONSE`                                            | a 2xx body that is not a JSON object                                                                                                         |
 | `NotAppliedError`      | `NOT_APPLIED`                                                 | a 2xx answer that shows a field the call sent was not applied; `.fields` (`.field` the first), `.stored`; retryable only when nothing stored |
 | `OlderReplicaError`    | `GUARD_NOT_APPLIED`                                           | subclass of `NotAppliedError`; a write sent `expected_revision` and was stored without the check: read the document back                     |
+| `PrivateNotKept`       | `PRIVATE_NOT_KEPT`                                            | subclass of `NotAppliedError`; an older server stored a `private=True` save for every reader of the namespace; the message says where        |
 
 A model call the inference gateway refused for its identity raises `AuthInsufficient`
 with code `MODEL_CALL_REFUSED` (403, never retried). One it asked to wait raises
@@ -1044,8 +1045,8 @@ or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejecte
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
 `AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
-`PastTimeNotAnswered`, `NotAppliedError` and `OlderReplicaError`, with the two codes
-`NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
+`PastTimeNotAnswered`, `NotAppliedError`, `OlderReplicaError` and `PrivateNotKept`, with
+the two codes `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
 `SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
 code means and what to do about it is in the [errors reference](./errors.md).
 

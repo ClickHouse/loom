@@ -859,6 +859,21 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
     # A repository's list of attached documents: the documents made from its files left out.
     await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
+    # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
+    # page of a folder under the filters a list takes.
+    await D.directory_entries(
+        ORG,
+        [NS, "n2"],
+        prefix="doc://" if f else "",
+        limit=50,
+        after=(NS, "doc://a0", True) if f else None,
+        include_superseded=f,
+        tag_filter=TagFilter(("t",), "folded_any") if f else None,
+        dated=DateRange(_DT.replace(tzinfo=None), _DT.replace(tzinfo=None)) if f else None,
+        exclude_replaced=f,
+        exclude=_WITHHELD.sql if f else None,
+        ch=ch,
+    )
     # `loom rechunk`'s pages: one source's documents by its tag or its address prefix.
     await D.live_addresses(
         ORG,

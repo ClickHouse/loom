@@ -1895,7 +1895,11 @@ class OverloadedError(LoomServerError):
     `compliance.export` and its pack route while a live replica lacks the export table
     (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `namespace.register_ontology`
     while another save of the namespace's vocabulary held its claim past the 5 s wait
-    (`retry_after_s` 1; nothing was written).
+    (`retry_after_s` 1; nothing was written); a write that files a session's
+    text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
+    `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
+    private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
+    `retry_after_s` 5; no memory was stored).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

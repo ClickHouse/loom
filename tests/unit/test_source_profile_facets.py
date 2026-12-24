@@ -673,6 +673,28 @@ async def test_a_derive_reads_no_facet_value_off_a_hidden_passage_and_stores_spa
     assert links.live_facet_values(row.source_uri) == {"owner": ["Alpha"], "severity": ["2"]}
 
 
+async def test_a_derived_values_sources_keep_their_spans_in_the_stored_text(
+    links: Store,
+) -> None:
+    """A defect: a derived value's sources keep their offsets into the text a read serves,
+    so `knowledge.get` places them, and judges them against its cuts, at another place
+    than the value they copy."""
+    text = f"Owner {CODE_PASSAGE} Alpha. Seen SEV-2."
+    row = _hiding(_ticket_doc(content=text), CODE_PASSAGE)
+    copy = {
+        "id": "sev_copy",
+        "field": "sev_copy",
+        "type": "keyword",
+        "rule": {"kind": "derived", "op": "first_of", "inputs": ["severity"]},
+    }
+    _store_profile(links, _profile(facets=[SEV, copy]))
+    await item_links_write.on_wave([stored(row)])
+    at = text.index("SEV-2") + len("SEV-")
+    explains = {f["field"]: json.loads(f["explain"]) for f in links.facets}
+    assert explains["severity"]["span"] == [at, at + 1]
+    assert explains["sev_copy"]["sources"] == [{"input": "text", "span": [at, at + 1]}]
+
+
 async def test_a_preview_without_facet_rules_answers_no_facets(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

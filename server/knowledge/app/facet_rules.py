@@ -6,12 +6,15 @@ cache or setting, so a wave may run it in a worker thread with the other contrib
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from typing import Any
 
 from server.knowledge.domain import facets, hidden_text, reference_rules
 from server.knowledge.domain.facets import (
     COUNT_PREFIX,
+    EXPLAIN_SOURCES,
+    INPUT_DERIVED,
     INPUT_TEXT,
     RULE_UNKNOWN,
     TEMPLATE_UNMATCHED,
@@ -73,12 +76,24 @@ def facets_contributor(item: DeriveInput) -> Contribution:
 
 
 def _at_stored(v: FacetValue, cuts: tuple[tuple[int, int], ...]) -> FacetValue:
-    """`v` with its span of the text read as offsets into the stored text, which holds
-    `cuts` that text leaves out (`hidden_text.stored_span`)."""
-    span = v.explain.get("span")
-    if v.explain.get("input") != INPUT_TEXT or not isinstance(span, list):
+    """`v` with each span of the text read, its own or a derived value's sources'
+    (`EXPLAIN_SOURCES`), as offsets into the stored text, which holds `cuts` that text
+    leaves out (`hidden_text.stored_span`)."""
+    ex = v.explain
+    if ex.get("input") != INPUT_DERIVED:
+        return replace(v, explain=_explain_at_stored(ex, cuts))
+    sources = ex.get(EXPLAIN_SOURCES)
+    if not isinstance(sources, list):
         return v
-    return replace(v, explain={**v.explain, "span": list(hidden_text.stored_span(cuts, *span))})
+    at = [_explain_at_stored(s, cuts) if isinstance(s, dict) else s for s in sources]
+    return replace(v, explain={**ex, EXPLAIN_SOURCES: at})
+
+
+def _explain_at_stored(ex: Mapping[str, Any], cuts: tuple[tuple[int, int], ...]) -> dict[str, Any]:
+    span = ex.get("span")
+    if ex.get("input") != INPUT_TEXT or not isinstance(span, list):
+        return dict(ex)
+    return {**ex, "span": list(hidden_text.stored_span(cuts, *span))}
 
 
 def _unread(n: int) -> dict[str, int]:
