@@ -670,7 +670,6 @@ async def _list_counts(
             conflicted_only=input.conflicted_only,
             undecided_only=input.undecided_only,
             deleted_only=input.deleted_only,
-            deleted_only=input.deleted_only,
             include_tombstoned=input.include_tombstoned,
             **_served,
             **ids,

@@ -2059,7 +2059,7 @@ A namespace that removes memories by age, by its own `retention_days`, its org's
 `RETENTION_APPLIES`. Where a retention is set later, the pass leaves the namespace alone and
 counts it as `skipped_retention`. A restricted namespace is read only on a deployment that
 serves restricted namespaces, and each turn there is audited. The pass waits until every
-live server runs `374_private_notes_gate.sql`, since an older build can drop the tag.
+live server runs `377_private_notes_gate.sql`, since an older build can drop the tag.
 
 ### Memories nobody reads
 
