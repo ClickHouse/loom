@@ -394,6 +394,22 @@ def _derived_lines(s: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _owner_lines(s: Mapping[str, Any]) -> list[str]:
+    """One line for each table or push source whose owner the erasure told: the source,
+    its copies reached, the channel and how far the notice got. The owner keeps the raw
+    records the source copied."""
+    lines = []
+    for n in s.get("owner_notices") or []:
+        copies = n.get("documents")
+        reached = "" if copies is None else f", {_plural(int(copies), 'copy', 'copies')}"
+        why = f" ({_line(n.get('reason'))})" if n.get("reason") else ""
+        lines.append(
+            f"Owner of {_line(n.get('namespace'))}/{_line(n.get('source'))}{reached}: "
+            f"{_line(n.get('channel'))}, {_line(n.get('state'))}{why}; raw records owner managed"
+        )
+    return lines
+
+
 def status_lines(s: Mapping[str, Any]) -> list[str]:
     """`erasure.status` as a person reads it."""
     head = [f"Erasure {_line(s.get('erasure_id'))} {_line(s.get('scope_type'))}"]
@@ -419,6 +435,7 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
         lines.append("Residue found: " + ", ".join(f"{_line(t)} {c:,}" for t, c in left))
     if waits := _waits(s):
         lines.append(waits)
+    lines += _owner_lines(s)
     lines += _written_left_lines(s)
     if copies:
         lines.append("Stores reached:")

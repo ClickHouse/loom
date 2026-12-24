@@ -20474,6 +20474,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     outside_left: NotRequired[Optional[int]]
     outside_line: NotRequired[Optional[str]]
     user_erasure_sentence: NotRequired[Optional[str]]
+    owner_notices: NotRequired[list["OwnerNotice"]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -20513,6 +20514,16 @@ class AddedOutcome(TypedDict, total=False):
     repo_file: NotRequired[bool]
     follow_up: NotRequired[str]
     source: NotRequired[str]
+
+
+class OwnerNotice(TypedDict, total=False):
+    source: Required[str]
+    namespace: Required[str]
+    channel: Required[Literal["webhook", "mail", "none"]]
+    state: Required[Literal["pending", "enqueued", "delivered", "failed"]]
+    reason: NotRequired[str]
+    documents: NotRequired[Optional[int]]
+    raw_copy: NotRequired[Literal["owner_managed"]]
 
 
 class ErasureSuppressionsListInput(TypedDict, total=False):

@@ -386,6 +386,27 @@ class SpeakerReceiptMirror(BaseModel):
     count: int | None = None
 
 
+class OwnerNotice(BaseModel):
+    # A table or push source whose copies the erasure reached, by its name in its own
+    # namespace.
+    source: str
+    namespace: str
+    # How its owner is told: the owner webhook its card names, an email to the account that
+    # assigned it, or `none` when neither reaches anyone.
+    channel: Literal["webhook", "mail", "none"]
+    # `pending` until the saga sends it, `enqueued` while a webhook delivery is under way,
+    # `delivered` once the receiver or the mail server took it, else `failed`.
+    state: Literal["pending", "enqueued", "delivered", "failed"]
+    # Why it failed, '' otherwise: `no_channel`, `webhook_missing` (removed, or it no longer
+    # takes the notice), `webhook_dead` (the delivery was given up), `webhook_unknown` (no
+    # outcome before the delivery records expired), `mail_off` or `mail_refused`.
+    reason: str = ""
+    # The source's copies the erasure reached; None on a receipt whose counts are withheld.
+    documents: int | None = None
+    # The owner keeps the raw records the source copied: Loom erases only its copies.
+    raw_copy: Literal["owner_managed"] = "owner_managed"
+
+
 class ErasureStatusOutput(BaseModel):
     # False for an unknown id and for a saga the caller may not read (the two look alike).
     found: bool
@@ -572,6 +593,11 @@ class ErasureStatusOutput(BaseModel):
     # A `speaker` erasure's words for what a user erasure erases, which no person erasure
     # does: the same bytes on every person receipt and export, and on `erasure.list`.
     user_erasure_sentence: str | None = None
+    # The owners of the table and push sources whose copies a `namespace`,
+    # `namespace_list` or `speaker` erasure reached, one entry a source, each told the
+    # raw records it keeps are its own to erase; [] when it reached none. A person
+    # receipt lists the sources of the namespaces in your view.
+    owner_notices: list[OwnerNotice] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

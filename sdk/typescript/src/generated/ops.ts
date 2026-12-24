@@ -7624,6 +7624,16 @@ export interface AddedOutcome {
   source?: string;
 }
 
+export interface OwnerNotice {
+  source: string;
+  namespace: string;
+  channel: "webhook" | "mail" | "none";
+  state: "pending" | "enqueued" | "delivered" | "failed";
+  reason?: string;
+  documents?: number | null;
+  raw_copy?: "owner_managed";
+}
+
 export interface ErasureStatusOutput {
   found: boolean;
   erasure_id: string;
@@ -7686,6 +7696,7 @@ export interface ErasureStatusOutput {
   outside_left?: number | null;
   outside_line?: string | null;
   user_erasure_sentence?: string | null;
+  owner_notices?: OwnerNotice[];
 }
 
 export interface ErasureSuppressionsListInput {

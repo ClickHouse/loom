@@ -246,6 +246,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
 | `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
 | `user_erasure_sentence` | `str \| None` | A `speaker` erasure's words for what a user erasure erases, which no person erasure does: the same bytes on every person receipt and export, and on `erasure.list`. |
+| `owner_notices` | `list[OwnerNotice]` | The owners of the table and push sources whose copies a `namespace`, `namespace_list` or `speaker` erasure reached, one entry a source, each told the raw records it keeps are its own to erase; [] when it reached none. |
 
 ## `erasure.suppressions_list`
 

@@ -19,7 +19,9 @@ a degradation) until a read lands.
 An event's id is derived from what it is (`event_id`), so a repeat of one
 event to one webhook shares its id. An announcement never fails the write it
 describes: the row is in, so an outbox insert that fails is logged and noted
-as a degradation, and that event is not sent.
+as a degradation, and that event is not sent. An erasure sends
+`source.erasure_notice` to one source's owner webhook (`announce_notice`), and a
+notice that is not stored raises, so the erasure step that sends it runs again.
 
 Under the Postgres authority each (event, webhook) is a job of kind `webhook` at
 its event id (`server/memory/store/pg_webhook_jobs.py`), enqueued in one transaction
@@ -64,7 +66,12 @@ from server.memory.api.models_webhook import (
     WebhookRemoveOutput,
 )
 from server.memory.app import provenance
-from server.memory.domain.webhook_events import ERASURE_NOTICE, EventType
+from server.memory.domain.webhook_events import (
+    ERASURE_NOTICE,
+    REMOVED_REASON,
+    EventType,
+    NoticeOutcome,
+)
 from server.memory.store import pg_webhook_jobs
 from server.memory.store import webhooks as store
 from server.memory.store.rows import next_version
@@ -164,12 +171,16 @@ async def namespaces_with_hooks(org: str) -> list[str]:
 
 
 def event_id(webhook_id: str, event: str, change: Mapping[str, Any]) -> str:
-    """One id per (webhook, event, memory id, version), or per (webhook, erasure)
-    for `memory.erased`: a write path that announces the same version again
-    (a delete_version check that runs twice) repeats the id, and the receiver
-    drops the repeat."""
-    what = change.get("erasure_id") or change.get("memory_id")
-    seed = "|".join((webhook_id, event, str(what), str(change.get("version", 0))))
+    """One id per (webhook, event, memory id, version), per (webhook, erasure) for
+    `memory.erased`, or per (webhook, erasure, source) for a notice: a write path that
+    announces the same version again (a delete_version check that runs twice) repeats
+    the id, and the receiver drops the repeat."""
+    if event == ERASURE_NOTICE:
+        parts = (str(change["erasure_id"]), str(change["memory_id"]))
+    else:
+        what = change.get("erasure_id") or change.get("memory_id")
+        parts = (str(what), str(change.get("version", 0)))
+    seed = "|".join((webhook_id, event, *parts))
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
 
 
@@ -278,6 +289,62 @@ async def announce_erasure(org: str, namespaces: Sequence[str] | None, erasure_i
         actor="-",
         request_id="",
     )
+
+
+async def announce_notice(
+    org: str,
+    namespace: str,
+    webhook_id: str,
+    *,
+    source: str,
+    source_id: str,
+    documents: int,
+    erasure_id: str,
+) -> str:
+    """`source.erasure_notice` to the one webhook `webhook_id` of `namespace`: the erasure
+    reached `documents` copies of the source. Its actor and request id are blank, as
+    `memory.erased`'s. Returns the event id; raises when the event is not stored, so the
+    erasure step that sends it runs again, and a repeat shares its id."""
+    change = {
+        "org": org,
+        "namespace": namespace,
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": source,
+        "memory_id": source_id,
+        "version": documents,
+        "erasure_id": erasure_id,
+    }
+    row = _outbox_row(
+        ERASURE_NOTICE, webhook_id, change, actor="-", request_id="", now=naive_utc_now()
+    )
+    if pg.enabled():
+        await jobs.enqueue_many([pg_webhook_jobs.new_job(row)])
+    else:
+        await store.insert_outbox([row])
+    return str(row["event_id"])
+
+
+# How long an event's delivery is on record: past it, an event with no end has none.
+EVENTS_KEPT = timedelta(days=store.KEEP_DAYS)
+
+
+async def notice_outcomes(org: str, event_ids: Sequence[str]) -> dict[str, NoticeOutcome]:
+    """How the delivery of each of `event_ids` ended: `delivered`, `removed` (its webhook
+    was removed) or `dead` (given up); an event still open, or past `EVENTS_KEPT`, is
+    absent."""
+    if pg.enabled():
+        ended = await pg_webhook_jobs.ended(org, event_ids)
+    else:
+        ended = await store.ended_events(event_ids, since=naive_utc_now() - EVENTS_KEPT)
+    return {eid: _outcome(status, error) for eid, (status, error) in ended.items()}
+
+
+def _outcome(status: str, error: str) -> NoticeOutcome:
+    if status == "delivered":
+        return "delivered"
+    return "removed" if error == REMOVED_REASON else "dead"
 
 
 # ---------------------------------------------------------------- the ops

@@ -11306,6 +11306,11 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:user_erasure_sentence"
     );
+    assert_eq!(
+        encoded["owner_notices"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.status:owner_notices"
+    );
 }
 #[test]
 fn erasure_export() {

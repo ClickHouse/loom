@@ -9313,6 +9313,7 @@ type ErasureStatusOutput struct {
 	OutsideLeft                   Optional[int64]                  `json:"outside_left,omitempty"`
 	OutsideLine                   Optional[string]                 `json:"outside_line,omitempty"`
 	UserErasureSentence           Optional[string]                 `json:"user_erasure_sentence,omitempty"`
+	OwnerNotices                  *[]OwnerNotice                   `json:"owner_notices,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -23383,6 +23384,17 @@ type OverlayChangeWire struct {
 type OverlayUnused struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+}
+
+// OwnerNotice is a model used by Loom operations.
+type OwnerNotice struct {
+	Source    string          `json:"source"`
+	Namespace string          `json:"namespace"`
+	Channel   string          `json:"channel"`
+	State     string          `json:"state"`
+	Reason    *string         `json:"reason,omitempty"`
+	Documents Optional[int64] `json:"documents,omitempty"`
+	RawCopy   *string         `json:"raw_copy,omitempty"`
 }
 
 // OwnerReadsRow is a model used by Loom operations.

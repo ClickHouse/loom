@@ -1246,6 +1246,22 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   /** What a user erasure erases, which no person erasure does: the same words on every
    *  person receipt. */
   user_erasure_sentence?: string | null;
+  /** The owners of the table and push sources whose copies the erasure reached, each told
+   *  the raw records it keeps are its own to erase; absent from a server a release behind. */
+  owner_notices?: OwnerNotice[];
+}
+
+/** Mirrors `server/erasure/api/erasure.py::OwnerNotice`. */
+export interface OwnerNotice {
+  source: string;
+  namespace: string;
+  channel: "webhook" | "mail" | "none";
+  state: "pending" | "enqueued" | "delivered" | "failed";
+  /** Why it failed; '' otherwise. */
+  reason: string;
+  /** The source's copies the erasure reached; null on a receipt whose counts are withheld. */
+  documents: number | null;
+  raw_copy: "owner_managed";
 }
 
 /** Mirrors `server/erasure/api/erasure.py::AddedOutcome`. */

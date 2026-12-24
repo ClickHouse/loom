@@ -50252,6 +50252,52 @@ pub struct AddedOutcome {
     pub source: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OwnerNoticeChannel {
+    #[serde(rename = "webhook")]
+    Webhook,
+    #[serde(rename = "mail")]
+    Mail,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OwnerNoticeState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enqueued")]
+    Enqueued,
+    #[serde(rename = "delivered")]
+    Delivered,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OwnerNoticeRawCopy {
+    #[serde(rename = "owner_managed")]
+    OwnerManaged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OwnerNotice {
+    pub source: String,
+    pub namespace: String,
+    pub channel: OwnerNoticeChannel,
+    pub state: OwnerNoticeState,
+    #[serde(default = "default_owner_notice_reason")]
+    pub reason: String,
+    #[serde(default = "default_owner_notice_documents")]
+    pub documents: Option<Integer>,
+    #[serde(default = "default_owner_notice_raw_copy")]
+    pub raw_copy: OwnerNoticeRawCopy,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ErasureStatusOutput {
@@ -50375,6 +50421,8 @@ pub struct ErasureStatusOutput {
     pub outside_line: Option<String>,
     #[serde(default = "default_erasure_status_output_user_erasure_sentence")]
     pub user_erasure_sentence: Option<String>,
+    #[serde(default = "default_erasure_status_output_owner_notices")]
+    pub owner_notices: Vec<OwnerNotice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163540,6 +163588,18 @@ fn default_erasure_status_output_outside_line() -> Option<String> {
 }
 fn default_erasure_status_output_user_erasure_sentence() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_owner_notice_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_owner_notice_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_owner_notice_raw_copy() -> OwnerNoticeRawCopy {
+    serde_json::from_str("\"owner_managed\"").expect("schema default")
+}
+fn default_erasure_status_output_owner_notices() -> Vec<OwnerNotice> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {
     serde_json::from_str("0").expect("schema default")

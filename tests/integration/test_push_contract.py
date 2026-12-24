@@ -9,7 +9,9 @@ neither `labels` nor `derived_from_run`. A claim that names a source the caller 
 take answers `none`, as for a source that does not exist, and a commit of another
 caller's turn answers `CLAIM_LOST`. An owner webhook is stored only when it is a webhook
 of the source's namespace that takes `source.erasure_notice`, and is shown to the
-namespace's admins alone.
+namespace's admins alone. A namespace erasure that removes the source's copies enqueues
+one notice to that webhook, and its receipt lists the notice; with no owner webhook and no
+address to mail, the receipt records the notice failed.
 
 Who reads a mirrored copy is checked where the server requires sign-in, so that half of
 its case runs in CI's auth-on step. A table source's load signalled with
@@ -352,3 +354,105 @@ def test_an_owner_webhook_is_the_namespaces_and_shown_to_its_admins_alone(
     shown = _sync(base, viewer, org)["card"]
     assert (shown.get("owner_webhook"), shown["derived"]) == (None, False)
     assert mine not in json.dumps(shown)
+
+
+def _register_owner_hook(base: str, token: str, org: str) -> str:
+    """A webhook of the home taking `source.erasure_notice`, at a port nothing answers."""
+    made = _post(
+        base,
+        token,
+        "webhook.register",
+        {
+            "org": org,
+            "namespace": HOME,
+            "url": "http://127.0.0.1:9/hooks/loom",
+            "secret_ref": webhook_secret_org_prefix(org) + "OWNER",
+            "events": [ERASURE_NOTICE],
+        },
+    )
+    if made.status_code == 422 and "url refused" in made.text:
+        pytest.skip("the server refuses http to 127.0.0.1 (LOOM_MEMORY_WEBHOOK_ALLOW_HTTP)")
+    assert made.status_code == 200, made.text[:300]
+    return str(made.json()["webhook"]["webhook_id"])
+
+
+async def _push_pages(base: str, org: str, token: str, *pages: str) -> None:
+    async with _agent(base, org, token) as agent:
+        async with PushSession(agent, namespace=HOME, source="notes", full=True) as push:
+            for document_id in pages:
+                await push.put(_page(document_id))
+            stored = await push.finish()
+    assert (stored.status, stored.written) == ("ok", len(pages))
+
+
+def _erase_home(base: str, token: str, org: str) -> dict[str, Any]:
+    """The home erased, then the receipt `erasure.status` answers."""
+    erased = httpx.post(
+        f"{base}/v1/erasure.request",
+        json={
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": HOME,
+            "requester": "ops@example.com",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=180,
+    )
+    assert erased.status_code == 200, erased.text[:300]
+    assert erased.json()["status"] == "completed", erased.text[:500]
+    status = _post(base, token, "erasure.status", {"erasure_id": erased.json()["erasure_id"]})
+    assert status.status_code == 200, status.text[:300]
+    return dict(status.json())
+
+
+async def test_a_namespace_erasure_tells_the_push_sources_owner_webhook(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when an erasure that removes a push source's copies does not enqueue one
+    notice to the source's owner webhook naming the source and the copies it reached,
+    when the receipt does not list the notice as enqueued on that webhook, or when the
+    notice is counted as residue of the erased namespace."""
+    base = control_plane_url
+    org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-notice")
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    hook = _register_owner_hook(base, host, org)
+    assignment = {"org": org, **SOURCE, "worker_subject": WORKER, "ref": "notes-1"}
+    named = _post(
+        base,
+        host,
+        "knowledge.source.worker_assign",
+        {**assignment, "generation": 1, **PUSH, "owner_webhook": hook},
+    )
+    assert named.status_code == 200, named.text[:300]
+    await _push_pages(base, org, token, "page-a", "page-b")
+
+    receipt = _erase_home(base, host, org)
+    assert (receipt["residue"], receipt["residue_count"]) == ({}, 0)
+    (notice,) = receipt["owner_notices"]
+    assert (notice["source"], notice["namespace"], notice["documents"]) == ("notes", HOME, 2)
+    # Nothing answers the webhook's port: the delivery is still trying.
+    assert (notice["channel"], notice["state"], notice["raw_copy"]) == (
+        "webhook",
+        "enqueued",
+        "owner_managed",
+    )
+    listed = _post(base, host, "webhook.deliveries", {"org": org, "namespace": HOME})
+    assert listed.status_code == 200, listed.text[:300]
+    (sent,) = [d for d in listed.json()["deliveries"] if d["event_type"] == ERASURE_NOTICE]
+    assert (sent["webhook_id"], sent["memory_key"], sent["version"]) == (hook, "notes", 2)
+
+
+async def test_a_notice_with_no_way_to_its_owner_is_recorded_failed(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when an erasure of a push source with no owner webhook, assigned by a subject
+    with no verified address, fails or lists no notice, or lists one not failed for
+    `no_channel`."""
+    base = control_plane_url
+    org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-unheard")
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    await _push_pages(base, org, token, "page-a")
+
+    (notice,) = _erase_home(base, host, org)["owner_notices"]
+    assert (notice["source"], notice["documents"], notice["channel"]) == ("notes", 1, "none")
+    assert (notice["state"], notice["reason"]) == ("failed", "no_channel")

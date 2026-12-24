@@ -1348,7 +1348,29 @@ owner an erasure removed documents of the source, so the owner erases its own co
 body names the source, its id, how many documents the erasure reached and the erasure,
 with `raw_copy: "owner_managed"`, and holds no document text, upstream id or person
 ([the guide](../guides/document-worker-as-a-service.md#owner-webhook-and-derived-documents)).
-This build stores the webhook and defines the body; it sends no notice.
+
+A `namespace`, `namespace_list` or `speaker` erasure tells the owner of each such source
+whose copies it reached. Its step `source_owner.capture` records one notice a source in
+the ledger row's `detail`: a namespace erasure's before its sources retire, counting each
+source's live copies across the erased namespaces, their derived shadows and mirrors; a
+person erasure's once its documents are rewritten, counting the copies it recorded
+rewriting or removing. Each notice takes the source's owner webhook when the card names
+one that still takes the notice, else an email to the verified address of the account
+that assigned the source when the server sends mail, else none, which is recorded failed
+with `reason: "no_channel"`. The record holds no address: the email's is read again when
+it is sent. After every delete, the outbox's among them, `source_owner.notify` enqueues
+each webhook notice (`state: "enqueued"`) and sends each email (`delivered`, or failed
+`mail_off` or `mail_refused`). A notice that cannot be stored fails the step, which runs
+again; a repeat has the same event id, one per webhook, erasure and source. Each
+`erasure_recovery` pass settles up to 200 completed erasures' webhook notices by their
+deliveries: `delivered`, or failed `webhook_missing` (the webhook was removed),
+`webhook_dead` (the delivery was given up) or `webhook_unknown` (no outcome within the 3
+days the delivery records are kept). The row is rewritten only while its `detail` reads
+as it did, so a run of the saga that wrote since keeps its own. `erasure.status` answers
+the notices as `owner_notices`, a person receipt's limited to the namespaces in the
+reader's view and a mirror receipt's without counts; a notice is no residue: the census
+leaves the outbox's notices out, and under the Postgres authority each is a job filed in
+namespace '' as `memory.erased` is. A restore's replay sends none again.
 
 The card's `derived` flag says the source's documents are produced from Loom reads: every
 document it stores declares the namespaces it came from (`labels`) or a run whose reads

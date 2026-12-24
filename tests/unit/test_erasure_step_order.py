@@ -1004,7 +1004,10 @@ async def test_namespace_saga_trace(
     with it, so a step that takes a lease a namespace takes one for the shadow too."""
     erased = 2 * (1 if scope_type == "namespace" else 2)
     want = [
-        # Each named namespace's new incarnation, first: one insert, no mutation.
+        # Before the sources retire, the owner notices recorded in the ledger row: no
+        # source of the fakes holds an owner's data, so none.
+        ("source_owner.capture", _SILENT),
+        # Each named namespace's new incarnation: one insert, no mutation.
         ("namespace_incarnations.bump", _SILENT),
         # No plan in the request row: no read, no statement.
         ("label_reached.erase", _SILENT),
@@ -1033,7 +1036,8 @@ async def test_namespace_saga_trace(
                 (D, "loom._migration_lock"),
             ),
         ),
-        *_with_tail(_claims(NS_TRACE, erased), backends),
+        # Once every delete is done, each notice sent: none here.
+        *_with_tail([*_claims(NS_TRACE, erased), ("source_owner.notify", _SILENT)], backends),
     ]
     assert await run(scope_type, scope_value) == want
 

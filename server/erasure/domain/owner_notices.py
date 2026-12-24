@@ -1,0 +1,139 @@
+"""The notice an erasure sends the owner of each table or push source whose copies it
+reached, and the receipt's record of it.
+
+A table or push source holds copies of rows its owner keeps in its own system: an erasure
+removes or rewrites Loom's copies and leaves the owner's raw records, which only the owner
+can erase. Before a step removes what it is read from, the saga records one notice a
+source: the source, how many of its copies the erasure reached, and the channel. The
+channel is the source's owner webhook when its card names one that takes
+`source.erasure_notice`, else an email to the verified address of the account that
+assigned the source, else none. After its deletes, the saga sends each notice, and the
+recovery worker later settles a webhook's notice by the delivery's end. The record names
+no person: the address is read again when the email is sent.
+
+Pure and I/O-free.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass, replace
+from typing import Any, Final, Literal, get_args
+
+from server.memory.domain.webhook_events import NoticeOutcome
+
+Channel = Literal["webhook", "mail", "none"]
+NoticeState = Literal["pending", "enqueued", "delivered", "failed"]
+# Why a notice failed: no channel reached the owner, the owner webhook was removed, gave
+# up, or kept no outcome past the delivery records' life, or mail is off or was refused.
+FailReason = Literal[
+    "no_channel",
+    "webhook_missing",
+    "webhook_dead",
+    "webhook_unknown",
+    "mail_off",
+    "mail_refused",
+]
+# The ledger row's `detail` key the notices are kept under.
+DETAIL_KEY: Final = "owner_notices"
+# The notices one erasure records, at most: they live in its ledger row.
+MAX_NOTICES: Final = 1000  # not a setting: bounds the ledger row's detail
+
+_CHANNELS: frozenset[str] = frozenset(get_args(Channel))
+_STATES: frozenset[str] = frozenset(get_args(NoticeState))
+
+
+@dataclass(frozen=True)
+class OwnerNotice:
+    """One source's notice: what it tells, how, and how far it got."""
+
+    source_id: str
+    # The source's own namespace, where its owner webhook is registered.
+    namespace: str
+    source: str
+    # The source's copies the erasure reached.
+    documents: int
+    channel: Channel
+    webhook_id: str = ""
+    state: NoticeState = "pending"
+    reason: str = ""
+    # The webhook event's id once it is enqueued.
+    event_id: str = ""
+
+
+def channel_for(webhook_id: str, mailbox: bool) -> Channel:
+    """The channel of a source whose card names `webhook_id` ('' when it names none, or
+    one that no longer takes the notice) and whose assigning account has a verified
+    address (`mailbox`)."""
+    if webhook_id:
+        return "webhook"
+    return "mail" if mailbox else "none"
+
+
+def captured(notice: OwnerNotice) -> OwnerNotice:
+    """`notice` as first recorded: a notice with no channel has failed already."""
+    if notice.channel == "none":
+        return replace(notice, state="failed", reason="no_channel")
+    return notice
+
+
+def failed(notice: OwnerNotice, reason: FailReason) -> OwnerNotice:
+    return replace(notice, state="failed", reason=reason)
+
+
+def settled(notice: OwnerNotice, outcome: NoticeOutcome | None, *, expired: bool) -> OwnerNotice:
+    """An enqueued webhook notice once its delivery's `outcome` is known: delivered, or
+    failed for a webhook removed or given up; one with no outcome fails as unknown once
+    the delivery records are `expired`. Any other notice is returned as it is."""
+    if notice.state != "enqueued":
+        return notice
+    if outcome == "delivered":
+        return replace(notice, state="delivered")
+    if outcome == "removed":
+        return failed(notice, "webhook_missing")
+    if outcome == "dead":
+        return failed(notice, "webhook_dead")
+    return failed(notice, "webhook_unknown") if expired else notice
+
+
+def notices_of(detail: Mapping[str, Any]) -> list[OwnerNotice] | None:
+    """The notices a ledger row's parsed `detail` holds; None when it holds none, which a
+    capture has not run for. An entry that does not parse is left out."""
+    raw = detail.get(DETAIL_KEY)
+    if not isinstance(raw, list):
+        return None
+    out: list[OwnerNotice] = []
+    for entry in raw:
+        try:
+            notice = OwnerNotice(
+                source_id=str(entry["source_id"]),
+                namespace=str(entry["namespace"]),
+                source=str(entry["source"]),
+                documents=int(entry["documents"]),
+                channel=entry["channel"],
+                webhook_id=str(entry.get("webhook_id") or ""),
+                state=entry["state"],
+                reason=str(entry.get("reason") or ""),
+                event_id=str(entry.get("event_id") or ""),
+            )
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if notice.channel in _CHANNELS and notice.state in _STATES:
+            out.append(notice)
+    return out
+
+
+def encoded(notices: Iterable[OwnerNotice]) -> list[dict[str, Any]]:
+    """`notices` as a ledger row's `detail` keeps them under DETAIL_KEY, each with only its
+    set fields."""
+    return [{k: v for k, v in asdict(n).items() if v != ""} for n in notices]
+
+
+def with_notices(detail: Mapping[str, Any], notices: Iterable[OwnerNotice]) -> dict[str, Any]:
+    """`detail` with `notices` under DETAIL_KEY."""
+    return {**detail, DETAIL_KEY: encoded(notices)}
+
+
+def waiting(notices: Iterable[OwnerNotice]) -> list[str]:
+    """The event ids of the notices still waiting for their delivery's end."""
+    return [n.event_id for n in notices if n.state == "enqueued" and n.event_id]

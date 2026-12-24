@@ -834,13 +834,14 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     # Memory webhook events: a row's identity, key and id, never its text; read for 3
     # days, a day's part dropped within about 4 (the TTL drops whole parts). An
-    # erasure's own memory.erased announcements (no key, user '-') are not residue.
+    # erasure's own memory.erased announcements (no key, user '-') and its notices to
+    # source owners (a source's name and id, user '-') are not residue.
     Substrate(
         "loom.memory_webhook_outbox",
         UID,
         "memory_webhook_outbox.delete",
         "memory_webhook_outbox.delete",
-        not_residue="event_type = 'memory.erased'",
+        not_residue="event_type IN ('memory.erased', 'source.erasure_notice')",
     ),
     # Each entity's degree, by name. Namespace axis only, as the map: `entity_names.prune`
     # deletes a gone name's degree rows with its map rows.
@@ -1276,6 +1277,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Counts the scope's open transcriptions for the receipt; erases no table. The jobs it
     # counts are deleted by `pg_knowledge.delete` or `documents.tombstone`.
     "media_jobs.cut": (),
+    # Records, then sends, the notices to the owners of the table and push sources the
+    # erasure reached: the ledger row's detail and the owner webhook's event, which names
+    # a source and no person and is no residue; erases no table.
+    "source_owner.capture": (),
+    "source_owner.notify": (),
     # Writes again the status of the hypotheses the user's experiments assessed, whose
     # `kind-status-by:` tag names an experiment key; erases no table.
     "kinds.recompute": (),

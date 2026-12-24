@@ -176,6 +176,66 @@ def test_a_repeat_of_one_event_shares_its_id_and_nothing_else_does() -> None:
     )
 
 
+def test_a_notice_has_one_id_per_webhook_erasure_and_source() -> None:
+    """Two sources sharing an owner webhook get a notice each; a notice sent again, with
+    whatever count, repeats its id."""
+    notice = {"erasure_id": "er-1", "memory_id": "src-1", "version": 3}
+    same = app.event_id("wh1", ERASURE_NOTICE, notice)
+    assert same == app.event_id("wh1", ERASURE_NOTICE, {**notice, "version": 4})
+    others = {
+        app.event_id("wh1", ERASURE_NOTICE, {**notice, "memory_id": "src-2"}),
+        app.event_id("wh1", ERASURE_NOTICE, {**notice, "erasure_id": "er-2"}),
+        app.event_id("wh2", ERASURE_NOTICE, notice),
+    }
+    assert same not in others and len(others) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_notice_is_one_outbox_row_to_its_webhook_and_a_failed_insert_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inserted: list[dict[str, Any]] = []
+
+    async def insert_outbox(rows: list[dict[str, Any]]) -> None:
+        inserted.extend(rows)
+
+    monkeypatch.setattr(store, "insert_outbox", insert_outbox)
+    event_id = await app.announce_notice(
+        "acme", "chat", "wh1", source="pages", source_id="src-1", documents=12, erasure_id="er-1"
+    )
+    (row,) = inserted
+    assert (row["event_id"], row["event_type"], row["webhook_id"]) == (
+        event_id,
+        ERASURE_NOTICE,
+        "wh1",
+    )
+    assert (row["memory_key"], row["memory_id"], row["memory_version"]) == ("pages", "src-1", 12)
+    assert (row["user_id"], row["actor"], row["request_id"]) == ("-", "-", "")
+
+    async def refused(rows: list[dict[str, Any]]) -> None:
+        raise RuntimeError("insert refused")
+
+    monkeypatch.setattr(store, "insert_outbox", refused)
+    with pytest.raises(RuntimeError):
+        await app.announce_notice(
+            "acme", "chat", "wh1", source="pages", source_id="src-1", documents=1, erasure_id="e"
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_notice_outcome_is_its_newest_attempts_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def ended_events(ids: Any, *, since: datetime) -> dict[str, tuple[str, str]]:
+        return {
+            "ev-1": ("delivered", ""),
+            "ev-2": ("dead", worker.REMOVED_REASON),
+            "ev-3": ("dead", "HTTP 500"),
+        }
+
+    monkeypatch.setattr(store, "ended_events", ended_events)
+    got = await app.notice_outcomes("acme", ["ev-1", "ev-2", "ev-3", "ev-4"])
+    assert got == {"ev-1": "delivered", "ev-2": "removed", "ev-3": "dead"}
+
+
 def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
     assert set(MEMORY_EVENT_TYPES) == {
         "memory.written",
@@ -1475,6 +1535,16 @@ async def test_an_erasure_event_names_no_key_and_is_sent(fake: FakeStore) -> Non
             event_id="ev-e", event="memory.erased", erasure_id="er-1", memory_key="", user_id="-"
         )
     ]
+    fake.history = set()
+    assert (await _pass(lambda r: httpx.Response(204))).delivered == 1
+
+
+@pytest.mark.asyncio
+async def test_a_notice_names_a_source_not_a_memory_and_is_sent(fake: FakeStore) -> None:
+    """A notice's key column holds its source's name, which no memory history holds."""
+    change = _change(memory_key="pages", user_id="-", erasure_id="er-1")
+    row = app._outbox_row(ERASURE_NOTICE, "wh1", change, actor="-", request_id="", now=NOW)
+    fake.outbox = [row]
     fake.history = set()
     assert (await _pass(lambda r: httpx.Response(204))).delivered == 1
 

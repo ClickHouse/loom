@@ -201,6 +201,64 @@ def test_an_erasure_event_acts_in_no_namespace_and_names_no_user() -> None:
     assert event["event_id"] == row["event_id"]
 
 
+async def test_a_notice_acts_in_no_namespace_and_carries_its_source_name(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notice to a source's owner names no user, as `memory.erased`; its source's name
+    rides the payload, so the claimed event names the source the body says."""
+    sent: list[jobs.NewJob] = []
+
+    async def enqueue_many(batch: list[jobs.NewJob], **_: Any) -> int:
+        sent.extend(batch)
+        return len(batch)
+
+    monkeypatch.setattr(jobs, "enqueue_many", enqueue_many)
+    event_id = await app.announce_notice(
+        "acme", "chat", "wh1", source="pages", source_id="s-1", documents=12, erasure_id="e1"
+    )
+
+    (job,) = sent
+    assert job.id.hex == event_id and job.namespace == "" and job.user_id == "-"
+    assert job.payload["namespace"] == "chat" and job.payload["users"] == {}
+    claimed = jobs.Job(
+        org=job.org,
+        id=job.id,
+        kind=job.kind,
+        namespace=job.namespace,
+        payload=job.payload,
+        attempts=1,
+        token=1,
+        deadline=time.monotonic() + 60,
+        agent=job.agent,
+        user_id=job.user_id,
+        session_id=job.session_id,
+        created_at=NOW.replace(tzinfo=UTC),
+    )
+    event = pg_hooks.event_row(claimed)
+    assert (event["namespace"], event["memory_key"], event["memory_id"]) == ("chat", "pages", "s-1")
+    assert (event["memory_version"], event["actor"]) == (12, "-")
+
+
+async def test_a_notice_outcome_reads_the_jobs_by_their_ids(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[Any] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append(args)
+        return [
+            {"id": uuid.UUID("a" * 32), "state": "done", "last_error": "x"},
+            {"id": uuid.UUID("b" * 32), "state": "failed", "last_error": worker.REMOVED_REASON},
+            {"id": uuid.UUID("c" * 32), "state": "failed", "last_error": "HTTP 500"},
+        ]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    got = await app.notice_outcomes("acme", ["a" * 32, "b" * 32, "c" * 32, "not-an-id"])
+    assert got == {"a" * 32: "delivered", "b" * 32: "removed", "c" * 32: "dead"}
+    ((org, ids),) = asked
+    assert org == "acme" and len(ids) == 3
+
+
 @pytest.mark.parametrize(
     ("text", "parsed"),
     [
