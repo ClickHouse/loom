@@ -872,8 +872,9 @@ async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, 
         return await agent.call(OPS[args.holds_cmd], body)
 
 
-# The longest a refused release's preview waits for the hold it names, its session's
-# first request included: the refusal already carries everything else the preview prints.
+# The longest a refused release's preview waits for the requests that read the hold it
+# names, the first of their session included: the refusal already carries everything
+# else the preview prints.
 _HOLD_READ_S = 10.0
 
 
@@ -887,12 +888,12 @@ async def _shown(args: argparse.Namespace, base_url: str | None) -> Mapping[str,
 
 def _read_hold(args: argparse.Namespace, base_url: str | None) -> Mapping[str, Any] | None:
     """The hold as `show` reads it, without its documents. None when the read fails in
-    any way a request can, answers no hold or takes longer than `_HOLD_READ_S`: the
-    preview that reads it is printed without the hold's matter, and the read's own
-    failure is not."""
+    any way a request can, answers no hold or has its requests take longer than
+    `_HOLD_READ_S`: the preview that reads it is printed without the hold's matter, and
+    the read's own failure is not."""
     try:
         return asyncio.run(asyncio.wait_for(_shown(args, base_url), _HOLD_READ_S))
-    except cli_output.FAILURES:
+    except cli_output.FAILURES:  # the bound's TimeoutError is an OSError
         return None
 
 

@@ -252,26 +252,49 @@ def test_off_a_terminal_a_release_whose_hold_was_not_read_names_no_matter(
     ]
 
 
+def _token_of_no_one_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A token whose session asks the server which org it acts in, once `_wired` ran."""
+    claims = base64.urlsafe_b64encode(json.dumps({"org": "*"}).encode()).decode()
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{claims.rstrip('=')}.sig")
+
+
+_DEFAULT_NAMESPACE = "/v1/me/default-namespace"
+
+
+@pytest.mark.parametrize("stalled", [_DEFAULT_NAMESPACE, "/v1/knowledge.legal_hold.get"])
 def test_off_a_terminal_a_release_waits_for_its_hold_no_longer_than_the_bound(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    stalled: str,
 ) -> None:
-    """Fails when the preview of a refused release waits for the hold's read past
-    `_HOLD_READ_S`, or when a read that did not answer in time replaces the preview."""
+    """Fails when the preview of a refused release waits past `_HOLD_READ_S` for the
+    hold's read or for the first request of the session that reads it, or when a read
+    that did not answer in time replaces the preview."""
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     monkeypatch.setattr(cli_holds, "_HOLD_READ_S", 0.05)
     refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
     wire = _Wire((422, refusal))
+    asked: list[str] = []
 
     async def unanswered() -> httpx.Response:
         await asyncio.sleep(5)
         raise AssertionError("the command waited for the hold's read past its bound")
 
     def server(request: httpx.Request) -> Any:
+        path = request.url.path
+        asked.append(path)
+        if path == _DEFAULT_NAMESPACE:
+            # The release's own session asks first; the session of the read asks second.
+            if stalled == path and asked.count(path) == 2:
+                return unanswered()
+            return httpx.Response(200, json={"org": "acme", "namespace": "legal", "readable": []})
         return wire(request) if wire.replies else unanswered()
 
     _wired(monkeypatch, tmp_path, server)
-    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal")
-    assert (code, err) == (1, "")
+    _token_of_no_one_org(monkeypatch)
+    code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
+    assert code == 1 and asked[-1] == stalled
     assert out.splitlines() == [
         "Releasing H-7 (legal) stops preserving its 32 documents; H-9 still preserves 2 of them.",
         *cli_holds.run_lines(WAITING),
@@ -289,17 +312,30 @@ def test_off_a_terminal_a_release_says_once_which_org_it_acts_in(
     wire = _Wire((422, refusal), (200, {"hold": HOLD, "documents": [], "next_cursor": None}))
 
     def server(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/v1/me/default-namespace":
+        if request.url.path == _DEFAULT_NAMESPACE:
             return httpx.Response(200, json={"org": "acme", "namespace": "legal", "readable": []})
         return wire(request)
 
     _wired(monkeypatch, tmp_path, server)
-    claims = base64.urlsafe_b64encode(json.dumps({"org": "*"}).encode()).decode()
-    monkeypatch.setenv("LOOM_API_KEY", f"e30.{claims.rstrip('=')}.sig")
+    _token_of_no_one_org(monkeypatch)
     code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal")
     assert code == 1
     assert out.splitlines()[0].startswith("Releasing H-7 (legal, Matter 2026-14) stops")
     assert err.count("this token's") == 1
+    # The read is sent in the org the server named, as the release was.
+    assert [body["org"] for _, body in wire.calls] == ["acme", "acme"]
+
+
+def test_off_a_terminal_a_release_of_a_hold_with_no_matter_prints_a_dash_for_it(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hold that was read and has no matter prints as one that was not read."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    unnamed = {"hold": {**HOLD, "reason": ""}, "documents": [], "next_cursor": None}
+    wired((422, refusal), (200, unnamed))
+    code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
+    assert code == 1 and out.splitlines()[0].startswith("Releasing H-7 (legal, -) stops")
 
 
 def test_at_a_terminal_the_person_types_the_hold_id(
