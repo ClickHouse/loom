@@ -477,7 +477,7 @@ def test_the_reconciles_publication_parks_a_delivery_of_a_purged_document_unsent
 @pytest.mark.parametrize(
     "error", [BackendUnavailableError("ClickHouse unreachable"), RuntimeError("no answer")]
 )
-def test_records_that_cannot_be_read_send_nothing_and_release_every_claim(
+def test_records_that_cannot_be_read_send_nothing_and_release_the_claims_of_orgs_that_take_work(
     store: Any, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     """The read of the `purged` records raises, ClickHouse unavailable or any other
@@ -581,13 +581,13 @@ def test_a_pass_with_nothing_to_send_reads_no_record(
     assert store["failed"] == [] and store["released"] == []
 
 
-def test_one_answer_on_whether_an_org_takes_work_decides_the_read_and_the_send(
+def test_a_claim_whose_address_was_not_read_is_not_sent_once_its_org_takes_work_again(
     store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An org that takes no work when a pass asks about its claim, and takes work from
     then on: its claim's address is not read, so nothing of it is published, completed,
     parked or released in that pass, while a claim of another org is published. Fails
-    when the pass collects the addresses with one answer and sends with another."""
+    when a claim whose address was not read is sent."""
     asked: list[str] = []
 
     def takes_work(org: str, refused: Any) -> bool:
