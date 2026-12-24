@@ -204,7 +204,7 @@ async def test_a_search_row_the_beside_value_scrub_cannot_write_fails_it_first(
     the head holding it and reaches the row."""
     _recorded_reemits(monkeypatch, _TAGS, written=False)
     ch = _StubCH()
-    with pytest.raises(RuntimeError, match="was not written without what the redaction"):
+    with pytest.raises(redaction.SearchRowUnwritten):
         await redaction.scrub_beside_value(_KEY, _MID, 17, quotes=True, terms=True, ch=ch)
     assert ch.statements == []
 
@@ -332,7 +332,7 @@ async def test_a_head_s_search_row_takes_its_terms_and_status_or_the_call_fails(
     if written:
         assert await redaction.reemit_head_terms(_KEY, head, apply=True, ch=_StubCH())
     else:
-        with pytest.raises(RuntimeError, match="not written with its head's terms"):
+        with pytest.raises(redaction.SearchRowUnwritten):
             await redaction.reemit_head_terms(_KEY, head, apply=True, ch=_StubCH())
     assert calls == [{"entities": [], "concepts": [], "status": "active", "tags": ["t"]}]
 

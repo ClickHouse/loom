@@ -4887,8 +4887,8 @@ async def _repinned(e: dict[str, Any]) -> str:
     if not (missing := len(set(pinned) - set(held))):
         return ""
     return (
-        f"; its saga keyed the user's person records by {missing} verified emails the "
-        "copy's directory does not tie to the user, which a run in the copy misses: "
+        "; its saga keyed the user's person records by verified emails the copy's "
+        f"directory does not tie to the user ({missing}), which a run in the copy misses: "
         "verify them for the user again before it runs"
     )
 

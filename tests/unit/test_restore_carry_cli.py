@@ -1904,7 +1904,7 @@ def test_a_user_erasure_runs_and_counts_by_the_person_hashes_its_saga_pinned(
     copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
     end = POINT + timedelta(minutes=4)
     pinned = ["b" * 64]
-    again = "1 verified emails the copy's directory does not tie to the user"
+    again = "verified emails the copy's directory does not tie to the user (1)"
 
     def applied(entry: dict[str, Any], *, apply: bool = True, rc: int = 0) -> str:
         copy.issued.clear()

@@ -675,6 +675,13 @@ async def keep_history_redaction(
     await ch.insert("loom.memory_versions", [row])
 
 
+class SearchRowUnwritten(RuntimeError):
+    """A search row of the head's text that a carried redaction re-emits and the write did
+    not take, as one whose head moved since it was read: the row keeps what the redaction
+    removed, and a run again reaches it. Its type names it on the apply's line, which
+    prints no error's text."""
+
+
 async def reemit_head_terms(
     key: IdentityKey, head: Any, *, apply: bool, ch: _CHClient | None = None
 ) -> bool:
@@ -688,8 +695,7 @@ async def reemit_head_terms(
     stays searchable. The write refuses a search row whose status is not its head's
     (`refusals._embedding_sources`), and that version's may be another. A tag but a note is
     the caller's label, which a redaction leaves. Returns whether any is held; without
-    `apply`, counted and left. Raises when a row is not written, as when the head moved
-    since it was read: the row keeps what the redaction removed."""
+    `apply`, counted and left. Raises `SearchRowUnwritten` when a row is not written."""
     from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
 
     if head is None or not is_content_hash(str(head.content_sha256 or "")):
@@ -733,10 +739,7 @@ async def reemit_head_terms(
         for r in stale:
             tags = [t for t in r.get("tags") or () if t not in foreign_notes(r)]
             if not await reemit_rows([r], terms | {"tags": tags}, ch=ch):
-                raise RuntimeError(
-                    f"the search row v{r['version']} of {memory_key} was not written with "
-                    "its head's terms: run again"
-                )
+                raise SearchRowUnwritten("a search row of the head's text was not rewritten")
     return bool(stale)
 
 
@@ -778,10 +781,7 @@ async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CH
             for r in group
         )
         if await reemit_rows(group, overrides, ch=ch) < own:
-            raise RuntimeError(
-                f"a search row of {memory_key} was not written without what the redaction "
-                "cleared: run again"
-            )
+            raise SearchRowUnwritten("a search row of the head's text was not rewritten")
 
 
 async def redact_versions(

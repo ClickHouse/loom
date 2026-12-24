@@ -1859,8 +1859,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   such an erasure that is not carried says how many of the pinned emails the copy's
   directory does not tie to the user as verified. The file holds only their hashes: ask
   the user which emails they verified after the backup, and verify those for the user
-  again before either runs. The line of an erasure whose request is older than the file's
-  window (below) carries no pin and says none.
+  again before either runs, on a server started with `LOOM_ERASURE_RECOVERY_ENABLED=false`
+  until they are, so its recovery worker resumes no saga first. The line of an erasure
+  whose request is older than the file's window (below) carries no pin and says none.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it
