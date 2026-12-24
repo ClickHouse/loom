@@ -408,6 +408,8 @@ the key's newest row in the current month. These queue a stub from its memory ro
 - `memory.reindex`'s check of the heads it rewrote;
 - a profile's re-embed;
 - a Postgres lane's stub for a copied revision, such as a pin, a touch or a status;
+- `memory.move_to_team` when its search document write fails, since the team's row keeps
+  the note's `created_at`;
 - `namespace.restore`, `loom instance import` and `loom reconcile`.
 
 A row of the memory's month written above a stub of the current month strands that stub
