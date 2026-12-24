@@ -60,6 +60,7 @@ class NamespaceClient:
         link_suggestions: bool | None = None,
         coverage_sweep: bool | None = None,
         document_review: Literal["off", "agent_drafts"] | None = None,
+        facet_person_grouping: Literal["allow", "deny"] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
 
@@ -120,6 +121,12 @@ class NamespaceClient:
         person's call changes it, and the answer's `document_rules` holds
         the rules as stored. Raises `NotAppliedError` when the server that
         answered stored the row without it.
+
+        `facet_person_grouping` — `deny` refuses facet counts and facets
+        group_by over person-typed fields in this namespace (422
+        `person_grouping_denied`); a filter on one person still works.
+        Raises `NotAppliedError` when the server that answered does not
+        keep it.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -151,6 +158,7 @@ class NamespaceClient:
             "link_suggestions": link_suggestions,
             "coverage_sweep": coverage_sweep,
             "document_review": document_review,
+            "facet_person_grouping": facet_person_grouping,
         }
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)

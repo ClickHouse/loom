@@ -441,7 +441,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.core.usage_counts:recount",
             "server.insights.store.provider_staging:session_chunks",
-            "server.knowledge.app.restore_reconcile:hold_documents_behind",
+            "server.knowledge.app.restore_reconcile:_newest_versions",
             "server.knowledge.app.state_retention:_visit",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",

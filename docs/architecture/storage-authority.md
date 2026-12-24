@@ -754,18 +754,14 @@ its own publish, so one that cannot be opened fails alone. Whatever deletes a so
 head and owed delivery deletes the source's key in its transaction, holding the namespace's
 document lock alone, so no commit is between making a key and committing the rows sealed
 under it: the erasure step, a document's purge, a writer taking a commit back
-(`pg_documents.drop_version`) and the drop of a head ClickHouse no longer backs. Each marks
-the org owed a retirement in that transaction, as a memory's key delete does, and none waits
-for the retirement that makes the key unreadable. That drop runs from a read, so it waits
-for the lock only as long as a commit waits for a lock (`pg_commit_lock_timeout_ms`), the
-namespace's next commits waiting behind it meanwhile; past that it leaves the head for a
-later read to drop, and the read leaves the head out either way. A commit holds the lock
-while it seals and writes its documents, which for a document of many megabytes can outlast
-that wait: a writer whose read then left the head out has its commit refused as a conflict
-(`HeadMoved`). The head's row lock alone would not keep a commit out: a first commit of the
-source, which found no head to lock, may hold the key of a head another first commit wrote
-since, and once the drop deletes that head and its key, the first commit's insert of its
-head no longer conflicts and commits rows sealed under a deleted key. A settled delivery,
+(`pg_documents.drop_version`) and, after a Postgres restore, the reconcile's delete of the
+head of a purged document (`pg_documents.drop_purged`). Each marks the org owed a
+retirement in that transaction, as a memory's key delete does, and none waits for the
+retirement that makes the key unreadable. The head's row lock alone would not keep a commit
+out: a first commit of the source, which found no head to lock, may hold the key of a head
+another first commit wrote since, and once that head and its key are deleted, the first
+commit's insert of its head no longer conflicts and commits rows sealed under a deleted
+key. A settled delivery,
 which no reader opens without its head, keeps no key. A head taken back while an older
 delivery is owed leaves the key to that delivery, and once it is published ClickHouse alone
 holds the source: the erasure step also deletes the keys of the sources ClickHouse holds in
@@ -911,7 +907,7 @@ sequenceDiagram
 
 1. **Read.** The handler reads the key's head from Postgres
    (`memory_repo.get_by_key`, `get_by_id` and `memory_rows_by_identity_keys` read
-   Postgres under this authority; an `as_of` replay reads ClickHouse's history).
+   Postgres under this authority; a past-time read reads ClickHouse's history).
    Guards (lock, pin, blacklist, char limit) run as on the ClickHouse authority.
 2. **Capture.** The admission captures the policy generations and the namespace's
    published watermark: the last revision number below which every revision's memory
@@ -1334,7 +1330,7 @@ Read-your-writes: `memory.get` and the other point reads answer from Postgres, c
 at the commit. A `memory.search` scores the revisions the lanes have not sent yet from
 Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no lane.
 `memory.list`, `memory.history`, `memory.definitions.disputes`, a `memory.get` or
-`memory.get_by_id` `as_of` replay and `namespace.rollback`'s plan wait at the barrier
+`memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at the barrier
 for the lanes, at most a lane pass and an insert after the write. The graph's fences
 project a write's edges and facts only while the row holds its value (`graph_holders`):
 
@@ -1682,16 +1678,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
   again); one whose row the leg did not name is judged by its passage alone. Both checks
   read the heads one asked key at a time by index (`pg_memory.live_versions`,
   `pg_memory.chunk_heads`), so their cost follows the page, not the org's number of heads.
-  The recent-first and anchor-first tier rows are checked the same way, even under an
-  `as_of` replay (they are current reads), and are not refilled; a tier does not count again
-  a version the page's check dropped, and counts the rows it read, before its window.
-  Promoted rows (`loom.shared`), standalone chunk hits (`source=chunk`), summaries, records,
-  entity summaries, the current-state observation leg and `memory.timeline` are not checked,
-  nor is the rest of an `as_of` replay, which reads ClickHouse's history.
-  `memory.search_trace` waits at the same barrier, reads sequentially on the same decision
-  and, outside an `as_of` replay, leaves out the candidates the authority no longer serves
-  and counts them in its `stale_dropped`, with no refill. `memory.ask` judges its finished
-  pool by the same rule, outside an `as_of` replay, and drops what fails with no refill and
+  The recent-first and anchor-first tier rows are checked the same way and are not
+  refilled; a tier does not count again a version the page's check dropped, and counts the
+  rows it read, before its window. Promoted rows (`loom.shared`), standalone chunk hits
+  (`source=chunk`), summaries, records, entity summaries, the current-state observation leg
+  and `memory.timeline` are not checked. A search with a time field runs none of these
+  checks: it ranks ClickHouse's version history and judges each candidate as a past-time
+  read by key does, with the head check on the authority's heads
+  ([past-time reads](../features/memory/past-time-reads.md#consistency)).
+  `memory.search_trace`, which takes no time field, waits at the same barrier, reads
+  sequentially on the same decision, leaves out the candidates the authority no longer
+  serves and counts them in its `stale_dropped`, with no refill. `memory.ask` with no time
+  field judges its finished pool by the same rule and drops what fails with no refill and
   no count: its own legs (identifier injection, bridge and facet completion) read ClickHouse
   after the search's page was checked, and a row they add carries the identity and version
   it was read at. Its precedent fast path, which would answer before retrieval from
@@ -2608,7 +2606,7 @@ goes on with the run.
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
 `memory.list`, in either order, starts once ClickHouse holds every memory row the namespace
-committed, at the barrier (503 `PROJECTION_BEHIND` past its wait; an `as_of` replay
+committed, at the barrier (503 `PROJECTION_BEHIND` past its wait; a past-time read
 too, since the history it reads holds a write only once flushed), so a write is listed once
 it answered. It serves a ClickHouse row only while it is the authority's live head at that
 version, redacted or not alike (`lifecycle.served_rows`), so a delete, a rewrite or a
@@ -2709,10 +2707,10 @@ clears the target; when that fails the answer is `PublicationPending`, and the d
 worker retires them under its lease. Either way a redaction of the key may be purging
 those rows while the retirement is in flight, so its tombstones keep only each row's sort
 key and partition, with no text or vector, and running it twice changes nothing. A
-`memory.restore` of such a key's deleted row mirrors a row with no text or vector, and an
-`as_of` replay from before the retirement does not find the key's vector.
+`memory.restore` of such a key's deleted row mirrors a row with no text or vector, and a
+past-time read from before the retirement does not find the key's vector.
 On the ClickHouse authority a retirement copies the retired rows as tombstones, so a
-restore and a replay keep their vectors.
+restore and a past-time read keep their vectors.
 
 A publication lane builds a search document while the key's head is the revision, or a newer
 live, embedded and unredacted copy of the same content (a pin, a touch, a status), which
@@ -2912,7 +2910,7 @@ erasure not yet in ClickHouse), and counts it. Held-back rows count against its
 after a pass reads the heads, and whose copies land before the pass's mirror re-reads
 the vectors, can still be reverted by that pass; a later `loom reconcile-status`, run
 after the publish, mirrors it back. A reject whose copy fails leaves the old rows live,
-which search outside an `as_of` replay drops as stale until a later write retires them.
+which search outside a past-time read drops as stale until a later write retires them.
 
 Outside the scrub, the redacted text stays where Postgres keeps old row images: the dead
 tuples a scrub's `UPDATE` leaves until vacuum, the WAL, its archive and base backups. A
@@ -3002,8 +3000,37 @@ writer read, and of two concurrent first commits the second is refused. A head t
 ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
 older writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse
 Cloud and a single server; a replicated cluster sends every Loom process to one replica,
-[ClickHouse](clickhouse.md)), was purged by such a build; the read deletes it instead of
-serving it. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
+[ClickHouse](clickhouse.md)), is not served and is kept: no read deletes a head. The two
+reads of the facts of a head, `revision_heads` and `document_heads`, do not confirm it
+and answer such a head. A write of its source is refused with 409, one that names a
+revision (`expected_revision`) answers `conflict`, and a delete of it, alone or in a
+list, answers the same and deletes and records nothing, until
+`loom reconcile --restored clickhouse --point <time> --apply` publishes the head again
+([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A 409
+that repeats after a fresh read of the source is a head not yet published: the caller
+does not retry it. A user or namespace erasure deletes such a head; a speaker erasure
+fails its `speaker.rewrite` step while a document it lists has one, and completes once
+the head is published or, for a document whose privacy removal is purged, deleted by the
+reconcile of a Postgres restore. The step fails before it records such a document as
+gone or for
+removal, whether the read answers no row of it, an older deleted row or an older live
+row without the person's turns; a rewrite of an older live row that holds them is
+refused as a write is, and the erasure's census counts that row. After a Postgres restore,
+`loom reconcile --restored postgres --point <time> --apply` deletes the head, live or
+deleted, of each document whose privacy removal record reads `purged`, with the
+deliveries of its address and its source's content key, and the reconcile of a
+ClickHouse restore does not publish such a head. A head is such a document's when it
+carries the document id the record names, or when it was committed before the record
+entered `purged` and ClickHouse holds no row of the address at or above its version:
+the record names the id of the text it removed, and a restore can bring back the head
+of an earlier text. A document written between the removal and the purge whose row
+ClickHouse holds keeps that row through the purge, and one written since is committed
+later, so both keep their heads; one written between the two whose delivery ClickHouse
+has not taken is deleted with the head of the purged document. The command names the
+first twenty heads its commit time alone matched and counts the rest, in the dry run
+too. Under a head committed before the purge that stays, the reconcile deletes only the
+deliveries of older versions, which the purge deleted. The retention TTL on
+`loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in
 the head, so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so
@@ -3021,7 +3048,7 @@ is published.
 
 Neither ClickHouse read uses sequential consistency: every write that made a document
 live committed its head, and the head answers for the caller's own write. A source with
-no head (a commit taken back, an erasure, a head the read deleted, a document written
+no head (a commit taken back, an erasure, a document written
 before the namespace had heads, a key Postgres cannot store) can only have moved toward
 deleted, absent or an earlier row. So when a read finds such a source live, it reads
 that source again with sequential consistency; the text read does so in the statement
@@ -3042,9 +3069,8 @@ chunks and parse record, and a delete its datasets, with sequential consistency,
 Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
 sequentially consistent.
 
-A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
-head delete for each head that confirmation does not find. A request costs at most 16
-ClickHouse statements, 8 of them sequential.
+A namespace costs at most four ClickHouse statements and two Postgres reads. A request
+costs at most 16 ClickHouse statements, 8 of them sequential.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows
@@ -3076,8 +3102,8 @@ that holds every tenant's owed deliveries cannot serve the scan. The planner sti
 chooses among the indexes that lead with the organization: with statistics taken while
 both tables were empty, a head lookup can read the organization's heads. The read of the
 heads at given addresses (`pg_documents.heads`, behind `get_one` and
-`get_many_by_uris`) and the removal of a head that owes nothing (`drop_unbacked`) keep
-`settled` off their delivery scan the same way: each reads it from the deliveries it
+`get_many_by_uris`) keeps
+`settled` off its delivery scan the same way: it reads it from the deliveries it
 finds by the head's key. `heads` looks each address up on its own, so the length of the
 list is no part of what the planner prices: read in one scan, a list longer than the
 average organization's count of heads costs less through the index by user, which reads
@@ -3365,7 +3391,7 @@ such table and runs no statement on it.
 
 | Failure                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Postgres unreachable                                 | writes, point reads, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the `as_of` replays, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`, and a call sent with an idempotency key 503 `BACKEND_UNAVAILABLE` with `reason: "idempotency_unavailable"` before it runs; nothing falls back to ClickHouse's copy; every session-content op, `code.search` and the other code-plane reads included, answers 503 `BACKEND_UNAVAILABLE` (operation `session_protection`) before its own work to a caller whose process must run a mirror latch proof ([the session rule](document-sources.md#the-latch-under-the-postgres-authority)), and never falls back to the KeeperMap latch |
+| Postgres unreachable                                 | writes, point reads, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the past-time reads, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`, and a call sent with an idempotency key 503 `BACKEND_UNAVAILABLE` with `reason: "idempotency_unavailable"` before it runs; nothing falls back to ClickHouse's copy; every session-content op, `code.search` and the other code-plane reads included, answers 503 `BACKEND_UNAVAILABLE` (operation `session_protection`) before its own work to a caller whose process must run a mirror latch proof ([the session rule](document-sources.md#the-latch-under-the-postgres-authority)), and never falls back to the KeeperMap latch |
 | A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true` (`BACKEND_UNAVAILABLE` when the bound of a claim cut the commit's wait): the write may be in force. A retry with the same idempotency key replays what committed for the memory writes that commit their key with their revisions (`memory.set`, `memory.bulk_set`, `memory.append_batch` and the update ops); any other op runs again ([a write sent alone](#a-write-sent-alone))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ClickHouse unreachable before a commit               | a commit that reads the namespace's review rule ([the write path](#the-write-path), step 4) answers 503 `OVERLOADED` with nothing committed; the required regression suites are read from Postgres                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ClickHouse unreachable after a commit                | the write is durable; its delivery is published once ClickHouse answers; semantic admissions and the reads that wait at the barrier in the namespace answer 503 `PROJECTION_BEHIND` until then                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |

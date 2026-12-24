@@ -516,7 +516,7 @@ _SBT = "scip maven sbt/. 0 "
             "example/Util$package.helper().",
             "src.main.scala.example.Util::helper",
         ),
-        ("Build.scala", "Build.x().", "root.Build::Build.x"),
+        ("Build.scala", "Build.x().", "/.Build::Build.x"),
         # Java keeps its undotted root-level scope, as the fast tier's Java lane has it
         ("App.java", "App#main().", "App::App.main"),
     ],
@@ -524,7 +524,7 @@ _SBT = "scip maven sbt/. 0 "
 )
 def test_scala_names(tmp_path: Path, rel: str, descriptor: str, name: str) -> None:
     """A Scala definition is named as the fast tier's Scala lane names it: the document's
-    `dotted_scope` (`root.` before an undotted one), then the chain joined by `.`."""
+    `dotted_scope` (`/.` before an undotted one), then the chain joined by `.`."""
     (entry,) = _converted(tmp_path, _document(rel, [_occ(_SBT + descriptor, 0, 0, 1, 1)]))
     assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [(name, descriptor)]
 
@@ -1420,8 +1420,8 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
 @pytest.mark.parametrize(
     ("rel", "descriptor", "want"),
     [
-        ("Main.kt", "MainKt#main().", "root.Main::main"),
-        ("Main.kt", "main().", "root.Main::main"),
+        ("Main.kt", "MainKt#main().", "/.Main::main"),
+        ("Main.kt", "main().", "/.Main::main"),
         # kotlinc's facade name: the first character upper-cased, each but a letter or
         # digit as `_`, and `_` before a leading digit
         (
@@ -1434,9 +1434,9 @@ def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: s
             "com/acme/Build_utilsKt#helper().",
             "app.src.main.kotlin.com.acme.build-utils::helper",
         ),
-        ("1util.kt", "_1utilKt#helper().", "root.1util::helper"),
+        ("1util.kt", "_1utilKt#helper().", "/.1util::helper"),
         # kotlinc upper-cases any first letter
-        ("über.kt", "ÜberKt#helper().", "root.über::helper"),
+        ("über.kt", "ÜberKt#helper().", "/.über::helper"),
         # the limits: names the fast tier spells otherwise, kept as the descriptor has them
         (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
         (
@@ -1517,11 +1517,16 @@ def test_a_java_companion_or_facade_named_class_keeps_its_name():
     assert c._parse_jvm_chain("com/acme/UtilKt#helper().") == ("UtilKt.helper", "function")
 
 
-def test_a_root_level_scala_file_takes_the_root_scope():
-    """Scala's lane spells an undotted scope with `root.` in front, as Kotlin's does;
-    Java's keeps it bare."""
-    assert c._jvm_scope("Build.scala") == "root.Build"
-    assert c._jvm_scope("Main.kt") == "root.Main"
+def test_a_root_level_scala_file_takes_the_top_level_scope():
+    """Scala's lane spells an undotted scope with the top level's name `/` and a `.` in
+    front, as Kotlin's does, and as the fast tier's `dotted_scope` does, so the two tiers'
+    rows of a top-level file fold; Java's keeps it bare."""
+    from server.code.domain.extract.lane_units import dotted_scope
+
+    for rel in ("Build.scala", "Main.kt", "root/Main.kt"):
+        assert c._jvm_scope(rel) == dotted_scope(rel)
+    assert c._jvm_scope("Build.scala") == "/.Build"
+    assert c._jvm_scope("Main.kt") == "/.Main"
     assert c._jvm_scope("App.java") == "App"
     assert c._jvm_scope("Main.kt", "mod") == "mod.Main"
 
