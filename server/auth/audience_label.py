@@ -19,8 +19,8 @@ first:
 The label is the namespace's, never the reader's: two readers of one namespace see the
 same label, and namespaces a reader cannot see never change it. A lookup that fails labels
 every namespace of the call `unknown`, never a wider audience, and the read is served.
-Every input is cached (the restricted set, the grant maps, the collection tree, the label
-state), so a reply makes no statement per hit. The reply's namespaces are tested against
+Every input is cached (the restricted set, the grant maps, the collection tree, the org's
+label settings), so a label makes no statement. The reply's namespaces are tested against
 each audience's collection reach (`reach.audience_reads`), which skips the walk over every
 repository branch the org-wide set makes. Within one request a namespace keeps its first
 label, under private work too: every task of the request shares its lookups
@@ -58,22 +58,10 @@ class _Lookup(NamedTuple):
 
 async def audience_labels(org: str, namespaces: Iterable[str]) -> dict[str, str]:
     """The audience label of each of `namespaces` in `org`: one restricted set, one
-    lookup per audience kind and one label state read for all of them, each cached. A
+    lookup per audience kind and the org's label settings for all of them, each cached. A
     namespace the request labelled keeps that label, and one a task of the request is
     labelling waits for that lookup."""
-    asked = set(namespaces)
-    lookups: dict[tuple[str, str], asyncio.Future[_Lookup]] = request_work.audience_label_lookups()
-    if missing := [ns for ns in asked if (org, ns) not in lookups]:
-        # A task of its own: a caller cancelled while it runs leaves it to the others.
-        lookup = asyncio.ensure_future(_labels(org, missing))
-        lookups.update(dict.fromkeys([(org, ns) for ns in missing], lookup))
-    out: dict[str, str] = {}
-    failures: set[str] = set()
-    for ns in asked:
-        found = await asyncio.shield(lookups[(org, ns)])
-        out[ns] = found.labels[ns]
-        if found.failure:
-            failures.add(found.failure)
+    out, failures = await _looked_up(org, set(namespaces))
     # Each answer that serves an `unknown` label notes it, a later one served from the
     # request's lookups too: an answer discarded with its notes takes none of them along.
     for failure in failures:
@@ -86,19 +74,46 @@ async def audience_label(org: str, namespace: str) -> str:
     return (await audience_labels(org, (namespace,)))[namespace]
 
 
+async def look_up(org: str, namespaces: Iterable[str]) -> None:
+    """Look up the labels of `namespaces` in one lookup, ahead of reads that each label
+    one of them and are answered from it. It notes nothing: only an answer that serves an
+    `unknown` label notes it."""
+    await _looked_up(org, set(namespaces))
+
+
+async def _looked_up(org: str, asked: set[str]) -> tuple[dict[str, str], set[str]]:
+    """The label of each of `asked` and why a lookup failed, from the request's lookups;
+    one lookup for those it holds none of."""
+    lookups: dict[tuple[str, str], asyncio.Future[_Lookup]] = request_work.audience_label_lookups()
+    if missing := [ns for ns in asked if (org, ns) not in lookups]:
+        # A task of its own: a caller cancelled while it runs leaves it to the others.
+        lookup = asyncio.ensure_future(_labels(org, missing))
+        lookups.update(dict.fromkeys([(org, ns) for ns in missing], lookup))
+    out: dict[str, str] = {}
+    failures: set[str] = set()
+    for ns in asked:
+        found = await asyncio.shield(lookups[(org, ns)])
+        out[ns] = found.labels[ns]
+        if found.failure:
+            failures.add(found.failure)
+    return out, failures
+
+
 async def _labels(org: str, namespaces: Collection[str]) -> _Lookup:
     try:
         places = directory()
         restricted = await places.restricted_set(org)
         public = await reach.audience_reads(org, namespaces, _PUBLIC)
         everyone = await reach.audience_reads(org, namespaces, _EVERYONE)
-        facts = await namespace_labels.facts(org, namespaces)
+        # Those whose settings carry a default label, from the org's cached settings
+        # alone: no incarnation is read.
+        held = set(await namespace_labels.hidden_names(org))
     except Exception as e:  # noqa: BLE001 — an unread label is unknown, never a wider audience, and never fails the read
         log.warning("audience labels in %s not read: %s", log_value(org), error_summary(e))
         return _Lookup(dict.fromkeys(namespaces, UNKNOWN), error_summary(e))
     labels: dict[str, str] = {}
     for ns in namespaces:
-        if naming.is_shadow(ns) or facts[ns].default_label:
+        if naming.is_shadow(ns) or ns in held:
             labels[ns] = "labelled"
         elif naming.is_mirror_name(ns):
             labels[ns] = "item_access"
@@ -115,4 +130,4 @@ async def _labels(org: str, namespaces: Collection[str]) -> _Lookup:
     return _Lookup(labels)
 
 
-__all__ = ["audience_label", "audience_labels"]
+__all__ = ["audience_label", "audience_labels", "look_up"]

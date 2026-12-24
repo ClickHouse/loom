@@ -1,7 +1,8 @@
-"""Document hits and `knowledge.get` answers carry their information-flow label on the
-wire (`_meta.ifc`, equal to the three label fields), and the label comes from the
-namespace that stores the row: a derived shadow's row reads `labelled` when the reply
-names its target, a mirrored copy reads its mirror's label under the reader's namespace."""
+"""Document hits, `knowledge.get` answers and each item of a read of several documents
+carry their information-flow label on the wire (`_meta.ifc`, equal to the three label
+fields), and the label comes from the namespace that stores the row: a derived shadow's
+row reads `labelled` when the reply names its target, a mirrored copy reads its mirror's
+label under the reader's namespace."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from server.core import label_scope
 from server.core.evidence import TextRange
 from server.knowledge.api.models_discussion import DiscussionDocument, Turn
 from server.knowledge.api.models_knowledge import (
+    FetchItemOut,
     KnowledgeGetOutput,
     KnowledgeSearchOutput,
     _SearchHit,
@@ -22,6 +24,7 @@ from server.knowledge.app import item_labels
 ORG = "acme"
 MIRROR = "acl-" + "1" * 24
 LABELS = {"c": "members", "c~derived": "labelled", MIRROR: "item_access", "hall": "internal"}
+LABEL_FIELDS = ("audience_label", "machine_authored", "_meta")
 
 
 def _hit(namespace: str = "c", **fields: object) -> _SearchHit:
@@ -80,13 +83,19 @@ def test_the_meta_follows_the_fields_set_after_the_model_was_built() -> None:
 
 def test_the_output_schemas_list_the_label_fields() -> None:
     """The schemas the SDKs, the operation reference and MCP's `outputSchema` are built
-    from name each field, `_meta` by its wire name, after the item's other fields: a dump
-    and the SDK types read the ref and the text first."""
+    from name each field, `_meta` by its wire name, after the document's other fields, on
+    a hit, a fetch and an item of a read of several: a dump and the SDK types read the
+    ref and the text first."""
     hit = KnowledgeSearchOutput.model_json_schema()["$defs"]["_SearchHit"]["properties"]
-    fetch = KnowledgeGetOutput.model_json_schema()["properties"]
-    for props in (hit, fetch):
-        assert {"source_class", "audience_label", "machine_authored", "_meta"} <= props.keys()
-        assert list(props)[-3:] == ["audience_label", "machine_authored", "_meta"]
+    schema = KnowledgeGetOutput.model_json_schema()
+    fetch, item = schema["properties"], schema["$defs"]["FetchItemOut"]["properties"]
+    for props in (hit, fetch, item):
+        names = list(props)
+        assert "source_class" in names
+        at = names.index("audience_label")
+        assert names[at : at + 3] == ["audience_label", "machine_authored", "_meta"]
+        assert at > names.index("content")
+    assert list(hit)[-3:] == ["audience_label", "machine_authored", "_meta"]
     assert list(hit)[0] == "ref"
 
 
@@ -101,10 +110,16 @@ def test_the_past_time_serializer_keeps_the_label() -> None:
 
 
 def test_an_answer_that_found_no_document_carries_no_label() -> None:
-    """Its `source_class` is null, as every field of a missing document is."""
+    """Its `source_class` is null, as every field of a missing document is; a missing or
+    deferred item carries none either."""
     dumped = KnowledgeGetOutput(found=False, source_uri="docs/a.md").model_dump()
-    assert not {"audience_label", "machine_authored", "_meta"} & dumped.keys()
+    assert not set(LABEL_FIELDS) & dumped.keys()
     assert dumped["source_class"] is None
+    for item in (
+        FetchItemOut(found=False, source_uri="docs/a.md", namespace="c"),
+        FetchItemOut(source_uri="docs/a.md", namespace="c", deferred=True),
+    ):
+        assert not set(LABEL_FIELDS) & item.model_dump(mode="json").keys()
 
 
 async def test_hits_are_labelled_from_where_their_rows_are_stored(asked: list[set[str]]) -> None:
@@ -233,18 +248,45 @@ def test_a_fetch_of_a_document_a_program_wrote_is_machine_authored(
     assert item_labels.served_by_machine(fetch) is machine
 
 
-def test_a_projected_read_of_one_document_keeps_its_label_and_an_item_carries_none() -> None:
-    """Fails when `fields` drops the label of a read of one document, which no name can
-    ask for, or when an item of a read of several carries one."""
-    from server.knowledge.api.models_knowledge import FetchItemOut
+def test_a_projected_read_keeps_the_label_of_each_document_it_serves() -> None:
+    """Fails when `fields` drops the label of a read of one document or of an item of a
+    read of several, which no name can ask for, or when the answer of a read of several
+    carries a label beside its items."""
     from server.operations import read_projection
 
     keep = read_projection.resolve(FetchItemOut, ["title"], always=read_projection.FETCH_ALWAYS)
     fetch = KnowledgeGetOutput(found=True, source_uri="docs/a.md", audience_label="internal")
-    fetch._projection = keep
-    dumped = fetch.model_dump(mode="json")
+    item = FetchItemOut(
+        found=True, source_uri="docs/a.md", namespace="c", audience_label="internal"
+    )
+    item.machine_authored = True
+    fetch._projection = item._projection = keep
+    dumped, served = fetch.model_dump(mode="json"), item.model_dump(mode="json")
     assert dumped["audience_label"] == "internal" and dumped["machine_authored"] is False
     assert dumped["_meta"]["ifc"]["audience_label"] == "internal"
-    assert not {"audience_label", "machine_authored", "_meta"} & FetchItemOut.model_fields.keys()
-    several = KnowledgeGetOutput(found=True, source_uri="", items=[]).model_dump(mode="json")
-    assert not {"audience_label", "machine_authored", "_meta"} & several.keys()
+    assert {k: served[k] for k in LABEL_FIELDS} == {
+        "audience_label": "internal",
+        "machine_authored": True,
+        "_meta": {
+            "ifc": {
+                "source_class": "unknown",
+                "audience_label": "internal",
+                "machine_authored": True,
+            }
+        },
+    }
+    several = KnowledgeGetOutput(found=True, source_uri="", items=[item]).model_dump(mode="json")
+    assert not set(LABEL_FIELDS) & several.keys()
+    assert several["items"][0]["_meta"] == served["_meta"]
+
+
+def test_an_item_keeps_the_label_its_read_gave() -> None:
+    """Fails when an item of a read of several documents loses the label the read of its
+    document set, as a continuation page of it, a read of one, keeps it."""
+    from server.knowledge.app import fetch_items
+
+    read = KnowledgeGetOutput(found=True, source_uri="docs/a.md", namespace="c~derived")
+    read.audience_label, read.machine_authored = "labelled", True
+    served = fetch_items._as_item(read, "c").model_dump(mode="json")
+    assert (served["namespace"], served["audience_label"]) == ("c", "labelled")
+    assert served["_meta"]["ifc"]["machine_authored"] is True

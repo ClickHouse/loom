@@ -1418,6 +1418,22 @@ def test_a_hit_that_carries_no_label_is_listed_unknown() -> None:
     }
 
 
+def test_an_item_that_names_no_ref_or_address_is_listed_unknown() -> None:
+    """Fails when a hit with no ref, or a fetched document with no address, fails the
+    reply instead of being listed `unknown`."""
+    from server.transport import result_labels
+
+    hit = {k: v for k, v in _labelled_hit(1, "internal").items() if k != "ref"}
+    served = {k: v for k, v in hit.items() if k != "_meta"}
+    meta = result_labels.op_meta("knowledge.search", {"results": [hit]}, {"results": [served]})
+    assert meta is not None
+    [item] = meta["ifc"]["items"]
+    assert (item["ref"], item["namespace"], item["audience_label"]) == ("", "team", "unknown")
+    fetch = {"found": True, "namespace": "team", "_meta": hit["_meta"]}
+    meta = result_labels.op_meta("knowledge.get", fetch, fetch)
+    assert meta is not None and meta["ifc"]["items"][0]["ref"] == ""
+
+
 def test_a_fetch_result_carries_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
     ifc = {
         "source_class": "unknown",
@@ -1546,11 +1562,43 @@ def test_a_lean_fetch_drops_its_false_flag_but_not_a_continuations_read_option()
     assert lean_fetch["cut"]["next"]["arguments"]["machine_authored"] == "exclude"
 
 
-def test_a_read_of_several_documents_carries_no_result_label() -> None:
-    """Fails when a `knowledge.get` of several documents, whose items carry no label, is
-    labelled or read as one document's answer."""
+def test_a_read_of_several_documents_lists_each_item_it_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `loom_fetch` of several documents leaves a found item out of its result
+    label, lists a missing or deferred one, which serves no document, keeps an item's
+    `_meta` in the model's text, or labels a read that found none."""
+    found = {**_labelled_hit(1, "internal", machine=True), "found": True, "deferred": False}
+    other = {**_labelled_hit(2, "members"), "found": True, "deferred": False}
+    missing = {"found": False, "source_uri": "doc://gone", "namespace": "team"}
+    deferred = {"source_uri": "doc://later", "namespace": "team", "deferred": True}
+    items = [found, missing, other, deferred]
+    several = {"found": True, "source_uri": "", "items": items, "truncated": True}
+    arguments = {"org": "acme", "namespace": "team", "items": [{"source_uri": "doc://1"}]}
+    got = _served(monkeypatch, "knowledge.get", arguments, copy.deepcopy(several))
+    listed = [{**_item(h), "ref": h["source_uri"]} for h in (found, other)]
+    assert got["_meta"]["ifc"]["items"] == listed
+    assert got["_meta"]["ifc"]["unlabelled"] == 0
+    assert got["_meta"]["ifc"]["machine_authored"] is True
+    assert "_meta" not in json.dumps(got["structuredContent"])
+    none_found = {**several, "found": False, "items": [missing, deferred]}
+    assert "_meta" not in _served(monkeypatch, "knowledge.get", arguments, none_found)
+
+
+def test_the_result_label_counts_every_unlabelled_item_the_reply_serves() -> None:
+    """Fails when `unlabelled` leaves out the caller's private notes of the memory section
+    or the rows of live sources' operations, which carry no label either."""
     from server.transport import result_labels
 
-    item = {"found": True, "source_uri": "doc://a", "namespace": "team", "deferred": False}
-    several = {"found": True, "source_uri": "", "items": [item], "truncated": False}
-    assert result_labels.op_meta("knowledge.get", several, several) is None
+    hit = _labelled_hit(1, "internal")
+    served = {
+        "memory": {"results": [{"memory_key": "a"}], "private_results": [{"memory_key": "b"}]},
+        "knowledge": {"results": [hit]},
+        "live": {"results": [{"id": "page-1"}], "op_results": [{"id": "r1"}, {"id": "r2"}]},
+        "applied": [{"field": "top_k"}],
+    }
+    meta = result_labels.search_meta(served, served)
+    assert meta is not None and meta["ifc"]["unlabelled"] == 5
+    answer = {"results": [hit], "live": served["live"]}
+    by_name = result_labels.op_meta("knowledge.search", answer, answer)
+    assert by_name is not None and by_name["ifc"]["unlabelled"] == 3

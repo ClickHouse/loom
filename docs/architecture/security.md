@@ -3734,7 +3734,8 @@ every `knowledge.get` answer that found a document carries an information-flow l
 client that repeats what it read to other people can check each item first:
 
 - `audience_label`: the audience the namespace that stores the item declares;
-- `machine_authored`: true when a program wrote a turn of the item's text the read holds;
+- `machine_authored`: true when the stored author kind of the passage or document is `bot`
+  or `agent`, or a program wrote a turn of the text the read holds;
 - `source_class`: how its writer came by the text (`asserted`, `derived`, `external`,
   `imported`);
 - `_meta.ifc`: the same three, with `source_class` read `unknown` for a row stored before
@@ -3781,7 +3782,9 @@ turns, reads `false`, which means not known to be machine-written.
 A read of one document labels the answer whatever serves it: a document, a catalogue card
 (from the namespace the card is read in), a read at another time and a read of its graph
 alone. Its label is kept under `fields`, as `source_class` is. A read of several documents
-(`items`) labels none of its items.
+(`items`) labels each item it finds as that read of one document labels it, from one
+lookup of every item's namespace made before the items are read; a missing or deferred
+item carries none.
 
 Over MCP the per-item `_meta` is left out of `structuredContent` and the text, and the tool
 result's own `_meta.ifc` lists the label of every item the reply serves

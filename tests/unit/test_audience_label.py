@@ -1,7 +1,8 @@
 """A namespace's audience label comes from the reach settings it holds, the narrowest rule
 first; a lookup that fails labels every namespace `unknown`, never a wider audience; one
-reply costs one lookup per input, asked of its own namespaces; a request keeps the label
-it gave first, in every task of it; and the label is the namespace's, whoever reads."""
+reply costs one lookup per input, asked of its own namespaces, and no statement; a request
+keeps the label it gave first, in every task of it, and a lookup made ahead of its reads
+serves them; and the label is the namespace's, whoever reads."""
 
 from __future__ import annotations
 
@@ -14,8 +15,8 @@ import pytest
 from server.auth import audience_label as al
 from server.auth import context, namespace_labels, reach
 from server.auth.directory import ClassificationUnavailable
-from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
-from server.core import request_work
+from server.auth.namespace_labels import LabelStateUnavailable
+from server.core import ch, grant_cache, request_work
 from server.core.diagnostics import private_work
 from server.core.ifc import DEFAULT_LABEL, UNKNOWN
 from server.core.principals import PERSONAL_PREFIX
@@ -25,6 +26,8 @@ from tests.unit.principals import principal
 ORG = "acme"
 MIRROR = "acl-" + "0" * 24
 PERSONAL = PERSONAL_PREFIX + "ana"
+# The reader of the label settings the stub stands in for.
+_HIDDEN_NAMES = namespace_labels.hidden_names
 
 
 @dataclass
@@ -59,12 +62,9 @@ class _Reach:
         granted = self.public if audience.kind == "public" else self.public | self.everyone
         return names & granted
 
-    async def facts(self, org: str, names: Iterable[str]) -> dict[str, NamespaceLabelFacts]:
-        self.count("facts")
-        return {
-            n: NamespaceLabelFacts(default_label=("other",) if n in self.default_label else ())
-            for n in names
-        }
+    async def hidden_names(self, org: str) -> list[str]:
+        self.count("hidden_names")
+        return sorted(self.default_label)
 
 
 @pytest.fixture
@@ -72,7 +72,7 @@ def stub(monkeypatch: pytest.MonkeyPatch) -> _Reach:
     settings = _Reach()
     monkeypatch.setattr(al, "directory", lambda: settings)
     monkeypatch.setattr(reach, "audience_reads", settings.audience_reads)
-    monkeypatch.setattr(namespace_labels, "facts", settings.facts)
+    monkeypatch.setattr(namespace_labels, "hidden_names", settings.hidden_names)
     return settings
 
 
@@ -107,7 +107,7 @@ async def test_the_narrowest_rule_wins(stub: _Reach) -> None:
     assert labels == {"vault": "restricted:vault", "c~derived": "labelled", MIRROR: "item_access"}
 
 
-@pytest.mark.parametrize("fails", ["restricted_set", "audience_reads", "facts"])
+@pytest.mark.parametrize("fails", ["restricted_set", "audience_reads", "hidden_names"])
 async def test_a_lookup_that_fails_labels_every_namespace_unknown(
     stub: _Reach, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
@@ -117,13 +117,14 @@ async def test_a_lookup_that_fails_labels_every_namespace_unknown(
     error = {
         "restricted_set": ClassificationUnavailable("unread"),
         "audience_reads": ConnectionError("grants unread"),
-        "facts": LabelStateUnavailable(),
+        "hidden_names": LabelStateUnavailable(),
     }[fails]
 
     async def raises(*args: object) -> None:
         raise error
 
-    target = {"restricted_set": stub, "audience_reads": reach, "facts": namespace_labels}[fails]
+    targets = {"restricted_set": stub, "audience_reads": reach, "hidden_names": namespace_labels}
+    target = targets[fails]
     monkeypatch.setattr(target, fails, raises)
     with degradations.scoped():
         labels = await al.audience_labels(ORG, ["handbook", "team", "c~derived"])
@@ -141,7 +142,7 @@ async def test_each_answer_served_an_unknown_label_notes_it(
     async def unread(*args: object) -> None:
         raise LabelStateUnavailable()
 
-    monkeypatch.setattr(namespace_labels, "facts", unread)
+    monkeypatch.setattr(namespace_labels, "hidden_names", unread)
     request_work.begin()
     notes = []
     for _ in range(2):
@@ -161,9 +162,59 @@ async def test_a_hundred_namespaces_cost_one_lookup_per_input(stub: _Reach) -> N
         "restricted_set": 1,
         "audience_reads:public": 1,
         "audience_reads:everyone": 1,
-        "facts": 1,
+        "hidden_names": 1,
     }
     assert stub.asked == [frozenset(names)] * 2
+
+
+async def test_the_label_settings_are_read_from_the_orgs_cached_state_alone(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label makes a statement: the default labels come from the org's cached
+    label settings, and no namespace's incarnation is read."""
+    monkeypatch.setattr(namespace_labels, "hidden_names", _HIDDEN_NAMES)
+    cached = namespace_labels._state_of([{"namespace": "held", "default_label": ["other"]}])
+    statements: list[object] = []
+
+    async def org_value(kind: str, org: str, load: object) -> object:
+        assert kind == namespace_labels.KIND
+        return cached
+
+    def client() -> None:
+        statements.append(client)
+        raise AssertionError("a label made a statement")
+
+    monkeypatch.setattr(grant_cache, "org_value", org_value)
+    monkeypatch.setattr(ch, "get_client", client)
+    assert await al.audience_labels(ORG, ["held", "team"]) == {
+        "held": "labelled",
+        "team": "members",
+    }
+    assert statements == []
+
+
+async def test_a_lookup_ahead_of_the_reads_serves_them_and_notes_nothing(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The items of a read of several documents: one lookup of every namespace ahead of
+    the reads, each of which labels one, and no note until an answer serves an `unknown`
+    label."""
+    request_work.begin()
+    await al.look_up(ORG, ["team", "handbook", "all-hands"])
+    for ns in ("team", "handbook"):
+        assert await al.audience_label(ORG, ns) == "members"
+    assert stub.calls["restricted_set"] == 1
+
+    async def unread(*args: object) -> None:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(namespace_labels, "hidden_names", unread)
+    request_work.begin()
+    with degradations.scoped():
+        await al.look_up(ORG, ["team"])
+        assert degradations.current() == []
+        assert await al.audience_label(ORG, "team") == UNKNOWN
+        assert len(degradations.current()) == 1
 
 
 async def test_a_request_keeps_its_labels_and_the_next_request_reads_again(

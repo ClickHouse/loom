@@ -519,7 +519,7 @@ document's stored author kind is `bot` or `agent` and `machine_authored: exclude
 none of its text out, or when a program wrote a turn of a meeting or chat that shares a
 character with `range`. Only a read with `include_turns` reads the turns' authors: without
 it, a turn is not known to be machine-written. A read of several documents (`items`)
-labels none of its items.
+labels each item it finds the same way; a missing or deferred item carries no label.
 
 | Field        | Meaning                                                                   |
 | ------------ | ------------------------------------------------------------------------- |

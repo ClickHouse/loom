@@ -23937,14 +23937,14 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     facets: NotRequired[Optional[dict[str, list[str]]]]
     facet_explain: NotRequired[Optional[list["KnowledgeFacetExplain"]]]
+    audience_label: NotRequired[str]
+    machine_authored: NotRequired[bool]
+    _meta: NotRequired[Optional["ItemMeta"]]
     items: NotRequired[Optional[list["FetchItemOut"]]]
     graph: NotRequired[Optional["Graph"]]
     applied: NotRequired[list["Applied"]]
     ignored_args: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
-    audience_label: NotRequired[str]
-    machine_authored: NotRequired[bool]
-    _meta: NotRequired[Optional["ItemMeta"]]
 
 
 class TextRange(TypedDict, total=False):
@@ -24076,6 +24076,20 @@ class KnowledgeFacetExplain(TypedDict, total=False):
     snapshot: NotRequired[Optional[str]]
 
 
+class ItemMeta(TypedDict, total=False):
+    "A served item's `_meta`."
+
+    ifc: Required["IfcLabel"]
+
+
+class IfcLabel(TypedDict, total=False):
+    "A served item's information-flow label."
+
+    source_class: Required[str]
+    audience_label: Required[str]
+    machine_authored: Required[bool]
+
+
 class FetchItemOut(TypedDict, total=False):
     "One document of a read of several (`items`), at the place the call named it."
 
@@ -24155,6 +24169,9 @@ class FetchItemOut(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     facets: NotRequired[Optional[dict[str, list[str]]]]
     facet_explain: NotRequired[Optional[list["KnowledgeFacetExplain"]]]
+    audience_label: NotRequired[str]
+    machine_authored: NotRequired[bool]
+    _meta: NotRequired[Optional["ItemMeta"]]
     deferred: NotRequired[bool]
 
 
@@ -24249,20 +24266,6 @@ class DerivedWarning(TypedDict, total=False):
         ]
     ]
     relation: NotRequired[str]
-
-
-class ItemMeta(TypedDict, total=False):
-    "A served item's `_meta`."
-
-    ifc: Required["IfcLabel"]
-
-
-class IfcLabel(TypedDict, total=False):
-    "A served item's information-flow label."
-
-    source_class: Required[str]
-    audience_label: Required[str]
-    machine_authored: Required[bool]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):

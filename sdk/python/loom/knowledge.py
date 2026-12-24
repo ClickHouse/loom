@@ -307,8 +307,9 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
     (`fields`), and `bidi_controls` when it is 0. The last page says whether the pages
     cover the whole text (`complete`) and how the read ended (`truncated`, `cut`);
     `set_changed` is true when any page read another version of the text than the
-    first. The first page's `fresh` or `fresh_unavailable` stands: a later page does not
-    read the source again."""
+    first, and `machine_authored`, in the answer and its `_meta` label, when a program
+    wrote text any page serves. The first page's `fresh` or `fresh_unavailable` stands: a
+    later page does not read the source again."""
     if len(pages) == 1:
         return pages[0]
     contents = [str(page.get("content") or "") for page in pages]
@@ -331,6 +332,10 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
         joined["bidi_controls"] = controls
     if any(page.get("set_changed") for page in pages):
         joined["set_changed"] = True
+    if any(page.get("machine_authored") for page in pages):
+        joined["machine_authored"] = True
+        if meta := first.get("_meta"):
+            joined["_meta"] = {**meta, "ifc": {**meta["ifc"], "machine_authored": True}}
     start, end = first.get("range"), last.get("range")
     if start and end:
         joined["range"] = {

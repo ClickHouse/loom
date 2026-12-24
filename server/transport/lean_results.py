@@ -397,14 +397,15 @@ def mcp_op_result(
     """The structured result an MCP `tools/call` returns for a registry op: the lean
     shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
     false keeps its default `next`) with a label every hit carries stated once
-    (`factor_label`), a knowledge.get answer without its default evidence values
-    (`drop_evidence_defaults`) and its label's defaults (`lean_label`), a context.pack cut
-    to its bundle, a memory.for_file without the rows its `rendered` already prints, and
-    the mentor hint as a key — unless the payload already carries it (a pack renders the
-    same line in its `<mentor>` section). An explained document hit or fetch keeps every
-    field but its `_meta` (`without_item_meta`). `trim` false keeps the empty values
-    `lean` drops: an answer cut for its depth holds a null where each array or object
-    was."""
+    (`factor_label`) unless the answer serves live items, which carry none, a
+    knowledge.get answer without its default evidence values (`drop_evidence_defaults`)
+    and it and each of its items without its label's defaults (`lean_label`), a
+    context.pack cut to its bundle, a memory.for_file without the rows its `rendered`
+    already prints, and the mentor hint as a key — unless the payload already carries it
+    (a pack renders the same line in its `<mentor>` section). An explained document hit
+    or fetched document keeps every field but its `_meta` (`without_item_meta`). `trim`
+    false keeps the empty values `lean` drops: an answer cut for its depth holds a null
+    where each array or object was."""
     out = lean_result(result, arguments) if trim else result
     if op_name in ("knowledge.search", "knowledge.get") and trim and _explained(arguments):
         out = without_item_meta(op_name, out)
@@ -412,9 +413,13 @@ def mcp_op_result(
         for hit in out.get("results") or []:  # the lean copy's, not the answer's
             if isinstance(hit, dict):
                 lean_document_hit(hit, reads_by_address=reads_by_address)
-        factor_label(out)
-    elif op_name == "knowledge.get" and trim:
-        lean_label(out)  # the lean copy's
+        # A label stated on the answer would read as its live items' too.
+        if not _serves_live(out.get("live")):
+            factor_label(out)
+    elif op_name == "knowledge.get" and trim and isinstance(out, dict):
+        for item in [out, *(out.get("items") or [])]:  # the lean copy's
+            if isinstance(item, dict):
+                lean_label(item)
     if op_name == "knowledge.get" and trim and isinstance(out, dict):
         drop_evidence_defaults(out)  # the lean copy's, as for a hit
     if op_name == "context.pack":
@@ -748,15 +753,24 @@ def without_item_meta(op_name: str, answer: Any) -> Any:
     (`result_labels`); the answer itself, whose labels that is built from, is unchanged."""
     if not isinstance(answer, dict):
         return answer
-    if op_name == "knowledge.get":
-        return {k: v for k, v in answer.items() if k != "_meta"}
-    hits = answer.get("results")
-    if not isinstance(hits, list):
+    if op_name == "knowledge.get" and "items" not in answer:
+        return _without_meta(answer)
+    key = "items" if op_name == "knowledge.get" else "results"
+    listed = answer.get(key)
+    if not isinstance(listed, list):
         return answer
-    kept = [
-        {k: v for k, v in h.items() if k != "_meta"} if isinstance(h, dict) else h for h in hits
-    ]
-    return {**answer, "results": kept}
+    return {**answer, key: [_without_meta(item) for item in listed]}
+
+
+def _without_meta(item: Any) -> Any:
+    """A copy of `item`, a dumped document hit or fetched document, without its `_meta`."""
+    return {k: v for k, v in item.items() if k != "_meta"} if isinstance(item, dict) else item
+
+
+def _serves_live(section: Any) -> bool:
+    """Whether `section`, a `knowledge.search` answer's `live` section, serves an item: a
+    hit or a row of a live source's operation."""
+    return isinstance(section, dict) and bool(section.get("results") or section.get("op_results"))
 
 
 def factor_label(section: dict[str, Any]) -> None:

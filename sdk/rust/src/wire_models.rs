@@ -7917,6 +7917,20 @@ pub struct KnowledgeFacetExplain {
     pub snapshot: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IfcLabel {
+    pub source_class: String,
+    pub audience_label: String,
+    pub machine_authored: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ItemMeta {
+    pub ifc: IfcLabel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FetchItemOutEvidence {
@@ -8120,6 +8134,12 @@ pub struct FetchItemOut {
     pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_fetch_item_out_facet_explain")]
     pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
+    #[serde(default = "default_fetch_item_out_audience_label")]
+    pub audience_label: String,
+    #[serde(default = "default_fetch_item_out_machine_authored")]
+    pub machine_authored: bool,
+    #[serde(default = "default_fetch_item_out_meta")]
+    pub _meta: Option<ItemMeta>,
     #[serde(default = "default_fetch_item_out_deferred")]
     pub deferred: bool,
 }
@@ -8346,20 +8366,6 @@ pub struct Graph {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct IfcLabel {
-    pub source_class: String,
-    pub audience_label: String,
-    pub machine_authored: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct ItemMeta {
-    pub ifc: IfcLabel,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct KnowledgeGetOutput {
     #[serde(default = "default_knowledge_get_output_audience")]
     pub audience: Option<String>,
@@ -8501,6 +8507,12 @@ pub struct KnowledgeGetOutput {
     pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_get_output_facet_explain")]
     pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
+    #[serde(default = "default_knowledge_get_output_audience_label")]
+    pub audience_label: String,
+    #[serde(default = "default_knowledge_get_output_machine_authored")]
+    pub machine_authored: bool,
+    #[serde(default = "default_knowledge_get_output_meta")]
+    pub _meta: Option<ItemMeta>,
     #[serde(default = "default_knowledge_get_output_items")]
     pub items: Option<Vec<FetchItemOut>>,
     #[serde(default = "default_knowledge_get_output_graph")]
@@ -8511,12 +8523,6 @@ pub struct KnowledgeGetOutput {
     pub ignored_args: Option<Vec<String>>,
     #[serde(default = "default_knowledge_get_output_namespaces_unread_count")]
     pub namespaces_unread_count: Option<Integer>,
-    #[serde(default = "default_knowledge_get_output_audience_label")]
-    pub audience_label: String,
-    #[serde(default = "default_knowledge_get_output_machine_authored")]
-    pub machine_authored: bool,
-    #[serde(default = "default_knowledge_get_output_meta")]
-    pub _meta: Option<ItemMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151996,6 +152002,15 @@ fn default_knowledge_facet_explain_snapshot() -> Option<String> {
 fn default_knowledge_get_output_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_get_output_audience_label() -> String {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
+fn default_knowledge_get_output_machine_authored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_get_output_meta() -> Option<ItemMeta> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_fetch_item_out_namespace() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -152203,6 +152218,15 @@ fn default_fetch_item_out_facets() -> Option<std::collections::HashMap<String, V
 fn default_fetch_item_out_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fetch_item_out_audience_label() -> String {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
+fn default_fetch_item_out_machine_authored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_fetch_item_out_meta() -> Option<ItemMeta> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_fetch_item_out_deferred() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -152294,15 +152318,6 @@ fn default_knowledge_get_output_ignored_args() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_namespaces_unread_count() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_knowledge_get_output_audience_label() -> String {
-    serde_json::from_str("\"unknown\"").expect("schema default")
-}
-fn default_knowledge_get_output_machine_authored() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_knowledge_get_output_meta() -> Option<ItemMeta> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_output_audience() -> Option<String> {

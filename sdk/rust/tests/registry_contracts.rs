@@ -5796,6 +5796,21 @@ fn knowledge_get() {
         "knowledge.get:facet_explain"
     );
     assert_eq!(
+        encoded["audience_label"],
+        serde_json::from_str::<serde_json::Value>("\"unknown\"").unwrap(),
+        "knowledge.get:audience_label"
+    );
+    assert_eq!(
+        encoded["machine_authored"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.get:machine_authored"
+    );
+    assert_eq!(
+        encoded["_meta"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:_meta"
+    );
+    assert_eq!(
         encoded["items"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:items"
@@ -5819,21 +5834,6 @@ fn knowledge_get() {
         encoded["namespaces_unread_count"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:namespaces_unread_count"
-    );
-    assert_eq!(
-        encoded["audience_label"],
-        serde_json::from_str::<serde_json::Value>("\"unknown\"").unwrap(),
-        "knowledge.get:audience_label"
-    );
-    assert_eq!(
-        encoded["machine_authored"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
-        "knowledge.get:machine_authored"
-    );
-    assert_eq!(
-        encoded["_meta"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.get:_meta"
     );
 }
 #[test]

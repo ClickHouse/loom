@@ -91,12 +91,11 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 # another time, whose answer alone carries them); what says which span of the text it
 # holds and how the read continues (`cut` holds the one continuation); its
 # `source_class`, by which the prompt fence tells the text of a document copied from
-# outside Loom (`prompt_fence.fence_untrusted`), and the rest of a read of one document's
-# information-flow label (`audience_label`, `machine_authored`, `_meta`), which an item
-# does not carry; with `fresh`, what the source read now; with `links`, the graph and what
-# says how it was read (`applied`, `ignored_args`, `namespaces_unread_count`); and the
-# audience the answer was served for (`AudienceEcho`), which an item does not carry, as it
-# carries no links.
+# outside Loom (`prompt_fence.fence_untrusted`), and the rest of the document's
+# information-flow label (`audience_label`, `machine_authored`, `_meta`); with `fresh`,
+# what the source read now; with `links`, the graph and what says how it was read
+# (`applied`, `ignored_args`, `namespaces_unread_count`); and the audience the answer was
+# served for (`AudienceEcho`), which an item does not carry, as it carries no links.
 FETCH_ALWAYS: frozenset[str] = frozenset(
     {
         "found",

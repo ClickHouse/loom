@@ -427,3 +427,35 @@ def test_the_op_by_name_states_a_shared_label_once_and_trims_a_fetch() -> None:
     )
     assert held["audience_label"] == "restricted:vault" and held["machine_authored"] is True
     assert fetch["_meta"]["ifc"]["audience_label"] == "members"  # the answer keeps its own
+
+
+@pytest.mark.parametrize("live", [{"results": [{"id": "page-1"}]}, {"op_results": [{"id": "r"}]}])
+def test_an_answer_that_serves_live_items_keeps_each_hits_label(live: dict[str, Any]) -> None:
+    """Fails when a `knowledge.search` answer whose `live` section serves a hit or a row
+    states its hits' shared label on the answer, where it would read as the label of the
+    live items too, which carry none."""
+    hits = [_labelled("internal"), _labelled("internal", source_uri="loom://b")]
+    out = lr.mcp_op_result(
+        "knowledge.search", {"results": hits, "live": live}, {"query": "q"}, None
+    )
+    assert "audience_label" not in out
+    assert [h["audience_label"] for h in out["results"]] == ["internal", "internal"]
+
+
+def test_each_item_of_a_read_of_several_leaves_out_its_label_defaults_and_its_meta() -> None:
+    """Fails when an item of a lean `knowledge.get` of several documents renders its
+    `_meta` or a default label, or loses one that says more; an explained read keeps each
+    item's label fields but its `_meta`, and the answer keeps every item's `_meta`."""
+    items = [
+        _labelled("members", found=True, deferred=False),
+        _labelled("internal", machine=True, found=True, deferred=False, source_uri="loom://b"),
+    ]
+    several = {"found": True, "source_uri": "", "items": items, "truncated": False}
+    lean = lr.mcp_op_result("knowledge.get", several, {"items": []}, None)["items"]
+    assert not {"audience_label", "machine_authored", "_meta"} & lean[0].keys()
+    assert (lean[1]["audience_label"], lean[1]["machine_authored"]) == ("internal", True)
+    assert "_meta" not in lean[1]
+    explained = lr.mcp_op_result("knowledge.get", several, {"explain": True}, None)["items"]
+    assert [i["audience_label"] for i in explained] == ["members", "internal"]
+    assert all("_meta" not in i for i in explained)
+    assert all("_meta" in i for i in several["items"])
