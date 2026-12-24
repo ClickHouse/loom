@@ -257,6 +257,13 @@ metadata keeps the answer's `ignored_args`. For an operation whose checked field
 include `audience`, an answer that does not echo the audience the request sent
 is not applied either.
 
+`Error::PastTimeNotAnswered { op, fields }` reports an answer with no past-time
+`coverage` block to a request that carried a time field (`known_as_of`, `as_of`):
+the server that answered did not read the field and served today's state, as an
+older build does during a rolling upgrade. `fields` names the time fields sent.
+It is `Dependency` and retryable
+([past-time reads](../features/memory/past-time-reads.md#a-client-checks-the-coverage)).
+
 The default timeout is 60 seconds per HTTP attempt, including the response
 body. Call options override client defaults for one call. Retries after
 dispatch require declared idempotence. Declared idempotent writes reuse one

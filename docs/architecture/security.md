@@ -4043,9 +4043,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   and `memory.cross_promote` read a `high` row by key and copy it to another namespace
   with its label; each writes its own audit row (both are `audit=True` ops), which
   records the copy.
-  `memory.get` (with or without `as_of`), `memory.get_by_id` and `memory.bulk_get` never
-  serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
-  do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
+  `memory.get` (with or without a time field), `memory.get_by_id`, `memory.bulk_get` and
+  `memory.history` never serve a `high` row past its retention window, and a key labelled
+  `high` in any version is `high` over its whole history
+  ([past-time reads](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns));
+  `memory.evidence` still does until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
   `expires_at` until the expiry sweep.
   A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
   `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,

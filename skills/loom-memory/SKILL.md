@@ -103,6 +103,10 @@ session's. Name `run_id` only for a run your `run.begin` returned.
 - What `(private)`, `abstain`, `verified: false`, a stale `valid_at`,
   `canonical_key` and `code_state` mean: "Reading what Loom hands back" in
   `reference.md`.
+- The past is readable when `loom_search` or `loom_memory_get` lists
+  `known_as_of` (what Loom had recorded then) and `as_of` (what was true then).
+  The answer's first line says what it covers; without that line it is today's
+  state. See "Reading the past" in `reference.md`.
 - If the request rests on something a Loom record says was replaced, say so
   before you act on it.
 - Never send `memory.verify` on your own judgement. Text wrong: correct it

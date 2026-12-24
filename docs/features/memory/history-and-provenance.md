@@ -1274,8 +1274,11 @@ hash of a `high` row). Hourly checkpoints chain the log. See
   scrubbed either way.
 - **History is only as complete as the mirror.** A column added to `loom.memory` must be
   added to `loom.memory_versions` and its view in the same migration.
-- **The record clock is the version history.** A read or a search at a record time
-  reads `loom.memory_versions`; there is no separate transaction-time table.
+- **A past-time read reconstructs what the mirrors hold.** Memory, shared copies,
+  documents, skills, guides and a run's served items are read as recorded. The entity
+  graph is read as projected today, and conversations, the code index and tracker
+  observations are not reconstructed. Each answer's coverage statement says so
+  ([past-time reads](./past-time-reads.md)).
 - **`thread_exists=false` is not an error.**
 - **A rollback does not restore hard-deleted keys** (`skipped_no_head`), and an agent's
   leaves [protected memories](./conflicts-and-refusal.md#protected-memories) as they are
