@@ -666,7 +666,7 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     people and directory aliases it did not list; and count the readers past the
     per-reader cap into the org key's over-cap row. The edges between the listed groups
     that the walks cut are counted once each (`cut_edges`), not once for each group whose
-    walk crosses them, so a group many groups hold is counted once too.
+    walk cuts them.
 
     The retirement and the count run after the turn is proved again, outside the sources
     lease, whose hold is bounded for a few statements: they write no member, and a
@@ -679,7 +679,8 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     edges = {str(r["group_id"]): [str(g) for g in r["member_groups"]] for r in listed}
     complete = {str(r["group_id"]): bool(r["complete"]) for r in listed}
     nesting = Nesting.of(edges, int(settings.knowledge_identity_nesting_max_depth))
-    ended.depth_cut, ended.cycle_cut = cut_edges(edges, nesting.max_depth)
+    # Off the event loop: a directory of many groups past the bound takes several passes.
+    ended.depth_cut, ended.cycle_cut = await asyncio.to_thread(cut_edges, nesting)
     walks = _Walks(org, read_at, nesting, complete)
     for at in range(0, len(walks.order), PAGE):
         found = await walks.page(walks.order[at : at + PAGE])

@@ -643,20 +643,22 @@ async def directory_rows(
     )
     held = {(r.person, r.address) for r in stored if r.state != REMOVED}
     claims = [c for c in claims if (c.person.lower(), c.address) not in held]
+    # Looked up by key: a page confirms each directory alias of its persons every turn.
+    rows = {(r.person, r.address): r for r in stored}
     limit = settings.knowledge_identity_alias_max_per_person
     verdicts = judge(claims, stored, accounts, removals, limit)
     proved = to_naive_utc(at)
     out = [
         replace(row, **_next(row, state=REMOVED))
         for person, address in removals
-        if (row := _row_of(stored, person, address)) is not None
+        if (row := rows.get((person.lower(), address))) is not None
         and row.origin == DIRECTORY
         and row.state != REMOVED
     ]
     out += [
         replace(row, **_next(row, proved_at=proved))
         for person, address in confirms
-        if (row := _row_of(stored, person, address)) is not None
+        if (row := rows.get((person.lower(), address))) is not None
         and row.origin == DIRECTORY
         and row.state == VERIFIED
     ]
@@ -665,7 +667,7 @@ async def directory_rows(
         if why is not None:
             refused.add(c.person)
             continue
-        row = _row_of(stored, c.person, c.address)
+        row = rows.get((c.person.lower(), c.address))
         stamp = _next(row, origin=DIRECTORY, state=VERIFIED, entered_by="", proved_at=proved)
         out.append(AliasRow(org=org, person=c.person, address=c.address, **stamp))
     return out, refused

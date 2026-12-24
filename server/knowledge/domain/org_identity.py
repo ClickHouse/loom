@@ -42,59 +42,14 @@ TOP_VERSION: Final = 2**64 - 1
 
 # not a setting: the rows one retirement or flattening statement reads or writes
 PAGE: Final = 1000
+# not a setting: the walks one pass of `cut_edges` runs together, as the bits of an integer
+WALKS_PER_PASS: Final = 1024
 
 
 def address_hash(org: str, address: str) -> str:
     """How an address is kept: the hash the erasure keep-out entries use, so the two lists
     are compared by equality. ValueError for a blank address."""
     return person_hash(org, "email", address)
-
-
-def cut_edges(edges: Mapping[str, Sequence[str]], max_depth: int) -> tuple[int, int]:
-    """The edges between the groups of `edges` (a group's id to the ids of the groups it
-    holds) that the flattening cuts, each counted once however many groups' walks cross
-    it: (depth cuts, cycle cuts). A cycle cut is an edge back to a group on a depth-first
-    walk's path, one for each cycle the walk breaks. A depth cut is any other edge to a
-    group `edges` names from a group at least `max_depth` levels below another, by the
-    longest run of held groups that closes no cycle: the walk of that other group stops
-    before it, so members reached only through it are not that group's. An edge to a
-    group `edges` does not name cuts no member and is not counted. One walk, each edge
-    once."""
-    cycle_cut = 0
-    on_path: set[str] = set()
-    acyclic: dict[str, list[str]] = {}  # each group's edges that close no cycle
-    finished: list[str] = []  # each group after every group it holds through those edges
-    for start in edges:
-        if start in acyclic:
-            continue
-        on_path.add(start)
-        acyclic[start] = []
-        stack = [(start, iter(edges[start]))]
-        while stack:
-            group, below = stack[-1]
-            for child in below:
-                if child in on_path:
-                    cycle_cut += 1
-                elif child in edges:
-                    acyclic[group].append(child)
-                    if child not in acyclic:
-                        on_path.add(child)
-                        acyclic[child] = []
-                        stack.append((child, iter(edges[child])))
-                        break
-            else:
-                stack.pop()
-                on_path.discard(group)
-                finished.append(group)
-    # The longest run above each group, up to the bound: holders before the groups they hold.
-    above = dict.fromkeys(edges, 0)
-    depth_cut = 0
-    for group in reversed(finished):
-        level = above[group]
-        for child in acyclic[group]:
-            depth_cut += level >= max_depth
-            above[child] = max(above[child], min(max_depth, level + 1))
-    return depth_cut, cycle_cut
 
 
 Key = tuple[str, int]
@@ -196,6 +151,76 @@ class Nesting:
         return out
 
 
+def cut_edges(nesting: Nesting) -> tuple[int, int]:
+    """The edges between the groups a turn listed that its walks cut, each counted once
+    however many walks cut it: (depth cuts, cycle cuts).
+
+    A depth cut is an edge from a group exactly `max_depth` levels below some group, by
+    its shortest path, to one that group reaches by no path within the bound: that group's
+    walk stops before the edge, so members reached only through it are not that group's.
+    Only a group whose height passes the bound can cut one, so only those groups' walks
+    run, breadth first, `WALKS_PER_PASS` at a time and together: each group reached
+    carries the walks that reached it as the bits of one integer, and each edge is
+    followed at most once per level of a pass, however many of its walks cross it.
+
+    A cycle cut is an edge back to a group on a depth-first walk's path, one for each
+    cycle that walk breaks. An edge to a group the turn did not list cuts no member and is
+    not counted."""
+    edges, bound = nesting.edges, nesting.max_depth
+    deep = [group for group, height in nesting.height.items() if height > bound]
+    cut: set[tuple[str, str]] = set()
+    for at in range(0, len(deep), WALKS_PER_PASS):
+        # Each group with the pass's walks that first reached it at the last level
+        # (`fresh`), and with those that reached it at any level so far (`reached`).
+        fresh = {group: 1 << i for i, group in enumerate(deep[at : at + WALKS_PER_PASS])}
+        reached = dict(fresh)
+        for _ in range(bound):
+            ahead: dict[str, int] = {}
+            for group, walks in fresh.items():
+                for child in edges[group]:
+                    if child in edges:
+                        ahead[child] = ahead.get(child, 0) | walks
+            fresh = {}
+            for child, walks in ahead.items():
+                if new := walks & ~reached.get(child, 0):
+                    fresh[child] = new
+                    reached[child] = reached.get(child, 0) | new
+        cut.update(
+            (group, child)
+            for group, walks in fresh.items()
+            for child in edges[group]
+            if child in edges and walks & ~reached.get(child, 0)
+        )
+    return len(cut), _back_edges(edges)
+
+
+def _back_edges(edges: Mapping[str, Sequence[str]]) -> int:
+    """The edges back to a group on a depth-first walk's path over `edges`, each once."""
+    count = 0
+    on_path: set[str] = set()
+    done: set[str] = set()
+    for start in edges:
+        if start in done:
+            continue
+        done.add(start)
+        on_path.add(start)
+        stack = [(start, iter(edges[start]))]
+        while stack:
+            group, below = stack[-1]
+            for child in below:
+                if child in on_path:
+                    count += 1
+                elif child in edges and child not in done:
+                    done.add(child)
+                    on_path.add(child)
+                    stack.append((child, iter(edges[child])))
+                    break
+            else:
+                stack.pop()
+                on_path.discard(group)
+    return count
+
+
 def join_members(
     own: Collection[str] | None, held: Iterable[frozenset[str]], bound: int
 ) -> frozenset[str] | None:
@@ -272,6 +297,7 @@ __all__ = [
     "PAGE",
     "REMOVED",
     "TOP_VERSION",
+    "WALKS_PER_PASS",
     "Key",
     "Nesting",
     "SourceKey",

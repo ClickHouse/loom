@@ -247,22 +247,20 @@ def never_spent() -> bool:
     return False
 
 
-async def retire_groups(
-    src: KnowledgeSource, *, before: datetime, spent: Callable[[], bool] = never_spent
-) -> int:
+async def retire_groups(src: KnowledgeSource, *, before: datetime) -> int:
     """Tombstone the source's groups read before `before`, the start of the complete
     turn that did not send them, in pages, IDENTITY_GROUPS_PER_SOURCE at most; never the
-    over-cap row. Stops after the page that `spent` answers true for. How many were
-    retired."""
+    over-cap row. How many were retired."""
     if not mirrored(src):
         return 0
-    return await retire_keyed(src, before=before, spent=spent)
+    return await retire_keyed(src, before=before)
 
 
 async def retire_keyed(
     key: store.Keyed, *, before: datetime, spent: Callable[[], bool] = never_spent
 ) -> int:
-    """`retire_groups` of the rows under `key`, whatever source owns them."""
+    """`retire_groups` of the rows under `key`, whatever source owns them, stopping after
+    the page that `spent` answers true for."""
     retired = 0
     while retired < IDENTITY_GROUPS_PER_SOURCE:
         limit = min(RETIRE_PAGE, IDENTITY_GROUPS_PER_SOURCE - retired)

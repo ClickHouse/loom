@@ -3193,11 +3193,16 @@ A designated source's turn writes under the org's key (namespace `''` of
 groups it holds, breadth first, at most `knowledge_identity_nesting_max_depth` levels
 (`org-identity`). A path deeper than that is cut and its members are not admitted through
 that group; a group held back into a cycle is cut once. The cuts are counted as edges
-between groups, each once per turn however many groups' walks cross it (`depth_cut`,
-`cycle_cut`, on `org.identity_source` and on the source's `inspect`): one depth-first walk
-over the turn's groups counts an edge back into its path as a cycle cut, and any other
-edge from a group at least the bound below another as a depth cut, so the count costs the
-size of the directory, not each group's walk again. A group flattened through one whose
+between groups, each once per turn however many groups' walks cut it (`depth_cut`,
+`cycle_cut`, on `org.identity_source` and on the source's `inspect`). A depth cut is an
+edge from a group exactly the bound below some group, by its shortest path, to one that
+group reaches by no path within the bound: members reached only through it are not that
+group's. Only a group whose longest path below passes the bound can cut one; the walks of
+those groups run breadth first together, 1,024 at a time, each group reached carrying the
+walks that reached it as the bits of one integer, so a group many of them hold is crossed
+once per level of a pass, not once per walk. A cycle cut is an edge back into the path of
+one depth-first walk over the turn's groups, one for each cycle it breaks. A group
+flattened through one whose
 members were not read whole admits nobody. The flattening reads each group's own members
 once and joins the members of a group several groups hold once, so a directory where many
 groups hold one large group costs the size of the directory, not the holders times the

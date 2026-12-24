@@ -40,7 +40,7 @@ export interface PersonAlias {
   state: "pending" | "verified" | "removed";
   /** admin: an org admin entered it; directory: the org's directory lists it. */
   origin: "admin" | "directory";
-  /** When the person proved it; None while pending. */
+  /** When the person proved it, or for a directory alias when the directory last listed it; None while pending. */
   proved_at?: string | null;
 }
 

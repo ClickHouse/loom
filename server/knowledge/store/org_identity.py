@@ -310,14 +310,15 @@ async def evidence_counts(
     """For each (group entry, directory group id) of `pairs`, by the pair: how many members
     the directory group's live flattened row names, and how many of them the source's own
     live row of the entry does not. A pair whose directory group has no live row is left
-    out. Counts only: no member leaves the store. A part's ids and entries are each no
-    wider than its pairs, so they fit a field too."""
+    out. Counts only: no member leaves the store. Both rows hold each member once, so the
+    added count is the directory's members less the hashed intersection. A part's ids and
+    entries are each no wider than its pairs, so they fit a field too."""
     client = _client(ch)
 
     def read(part: list[tuple[str, str]]) -> Awaitable[Rows]:
         return client.query_all(
             "SELECT p.entry AS entry, p.gid AS gid, length(o.members) AS members, "
-            "length(arrayFilter(m -> NOT has(s.members, m), o.members)) AS added "
+            "length(o.members) - length(arrayIntersect(o.members, s.members)) AS added "
             "FROM (SELECT tupleElement(pair, 1) AS entry, tupleElement(pair, 2) AS gid "
             "FROM (SELECT arrayJoin({pairs:Array(Tuple(String, String))}) AS pair)) AS p "
             f"INNER JOIN (SELECT `group` AS gid, members FROM {MEMBERS} FINAL "
