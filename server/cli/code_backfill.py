@@ -1248,7 +1248,7 @@ async def _backfill_batch_rounds(
 
 
 async def _first_index_commit(
-    repo: Any, cfg: Any, org: str, ns: str, head: str, *, chosen: bool
+    repo: Any, cfg: Any, org: str, ns: str, head: str, args: argparse.Namespace
 ) -> str:
     """The commit a live run indexes, pinned so that its cursor names the tree it
     counted: a worker, or a rerun at that commit, resumes it there. Before the
@@ -1259,10 +1259,11 @@ async def _first_index_commit(
     `head` beside a watermark) is dropped and the run starts over at `head`. A pin with
     no cursor beside it counts no file. A finished index stopped before it cleared its
     pin and cursor leaves both: a rerun at that commit resumes at the end and publishes
-    again, unless the commit walk has since moved the watermark past the pin. That
-    cursor belongs to a finished run, and resuming it would index nothing and retire the
-    files added since, so it is dropped and the run indexes every file of `head`. The
-    watermark is read with the pin and the cursor. A run git cannot answer for, about
+    again, unless the commit walk has since moved the watermark past the pin. A cursor
+    at or past the run's file total then belongs to a finished run, and resuming it would
+    index nothing and retire the files added since, so it is dropped and the run indexes
+    every file of `head`; a cursor short of it is the re-index that run started, and is
+    resumed. The watermark is read with the pin and the cursor. A run git cannot answer for, about
     the pin's place on the branch or behind the watermark, prints why and returns "":
     it indexes nothing."""
     from server.code.app.index import gitrepo
@@ -1285,10 +1286,11 @@ async def _first_index_commit(
                 file=sys.stderr,
             )
             return ""
-        if passed is not False:  # the walk passed the pin, or a force-push dropped the watermark
+        # the walk passed the pin, or a force-push dropped the watermark
+        if passed is not False and not await _cursor_short_of_total(cfg, args, head, cursor):
             await repo.set_state(org, ns, CURSOR_KEY, "")
     if pinned != head and cursor:
-        if pinned and not chosen and not indexed:
+        if pinned and not getattr(args, "commit", "") and not indexed:
             # the run's own namespace, which a fallback entry's config does not name
             addressed = replace(cfg, org=org, namespace=ns)
             try:
@@ -1310,8 +1312,18 @@ async def _run_head(
     head = await _backfill_head(cfg.git_dir, cfg, args)
     if not live:
         return head
-    chosen = bool(getattr(args, "commit", ""))
-    return await _first_index_commit(repo, cfg, org, ns, head, chosen=chosen)
+    return await _first_index_commit(repo, cfg, org, ns, head, args)
+
+
+async def _cursor_short_of_total(
+    cfg: Any, args: argparse.Namespace, head: str, cursor: str
+) -> bool:
+    """Whether `cursor` stops before the last of the files this run indexes at `head`:
+    a finished run leaves it at the total."""
+    if not cursor.isdigit():
+        return False
+    paths, _tree = await _backfill_paths(cfg, args, head)
+    return int(cursor) < len(paths)
 
 
 async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> str:
