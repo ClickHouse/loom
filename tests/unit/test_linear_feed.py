@@ -216,6 +216,13 @@ def test_first_window_reads_everything_and_complete_scan_advances_to_newest():
     assert feed.next_window(state, [], complete=True) is None
 
 
+def test_a_stream_started_at_a_time_reads_from_it_and_spends_its_budget_down_to_it():
+    state = feed.start_at(NOW)
+    assert feed.window(state) == (NOW, feed.FAR_FUTURE)
+    cut = feed.next_window(state, rows(9, 7, 5), complete=False)
+    assert feed.window(cut) == (NOW, NOW + timedelta(seconds=5))
+
+
 def test_spent_budget_backfills_down_then_resumes_from_the_first_turns_newest():
     first = feed.next_window(None, rows(9, 7, 5), complete=False)
     assert first == {

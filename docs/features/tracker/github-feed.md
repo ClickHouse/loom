@@ -51,8 +51,8 @@ GRANT SELECT ON team_feed.documents TO feed_reader;
 [Register the tracker source](record-contract.md#adding-a-tracker-source) in views mode
 using `feed_reader`. Include each repository in the source's namespace allowlist and
 use restricted namespaces for private records. Register it in the same organization:
-`configure`, `sync`, `documents` and `ignore` take a source of that organization by its
-name. Source registration keeps its existing host, credential and
+`configure`, `sync`, `documents`, `ignore` and `retention` take a source of that
+organization by its name. Source registration keeps its existing host, credential and
 contract checks. HTTP and private addresses require the development private-host
 setting; production connections use HTTPS.
 
@@ -298,6 +298,46 @@ sets every repository's rebuild cursor to its first issue, so each repository's 
 `sync` composes its documents again with the head lines, the hygiene and the
 `repository:` tag.
 
+### Retention
+
+A knowledge table source can read the `documents` view into Loom. When that source has a
+[retention or a first-run window](../../architecture/source-governance.md#retention-and-its-scope),
+the record can follow them, so the team's copy keeps no more than the source does:
+
+```sql
+GRANT ALTER DELETE ON team_feed.* TO feed_writer;
+```
+
+```bash
+loom tracker-feed retention --org acme --source widgets --writer-user feed_writer \
+  --follow team/records
+loom tracker-feed retention --org acme --source widgets --writer-user feed_writer --clear
+```
+
+- `--follow` takes the table source as `<namespace>/<name>`: a source of the record's
+  organization assigned to a worker subject. A mirrored source is refused, since its
+  copies take no retention.
+- Before any request, each `sync` reads the source's retention, its first-run window and
+  the legal holds of its namespace. A source removed or replaced, or a retention or a
+  hold that cannot be read, refuses the run with nothing written.
+- A stream with no cursor, such as a new repository's, starts at the later of the
+  retention's cut-off and the window's start, and the run stores nothing older.
+- The run then retires the issues and pull requests last updated before the cut-off,
+  with their comments. It first writes a `tracker.feed.retired` audit event in the
+  source's namespace, then each issue's document again with `deleted = 1` and no text,
+  so the table source drops its copy, and then deletes the rows. An issue whose copy a
+  legal hold keeps stays. A run retires at most 5,000 items, so a long history spreads
+  over several runs. `sync` prints how many it retired and adds `retired` to its counts.
+- The writer needs `ALTER DELETE`. Without it, `retention --follow` and every `sync` of a
+  bound record refuse with `a bound record needs ALTER DELETE on the feed database;
+grant it to the writer`.
+- `--clear` ends the binding, and the record keeps its history from then on.
+
+Retention needs a record of schema version 8. Once every scheduled feed job runs the
+current build, run the same `init` command again, then grant `ALTER DELETE` and run
+`retention --follow`. A feed job of an earlier build refuses a writer that holds
+`ALTER DELETE`, as it refuses the upgraded record.
+
 ### Ignored labels and logins
 
 Issues opened by automation, and issues under labels such as spam or duplicates, are
@@ -358,7 +398,8 @@ writer, erase the affected raw rows, comments, issue documents (`feed_documents`
 repository configuration, cursors and provider marker (`feed_providers`), and exclude
 the repository before restarting. `feed_documents` is the team's to erase: Loom's erasure
 does not reach the record. The ignore lists (`feed_filters`) hold labels and logins,
-which name accounts, and are the team's to erase with the rest.
+which name accounts, and are the team's to erase with the rest. So is the retention
+binding (`feed_retention`).
 Dropping a Loom namespace removes Loom's derived data; it does not erase the team's
 database or backups. Initialization binds a record to one deployment and organization.
 Use a separate record for another deployment.

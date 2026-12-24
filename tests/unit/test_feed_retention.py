@@ -1,0 +1,515 @@
+"""A tracker record bound to a knowledge table source follows that source's retention and
+first-run window: each sync scans a stream with no cursor from the source's floor, writes
+no row it read from before it, and retires the stored items past retention, documents as
+tombstones before their rows, each page under its audit row. The record is a
+clickhouse-local database; the source, its controls, its holds and the audit log are
+fakes."""
+
+import hashlib
+import math
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    assigned_uri,
+    encode_assigned_source,
+)
+from server.knowledge.domain.legal_holds import EMPTY, HeldSet, HoldsUnreadable
+from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
+from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.tracker.app import github_feed as app
+from server.tracker.domain import github_feed as domain
+from server.tracker.store import github_feed as store
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_feed_documents import (
+    IDENTITY,
+    NOW,
+    OWNER,
+    TARGET,
+    _comment,
+    _issue,
+    needs_clickhouse,
+)
+from tests.unit.test_feed_documents import local as local
+
+REPO = "widgets/repo"
+STREAMS = ("items", "comments", "review_comments")
+# Item times: past retention, inside it but before the first-run window, and recent.
+OLD, MID, NEW = NOW - timedelta(days=400), NOW - timedelta(days=200), NOW - timedelta(days=1)
+CUTOFF = NOW - timedelta(days=365)
+# The window counts 100 days back from the source's creation, 10 days ago.
+FLOOR = NOW - timedelta(days=110)
+
+
+def _source(reader: str = "table", source_id: str = "22222222-2222-4333-8444-555555555555"):
+    config = AssignedSourceConfig(
+        version=1,
+        reader=reader,
+        ref="records-1",
+        generation=1,
+        profile_digest="ab" * 32,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    src = encode_assigned_source(
+        org="team",
+        namespace="docs",
+        name="records",
+        source_id=source_id,
+        worker_subject="sa:worker",
+        registrant="sa:control",
+        access=NAMESPACE_ACCESS,
+        config=config,
+        items=(AssignedItem(id="documents"),),
+    )
+    return replace(src, created_at=NOW - timedelta(days=10))
+
+
+SOURCE = _source()
+CONTROLS = Controls(SOURCE.source_id, retention_days=365, backfill_days=100)
+# A legal hold on the copy of issue 4.
+HELD = HeldSet({}, {assigned_uri(SOURCE.source_id, f"{REPO}#4"): (1,)})
+
+
+def _pull(number, at, **data):
+    stamp = at.isoformat()
+    data = dict(number=number, title="Change", created_at=stamp, updated_at=stamp) | data
+    return domain.item_row(REPO, data, is_pr=True) | {"is_private": 0}
+
+
+def _raw(number, at):
+    """An issue as the provider lists it."""
+    stamp = at.isoformat()
+    return dict(
+        number=number, title=f"Issue {number}", body="Body", created_at=stamp, updated_at=stamp
+    )
+
+
+def _raw_comment(ident, number, at):
+    stamp = at.isoformat()
+    return dict(
+        id=ident,
+        issue_url=f"https://api.github.com/repos/{REPO}/issues/{number}",
+        body=f"reply {ident}",
+        user={"login": "octo"},
+        created_at=stamp,
+        updated_at=stamp,
+    )
+
+
+@pytest.fixture
+async def world(local, monkeypatch):
+    """The record of the current version with a repository that holds a sealed token, and
+    the source, controls, holds and audit log it reads in the deployment."""
+    state = SimpleNamespace(
+        record=local,
+        source=SOURCE,
+        controls=CONTROLS,
+        held=HELD,
+        audit_error=None,
+        audits=[],
+        events=[],
+        since={},
+        pages=dict.fromkeys(STREAMS, []),
+        said=[],
+    )
+
+    @asynccontextmanager
+    async def fence(name, **kwargs):
+        yield lambda uncertain: None
+
+    async def source(org, namespace, name):
+        src = state.source
+        found = src and (org, namespace, name) == (src.org, src.namespace, src.name)
+        return src if found else None
+
+    async def controls(src):
+        if isinstance(state.controls, Exception):
+            raise state.controls
+        return state.controls
+
+    async def held_set(org, namespace):
+        assert (org, namespace) == ("team", "docs")
+        if isinstance(state.held, Exception):
+            raise state.held
+        return state.held
+
+    async def emit(event, **fields):
+        state.events.append("audit")
+        if state.audit_error is not None:
+            raise state.audit_error
+        state.audits.append((event, fields))
+
+    def recorded(name):
+        real = getattr(store, name)
+
+        async def call(*args):
+            state.events.append(name)
+            await real(*args)
+
+        return call
+
+    async def pages(repo, token, stream, since, *, max_pages):
+        state.since[stream] = since
+        return app.provider.Batch(state.pages[stream], True)
+
+    async def pull_request(repo, token, number):
+        return next(i for i in state.pages["items"] if i["number"] == number)
+
+    monkeypatch.setattr(app, "fenced", fence)
+    monkeypatch.setattr(app, "utc_now", lambda: NOW)
+    monkeypatch.setattr(app, "resealed", lambda purpose, token: None)
+    monkeypatch.setattr(app, "unseal", lambda purpose, token: "read-only-secret")
+    current = dict(org="team", owner_uuid=OWNER, schema_version=app.SCHEMA_VERSION)
+    monkeypatch.setattr(store, "owner", AsyncMock(return_value=current))
+    monkeypatch.setattr(store, "database_uuid", AsyncMock(return_value=TARGET))
+    monkeypatch.setattr(store, "tombstone_documents", recorded("tombstone_documents"))
+    monkeypatch.setattr(store, "delete_items", recorded("delete_items"))
+    monkeypatch.setattr(app.read_item, "source", source)
+    monkeypatch.setattr(app.source_controls, "controls_for_turn", controls)
+    monkeypatch.setattr(app.legal_holds, "held_set", held_set)
+    monkeypatch.setattr(app.audit, "emit_strict", emit)
+    state.metadata = AsyncMock(return_value=dict(id=7, full_name=REPO, private=False))
+    monkeypatch.setattr(app.provider, "metadata", state.metadata)
+    monkeypatch.setattr(app.provider, "pages", pages)
+    monkeypatch.setattr(app.provider, "pull_request", pull_request)
+    repository = await store.repository(local, "team", REPO)
+    later = NOW + timedelta(seconds=1)
+    await local.insert(
+        "feed_repositories",
+        [repository | {"token_enc": "sealed", "max_pages": 10, "version": later}],
+    )
+    return state
+
+
+async def _seed(record):
+    """What the record held before it followed the source: issue 1 past retention with a
+    comment, issue 2 recent with one, change request 3 past retention with a review
+    comment, and issue 4, held, past retention with a comment; the documents of the
+    issues."""
+    issues = [_issue(1, updated_at=OLD.isoformat()), _issue(2, updated_at=NEW.isoformat())]
+    issues.append(_issue(4, updated_at=OLD.isoformat()))
+    await record.insert("feed_issues", [row | IDENTITY for row in issues])
+    await record.insert("feed_prs", [_pull(3, OLD) | IDENTITY])
+    comments = [_comment(10, OLD, "old reply"), _comment(11, NEW, "new reply", number=2)]
+    comments += [
+        _comment(30, OLD, "inline", number=3) | {"review": 1},
+        _comment(40, OLD, "held reply", number=4),
+    ]
+    await record.insert("feed_comments", [row | IDENTITY for row in comments])
+    await app._compose(
+        record,
+        app._PROVIDERS["github"],
+        IDENTITY,
+        [1, 2, 4],
+        private=False,
+        observed=NOW,
+        ignored=domain.Filters(),
+    )
+
+
+async def _follow(state, **changes):
+    options = dict(org="team", owner_uuid=OWNER, namespace="docs", name="records", deletes=True)
+    return await app.follow(state.record, **(options | changes))
+
+
+async def _sync(state, deletes=True):
+    return await app.sync(
+        state.record,
+        org="team",
+        owner_uuid=OWNER,
+        repo=REPO,
+        allowed_repos={REPO},
+        say=state.said.append,
+        deletes=deletes,
+    )
+
+
+async def _numbers(record, table, column="number"):
+    rows = await record.query_all(
+        f"SELECT toUInt64({column}) AS n FROM {table} FINAL WHERE org = 'team' ORDER BY n"
+    )
+    return [int(row["n"]) for row in rows]
+
+
+async def _versions(record):
+    """Every row's key and version: equal answers mean nothing was written."""
+    return [
+        await record.query_all(f"SELECT * FROM {table} FINAL ORDER BY version")
+        for table in store.TABLES
+        if table != "feed_owner"
+    ]
+
+
+DOCUMENTS = (
+    "SELECT item_id, title, body, link, tags, content_sha256, deleted, changed_at "
+    "FROM documents ORDER BY item_id"
+)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_bound_sync_reads_from_the_floor_and_retires_what_is_past_retention(world):
+    await _seed(world.record)
+    before = {row["item_id"]: row for row in await world.record.query_all(DOCUMENTS)}
+    assert await _follow(world, name=" Records ") == {"follows": "docs/records"}
+    # The provider's pages hold items from before the window, which the scan does not write.
+    world.pages = {
+        "items": [_raw(5, OLD), _raw(6, NEW), _raw(7, MID)],
+        "comments": [_raw_comment(50, 5, OLD), _raw_comment(60, 6, NEW), _raw_comment(20, 2, MID)],
+        "review_comments": [],
+    }
+    counts = await _sync(world)
+    assert counts == dict(items=3, comments=3, review_comments=0, retired=2)
+    # Every stream had no cursor: each started at the floor.
+    assert world.since == dict.fromkeys(STREAMS, FLOOR)
+
+    # Issue 1 and change request 3 are retired with their comments; the held issue 4 stays.
+    assert await _numbers(world.record, "feed_issues") == [2, 4, 6]
+    assert await _numbers(world.record, "feed_prs") == []
+    assert await _numbers(world.record, "feed_comments", "comment_id") == [11, 40, 60]
+    documents = {row["item_id"]: row for row in await world.record.query_all(DOCUMENTS)}
+    assert sorted(documents) == [f"{REPO}#1", f"{REPO}#2", f"{REPO}#4", f"{REPO}#6"]
+    tombstone = documents[f"{REPO}#1"]
+    assert tombstone["changed_at"] > before[f"{REPO}#1"]["changed_at"]
+    assert {key: tombstone[key] for key in ("title", "body", "link", "tags", "deleted")} == {
+        "title": "",
+        "body": "",
+        "link": "",
+        "tags": [f"repository:{REPO}", "state:open"],
+        "deleted": 1,
+    }
+    assert tombstone["content_sha256"] == hashlib.sha256(b"").hexdigest()
+    assert documents[f"{REPO}#4"] == before[f"{REPO}#4"]
+    assert [documents[f"{REPO}#{n}"]["deleted"] for n in (2, 6)] == [0, 0]
+
+    # One page: its audit row, then its tombstones, then its deletes.
+    assert world.events == ["audit", "tombstone_documents", "delete_items"]
+    assert world.audits == [
+        (
+            "tracker.feed.retired",
+            dict(
+                org="team",
+                namespace="docs",
+                actor="process:tracker-github-feed",
+                subject={
+                    "source": "records",
+                    "repository": REPO,
+                    "items": 2,
+                    "cutoff": "2024-01-03T00:00:00.000Z",
+                    "mechanism": "retention",
+                },
+            ),
+        )
+    ]
+    assert world.said == ["retired 2 items past retention"]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_retirement_goes_a_page_at_a_time_past_held_items_and_stops_at_its_bound(
+    world, monkeypatch
+):
+    monkeypatch.setattr(app, "DOCUMENT_BATCH", 2)
+    monkeypatch.setattr(app, "RETIRE_PER_TURN", 3)
+    issues = [_issue(n, updated_at=(OLD + timedelta(hours=n)).isoformat()) for n in range(1, 6)]
+    issues += [_issue(9, updated_at=NEW.isoformat())]
+    await world.record.insert("feed_issues", [row | IDENTITY for row in issues])
+    spec = app._PROVIDERS["github"]
+    await app._compose(
+        world.record,
+        spec,
+        IDENTITY,
+        [1, 2, 3, 4, 5, 9],
+        private=False,
+        observed=NOW,
+        ignored=domain.Filters(),
+    )
+    # A hold on the copy of issue 2, which the first page holds.
+    held = HeldSet({}, {assigned_uri(SOURCE.source_id, f"{REPO}#2"): (1,)})
+    retention = app.FeedRetention(SOURCE, held, CUTOFF, FLOOR)
+
+    async def retire(until=math.inf):
+        return await app._retire(
+            world.record, spec, "team", REPO, OWNER, TARGET, retention, resume_until=until
+        )
+
+    assert await retire() == 3
+    assert [fields["subject"]["items"] for _, fields in world.audits] == [1, 2]
+    assert await _numbers(world.record, "feed_issues") == [2, 5, 9]
+    # The next run takes the rest; then only the held issue is past retention.
+    assert await retire() == 1
+    assert await retire() == 0
+    assert await _numbers(world.record, "feed_issues") == [2, 9]
+    assert [fields["subject"]["items"] for _, fields in world.audits] == [1, 2, 1]
+    # A run whose turn has ended starts no page; a source held whole retires nothing.
+    await world.record.insert("feed_issues", [_issue(6, updated_at=OLD.isoformat()) | IDENTITY])
+    assert await retire(until=0) == 0
+    whole = app.FeedRetention(SOURCE, HeldSet({"records": (2,)}, {}), CUTOFF, FLOOR)
+    assert (
+        await app._retire(
+            world.record, spec, "team", REPO, OWNER, TARGET, whole, resume_until=math.inf
+        )
+        == 0
+    )
+    assert await _numbers(world.record, "feed_issues") == [2, 6, 9]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_an_unbound_record_keeps_its_history_and_scans_from_its_cursors(world):
+    await _seed(world.record)
+    await _follow(world)
+    assert await app.unfollow(world.record, org="team", owner_uuid=OWNER) == {"follows": None}
+    assert await store.retention_binding(world.record, "team") is None
+    world.source = None  # nothing is read in the deployment
+    assert await _sync(world, deletes=False) == dict(items=0, comments=0, review_comments=0)
+    assert world.since == dict.fromkeys(STREAMS)
+    assert await _numbers(world.record, "feed_issues") == [1, 2, 4]
+    assert await _numbers(world.record, "feed_prs") == [3]
+    assert world.events == [] and world.audits == []
+    # Following again reads as the last write.
+    world.source = SOURCE
+    await _follow(world)
+    assert await store.retention_binding(world.record, "team") == {
+        "source_namespace": "docs",
+        "source_name": "records",
+        "source_id": SOURCE.source_id,
+    }
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal,changes",
+    [
+        ("could not be read", dict(controls=ControlsUnreadable("a column is missing"))),
+        ("could not be read", dict(held=HoldsUnreadable("TimeoutError"))),
+        ("gone or no longer a table source", dict(source=None)),
+        (
+            "gone or no longer a table source",
+            dict(source=_source(source_id="3" * 8 + SOURCE.source_id[8:])),
+        ),
+        ("gone or no longer a table source", dict(source=_source(reader="pages"))),
+    ],
+)
+async def test_a_retention_that_cannot_be_applied_refuses_the_run_before_any_request(
+    world, refusal, changes
+):
+    await _seed(world.record)
+    await _follow(world)
+    before = await _versions(world.record)
+    for name, value in changes.items():
+        setattr(world, name, value)
+    with pytest.raises(domain.FeedInputError, match=refusal):
+        await _sync(world)
+    world.metadata.assert_not_awaited()
+    assert world.since == {} and world.events == []
+    assert await _versions(world.record) == before
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_bound_record_whose_writer_cannot_delete_is_refused(world):
+    await _follow(world)
+    with pytest.raises(domain.FeedInputError, match="needs ALTER DELETE on the feed database"):
+        await _sync(world, deletes=False)
+    world.metadata.assert_not_awaited()
+    with pytest.raises(domain.FeedInputError, match="needs ALTER DELETE on the feed database"):
+        await _follow(world, deletes=False)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_failed_audit_row_deletes_nothing(world):
+    await _seed(world.record)
+    before = await world.record.query_all(DOCUMENTS)
+    world.audit_error = OSError("audit store unreachable")
+    retention = app.FeedRetention(SOURCE, EMPTY, CUTOFF, FLOOR)
+    with pytest.raises(OSError, match="audit store unreachable"):
+        await app._retire(
+            world.record,
+            app._PROVIDERS["github"],
+            "team",
+            REPO,
+            OWNER,
+            TARGET,
+            retention,
+            resume_until=math.inf,
+        )
+    assert world.events == ["audit"]
+    assert await _numbers(world.record, "feed_issues") == [1, 2, 4]
+    assert await _numbers(world.record, "feed_prs") == [3]
+    assert await world.record.query_all(DOCUMENTS) == before
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_follow_takes_only_a_table_source_of_the_feed_organization(world, monkeypatch):
+    for changes in (
+        dict(name="unknown"),
+        dict(namespace="elsewhere"),  # another org's or namespace's source is not found
+    ):
+        with pytest.raises(domain.FeedInputError, match="must be a table source"):
+            await _follow(world, **changes)
+    world.source = _source(reader="pages")
+    with pytest.raises(domain.FeedInputError, match="must be a table source"):
+        await _follow(world)
+    assert await store.retention_binding(world.record, "team") is None
+    # A record of an earlier version has no table for the binding until `init` runs.
+    older = dict(org="team", owner_uuid=OWNER, schema_version=7)
+    monkeypatch.setattr(store, "owner", AsyncMock(return_value=older))
+    world.source = SOURCE
+    with pytest.raises(domain.FeedInputError, match="record predates retention; rerun init"):
+        await _follow(world)
+    assert await app.unfollow(world.record, org="team", owner_uuid=OWNER) == {"follows": None}
+
+
+@pytest.mark.asyncio
+async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body():
+    ch = RecordingCH()
+    ch.on("FROM feed_issues FINAL", [])
+    ch.on("AS now_ms", [{"now_ms": 2_000, "prior_ms": 1_000}])
+    ch.on("FROM feed_documents FINAL", [{"number": "4", "item_id": f"{REPO}#4"}])
+    after = (OLD, 3, 0)
+    await store.expired_items(ch, "team", REPO, CUTOFF, after, 500)
+    assert await store.document_items(ch, "team", REPO, [4, 5]) == {4: f"{REPO}#4"}
+    await store.tombstone_documents(ch, "team", REPO, [4])
+    await store.delete_items(ch, "team", REPO, [4], [6])
+    listed, documents, _clock, tombstone, *deletes = ch.calls
+    assert listed.params == dict(
+        org="team", repo=REPO, cutoff=CUTOFF, at=OLD, number=3, is_pr=0, limit=500
+    )
+    for read in (listed, documents):
+        assert "body" not in read.sql and "use_query_condition_cache = 0" in read.sql
+    assert "{cutoff:DateTime64(3, 'UTC')}" in listed.sql and "{is_pr:UInt8}" in listed.sql
+    # The tombstone names every document column in its declared order, then the version.
+    columns = ", ".join(f"`{column}`" for column in store.DOCUMENT_COLUMNS)
+    assert tombstone.sql.startswith(f"INSERT INTO feed_documents ({columns}, version) SELECT ")
+    assert tombstone.params == dict(
+        org="team",
+        repo=REPO,
+        numbers=[4],
+        empty=hashlib.sha256(b"").hexdigest(),
+        version=2_000,
+    )
+    assert [(d.sql.split(" WHERE")[0], d.params["numbers"]) for d in deletes] == [
+        ("DELETE FROM feed_comments", [4, 6]),
+        ("DELETE FROM feed_issues", [4]),
+        ("DELETE FROM feed_prs", [6]),
+    ]
+    # An empty page writes nothing.
+    empty = RecordingCH()
+    await store.tombstone_documents(empty, "team", REPO, [])
+    await store.delete_items(empty, "team", REPO, [], [])
+    assert await store.document_items(empty, "team", REPO, []) == {}
+    assert empty.calls == []

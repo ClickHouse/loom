@@ -185,6 +185,11 @@ def _checked(state: Any) -> dict[str, str]:
     return state
 
 
+def start_at(at: datetime) -> dict[str, str]:
+    """The state of a Linear stream that scans from `at`."""
+    return {"since": at.isoformat()}
+
+
 def window(state: Any) -> tuple[datetime, datetime]:
     """The inclusive `updatedAt` bounds of the next scan."""
     if state is None:

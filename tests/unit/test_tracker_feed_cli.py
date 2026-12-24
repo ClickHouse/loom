@@ -194,6 +194,86 @@ async def test_writer_refuses_record_engines_without_acknowledged_read_consisten
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("grants", "deletes"),
+    [
+        (["GRANT SELECT, INSERT, ALTER DELETE ON team_record.* TO writer"] * 2, True),
+        (["GRANT SELECT, INSERT ON team_record.* TO writer"] * 2, False),
+        # A delete granted to the user but not in force through its roles is not one.
+        (
+            [
+                "GRANT SELECT, INSERT, ALTER DELETE ON team_record.* TO writer",
+                "GRANT SELECT, INSERT ON team_record.* TO writer",
+            ],
+            False,
+        ),
+    ],
+)
+async def test_the_writer_may_delete_when_both_grant_listings_name_alter_delete(grants, deletes):
+    answers = iter(grants)
+
+    async def query_all(sql, params=None):
+        if sql.startswith("SHOW GRANTS"):
+            return [{"grant": next(answers)}]
+        return []
+
+    assert (
+        await cli._validate_writer(SimpleNamespace(query_all=query_all), "team_record") is deletes
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flags", "called", "kwargs"),
+    [
+        (
+            ["--follow", "docs/records"],
+            "follow",
+            dict(namespace="docs", name="records", deletes=True),
+        ),
+        (
+            ["--follow", "a/b/records"],
+            "follow",
+            dict(namespace="a/b", name="records", deletes=True),
+        ),
+        (["--clear"], "unfollow", {}),
+    ],
+)
+async def test_retention_binds_or_clears_the_source_it_names(monkeypatch, flags, called, kwargs):
+    from server.tracker.app import github_feed as feed
+
+    record = object()
+    calls = {name: AsyncMock(return_value={"follows": None}) for name in ("follow", "unfollow")}
+    for name, call in calls.items():
+        monkeypatch.setattr(feed, name, call)
+    args = _parse("retention", "--org", "team", "--writer-user", "w", "--source", "s", *flags)
+    assert await cli._work(args, record, "owner", set(), set(), None, True) == {"follows": None}
+    calls[called].assert_awaited_once_with(record, org="team", owner_uuid="owner", **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["records", "docs/", "/records"])
+async def test_retention_refuses_a_source_without_its_namespace(monkeypatch, value):
+    from server.tracker.app import github_feed as feed
+
+    follow = AsyncMock()
+    monkeypatch.setattr(feed, "follow", follow)
+    args = _parse(
+        "retention", "--org", "team", "--writer-user", "w", "--source", "s", "--follow", value
+    )
+    with pytest.raises(FeedInputError, match="<namespace>/<name>"):
+        await cli._work(args, object(), "owner", set(), set(), None, True)
+    follow.assert_not_awaited()
+
+
+def test_retention_takes_exactly_one_of_follow_and_clear():
+    base = ["retention", "--org", "team", "--writer-user", "w", "--source", "s"]
+    for extra in ([], ["--follow", "docs/records", "--clear"]):
+        with pytest.raises(SystemExit):
+            _parse(*base, *extra)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("refusal", ["authority", "cell"])
 async def test_init_refuses_deployment_admission_before_record_or_write(
     monkeypatch, refusal, native_lifetime
@@ -216,7 +296,7 @@ async def test_init_refuses_deployment_admission_before_record_or_write(
     monkeypatch.setattr(pg, "close_pool", AsyncMock())
     owner = AsyncMock(return_value="owner")
     monkeypatch.setattr(store, "database_uuid", owner)
-    external = AsyncMock(return_value=record)
+    external = AsyncMock(return_value=(record, False))
     monkeypatch.setattr(cli, "_connection", external)
     initialize = AsyncMock()
     monkeypatch.setattr(feed, "initialize", initialize)
@@ -394,7 +474,7 @@ def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
     monkeypatch.setattr(store, "database_uuid", AsyncMock(return_value="owner"))
     registered = Mock(return_value=(endpoint, allowed, set(), "reader"))
     monkeypatch.setattr(cli, "_registered", registered)
-    connection = AsyncMock(return_value=record)
+    connection = AsyncMock(return_value=(record, False))
     monkeypatch.setattr(cli, "_connection", connection)
     report = {
         "schema_version": 4,
@@ -490,6 +570,7 @@ def test_tracker_feed_help_describes_every_command_and_argument():
         "sync",
         "documents",
         "ignore",
+        "retention",
     ]
     for name, command in feed_commands.choices.items():
         for action in command._actions:

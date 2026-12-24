@@ -432,10 +432,66 @@ issue of the organization and no title or body. For each comment login it counts
 limited to the numbers of the organization's issues, which takes the key columns and
 `author` of every conversation comment and no body.
 
-The record is the team's. `feed_documents` and `feed_filters` are outside Loom's
-stores, erasure and census, and the team erases them with the rest of the record. A
+The record is the team's. `feed_documents`, `feed_filters` and `feed_retention` are
+outside Loom's stores, erasure and census, and the team erases them with the rest of the record. A
 reader of the `documents` view takes a row the lists mark deleted for a document that
 is gone, because the team's row says so.
+
+## Retention
+
+A record can follow the retention of the knowledge table source that reads its
+`documents` view. `loom tracker-feed retention --follow <namespace>/<name>` binds the
+record to that source and `--clear` ends the binding. The source must be a table source
+of the feed's organization, assigned to a worker subject, whose copies take retention
+(`follows_retention`); a mirrored source takes none, so a record cannot follow one.
+`feed_retention` holds the binding: `ReplacingMergeTree(version)` ordered by `org`,
+with no partition and no TTL, holding `source_namespace`, `source_name`, `source_id`
+and `deleted` beside the identity columns. A cleared binding is written again with
+`deleted = 1` under a later version. A record that follows no source keeps its whole
+history.
+
+Before its first request, each `sync` of a bound record reads the source by name, its
+controls in force and the legal holds of its namespace. A source that is gone, that
+another source of the same name replaced or that is no longer a table source refuses
+the run, as do controls or holds that cannot be read; nothing is then read upstream or
+written. From the controls the run takes two times:
+
+- The cut-off, `retention_days` before now: an item last updated before it is past
+  retention. A source with no retention has none and retires nothing.
+- The floor: the later of the cut-off and the start of the source's first-run window,
+  `backfill_days` before the source's creation.
+
+A stream with no cursor, such as that of a new repository or one a private
+observation reset, starts at the floor instead of at the start of the repository's
+history. The run writes no item or comment the provider returns that was last updated
+before the floor, and no comment on an item it left out. A stream with a cursor scans
+from its cursor.
+
+After the streams, the run retires the repository's issues and pull requests last
+updated before the cut-off, oldest first by `(updated_at, number, is_pr)`. It takes
+`DOCUMENT_BATCH` (500) items a page and `RETIRE_PER_TURN` (5,000) a run, and starts no
+page once the turn's time is up; the next run takes the rest. Each page, under the
+writer lease:
+
+1. Writes one `tracker.feed.retired` audit row in the source's namespace, with the
+   source, the repository, the number of items and the cut-off. A failed write ends
+   the run with nothing deleted.
+2. Writes the page's documents again as tombstones under a later version: `deleted =
+1`, with no title, body, link or label of the issue, only
+   `repository:<repository>`. The table source reads them as changed and retires its
+   copies.
+3. Deletes the page's comment rows, then its issue rows, then its pull request rows,
+   with a lightweight `DELETE FROM` each. A run cut between two leaves rows the next
+   run lists again, never a comment without its item.
+
+An issue whose document's copy a legal hold covers stays with its comments, and the
+pages go on past it. A hold on the whole source stops retirement. A pull request has
+no document, so no copy of its own to hold. The reads that decide a delete take no
+body and skip the query condition cache.
+
+Deletes take `ALTER DELETE` on the record. The CLI reads it from the writer's grants:
+`retention --follow` and every `sync` of a bound record refuse a writer without it. A
+record that follows no source needs no such grant.
 
 ## Record version
 
@@ -445,15 +501,19 @@ token, which an [application key](#application-key) syncs. Version 4 marks a rec
 that has `feed_documents` and the `documents` view. Version 5 marks a record that has
 `feed_filters`. Version 6 marks a record whose documents are composed by the issue
 composer and whose ignore lists may hold comment logins. Version 7 marks a record whose
-item tables hold `upstream_id` and whose item views derive ids from it. A build reads
-every version from 1 to its own and refuses a record ahead of it.
+item tables hold `upstream_id` and whose item views derive ids from it. Version 8 marks
+a record that has `feed_retention`. A build reads every version from 1 to its own and
+refuses a record ahead of it.
 
 Rerunning `init` upgrades an older record: it creates every missing table and view,
 adds `upstream_id` to the item tables, replaces the item views, and then writes the
-owner row of the current version, 7. The writer therefore needs `ALTER ADD COLUMN` and
+owner row of the current version, 8. The writer therefore needs `ALTER ADD COLUMN` and
 `DROP VIEW` on the record, which `CREATE OR REPLACE VIEW` asks for. A build that reads
 only version 6 or earlier refuses a writer that holds either grant, so the grants follow
-the upgrade of every scheduled feed job and precede the rerun of `init`. An upgrade from
+the upgrade of every scheduled feed job and precede the rerun of `init`. A build that
+reads only version 7 or earlier refuses a writer that holds `ALTER DELETE`, which a
+[bound record](#retention) needs, so that grant also follows the upgrade of every
+scheduled feed job. An upgrade from
 a version below 6 first writes every repository row of the organization again with its
 `documents` cursor at 0, so the next `sync` of each repository composes its documents
 again with the head lines, the hygiene and the repository tag. A cut upgrade therefore
@@ -461,8 +521,8 @@ leaves the older marker and the next `init` repeats it. Configuration writes a
 repository with no sealed token only into a record of version 3 or later, a
 publication composes documents only in a record of version 4 or later, the composer
 reads the ignore lists only in a record of version 5 or later, comment logins only in a
-record of version 6 or later, and a publication writes `upstream_id` only in a record of
-version 7.
+record of version 6 or later, a publication writes `upstream_id` only in a record of
+version 7 or later, and `retention` binds only a record of version 8 or later.
 
 A feed job one version behind refuses a newer record at its first read, before any
 request and any write. It therefore never takes a repository with no sealed token for
@@ -477,7 +537,8 @@ hold every issue and whose `ignore` command is refused until `init` is rerun, a
 version-5 record whose `ignore` command refuses a comment login with `record predates
 comment ignore lists; rerun init`, and a version-6 record whose items are published
 without `upstream_id`, their ids in the earlier `source_id` form, until `init` is
-rerun.
+rerun, and a version-7 record whose `retention` command is refused with `record
+predates retention; rerun init`.
 
 ## Validation and rollout
 
@@ -487,8 +548,10 @@ the token mint, a token that can write, a missing key file and a token refused i
 middle of a scan. A private ClickHouse verifies the contract, current
 views, replay, interrupted cursor publication, the issue documents as a reader's
 credential reads them, the upgrade of a version-4 record with the ignore lists
-applied by the next turn, and a comment login that hides an issue's comments and
-keeps the issue. A read-only token, when available,
+applied by the next turn, a comment login that hides an issue's comments and
+keeps the issue, and the delete of a writer granted `ALTER DELETE`. clickhouse-local
+runs the retirement of a bound record page by page past a held issue, and its first
+scan from the floor. A read-only token, when available,
 checks a bounded public-repository slice; a write-capable CLI token is never substituted.
 The feed adds no Loom wire operation or automatic worker. Existing deployments and
 registered trackers are unchanged until an operator initializes and schedules a feed.
@@ -504,19 +567,25 @@ registered trackers are unchanged until an operator initializes and schedules a 
   `sync` and `_publish` enforce ownership, stamp publication privacy and fence writes;
   `_scan` observes and scans one stream and mints the run's one further token;
   `_compose` writes the documents of changed issues, `documents` reports and
-  rebuilds them, and `ignore` changes and reports the ignore lists.
+  rebuilds them, and `ignore` changes and reports the ignore lists; `follow` and
+  `unfollow` bind and clear the retention source, `_retention` reads it for a run and
+  `_retire` retires the items past it.
 - [Record store](../../server/tracker/store/github_feed.py): `statements` defines the
   contract views and `document_view` the `documents` view; `repository`,
   `put_repository` and `put_items` read publication state consistently;
   `document_sources`, `put_documents`, `mark_documents_private` and
   `private_documents` read and write the issue documents; `filters`, `put_filters`,
-  `hidden_counts` and `hidden_comment_counts` read and write the ignore lists.
+  `hidden_counts` and `hidden_comment_counts` read and write the ignore lists;
+  `retention_binding` and `put_retention` read and write the binding, and
+  `expired_items`, `document_items`, `tombstone_documents` and `delete_items` retire
+  items.
 - [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans and
   `installation_token` mints a repository's token and refuses one that can write;
   [domain rules](../../server/tracker/domain/github_feed.py) validate identities,
   choose replay boundaries through `next_cursor` and compose a document through
   `document_row`, over the [issue composer](../../server/knowledge/domain/kinds/issues.py)
-  `compose_issue`.
+  `compose_issue`; `within` keeps a scan's rows from the floor on and `can_delete`
+  reads the writer's delete grant.
 - [Linear provider](../../server/tracker/app/linear_feed.py): `observe` and `fetch`, over
   the [Linear client](../../server/clients/linear_feed.py) and the
   [Linear domain rules](../../server/tracker/domain/linear_feed.py), whose `next_window`
@@ -554,3 +623,6 @@ registered trackers are unchanged until an operator initializes and schedules a 
   lease, and the change sets every rebuild cursor before it writes the lists, so no
   document composed under the earlier lists outlasts the rebuild.
 - The marker of a record version follows the tables and views that version needs.
+- A record deletes only the rows of items past the retention of the source it follows,
+  each page after its audit row and its documents' tombstones, and never an issue
+  whose copy a legal hold keeps.

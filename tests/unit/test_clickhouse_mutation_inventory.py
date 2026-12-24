@@ -1465,3 +1465,30 @@ def test_only_the_patch_parts_module_folds_patches() -> None:
         if _FOLD_RE.search(literal.text)
     )
     assert folds == Counter({"server/core/patch_parts.py": 1})
+
+
+# The tracker feed's lightweight deletes, which go to the team's own record database and
+# not to Loom's: the rows of the items past the retention of the knowledge source a record
+# follows, and their comments (docs/architecture/github-feed.md, "Retention").
+_RECORD_DELETE_RE = re.compile(r"DELETE\s+FROM\s+(?P<table>feed_\w+)")
+_EXPECTED_RECORD_DELETES = Counter(
+    {
+        ("server/tracker/store/github_feed.py", "feed_comments"): 1,
+        ("server/tracker/store/github_feed.py", "feed_issues"): 1,
+        ("server/tracker/store/github_feed.py", "feed_prs"): 1,
+    }
+)
+
+
+def test_the_tracker_record_deletes_are_classified() -> None:
+    """Fails on a `DELETE FROM` a feed record table under server/ that is not listed in
+    `_EXPECTED_RECORD_DELETES`, on a listed one that is gone, and on a record table that
+    declares a projection, which a lightweight delete would leave holding the rows."""
+    from server.tracker.store import github_feed as record
+
+    observed: Counter[tuple[str, str]] = Counter()
+    for path in sorted(Path("server").rglob("*.py")):
+        for match in _RECORD_DELETE_RE.finditer(path.read_text()):
+            observed[(path.as_posix(), match["table"])] += 1
+    assert observed == _EXPECTED_RECORD_DELETES
+    assert not [statement for statement in record.statements() if "PROJECTION" in statement]

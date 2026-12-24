@@ -294,8 +294,8 @@ async def test_initialize_creates_the_table_before_the_marker(monkeypatch, versi
     # Every repository's rebuild starts again before the marker: a cut upgrade leaves the
     # older marker, so the next init repeats both.
     restarted = rows[0] | {"cursors": json.dumps({"documents": 0, "items": "x"})}
-    assert table < view < events.index(restarted) < events.index(7) == len(events) - 1
-    assert app.SCHEMA_VERSION == 7 and stored["version"] == 7
+    assert table < view < events.index(restarted) < events.index(8) == len(events) - 1
+    assert app.SCHEMA_VERSION == 8 and stored["version"] == 8
 
 
 @pytest.mark.asyncio
