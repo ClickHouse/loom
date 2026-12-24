@@ -775,6 +775,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_archive_import:KnowledgeSourceArchiveImport.changed_channels": "id",
     "server.knowledge.api.models_archive_import:KnowledgeSourceArchiveImport.confirmed_by": "id",
     "server.knowledge.api.models_archive_import:KnowledgeSourceArchiveImport.requested_by": "id",
+    "server.knowledge.api.models_archive_import:KnowledgeSourceArchiveImport.undone_by": "id",
     "server.knowledge.api.models_archive_import:KnowledgeSourceImportArchiveOutput.starts_after": "time",
     "server.knowledge.api.models_catalog:CardLifecycle.preferred": "id",
     "server.knowledge.api.models_catalog:CardLintFinding.field": "enum",

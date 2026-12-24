@@ -767,12 +767,12 @@ def _init_archive_import_instruments(meter: Any) -> None:
     _archive_jobs = meter.create_counter(
         name="loom.knowledge.archive_import.jobs",
         description="Archive import jobs that ended, by state (done, cancelled, failed, "
-        "refused); a preview that ends previewed is not counted",
+        "refused, undone); a preview that ends previewed is not counted",
         unit="1",
     )
     _archive_job_seconds = meter.create_histogram(
         name="loom.knowledge.archive_import.job_seconds",
-        description="Seconds from an archive import job's start to its end, by state",
+        description="Seconds from an archive import job's start to its end, or an undo's, by state",
         unit="s",
     )
 

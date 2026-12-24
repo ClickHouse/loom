@@ -1,16 +1,19 @@
 """Archive imports of chat sources (docs/architecture/document-sources.md#archive-import):
 the fleet gate every writer of an import job passes first, and
-`knowledge.source.import_archive`, which records a dry run as a job, confirms its preview
-or cancels one.
+`knowledge.source.import_archive`, which records a dry run as a job, confirms its preview,
+cancels one, or counts and then undoes what one wrote.
 
 Every refusal comes before anything is written, in this order: the fleet gate, the mode,
 the source's kind, the caller's upload parts (scope, uploader and expiry), the export's
 size, then, under the org's claim and the namespace's sources lease, the source's one
 open job and the org's job cap. A confirm names the source and the preview's hash, and
-is checked under the same claim and lease. The source's sync turns preview a recorded
-job and import a confirmed one (`archive_leg`); the failed imports of the namespaces a
-caller administers are among `ops.incidents`' failing sources (`failed_in`,
-`administered`).
+is checked under the same claim and lease. An undo names an ended job: its dry run counts
+the documents the job wrote that still carry it and stores the count with a hash, and its
+confirm names the source and that hash, which one count at the dry run's as_of must give
+again, before it is checked under the claim and the lease. The source's sync turns
+preview a recorded job, import a confirmed one and undo one (`archive_leg`); the failed
+imports of the namespaces a caller administers are among `ops.incidents`' failing sources
+(`failed_in`, `administered`).
 """
 
 from __future__ import annotations
@@ -19,15 +22,17 @@ import asyncio
 import contextlib
 import heapq
 import hmac
+import json
 import logging
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from typing import Any, Final, Literal, NoReturn
 from uuid import UUID
 
 from server.auth import machines
 from server.core import ch, leases, pg
-from server.core.datetimes import naive_utc_now, utc_now
+from server.core.datetimes import iso_utc_ms, naive_utc_now, utc_now
 from server.core.errors import (
     ImportInProgressError,
     NotFoundError,
@@ -39,21 +44,27 @@ from server.core.errors import (
 from server.knowledge.api.models_archive_import import (
     ArchiveChannelCountOut,
     ArchiveCountsOut,
+    ArchiveUndoOut,
     KnowledgeSourceArchiveImport,
     KnowledgeSourceImportArchiveInput,
     KnowledgeSourceImportArchiveOutput,
 )
-from server.knowledge.app import document_rules, source_controls, sources
+from server.knowledge.app import address_copies, document_rules, source_controls, sources
 from server.knowledge.domain.archive_jobs import (
     ARCHIVE_IMPORT_MIGRATION,
+    ENDED,
     SOURCE_REMOVED,
+    UNDOING,
     DecisionRow,
     JobRow,
     JobView,
+    UndoCounts,
     effective_state,
     is_active,
     is_open,
     new_job_id,
+    undo_documents,
+    undo_values,
 )
 from server.knowledge.domain.slack_archive import (
     ARCHIVE_KINDS,
@@ -62,9 +73,22 @@ from server.knowledge.domain.slack_archive import (
     TOO_LARGE_REMEDY,
     ArchiveCounts,
     gib,
+    job_prefix,
 )
-from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.sources import KnowledgeSource, normalize_name, shown
+from server.knowledge.domain.source_controls import (
+    PREVIEW_TTL,
+    bucket_of,
+    digest_head,
+    utc_instant,
+)
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    home,
+    json_object,
+    normalize_name,
+    shown,
+)
 from server.knowledge.store import archive_imports, ingestions, pg_uploads
 from server.knowledge.store import sources as sources_store
 from server.memory.app.provenance import writer_actor
@@ -75,15 +99,23 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # The modes this build serves, in the order a refusal names them.
-SERVED_MODES: Final = ("dry_run", "confirm", "cancel_job")
+SERVED_MODES: Final = ("dry_run", "confirm", "cancel_job", "undo_job")
 _MODE_TEXT = (
     "an archive import has no default mode: send dry_run with upload_ids to preview one, "
-    "confirm with preview_sha256 to start a previewed one, or cancel_job to stop one"
+    "confirm with preview_sha256 to start a previewed one, cancel_job to stop one, or "
+    "undo_job with dry_run to count what one wrote, then with confirm and that "
+    "preview_sha256 to remove it"
 )
 _STALE = (
     "the archive import preview expired or no longer matches; run the dry run again and "
     "confirm its preview_sha256"
 )
+_UNDO_STALE = (
+    "the undo preview expired or no longer matches; run the undo dry run again and confirm "
+    "its preview_sha256"
+)
+# Not a setting: publication to ClickHouse runs within seconds of a write.
+PUBLICATION_RETRY_S: Final = 30
 # The org's claim, which serializes the cap check and a new job's insert across the org's
 # namespaces.
 ORG_CLAIM_TTL_S: Final = 30.0  # not a setting: a bound on a few reads and three inserts
@@ -131,17 +163,26 @@ async def handle_import_archive(
                 "its platform's workspace export",
                 code="ARCHIVE_KIND_UNSUPPORTED",
             )
-        handler = {"dry_run": _dry_run, "confirm": _confirm, "cancel": _cancel}[mode]
+        handler = {
+            "dry_run": _dry_run,
+            "confirm": _confirm,
+            "cancel": _cancel,
+            "undo_dry_run": _undo_preview,
+            "undo_confirm": _undo_confirm,
+        }[mode]
         return await handler(input, src)
 
 
-def mode_of(
-    input: KnowledgeSourceImportArchiveInput,
-) -> Literal["dry_run", "confirm", "cancel", "probe"]:
+Mode = Literal["dry_run", "confirm", "cancel", "probe", "undo_dry_run", "undo_confirm"]
+
+
+def mode_of(input: KnowledgeSourceImportArchiveInput) -> Mode:
     """The one mode `input` asks for; `probe` for a dry run with no `upload_ids`, which a
     client sends to learn the limits before it uploads. Either of `confirm` and
-    `preview_sha256` asks for a confirm."""
+    `preview_sha256` asks for a confirm, of the undo when `undo_job` is sent."""
     confirming = bool(input.confirm or input.preview_sha256)
+    if input.undo_job:
+        return _undo_mode(input, confirming=confirming)
     sent = [
         m
         for m, on in (
@@ -162,6 +203,20 @@ def mode_of(
     if not sent:
         raise ValidationError(_MODE_TEXT, code="MODE_REQUIRED", modes=list(SERVED_MODES))
     return "confirm" if confirming else "cancel"
+
+
+def _undo_mode(
+    input: KnowledgeSourceImportArchiveInput, *, confirming: bool
+) -> Literal["undo_dry_run", "undo_confirm"]:
+    if input.cancel_job or input.upload_ids or input.channels or input.since or input.until:
+        raise _conflict("undo_job goes with dry_run, or with confirm and preview_sha256, alone")
+    if input.dry_run and confirming:
+        raise _conflict("send one mode per request: dry_run and confirm were sent together")
+    if input.dry_run:
+        return "undo_dry_run"
+    if confirming:
+        return "undo_confirm"
+    raise ValidationError(_MODE_TEXT, code="MODE_REQUIRED", modes=list(SERVED_MODES))
 
 
 def _conflict(message: str) -> ValidationError:
@@ -348,11 +403,18 @@ async def _cancel(
 ) -> KnowledgeSourceImportArchiveOutput:
     async with sources.sources_lease(src.org, src.namespace):
         fresh = await _fresh(src)
-        found = await archive_imports.job(fresh.org, fresh.namespace, fresh.name, input.cancel_job)
-        if found is None or found.job.source_id != fresh.source_id:
-            raise no_job(input.cancel_job, fresh)
+        found = await _job_of(fresh, input.cancel_job)
         now = utc_instant(utc_now())
         state = effective_state(found, now)
+        # Before the answer for a job that stops nothing: the undo of a cancelled import
+        # still carries that import's cancel.
+        if state in UNDOING:
+            raise PreconditionFailedError(
+                "an undo cannot be stopped; wait for it to end, then import the archive "
+                "again to bring its documents back",
+                reason="undo_not_cancellable",
+                job_id=found.job.job_id,
+            )
         if state not in STOPPABLE:  # ended, or already stopping: nothing to stop
             return KnowledgeSourceImportArchiveOutput(
                 name=fresh.name, job=view(found, now), starts_after=""
@@ -377,6 +439,224 @@ async def _cancel(
     return KnowledgeSourceImportArchiveOutput(
         name=fresh.name, job=view(cancelled, now), starts_after=starts_after
     )
+
+
+async def _undo_preview(
+    input: KnowledgeSourceImportArchiveInput, src: KnowledgeSource
+) -> KnowledgeSourceImportArchiveOutput:
+    """Count the documents an undo of the job would remove now and store the count, with
+    the hash a confirm sends back within PREVIEW_TTL. Every dry run stores its row, a zero
+    count with no hash included, so it replaces the job's older one; the answer holds this
+    call's figures."""
+    found = await _job_of(src, input.undo_job)
+    await _require_undoable(src, found)
+    now = utc_instant(utc_now())
+    as_of = bucket_of(now)
+    n, sha = await _undo_figures(src, found.job, as_of)
+    actor = writer_actor()
+    counted = replace(
+        _decision(found.job, "undo_preview", actor, _after_undo(found, now)),
+        preview=json.dumps({"as_of": iso_utc_ms(as_of), "documents": n}, sort_keys=True),
+        preview_sha256=sha if n else "",  # nothing to remove: no hash to confirm
+        expires_at=now + PREVIEW_TTL if n else None,
+    )
+    await archive_imports.insert_decision(counted)
+    await audit.emit(
+        "knowledge.source.archive_import.undo_preview",
+        org=src.org,
+        namespace=src.namespace,
+        actor=actor,
+        subject={
+            "source_name": src.name,
+            "job_id": found.job.job_id,
+            "documents": n,
+            "preview_sha256": counted.preview_sha256,
+        },
+    )
+    log.info("archive import %s/%s: job %s undo dry_run", src.namespace, src.name, input.undo_job)
+    previewed = JobView(found.job, {**found.decisions, "undo_preview": counted})
+    return KnowledgeSourceImportArchiveOutput(
+        name=src.name, job=view(previewed, now), starts_after=""
+    )
+
+
+async def _undo_confirm(
+    input: KnowledgeSourceImportArchiveInput, src: KnowledgeSource
+) -> KnowledgeSourceImportArchiveOutput:
+    """Start the undo of the job whose undo preview the caller confirms: the source's name
+    first, and a confirm of the hash an undo already took answers the job again, as an
+    import's repeated confirm does; then the job's state and the stored preview's hash and
+    expiry, with nothing counted; then one count at the preview's as_of, which must give
+    the same hash. Checked again under the org's claim and the sources lease, with no
+    count, where the undo counts toward the org's cap."""
+    found = await _job_of(src, input.undo_job)
+    stored = found.decisions.get("undo_preview")
+    if normalize_name(input.confirm) != src.name:
+        counted = {"undo": {"documents": undo_documents(stored)}} if stored else {}
+        raise ValidationError(
+            f"Type the source's name ({shown(src.name)}) in `confirm` to remove these documents.",
+            code="CONFIRM_REQUIRED",
+            **counted,
+        )
+    now = utc_instant(utc_now())
+    if _taken_by_undo(found, input.preview_sha256):
+        return _repeat(src, found, now)
+    await _require_undoable(src, found)
+    _, as_of = _stored_preview(found, input.preview_sha256, now)
+    n, sha = await _undo_figures(src, found.job, as_of)
+    if not n:
+        raise PreconditionFailedError(
+            f"No document of job {found.job.job_id} is left to remove: each one was "
+            "rewritten or removed since.",
+            reason="nothing_to_undo",
+            job_id=found.job.job_id,
+        )
+    if not _same(sha, input.preview_sha256):
+        raise PreconditionFailedError(_UNDO_STALE, reason="preview_stale", undo={"documents": n})
+    actor = writer_actor()
+    async with _under_claim(src) as (fresh, now, jobs):
+        found = await _job_of(fresh, input.undo_job)
+        if _taken_by_undo(found, input.preview_sha256):
+            return _repeat(fresh, found, now)  # a confirm sent twice at once
+        await _require_undoable(fresh, found, check_publication=False)
+        stored, _ = _stored_preview(found, input.preview_sha256, now)
+        _refuse_open(fresh, (v for v in jobs if v.job.job_id != found.job.job_id), now)
+        _refuse_cap(await archive_imports.active_in_org(fresh.org), now)
+        # After the job's last undo, and at or after the preview it takes (`_taken`).
+        at = max(_after_undo(found, now), stored.created_at)
+        undo = replace(
+            _decision(found.job, "undo", actor, at, sha256=input.preview_sha256),
+            preview=stored.preview,
+        )
+        await archive_imports.insert_decision(undo)
+        starts_after = await sources.ask_turn(fresh)
+    await audit.emit(
+        "knowledge.source.archive_import.undo",
+        org=fresh.org,
+        namespace=fresh.namespace,
+        actor=actor,
+        subject={
+            "source_name": fresh.name,
+            "job_id": found.job.job_id,
+            "documents": n,
+            "preview_sha256": input.preview_sha256,
+        },
+    )
+    log.info("archive import %s/%s: job %s undo", fresh.namespace, fresh.name, input.undo_job)
+    queued = JobView(found.job, {**found.decisions, "undo": undo})
+    return KnowledgeSourceImportArchiveOutput(
+        name=fresh.name, job=view(queued, now), starts_after=starts_after
+    )
+
+
+async def _job_of(src: KnowledgeSource, job_id: str) -> JobView:
+    """The source's job `job_id`, else the one answer for an unknown or foreign job."""
+    found = await archive_imports.job(src.org, src.namespace, src.name, job_id)
+    if found is None or found.job.source_id != src.source_id:
+        raise no_job(job_id, src)
+    return found
+
+
+async def _require_undoable(
+    src: KnowledgeSource, found: JobView, *, check_publication: bool = True
+) -> None:
+    """Refuse an undo of `found` now: 409 while it is open or stalled, or while it still
+    reads as its preview's outcome (previewed, expired, superseded or refused), and, with
+    `check_publication`, 503 while a document under its addresses still owes its
+    publication. A job that ended may be undone, one that wrote nothing too."""
+    job_id = found.job.job_id
+    now = utc_instant(utc_now())
+    _refuse_open(src, (found,), now)
+    state = effective_state(found, now)
+    if state == "stalled":
+        raise PreconditionFailedError(
+            f"Job {job_id} stopped without progress. The source's next sync turn ends it; "
+            "undo it then.",
+            reason="job_stalled",
+            job_id=job_id,
+        )
+    if state not in ENDED:
+        raise PreconditionFailedError(
+            f"Job {job_id} imported nothing: it ended {state}. Only a confirmed import can be "
+            "undone.",
+            reason="not_imported",
+            job_id=job_id,
+        )
+    if check_publication and not await publication_settled(src, found.job.team_id):
+        raise OverloadedError(
+            "Documents of this source are still being published. Try again in "
+            f"{PUBLICATION_RETRY_S} seconds.",
+            retry_after_s=PUBLICATION_RETRY_S,
+            reason="publication_pending",
+        )
+
+
+async def publication_settled(src: KnowledgeSource, team_id: str) -> bool:
+    """Whether no document the sync worker wrote under the address prefix of `team_id`'s
+    export, live or tombstone, still owes its publication to ClickHouse (none does under
+    the ClickHouse authority), so ClickHouse holds each address of a job at its newest
+    version. Bounded by the prefix: another source's owed documents never hold it back."""
+    ns, _ = home(src)
+    return not await address_copies.owed(src.org, ns, job_prefix(team_id), SYNC_WORKER_ACTOR)
+
+
+async def _undo_figures(src: KnowledgeSource, job: JobRow, as_of: datetime) -> tuple[int, str]:
+    """The documents an undo of `job` would remove now and their preview hash at `as_of`,
+    in one aggregate."""
+    ns, tag = home(src)
+    head = digest_head(undo_values(job.job_id, job.source_id), as_of)
+    return await archive_imports.undo_figures(
+        src.org, ns, job_prefix(job.team_id), tag, job.job_id, head
+    )
+
+
+def _stored_preview(found: JobView, sha256: str, now: datetime) -> tuple[DecisionRow, datetime]:
+    """The job's undo preview and its as_of when its hash is `sha256` and has not expired;
+    else 409 `preview_stale` with no count. A dry run that counted nothing stored no hash,
+    which no confirm matches."""
+    stored = found.decisions.get("undo_preview")
+    if (
+        stored is not None
+        and stored.preview_sha256
+        and stored.expires_at is not None
+        and stored.expires_at > now
+        and _same(stored.preview_sha256, sha256)
+    ):
+        as_of = json_object(stored.preview).get("as_of")
+        try:
+            return stored, utc_instant(datetime.fromisoformat(str(as_of)))
+        except ValueError:
+            pass
+    raise PreconditionFailedError(_UNDO_STALE, reason="preview_stale")
+
+
+def _same(a: str, b: str) -> bool:
+    """Two hashes compared in constant time; a caller's text that is no hash never matches."""
+    return hmac.compare_digest(a.encode(), b.encode())
+
+
+def _taken(found: JobView) -> DecisionRow | None:
+    """The undo that took the job's newest undo preview: decided at or after it, with its
+    hash. None while the preview's hash waits on a confirm."""
+    counted, undo = found.decisions.get("undo_preview"), found.decisions.get("undo")
+    if counted is None or undo is None or undo.created_at < counted.created_at:
+        return None
+    return undo if undo.decided_sha256 == counted.preview_sha256 else None
+
+
+def _taken_by_undo(found: JobView, sha256: str) -> bool:
+    """Whether an undo already took `sha256`, the job's newest undo preview's hash: a
+    confirm sent again, or twice at once."""
+    taken = _taken(found)
+    return taken is not None and _same(taken.decided_sha256, sha256)
+
+
+def _after_undo(found: JobView, now: datetime) -> datetime:
+    """When an undo dry run or confirm of the job is decided: after the job's last undo,
+    even from a replica whose clock lags. A new dry run's hash then never reads as taken
+    by that undo (`_taken`), and the worker reads a new undo as one it has not taken up."""
+    last = found.decisions.get("undo")
+    return max(now, last.created_at + timedelta(milliseconds=1)) if last is not None else now
 
 
 async def _parts(src: KnowledgeSource, upload_ids: Sequence[UUID]) -> list[Mapping[str, Any]]:
@@ -543,6 +823,7 @@ def view(found: JobView, now: datetime) -> KnowledgeSourceArchiveImport:
         requested_by=_decided_by(decisions, "preview"),
         confirmed_by=_decided_by(decisions, "confirm"),
         cancelled_by=_decided_by(decisions, "cancel"),
+        undone_by=_decided_by(decisions, "undo"),
         created_at=sources._iso(job.created_at),
         confirmed_at=sources._iso(confirm.created_at) if confirm is not None else "",
         started_at=sources._iso(job.started_at),
@@ -552,6 +833,34 @@ def view(found: JobView, now: datetime) -> KnowledgeSourceArchiveImport:
         preview_expires_at=sources._iso(job.expires_at) if previewed else "",
         counts=_counts_out(counts),
         changed_channels=[str(c) for c in changed] if isinstance(changed, list) else [],
+        undo=_undo_out(found, counts, now),
+    )
+
+
+def _undo_out(found: JobView, counts: ArchiveCounts, now: datetime) -> ArchiveUndoOut | None:
+    """The newest undo dry run's count, with its hash while a confirm may still send it,
+    and the last undo's count, figures and outcome; None before the job's first undo dry
+    run."""
+    counted = found.decisions.get("undo_preview")
+    if counted is None:
+        return None
+    ran = UndoCounts.of(counts.extra) or UndoCounts()
+    expires = counted.expires_at
+    open_ = (
+        bool(counted.preview_sha256)
+        and _taken(found) is None
+        and expires is not None
+        and expires > now
+    )
+    return ArchiveUndoOut(
+        documents=undo_documents(counted),
+        confirmed=ran.documents,
+        removed=ran.removed,
+        held=ran.held,
+        rewritten=ran.rewritten,
+        outcome=ran.outcome,
+        preview_sha256=counted.preview_sha256 if open_ else "",
+        expires_at=sources._iso(expires) if open_ else "",
     )
 
 

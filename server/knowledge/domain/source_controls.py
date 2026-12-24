@@ -487,11 +487,18 @@ def _as_of_text(as_of: datetime) -> str:
     return utc_instant(as_of).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def digest_head(values: Mapping[str, Any], as_of: datetime) -> bytes:
+    """What every preview hash starts with: the format tag, the change's values and the
+    preview's as_of, each line-ended. The addresses follow it, so a statement that sorts
+    them can compute the rest of the hash itself."""
+    body = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
+    return b"".join((b"loom-source-preview:v1\n", body, b"\n", _as_of_text(as_of).encode(), b"\n"))
+
+
 def digest_sorted(values: Mapping[str, Any], as_of: datetime, sorted_uris: Sequence[bytes]) -> str:
     """The preview hash over presorted, unique, encoded addresses: one join, one digest."""
-    body = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
-    parts = (b"loom-source-preview:v1\n", body, b"\n", _as_of_text(as_of).encode(), b"\n")
-    return hashlib.sha256(b"".join([*parts, b"\n".join(sorted_uris), b"\n"])).hexdigest()
+    head = digest_head(values, as_of)
+    return hashlib.sha256(head + b"\n".join(sorted_uris) + b"\n").hexdigest()
 
 
 def preview_sha256(values: Mapping[str, Any], as_of: datetime, uris: Sequence[str]) -> str:

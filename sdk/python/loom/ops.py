@@ -27845,7 +27845,7 @@ class HeldItemOut(TypedDict, total=False):
 
 
 class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
-    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
+    "Preview, confirm, cancel or undo a chat source's import of its platform's workspace export."
 
     org: Required[str]
     namespace: Required[str]
@@ -27858,10 +27858,11 @@ class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
+    undo_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
-    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
+    "Preview, confirm, cancel or undo a chat source's import of its platform's workspace export."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -27874,6 +27875,7 @@ class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
+    undo_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveOutput(TypedDict, total=False):
@@ -27893,6 +27895,7 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     requested_by: NotRequired[str]
     confirmed_by: NotRequired[str]
     cancelled_by: NotRequired[str]
+    undone_by: NotRequired[str]
     created_at: NotRequired[str]
     confirmed_at: NotRequired[str]
     started_at: NotRequired[str]
@@ -27902,6 +27905,7 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     preview_expires_at: NotRequired[str]
     counts: NotRequired["ArchiveCountsOut"]
     changed_channels: NotRequired[list[str]]
+    undo: NotRequired[Optional["ArchiveUndoOut"]]
 
 
 class ArchiveCountsOut(TypedDict, total=False):
@@ -27929,6 +27933,17 @@ class ArchiveChannelCountOut(TypedDict, total=False):
     messages: NotRequired[int]
     documents: NotRequired[int]
     days: NotRequired[int]
+
+
+class ArchiveUndoOut(TypedDict, total=False):
+    documents: NotRequired[int]
+    confirmed: NotRequired[int]
+    removed: NotRequired[int]
+    held: NotRequired[int]
+    rewritten: NotRequired[int]
+    outcome: NotRequired[str]
+    preview_sha256: NotRequired[str]
+    expires_at: NotRequired[str]
 
 
 class KnowledgeSourceInspectInput(TypedDict, total=False):
@@ -45975,31 +45990,26 @@ class SkillRow(TypedDict, total=False):
 class SkillReviewInput(TypedDict, total=False):
     "Approve another person's draft or publish your draft after an administrator approved it."
 
-    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
-    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillReviewBody(TypedDict, total=False):
     "Approve another person's draft or publish your draft after an administrator approved it."
 
-    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
-    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillReviewOutput(TypedDict, total=False):
-    audience: NotRequired[Optional[str]]
     revision: Required[int]
     admin_approved: Required[bool]
     published: Required[bool]

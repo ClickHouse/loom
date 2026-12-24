@@ -4050,7 +4050,8 @@ async def retire_page(
     the source's or kept by a hold, or left by a stop or by `out_of_time`, asked before
     each document, ending the page early. `guard` wraps each document's retirement
     alone, never the record inserts: a lease it takes is held one document at a time.
-    The one way a retirement is made: `retire` alone writes no record. Answers the
+    The one way a retirement is made, but for an archive import's undo, whose job holds
+    who decided it and its figures: `retire` alone writes no record. Answers the
     addresses retired."""
     rows = await document_removals.record_retiring(
         src.org,
@@ -4095,11 +4096,19 @@ async def retire_within(
     return retired, ""
 
 
-async def retire(src: KnowledgeSource, uri: str, *, decided: Decided) -> bool:
+async def retire(
+    src: KnowledgeSource,
+    uri: str,
+    *,
+    decided: Decided | None,
+    expected_revision: int | None = None,
+) -> bool:
     """Retire one of the source's documents, with the audit row the transport would
     have written for `knowledge.delete`, naming how it was decided (none in a mirror:
     the audit log outlives an erasure); False when it is no longer the source's. It
-    writes no removal record: `retire_page` does."""
+    writes no removal record: `retire_page` does. `decided` is None for a removal a
+    person decided on a record of its own, an archive import's undo (`archive_leg`). With
+    `expected_revision` a live document at another revision is kept: False."""
     namespace, _ = home(src)
     with sequential_reads():  # a replica behind a person's write would say still ours
         still_ours = await _free(src, uri)  # the list does not decide a retirement
@@ -4108,7 +4117,12 @@ async def retire(src: KnowledgeSource, uri: str, *, decided: Decided) -> bool:
     pass_context.check_stop()
     try:
         out = await writes.handle_knowledge_delete(
-            KnowledgeDeleteInput(org=src.org, namespace=namespace, source_uri=uri),
+            KnowledgeDeleteInput(
+                org=src.org,
+                namespace=namespace,
+                source_uri=uri,
+                expected_revision=expected_revision,
+            ),
             review_route="internal:source-sync",
         )
         deleted = out.deleted
@@ -4122,7 +4136,11 @@ async def retire(src: KnowledgeSource, uri: str, *, decided: Decided) -> bool:
             org=src.org,
             namespace=namespace,
             actor=SYNC_WORKER_ACTOR,
-            subject={"source_uri": uri, "source_name": src.name, **decided.subject()},
+            subject={
+                "source_uri": uri,
+                "source_name": src.name,
+                **(decided.subject() if decided is not None else {}),
+            },
         )
     return deleted
 
