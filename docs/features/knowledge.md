@@ -7301,8 +7301,9 @@ A release or a purge without `confirm` equal to `item_id` changes nothing and an
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
 otherwise prints the command that confirms. On a mirrored source that refusal names the
-document's title and address, so it is checked against the admin's access to the document
-before it is sent, as the list is. When another write took the document since
+document's title and address, and a purge's `LEGAL_HOLD` refusal names its address, so
+each is checked against the admin's access to the document before it is sent, as the
+list is. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one

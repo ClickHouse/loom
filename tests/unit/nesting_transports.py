@@ -143,17 +143,21 @@ class Transports:
         if loom_op:
             params = {"name": "loom_op", "arguments": {"op": op.name, "arguments": arguments}}
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-        ping: dict[str, Any] = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        second: dict[str, Any] = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
         if beside is not None:
-            second = {"name": tool(beside[0]), "arguments": beside[1]}
-            ping = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": second}
+            second = {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": tool(beside[0]), "arguments": beside[1]},
+            }
 
         async def _post() -> httpx.Response:
             transport = httpx.ASGITransport(app=self.app)
             async with httpx.AsyncClient(transport=transport) as client:
                 return await client.post(
                     "http://test/mcp",
-                    content=json.dumps([request, ping] if batch else request),
+                    content=json.dumps([request, second] if batch else request),
                     headers={"Content-Type": "application/json"},
                 )
 

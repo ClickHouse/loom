@@ -99,8 +99,9 @@ async def handle_knowledge_source_held(
             f"Send the item_id of the held item to {input.action}, from a list answer.",
             reason="item_id_missing",
         )
-    # An unconfirmed call is refused naming the document, so it keeps the copy's proof.
-    row = await _admitted_item(src, input.item_id, publish=input.confirm != input.item_id)
+    # The two refusals below name the document, so the call keeps the copy's proof
+    # until it is past them.
+    row, proof = await _admitted_item(src, input.item_id)
     if input.action == "purge":
         # Before the confirm, so a held document is never offered for a purge.
         await legal_holds.assert_not_held(
@@ -108,6 +109,8 @@ async def handle_knowledge_source_held(
         )
     if input.confirm != input.item_id:
         raise await _confirm_required(src, row, input.action)
+    # A call that goes on to write answers nothing of the copy and keeps its stored answer.
+    source_publication.discard(proof)
     actor = writer_actor()
     out = KnowledgeSourceHeldOutput(item_id=str(row["item_id"]))
     try:
@@ -281,21 +284,25 @@ async def _readable(
     return {str(a.candidate["source_uri"]): a for a in admitted}
 
 
-def _retain(plan: ReadPlan | None, copies: Iterable[Admitted | None]) -> None:
+def _retain(plan: ReadPlan | None, copies: Iterable[Admitted | None]) -> Proofs | None:
     """Keep the proof of the mirrored copies an answer names, for the check before it is
-    sent; a namespace source has none."""
-    if plan is not None:
-        source_publication.retain(Proofs(plan, tuple(c for c in copies if c is not None)))
+    sent, and answer it; a namespace source has none."""
+    if plan is None:
+        return None
+    proof = Proofs(plan, tuple(c for c in copies if c is not None))
+    source_publication.retain(proof)
+    return proof
 
 
 async def _admitted_item(
-    src: KnowledgeSource, item_id: str, *, publish: bool = False
-) -> dict[str, Any]:
+    src: KnowledgeSource, item_id: str
+) -> tuple[dict[str, Any], Proofs | None]:
     """The source's held row `item_id` names, with its `version`, once the caller may
     read its document; an unknown id, one of a copy a read withholds and one of a
-    document the caller may not read answer alike. `publish` is set by a call whose
-    answer names the document: the copy's proof is retained. A call that goes on to
-    write retains none and keeps its stored answer."""
+    document the caller may not read answer alike. The copy's proof is retained and
+    answered beside the row, None on a namespace source: a refusal that names the
+    document is checked before it is sent, and a call that goes on to write discards the
+    proof and keeps its stored answer."""
     home = _home(src)
     row = await held_items.item(src.org, home, src.name, item_id) if home else None
     missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
@@ -305,9 +312,7 @@ async def _admitted_item(
     readable = await _readable(src, plan, home, [row["source_uri"]])
     if not readable:
         raise missing
-    if publish:
-        _retain(plan, readable.values())
-    return row
+    return row, _retain(plan, readable.values())
 
 
 async def _confirm_required(
@@ -315,7 +320,8 @@ async def _confirm_required(
 ) -> ValidationError:
     """The refusal of an unconfirmed release or purge: what the call would act on, never
     the value. It names the document's title and address, whose proof the call retained
-    on a mirror (`_admitted_item`), so the refusal is checked before it is sent."""
+    on a mirror (`_admitted_item`), so the refusal is checked before it is sent, as a
+    purge's legal hold refusal is."""
     uri = str(row["source_uri"])
     head = (await documents_repo.admitted_heads(src.org, _home(src), [uri])).get(uri) or {}
     after = " Earlier versions of this document are deleted for good." if action == "purge" else ""
