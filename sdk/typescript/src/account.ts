@@ -36,8 +36,8 @@ export interface CreateTokenOptions {
    *  `NotAppliedError` whose `answer` holds the token. */
   toolset?: string;
   /** A "My coding agent" token that acts as you, made from a sign-in session (a token from
-   *  elsewhere is refused). With `"*"` it reads every namespace you read, at your role in
-   *  each. */
+   *  elsewhere is refused). With `"*"` it reads and writes every namespace you do, and
+   *  administers only a namespace named at `admin` unless you are an org or platform admin. */
   personal?: boolean;
   /** Whether a `personal` token searches your connected accounts live as you; default: on.
    *  Only a `personal` token takes it: on any other it throws a `TypeError` before anything
