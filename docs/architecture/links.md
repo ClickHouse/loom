@@ -1802,7 +1802,7 @@ next write. After a rollback below the gate the earlier build ignores the parts 
 stamped, and a record it writes holds none. Once the gate reopens, the sources' laps
 already target the part, so no lap starts: such an item is derived again at the next
 sync turn that lists it, and a full listing lists every copy
-([rule 746](rolling-upgrades.md#the-rules)).
+([rule 747](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

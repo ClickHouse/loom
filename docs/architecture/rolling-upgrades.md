@@ -17450,7 +17450,7 @@ in ClickHouse as before.
      `tests/unit/test_clean_up_pass.py` and `tests/integration/test_clean_up_auto.py` check
      N's side; the mixed-version gate does not check this rule.
 
-746. **A derive reads the text a read serves, and every item is derived again once the
+747. **A derive reads the text a read serves, and every item is derived again once the
      fleet does** (`380_served_text_derive_gate.sql`, no statement;
      `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
      values from the text a read serves of it, without the hidden passages a read leaves
