@@ -460,7 +460,7 @@ def test_the_journal_files() -> None:
         "376_github_retention_gate.sql",
         "377_private_notes_gate.sql",
         "378_notion_workspace_gate.sql",
-        "378_entity_pairs.sql",
+        "379_entity_pairs.sql",
     ]
 
 

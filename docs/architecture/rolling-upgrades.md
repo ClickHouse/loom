@@ -17413,7 +17413,7 @@ in ClickHouse as before.
      `tests/unit/test_notion_workspace_items.py` checks the gate; the mixed-version gate
      does not check this rule.
 
-744. **Entity mentions resolve on read, and names give suggestions** (`378_entity_pairs.sql`:
+745. **Entity mentions resolve on read, and names give suggestions** (`379_entity_pairs.sql`:
      the table `loom.entity_pairs` and the index `idx_version` of `loom.item_links`;
      `entity_kinds.ENTITY_PAIRS_MIGRATION`): N answers each entity edge of a links read
      with `entity`, how the mention resolves for the reader, and writes the suggestion
@@ -17421,7 +17421,7 @@ in ClickHouse as before.
      a links read it serves carries no `entity`, which a client reads as an older
      server, and its namespace erasure has no `entity_pairs.delete` step and its user
      erasure no `entity.erase_person`, and its census does not count the table. So N's
-     worker waits until `machines.fleet_at` says every live replica runs migration 378,
+     worker waits until `machines.fleet_at` says every live replica runs migration 379,
      and N's read takes decisions and open suggestions from the table only then
      (`fleet_at_cached`): no pair exists while N-1 serves. The index is metadata N-1 never
      reads; parts written before it are read whole until they merge. The worker keeps

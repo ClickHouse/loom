@@ -55,9 +55,9 @@ from server.memory.domain.entity_blocking import name_keys
 # schemas/migrations/325_entity_records.sql: no record or spec is written until every live
 # replica runs it.
 ENTITY_RECORDS_MIGRATION: Final = 325
-# schemas/migrations/378_entity_pairs.sql: no suggestion or decision on an entity address is
+# schemas/migrations/379_entity_pairs.sql: no suggestion or decision on an entity address is
 # written until every live replica runs it.
-ENTITY_PAIRS_MIGRATION: Final = 378
+ENTITY_PAIRS_MIGRATION: Final = 379
 # not a setting: a verified key held by more records is a shared address, not one identity
 VERIFIED_HOLDERS_MAX: Final = 8
 # The owner of an alias a decision on an entity address writes: `decision:<id>`.
