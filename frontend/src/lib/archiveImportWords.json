@@ -38,8 +38,7 @@
     "member_too_large": "A day file over the size limit, not read",
     "root_not_in_archive": "A reply whose thread starts outside the export",
     "source_full": "The source reached its document limit; ask an operator to raise it, then import again",
-    "write_refused": "Refused when written",
-    "excluded: person": "Kept out after an erasure"
+    "write_refused": "Refused when written"
   },
   "live_status": {
     "not_held": "Not one of the source's channels; add it to the source, then import again",
@@ -54,7 +53,7 @@
     "archive_unreadable": "The file could not be read as a workspace export",
     "archive_parts_missing": "Part of the uploaded file is no longer stored; upload the export again",
     "job_stalled": "No progress for 7 days; start a new preview",
-    "leg_failed": "Failed in five sync turns in a row; start a new preview, and tell an operator if it fails again"
+    "leg_failed": "Failed in 5 sync turns in a row; start a new preview, and tell an operator if it fails again"
   },
   "error_reasons": {
     "part_not_found": "Part of the uploaded file is no longer stored; upload the export again",
@@ -84,7 +83,7 @@
     "publication_pending": "Waiting for recent changes to be published; it resumes on its own"
   },
   "undo_outcomes": {
-    "failed": "The last undo failed in five sync turns in a row; undo again, and tell an operator if it fails again",
+    "failed": "The last undo failed in 5 sync turns in a row; undo again, and tell an operator if it fails again",
     "stalled": "The last undo stopped after 7 days without progress; undo again"
   }
 }

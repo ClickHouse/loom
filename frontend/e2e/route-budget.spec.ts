@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { installApi, warmUp } from "./fixtures";
+import { ARCHIVE_SOURCE, installApi, routeArchiveImports, warmUp } from "./fixtures";
 
 // Every route has a budget. One parametrized test over every dashboard route in ROUTES with
 // the default fixtures at 4x CPU: the page paints (a heading in the shell's <main>), its largest
@@ -146,3 +146,35 @@ for (const [name, path] of ROUTES) {
     }
   });
 }
+
+// The Documents page with its Sources open reads 17 times: the page's 16, and the accounts
+// of the source workers its Sources list names (`knowledge.source.worker_accounts`).
+const SOURCES_CALL_BUDGET = 17;
+
+// A chat source's history import jobs come with its details' one inspect read: the
+// Sources list reads nothing for them, and the details read the source once.
+test("Documents: a source's history import jobs add no read to the list, and come with its details' one read", async ({
+  page,
+}) => {
+  await installApi(page);
+  const sent = await routeArchiveImports(page, ["running", "done_undo_previewed"]);
+  const calls: string[] = [];
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.startsWith("/v1/") && u.pathname !== "/v1/ui.vitals") calls.push(u.pathname.replace("/v1/", ""));
+  });
+  await page.goto("/library?sources=open");
+  const row = page.getByRole("button", { name: ARCHIVE_SOURCE, exact: true });
+  await expect(row).toBeVisible();
+  await page.waitForTimeout(1500);
+  expect(calls.length, `${calls.length} reads (${calls.join(", ")}) over ${SOURCES_CALL_BUDGET}`).toBeLessThanOrEqual(
+    SOURCES_CALL_BUDGET,
+  );
+  expect(calls).not.toContain("knowledge.source.inspect");
+  const listed = calls.length;
+  await row.click();
+  await expect(page.getByRole("group", { name: `History import of ${ARCHIVE_SOURCE}` })).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(calls.slice(listed).filter((c) => c.startsWith("knowledge.source."))).toEqual(["knowledge.source.inspect"]);
+  expect(sent).toEqual([]);
+});

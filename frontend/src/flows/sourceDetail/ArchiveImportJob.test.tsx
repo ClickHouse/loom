@@ -39,6 +39,7 @@ const DONE = JOBS.done_undo_previewed.inspect as Job;
 const UNDONE = JOBS.undone.inspect as Job;
 const REFUSED = JOBS.refused.inspect as Job;
 const ERASED_CONFIRM = JOBS.confirmer_erased.inspect as Job;
+const STOPPED = JOBS.stopped_queued.inspect as Job;
 const as = (job: Job, over: Partial<Job>): Job => ({ ...job, ...over });
 const ADMIN: SourceCaller = {
   subject: "admin@example.com",
@@ -269,7 +270,9 @@ describe("the newest job", () => {
 });
 
 describe("Cancel", () => {
-  // Fails when a stop or a discard is sent without its confirm, or asks the wrong question.
+  // Fails when a stop or a discard is sent without its confirm, or asks the wrong question;
+  // or when the discarded preview, which wrote nothing, takes the Undo of the import before
+  // it.
   it("asks through a confirm by what the job is, then sends cancel_job", async () => {
     answers = [answer(as(RUNNING, { state: "cancelling" })), answer(as(PREVIEWED, { state: "cancelled" }))];
     const { reload, onChanged } = show([RUNNING]);
@@ -285,13 +288,18 @@ describe("Cancel", () => {
     expect(reload).toHaveBeenCalledTimes(1);
     expect(onChanged).toHaveBeenCalledTimes(1);
     cleanup();
-    show([PREVIEWED]);
+    show([PREVIEWED, DONE]);
     await user.click(screen.getByRole("button", { name: "Discard preview" }));
     const discard = await screen.findByRole("dialog", { name: "Discard this preview?" });
     expect(discard).toHaveTextContent("Nothing has been written.");
     await user.click(within(discard).getByRole("button", { name: "Discard preview" }));
     await settle();
     expect(sent()).toEqual([{ cancel_job: RUNNING.job_id }, { cancel_job: PREVIEWED.job_id }]);
+    expect(stateLine()).toHaveTextContent(`${WORDS.states.cancelled}.`);
+    expect(screen.getByText(/^Would have written 120 documents/)).toBeInTheDocument();
+    const undo = screen.getAllByRole("button", { name: UNDO });
+    expect(undo).toHaveLength(1);
+    expect(screen.getByRole("list", { name: "Earlier imports" })).toContainElement(undo[0]);
   });
 
   // Fails when Escape in the stop's confirm closes the details too, or the focus is lost;
@@ -380,6 +388,35 @@ describe("Undo", () => {
     cleanup();
     show([as(PREVIEWED, { state: "previewing", preview: null }), DONE]);
     expect(screen.queryByRole("button", { name: UNDO })).toBeNull();
+  });
+
+  // Fails when a job confirmed and then stopped before its import started claims documents
+  // written or offers Undo, or hides the Undo of the import before it.
+  it("is not offered on a job stopped before its import started, and stays on the import before", () => {
+    show([STOPPED]);
+    expect(stateLine()).toHaveTextContent(`${WORDS.states.cancelled}.`);
+    expect(screen.getByText("Would have written 120 documents (3,400 messages, 210 threads)")).toBeInTheDocument();
+    expect(screen.queryByText(/written$/)).toBeNull();
+    expect(screen.queryByRole("button", { name: UNDO })).toBeNull();
+    cleanup();
+    show([STOPPED, DONE]);
+    const earlier = within(screen.getByRole("list", { name: "Earlier imports" }));
+    expect(earlier.getByText("118 of 120 documents written")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: UNDO })).toEqual([earlier.getByRole("button", { name: UNDO })]);
+  });
+
+  // Fails when a server from before the undo mode, which refuses the dry run as a call with
+  // no mode, shows its refusal instead of the not-applied line.
+  it("shows an undo a server from before the mode refuses as not applied", async () => {
+    answers = [[422, { code: "MODE_REQUIRED", message: "a dry run needs upload_ids", modes: ["dry_run", "cancel_job"] }]];
+    const { onChanged } = show([DONE]);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: UNDO }));
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent(NOT_APPLIED);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent()).toHaveLength(1);
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   // Fails when an earlier job's undo under way shows no progress or stops the poll.

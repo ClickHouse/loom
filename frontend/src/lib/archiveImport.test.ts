@@ -3,13 +3,16 @@
 import { describe, expect, it } from "vitest";
 import FIXTURE from "../flows/archiveImport.fixture.json";
 import WORDS from "./archiveImportWords.json";
+import { ApiError } from "./errors";
 import {
   canCancel,
   canUndo,
   confirmLine,
   errorLine,
   figures,
+  imported,
   isOpen,
+  modeNotServed,
   stateLine,
   undoTarget,
   words,
@@ -24,6 +27,8 @@ const RUNNING = JOBS.running.inspect as Job;
 const DONE = JOBS.done_undo_previewed.inspect as Job;
 const UNDONE = JOBS.undone.inspect as Job;
 const REFUSED = JOBS.refused.inspect as Job;
+// Confirmed, then stopped before its import started: its counts are still the preview's.
+const STOPPED = JOBS.stopped_queued.inspect as Job;
 const PLACE = { org: FIXTURE.org, namespace: FIXTURE.namespace };
 const as = (job: Job, over: Partial<Job>): Job => ({ ...job, ...over });
 
@@ -80,11 +85,16 @@ describe("figures", () => {
     expect(figures(as(DONE, { state: "rehydrating" })).headline).toBe("");
   });
 
-  // Fails when a job that ended before a confirm claims to have written its planned count.
-  it("says a preview that ended before a confirm wrote nothing", () => {
-    expect(figures(as(PREVIEWED, { state: "cancelled" })).headline).toBe(
-      "Would have written 120 documents (3,400 messages, 210 threads)",
-    );
+  // Fails when a job that ended before its import started claims to have written its
+  // planned count: a discarded preview, or one confirmed and then stopped or stalled while
+  // queued.
+  it("says a job that ended before its import started wrote nothing", () => {
+    const would = "Would have written 120 documents (3,400 messages, 210 threads)";
+    expect(figures(as(PREVIEWED, { state: "cancelled" })).headline).toBe(would);
+    expect(figures(STOPPED)).toEqual({ counts: STOPPED.preview, headline: would });
+    expect(figures(as(STOPPED, { state: "failed", error: "job_stalled" })).headline).toBe(would);
+    expect(figures(as(STOPPED, { state: "stalled" })).headline).toBe(would);
+    expect(figures(as(DONE, { state: "cancelled" })).headline).toBe("118 of 120 documents written");
     expect(figures(as(PREVIEWED, { state: "cancelling", preview: null })).headline).toBe(
       "Checked 40 of 40 day files; 3,400 messages read so far",
     );
@@ -114,14 +124,45 @@ describe("Cancel and Undo", () => {
     expect(canUndo(REFUSED)).toBe(false);
   });
 
+  // Fails when a job whose counts are still its preview's plan reads as an import that wrote
+  // them, or one whose import started does not.
+  it("tells an import that started from a job that ended before its start", () => {
+    for (const job of [RUNNING, DONE, UNDONE]) expect(imported(job), job.job_id).toBe(true);
+    for (const job of [PREVIEWED, as(PREVIEWED, { state: "cancelled" }), STOPPED, REFUSED])
+      expect(imported(job), job.job_id).toBe(false);
+    expect(canUndo(STOPPED)).toBe(false);
+    expect(canUndo(as(PREVIEWED, { state: "cancelled" }))).toBe(false);
+    expect(canUndo(as(STOPPED, { state: "failed", error: "job_stalled" }))).toBe(false);
+  });
+
   // Fails when a newer job that wrote nothing hides the undo of the import that did, or
   // Undo is offered while a job is open.
   it("targets the newest undoable job while none is open", () => {
     expect(undoTarget([REFUSED, DONE])).toBe(DONE);
+    expect(undoTarget([as(PREVIEWED, { state: "cancelled" }), DONE])).toBe(DONE);
+    expect(undoTarget([STOPPED, DONE])).toBe(DONE);
     expect(undoTarget([as(PREVIEWED, { state: "previewing" }), DONE])).toBeNull();
     const newer = as(DONE, { job_id: "ai_000000000000000000000001" });
     expect(undoTarget([newer, DONE])).toBe(newer);
     expect(undoTarget([REFUSED])).toBeNull();
+  });
+});
+
+describe("modeNotServed", () => {
+  const refusal = (modes: unknown) =>
+    new ApiError({ status: 422, code: "MODE_REQUIRED", message: "x", detail: { code: "MODE_REQUIRED", modes } });
+  // Fails when a server from before the undo mode, which refuses an undo as a call with no
+  // mode, reads as refusing it for a reason of its own, or a server that serves the mode
+  // reads as not serving it.
+  it("reads a refusal that lists the modes served without the one sent", () => {
+    const before = refusal(["dry_run", "cancel_job"]);
+    expect(modeNotServed(before, { undo_job: DONE.job_id, dry_run: true })).toBe(true);
+    expect(modeNotServed(before, { undo_job: DONE.job_id, confirm: "x", preview_sha256: "f" })).toBe(true);
+    expect(modeNotServed(before, { cancel_job: DONE.job_id })).toBe(false);
+    const now = refusal(["dry_run", "confirm", "cancel_job", "undo_job"]);
+    expect(modeNotServed(now, { undo_job: DONE.job_id, dry_run: true })).toBe(false);
+    expect(modeNotServed(new ApiError({ status: 409, code: "PRECONDITION_FAILED" }), { cancel_job: "x" })).toBe(false);
+    expect(modeNotServed(new Error("offline"), { cancel_job: "x" })).toBe(false);
   });
 });
 

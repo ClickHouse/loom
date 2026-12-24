@@ -4,7 +4,8 @@
 // equal to this copy by tests/unit/test_archive_import_words.py.
 import type { Identity } from "../api";
 import WORDS from "./archiveImportWords.json";
-import { fmtInt } from "./format";
+import { ApiError } from "./errors";
+import { fmtInt, sentenceCase } from "./format";
 
 type Ns = Pick<Identity, "org" | "namespace">;
 
@@ -125,10 +126,18 @@ export function canCancel(state: string): boolean {
   return STOPPABLE.has(state);
 }
 
+/** Whether the job's import started, so its counts are what it wrote. A preview's walk
+ *  sets `started_at` too, and only the import's start, after the confirm, moves it past
+ *  `confirmed_at`: until then the counts hold the preview's plan, which a job stopped or
+ *  stalled while queued keeps. */
+export function imported(job: KnowledgeSourceArchiveImport): boolean {
+  return Boolean(job.confirmed_at) && Date.parse(job.started_at) > Date.parse(job.confirmed_at);
+}
+
 /** Whether an undo may be asked of `job`: an ended import that wrote documents; once
  *  undone, only while a legal hold kept some of them. */
 export function canUndo(job: KnowledgeSourceArchiveImport): boolean {
-  if (!ENDED.has(job.state) || job.counts.documents <= 0) return false;
+  if (!ENDED.has(job.state) || !imported(job) || job.counts.documents <= 0) return false;
   return job.state !== "undone" || (job.undo?.held ?? 0) > 0;
 }
 
@@ -140,7 +149,8 @@ export function undoTarget(jobs: readonly KnowledgeSourceArchiveImport[]): Knowl
   return jobs.find(canUndo) ?? null;
 }
 
-const count = (n: number | undefined, noun: string) => `${fmtInt(n)} ${n === 1 ? noun : `${noun}s`}`;
+/** "1 document", "120 documents". */
+export const count = (n: number | undefined, noun: string) => `${fmtInt(n)} ${n === 1 ? noun : `${noun}s`}`;
 
 /** "Checked 12 of 40 day files", "" before the job has read the export's listing. */
 function checked(counts: ArchiveCountsOut): string {
@@ -148,10 +158,8 @@ function checked(counts: ArchiveCountsOut): string {
   return total > 0 ? `checked ${fmtInt(counts.days_read)} of ${fmtInt(total)} day files` : "";
 }
 
-const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
 function previewing(counts: ArchiveCountsOut): string {
-  return sentence([checked(counts), `${count(counts.messages, "message")} read so far`].filter(Boolean).join("; "));
+  return sentenceCase([checked(counts), `${count(counts.messages, "message")} read so far`].filter(Boolean).join("; "));
 }
 
 function wouldHave(preview: ArchiveCountsOut): string {
@@ -160,9 +168,9 @@ function wouldHave(preview: ArchiveCountsOut): string {
 
 /** The counts that hold a job's figures, and its line of them: a preview's counts until its
  *  import starts (the job's own are zero then), the job's own as they rise, and an undo's
- *  figures while and after it runs. Only a confirmed import writes, so a job that ended
- *  before a confirm shows what its preview would have written. "" for a state whose words
- *  say it all (a refusal, a state this dashboard does not know). */
+ *  figures while and after it runs. Only an import that started writes, so a job that
+ *  ended before its start shows what its preview would have written. "" for a state whose
+ *  words say it all (a refusal, a state this dashboard does not know). */
 export function figures(job: KnowledgeSourceArchiveImport): { headline: string; counts: ArchiveCountsOut | null } {
   const { counts, preview, undo } = job;
   // "40 of 120 documents written", the preview's count only where it differs.
@@ -197,7 +205,7 @@ export function figures(job: KnowledgeSourceArchiveImport): { headline: string; 
     case "cancelled":
     case "failed":
     case "stalled":
-      if (job.confirmed_at) return { counts, headline: written(false) };
+      if (imported(job)) return { counts, headline: written(false) };
       return preview ? { counts: preview, headline: wouldHave(preview) } : { counts, headline: "Nothing written" };
     case "undo_queued":
       // The figures of an earlier undo stay on the job until the worker takes this one up.
@@ -241,6 +249,14 @@ export function stateLine(job: KnowledgeSourceArchiveImport): string {
     .filter(Boolean)
     .map(full)
     .join(" ");
+}
+
+/** Whether `e` refuses `body` from a server that does not serve its mode: one from before
+ *  the mode reads the call as one with no mode, or a mode it serves, and its refusal lists
+ *  the modes it does serve. */
+export function modeNotServed(e: unknown, body: ImportArchiveBody): boolean {
+  const served = e instanceof ApiError ? e.detail.modes : undefined;
+  return Array.isArray(served) && !served.includes("cancel_job" in body ? "cancel_job" : "undo_job");
 }
 
 // Characters a POSIX shell takes in a word as they are.

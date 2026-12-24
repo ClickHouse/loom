@@ -13,8 +13,10 @@ import {
   canCancel,
   canUndo,
   confirmLine,
+  count,
   figures,
   isOpen,
+  modeNotServed,
   stateLine,
   UNDOING,
   undoTarget,
@@ -70,8 +72,6 @@ const DISCARD: ConfirmOptions = {
 // The step a Cancel asks through: a preview writes nothing, an import keeps what it wrote.
 const stopStep = (state: string) => (state === "previewing" || state === "previewed" ? DISCARD : STOP);
 
-const plural = (n: number, noun: string) => `${fmtInt(n)} ${n === 1 ? noun : `${noun}s`}`;
-
 /** A refused undo confirm whose count moved: the new count when the server counted, else
  *  the count expired or a newer dry run replaced it. */
 function staleLine(e: unknown): string {
@@ -118,7 +118,7 @@ function Figures({ job, counts }: { job: Job; counts: ArchiveCountsOut | null })
         label="Not read"
         rows={largest(counts.not_read).map(([reason, n]) => [
           reason,
-          `${fmtInt(n)} ${n === 1 ? "day" : "days"} of files, not read · ${words("skip", reason)}`,
+          `${count(n, "day")} of files, not read · ${words("skip", reason)}`,
         ])}
       />
       <FigureList
@@ -184,8 +184,12 @@ export function ArchiveImportJob({
   const [newest, ...rest] = listed;
   const undoJob = listed.find((j) => UNDOING.has(j.state)) ?? undoTarget(listed);
 
+  // Not applied: an answer that ignored a sent field, or a refusal from a server that does
+  // not serve the call's mode.
   const send = async (body: ImportArchiveBody): Promise<ImportArchiveResult> => {
-    const out = await importArchive(place, source, body);
+    const out = await importArchive(place, source, body).catch((e: unknown) => {
+      throw modeNotServed(e, body) ? new Error(NOT_APPLIED) : e;
+    });
     if (notApplied(out, Object.keys(body)).length) throw new Error(NOT_APPLIED);
     return out;
   };
@@ -408,7 +412,7 @@ function UndoStep({
         }}
       >
         <p className="text-sm">
-          Undo removes {plural(undo.documents, "document")} this import wrote. Documents live sync rewrote since stay.
+          Undo removes {count(undo.documents, "document")} this import wrote. Documents live sync rewrote since stay.
           To bring them back, import the archive again.
         </p>
         <TextField

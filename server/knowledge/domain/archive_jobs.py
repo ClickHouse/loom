@@ -50,6 +50,7 @@ JOB_STATES: Final = (
 # states, the jobs an undo may be asked of.
 ENDED: Final = frozenset({"done", "cancelled", "failed", "undone"})
 JOB_STALL: Final = timedelta(days=7)  # not a setting: an open job unchanged this long ends
+LEG_FAILURES_MAX: Final = 5  # not a setting: failing turns in a row before a job ends failed
 # Not a setting: how long a previewed import takes a confirm, from the preview's end. A
 # large preview takes many turns and its confirm often comes hours later; the job holds its
 # parts meanwhile, and the run reports the channels that changed since the preview.
@@ -129,7 +130,6 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
             "The source reached its document limit; ask an operator to raise it, then import again"
         ),
         "write_refused": "Refused when written",
-        "excluded: person": "Kept out after an erasure",
     },
     "live_status": {
         "not_held": "Not one of the source's channels; add it to the source, then import again",
@@ -155,8 +155,8 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
         ),
         "job_stalled": f"No progress for {JOB_STALL.days} days; start a new preview",
         "leg_failed": (
-            "Failed in five sync turns in a row; start a new preview, and tell an operator if it "
-            "fails again"
+            f"Failed in {LEG_FAILURES_MAX} sync turns in a row; start a new preview, and tell an "
+            "operator if it fails again"
         ),
     },
     "error_reasons": {
@@ -208,8 +208,8 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
     },
     "undo_outcomes": {
         "failed": (
-            "The last undo failed in five sync turns in a row; undo again, and tell an operator "
-            "if it fails again"
+            f"The last undo failed in {LEG_FAILURES_MAX} sync turns in a row; undo again, and "
+            "tell an operator if it fails again"
         ),
         "stalled": (
             f"The last undo stopped after {JOB_STALL.days} days without progress; undo again"

@@ -71,8 +71,17 @@ def test_the_fixture_holds_each_job_the_dashboard_shows() -> None:
         "done",
         "undone",
         "refused",
+        "cancelled",
     }
     assert jobs["refused"]["inspect"]["error_reason"] == "too_many_members"
     assert jobs["done_undo_previewed"]["inspect"]["undo"]["preview_sha256"]
     erased = jobs["confirmer_erased"]["inspect"]
     assert erased["confirmed_at"] and erased["confirmed_by"] == ""
+    # A job stopped while queued keeps its preview's counts. Its started_at, set by the
+    # preview's walk, comes before its confirm, which tells the dashboard it wrote nothing;
+    # an import's start moves it past the confirm.
+    stopped = jobs["stopped_queued"]["inspect"]
+    assert stopped["counts"]["documents"] == stopped["preview"]["documents"] > 0
+    assert stopped["started_at"] < stopped["confirmed_at"]
+    for case in ("running", "done_undo_previewed", "undone"):
+        assert jobs[case]["inspect"]["started_at"] > jobs[case]["inspect"]["confirmed_at"], case

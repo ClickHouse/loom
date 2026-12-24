@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -26,6 +26,7 @@ import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
 import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
 import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
+import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
 import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
 import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../test/renderAsRoles";
 
@@ -2545,7 +2546,8 @@ describe("the details' sections by role", () => {
   });
 });
 
-describe("the Jobs section's history import by role", () => {
+describe("the Jobs section's history import", () => {
+  afterEach(() => vi.useRealTimers());
   const RUNNING = ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport;
   const SLACK: KnowledgeSourceDetail = { ...DETAIL, name: ARCHIVE_FIXTURE.source, kind: "slack", channels: [] };
   const callerOf = (role: TestRole): SourceCaller => ({
@@ -2592,5 +2594,32 @@ describe("the Jobs section's history import by role", () => {
         },
       );
     }
+  });
+
+  // Fails when a read of the details that failed once, such as a poll during a deploy,
+  // leaves its alert after a later read succeeds.
+  it("clears a failed read's alert once a later read of the details succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.inspectKnowledgeSource)
+      .mockClear()
+      .mockResolvedValue({ ...SLACK, archive_imports: [RUNNING] });
+    render(
+      <SourceDetailsDialog
+        org="dev"
+        namespace={ROLE_NAMESPACE}
+        name={SLACK.name}
+        noun="namespace"
+        caller={callerOf("admin")}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByRole("group", { name: `History import of ${SLACK.name}` });
+    vi.mocked(api.inspectKnowledgeSource).mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED" }));
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(3);
   });
 });

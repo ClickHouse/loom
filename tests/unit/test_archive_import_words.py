@@ -6,8 +6,10 @@ undo outcome. A failure says what to do, and no entry names an operation or a co
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import get_args
 
@@ -32,8 +34,11 @@ COMPLETED_BY_REASON = "archive_unreadable"
 CODE = re.compile(r"\b[a-z]+[._][a-z_]+\b")
 
 
-def _parse(path: Path) -> ast.Module:
-    return ast.parse(path.read_text(encoding="utf-8"))
+@functools.cache
+def _parse(path: Path) -> tuple[ast.Module, dict[ast.AST, ast.AST]]:
+    """The module's tree, and each node's parent."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return tree, {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
 
 
 def _callee(call: ast.Call) -> str:
@@ -41,11 +46,11 @@ def _callee(call: ast.Call) -> str:
     return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
 
 
-def _values(tree: ast.Module, callee: str, index: int | None, keyword: str = "") -> set[str]:
+def _values(path: Path, callee: str, index: int | None, keyword: str = "") -> set[str]:
     """The text constants the module passes to `callee` at position `index` or as
     `keyword`. A parameter of the calling function passed on stands for each constant the
     module passes for it where it calls that function."""
-    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    tree, _ = _parse(path)
     found: set[str] = set()
     for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call) and _callee(n) == callee):
         given = [k.value for k in call.keywords if keyword and k.arg == keyword]
@@ -55,53 +60,62 @@ def _values(tree: ast.Module, callee: str, index: int | None, keyword: str = "")
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 found.add(arg.value)
             elif isinstance(arg, ast.Name):
-                fn = parents[call]
-                while not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    fn = parents[fn]
-                params = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]
-                found |= _values(tree, fn.name, params.index(arg.id), arg.id)
+                found |= _passed_on(path, call, arg.id)
     return found
 
 
+def _passed_on(path: Path, call: ast.Call, name: str) -> set[str]:
+    """The constants the module passes for the parameter `name` of the function that makes
+    `call`; any other name fails, naming the call, since its values cannot be read."""
+    _, parents = _parse(path)
+    where = f"{path.name}:{call.lineno} passes {name}"
+    fn = parents.get(call)
+    while fn is not None and not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        fn = parents.get(fn)
+    if fn is None:
+        pytest.fail(f"{where} outside a function: give the code as a text constant")
+    positional = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]
+    if isinstance(parents.get(fn), ast.ClassDef):
+        positional = positional[1:]  # self or cls, which a call names before the dot
+    if name not in positional and name not in (a.arg for a in fn.args.kwonlyargs):
+        pytest.fail(f"{where}, no parameter of {fn.name}: give the code as a text constant")
+    return _values(path, fn.name, positional.index(name) if name in positional else None, name)
+
+
 def _raised(paths: tuple[Path, ...], error: str, index: int) -> set[str]:
-    return set().union(*(_values(_parse(p), error, index) for p in paths))
+    return set().union(*(_values(p, error, index) for p in paths))
 
 
 def test_the_dashboard_copy_is_the_server_table() -> None:
     assert json.loads(COPY.read_text(encoding="utf-8")) == ARCHIVE_WORDS
 
 
+# Read in the test, so a code the reader cannot follow fails its own case.
 @pytest.mark.parametrize(
-    ("kind", "codes"),
+    ("kind", "read"),
     [
-        ("states", KNOWN),
-        ("skip", frozenset(get_args(SkipReason))),
-        ("live_status", frozenset({"not_held", *FOLLOW_STATES})),
+        ("states", lambda: KNOWN),
+        ("skip", lambda: frozenset(get_args(SkipReason))),
+        ("live_status", lambda: frozenset({"not_held", *FOLLOW_STATES})),
         (
             "errors",
-            frozenset(
-                _values(_parse(LEG), "end", None, "error")
-                | _raised(READERS, "ArchiveUnreadable", 0)
-            ),
+            lambda: _values(LEG, "end", None, "error") | _raised(READERS, "ArchiveUnreadable", 0),
         ),
         (
             "error_reasons",
-            frozenset(
-                _raised(READERS, "ArchiveUnreadable", 1)
-                | _values(_parse(FORMAT), "ArchiveFormatError", 0)
+            lambda: (
+                _raised(READERS, "ArchiveUnreadable", 1) | _values(FORMAT, "ArchiveFormatError", 0)
             ),
         ),
         (
             "paused",
-            frozenset(
-                _values(_parse(LEG), "pause", 0)
-                | _raised(tuple(APP.glob("*.py")), "ArchivePaused", 0)
-            ),
+            lambda: _values(LEG, "pause", 0) | _raised(tuple(APP.glob("*.py")), "ArchivePaused", 0),
         ),
-        ("undo_outcomes", frozenset({"failed", "stalled"})),
+        ("undo_outcomes", lambda: frozenset({"failed", "stalled"})),
     ],
 )
-def test_every_code_has_words(kind: str, codes: frozenset[str]) -> None:
+def test_every_code_has_words(kind: str, read: Callable[[], set[str] | frozenset[str]]) -> None:
+    codes = read()
     assert codes, f"no {kind} code was read: the reader of the code that raises them broke"
     assert sorted(codes - ARCHIVE_WORDS[kind].keys()) == []
 
@@ -112,8 +126,33 @@ def test_the_leg_s_codes_are_read_through_a_helper_s_parameter() -> None:
         READERS, "ArchiveUnreadable", 1
     )
     assert {"archive_wrong_workspace", "job_stalled", "leg_failed"} <= _values(
-        _parse(LEG), "end", None, "error"
+        LEG, "end", None, "error"
     )
+
+
+def test_the_reader_follows_a_method_s_parameter_and_names_a_name_it_cannot_follow(
+    tmp_path: Path,
+) -> None:
+    def module(name: str, text: str) -> Path:
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    # A method's parameter sits one position later than its callers pass it: after `self`.
+    method = module(
+        "method.py",
+        "class Job:\n    def stop(self, why):\n        end(error=why)\n"
+        "def run(job):\n    job.stop('leg_failed')\n",
+    )
+    assert _values(method, "end", None, "error") == {"leg_failed"}
+    local = module("local.py", "CODE = 'job_stalled'\ndef run():\n    end(error=CODE)\n")
+    with pytest.raises(
+        pytest.fail.Exception, match=r"local\.py:3 passes CODE, no parameter of run"
+    ):
+        _values(local, "end", None, "error")
+    top = module("top.py", "end(error=CODE)\n")
+    with pytest.raises(pytest.fail.Exception, match=r"top\.py:1 passes CODE outside a function"):
+        _values(top, "end", None, "error")
 
 
 @pytest.mark.parametrize("kind", REMEDIED)

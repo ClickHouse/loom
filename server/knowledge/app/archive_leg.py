@@ -81,6 +81,7 @@ from server.knowledge.domain.archive_jobs import (
     ARCHIVE_PREVIEW_TTL,
     ENDED,
     KNOWN,
+    LEG_FAILURES_MAX,
     UNDOING,
     JobView,
     UndoCounts,
@@ -142,7 +143,6 @@ CANCEL_CHECK_S: Final = 5.0  # not a setting: how stale a cancel may be when the
 # times its bytes, about what its parse tree takes (archive_parts).
 REPLY_CACHE_BYTES: Final = 64 * 2**20
 PARSED_FACTOR: Final = 8
-LEG_FAILURES_MAX: Final = 5  # not a setting: failing turns in a row before a job ends failed
 # not a setting: the documents one turn's leg may try to write, its own allowance beside
 # the leg time. The leg never charges the pass's document bound, which the live legs and
 # the prompt turns share.
