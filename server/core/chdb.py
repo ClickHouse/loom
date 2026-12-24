@@ -171,13 +171,13 @@ def sync_client(
 def _count_rows_written(client: Any) -> None:
     """Report the rows and bytes each statement wrote in its summary, as a server's
     `X-ClickHouse-Summary` carries them. clickhouse-connect's chDB client maps only the
-    engine's read counts and time for a query or command, and counts an insert sent as data
-    as writing the rows it read (0 on chdb-core 26.12), so `server.core.ch.CHClient.execute`
-    would return 0 for every write. The engine's counts include the rows its materialized
-    views wrote, as a server's do. It
-    replaces the driver's private `ChdbBackend._summary` and `_insert_summary`, reached
-    through `ChdbClient._backend`, so a driver release that lacks any of them is refused
-    here, at the first connection, naming each one it lacks and the release to install."""
+    engine's read counts and time for a query or command, so
+    `server.core.ch.CHClient.execute` would return 0 for every write. It reports an insert
+    sent as data as writing the rows it read, 0 on chdb-core 26.12. The engine's counts
+    include the rows its materialized views wrote, as a server's do. This replaces the
+    driver's private `ChdbBackend._summary` and `_insert_summary`, reached through
+    `ChdbClient._backend`, so a driver release that lacks any of them is refused here, at
+    the first connection, naming each one it lacks and the release to install."""
     backend: Any = getattr(client, "_backend", None)
     if backend is None:
         missing = ["ChdbClient._backend"]

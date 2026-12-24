@@ -874,6 +874,7 @@ async def test_execute_returns_the_rows_a_statement_wrote_on_the_engine(engine: 
         for table in tables:
             await client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
         await client.disconnect()
+        sync.close()
 
 
 def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
