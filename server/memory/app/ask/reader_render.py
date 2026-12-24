@@ -16,7 +16,7 @@ from typing import Any
 
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
-from server.memory.domain.check_flags import check_lines, names_term
+from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     author_label,
     dispute_item_line,
@@ -217,9 +217,10 @@ def _check_part(h: Any, copied: bool) -> tuple[str, bool]:
     """The check lines under a hit's paragraph (`check_flags.check_lines`), each fencing
     the term it suggests and a copied hit's the words it quotes, and whether they fence
     any text."""
-    flags = _get(h, "check_flags") or ()
-    lines = check_lines(flags, fence=True, copied=copied)
-    return "".join(f"\n  {c}" for c in lines), bool(lines) and (copied or names_term(flags))
+    text = "".join(
+        f"\n  {c}" for c in check_lines(_get(h, "check_flags") or (), fence=True, copied=copied)
+    )
+    return text, prompt_fence.DATA_FENCE_MARK.search(text) is not None
 
 
 def _fenced(text: str, mark: str, nonce: str) -> str:

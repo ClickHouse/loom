@@ -19249,22 +19249,28 @@ in ClickHouse as before.
      the words a copied row's check line quotes, and the decision text a mark's note
      quotes, and names a copied document's `source_class` on each `document_marks[]` row;
      N's `reader_block` fences a check line's suggested term, a copied hit's check words
-     and type. N-1 serves those unfenced. A coding plugin's file hook compares a row's
-     printed line to leave out a line it already gave, so the first read from N after
-     one from N-1 prints such a row again. N's `memory.export_evidence` names a
-     `source_class` on each chunk, digest and typed link, and `loom export` on N writes it
-     in the `loom:` block of a copied chunk's or digest's file; N's
-     `memory.import_evidence` leaves out an item that names one where the namespace would
-     read its text as Loom's own and lists it in `copied_chunks` or `copied_digests`. N-1
-     exports none and ignores the field on import, so an N-1 import writes such an item;
-     an N export of the namespace names its class again, read from the memories it is
-     linked to. N's `memory.instructions_plan` adds no memory whose class is `imported`,
-     `external` or empty, rewrites no line to such text and lists each in `copied`; N-1
-     adds and rewrites them, so a plan from N-1 can still propose a copied rule while
-     both serve, which `memory.instructions_sync` records as for any line. Each new field
-     is an addition an N-1 client ignores and an N client reads as empty from N-1. Nothing
-     is stored, so a rollback needs no step. `tests/unit/test_untrusted_fence.py` checks
-     N's side; the mixed-version gate does not check this rule.
+     and type. A decision's `line` on N's `code.why`, `code.catch_up` and
+     `code.review_brief` fences the suggested term too and is cut to fit with it. N-1
+     serves those unfenced. A coding plugin's file hook compares a row's printed line to
+     leave out a line it already gave, so the first read from N after one from N-1 prints
+     such a row again. N's `memory.export_evidence` names a `source_class` on each chunk,
+     digest and typed link, and `loom export` on N writes it in each evidence and digest
+     file's `loom:` block, `''` for Loom's own. N's `memory.import_evidence` reads an item
+     that names no class as copied and leaves out a copied item the namespace would read
+     as its own, listing it in `copied_chunks` or `copied_digests`. So an N-1 client, or
+     a bundle N-1 exported, loses on N the chunks and digests linked to the target's own
+     memories or to none, where N-1 writes them. N-1 exports no class and ignores it on
+     import, so an N-1 import writes a copied item; an N export of the namespace names
+     its class again, read from the memories it is linked to. N's
+     `memory.instructions_plan` adds no memory whose class is `imported`, `external` or
+     empty, rewrites no line to such text and lists each in `copied`; N-1 adds and
+     rewrites them, so a plan from N-1 can still propose a copied rule while both serve,
+     which `memory.instructions_sync` records as for any line. The plugin's
+     `loom-instructions plan` prints each `copied` entry from 1.2.728 on; an older plugin
+     leaves them unprinted. Each new field is an addition an N-1 client ignores and an N
+     client reads as empty from N-1. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

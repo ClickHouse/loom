@@ -860,7 +860,7 @@ def _mark_row(doc: _Doc, m: ServedMark) -> HookMarkRow:
     note = mark_notes.hit_note([quoted], checks, owner=owner, mode=mode, draft_clears=False)
     out = marks_read.mark_out(marks, m, owner=owner, mode=mode)
     # The checkout line that replaces the mark's line quotes as it does.
-    own_note = (
+    checkout_note = (
         out.note if quoted is m else marks_read.open_note(marks, quoted, owner=owner, mode=mode)
     )
     line, short = _escaped(
@@ -877,7 +877,7 @@ def _mark_row(doc: _Doc, m: ServedMark) -> HookMarkRow:
         line=line,
         short_line=short,
         mark=out,
-        checkout=_checkout(location, m, own_note),
+        checkout=_checkout(location, m, checkout_note),
     )
 
 

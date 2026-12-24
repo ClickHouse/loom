@@ -471,10 +471,10 @@ def _copied(hit: Mapping[str, Any]) -> bool:
     return hit.get("source_class") in UNTRUSTED_CLASSES
 
 
-def _fences(hit: Mapping[str, Any]) -> bool:
-    """Whether the row's lines in the block fence text: a copied row's (`_copied`), or a
-    check line's suggested term (`check_flags.names_term`)."""
-    return _copied(hit) or check_flags.names_term(hit.get("check_flags") or ())
+def _fences(line: str) -> bool:
+    """Whether a row's printed lines fence text: a copied row's (`_fenced_on_line`), or a
+    check line's suggested term or quoted words (`_with_checks`)."""
+    return prompt_fence.DATA_FENCE_MARK.search(line) is not None
 
 
 def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
@@ -716,9 +716,10 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     def line(cut: int | None, *, fence: bool) -> str:
         return _row_line(hit, now, home, st, whole=False, fence=fence, text_chars=cut)
 
-    if not _copied(hit):
-        return line(None, fence=True)  # only a check line's suggested term is fenced
-    # A line grows with its text's cut: the longest cut whose line fits.
+    if not _fences(whole := line(None, fence=True)):
+        return whole
+    # A line grows with its text's cut: the longest cut whose line fits, so a reader's cut
+    # at `chars` never takes a closing marker.
     low, high = _LISTING_TEXT_MIN, _LINE_CHARS
     while low < high:
         mid = (low + high + 1) // 2
@@ -933,7 +934,7 @@ def render_block(
             # Outside the budget and the sentence on what was compared, but its label and
             # its fence are explained as any other's; its head names its writer.
             opening = opening.with_row(
-                _RowMark("", st.printed, True, _fences(h), replaced_names.lead(h))
+                _RowMark("", st.printed, True, _fences(taken[-1]), replaced_names.lead(h))
             )
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
@@ -973,10 +974,10 @@ def _laid_out(
             _shown_state(h),
             st.printed,
             _names_writer(h, home, st),
-            _fences(h),
+            _fences(row),
             replaced_names.lead(h),
         )
-        for h, st in zip(hits, stages, strict=True)
+        for h, st, row in zip(hits, stages, rows, strict=True)
     ]
     # No "… more" line can appear when every budgeted row fits, with the lines they need
     # (`_Opening`), and no decision or constraint left out at the ceiling takes older

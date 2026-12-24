@@ -236,17 +236,6 @@ def check_line(
     return line
 
 
-def names_term(flags: Iterable[Any]) -> bool:
-    """Whether a `check_line` of `flags` suggests a glossary term (an open near-term flag
-    with a suggestion), which a fenced line fences whatever the decision's class."""
-    return any(
-        not _get(f, "reviewed")
-        and _get(f, "category") == "term_near"
-        and str(_get(f, "suggestion") or "").strip()
-        for f in flags
-    )
-
-
 def check_lines(flags: Iterable[Any], *, fence: bool = False, copied: bool = False) -> list[str]:
     """One `check_line` per text of the open flags among `flags` (served CheckFlagOut
     models, or their JSON objects), in the flags' order: a flag a confirm or an edit
@@ -537,5 +526,4 @@ __all__ = [
     "entity_candidates",
     "fold",
     "inflected",
-    "names_term",
 ]

@@ -9324,32 +9324,32 @@ type EventStaleSample struct {
 
 // EvidenceChunk is a model used by Loom operations.
 type EvidenceChunk struct {
-	SessionID       string    `json:"session_id"`
-	ChunkIndex      *int64    `json:"chunk_index,omitempty"`
-	Content         string    `json:"content"`
-	ContentSHA256   *string   `json:"content_sha256,omitempty"`
-	Agent           *string   `json:"agent,omitempty"`
-	UserID          *string   `json:"user_id,omitempty"`
-	ParentMemoryKey *string   `json:"parent_memory_key,omitempty"`
-	MemoryKeys      *[]string `json:"memory_keys,omitempty"`
-	LineStart       *int64    `json:"line_start,omitempty"`
-	LineEnd         *int64    `json:"line_end,omitempty"`
-	CreatedAt       *string   `json:"created_at,omitempty"`
-	SourceURL       *string   `json:"source_url,omitempty"`
-	SourceClass     *string   `json:"source_class,omitempty"`
+	SessionID       string           `json:"session_id"`
+	ChunkIndex      *int64           `json:"chunk_index,omitempty"`
+	Content         string           `json:"content"`
+	ContentSHA256   *string          `json:"content_sha256,omitempty"`
+	Agent           *string          `json:"agent,omitempty"`
+	UserID          *string          `json:"user_id,omitempty"`
+	ParentMemoryKey *string          `json:"parent_memory_key,omitempty"`
+	MemoryKeys      *[]string        `json:"memory_keys,omitempty"`
+	LineStart       *int64           `json:"line_start,omitempty"`
+	LineEnd         *int64           `json:"line_end,omitempty"`
+	CreatedAt       *string          `json:"created_at,omitempty"`
+	SourceURL       *string          `json:"source_url,omitempty"`
+	SourceClass     Optional[string] `json:"source_class,omitempty"`
 }
 
 // EvidenceDigest is a model used by Loom operations.
 type EvidenceDigest struct {
-	SessionID   string    `json:"session_id"`
-	SummaryText string    `json:"summary_text"`
-	Agent       *string   `json:"agent,omitempty"`
-	UserID      *string   `json:"user_id,omitempty"`
-	KeyFacts    *[]string `json:"key_facts,omitempty"`
-	DerivedFrom *[]string `json:"derived_from,omitempty"`
-	ValidAt     *string   `json:"valid_at,omitempty"`
-	CreatedAt   *string   `json:"created_at,omitempty"`
-	SourceClass *string   `json:"source_class,omitempty"`
+	SessionID   string           `json:"session_id"`
+	SummaryText string           `json:"summary_text"`
+	Agent       *string          `json:"agent,omitempty"`
+	UserID      *string          `json:"user_id,omitempty"`
+	KeyFacts    *[]string        `json:"key_facts,omitempty"`
+	DerivedFrom *[]string        `json:"derived_from,omitempty"`
+	ValidAt     *string          `json:"valid_at,omitempty"`
+	CreatedAt   *string          `json:"created_at,omitempty"`
+	SourceClass Optional[string] `json:"source_class,omitempty"`
 }
 
 // EvidenceEdge is a model used by Loom operations.

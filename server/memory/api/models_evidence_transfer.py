@@ -32,9 +32,10 @@ class EvidenceChunk(BaseModel):
     created_at: str = ""
     source_url: str = ""
     # `imported` or `external` when the chunk's text was copied from outside Loom, '' for
-    # Loom's own: an export names it from the rows the chunk is linked to and its source,
-    # and an import keeps it (`copied_chunks`).
-    source_class: str = ""
+    # Loom's own: an export names it from the rows the chunk is linked to and its source.
+    # An import reads a chunk that names none (null) as copied, and leaves out a copied one
+    # the namespace would read as its own (`copied_chunks`).
+    source_class: str | None = None
 
 
 class EvidenceDigest(BaseModel):
@@ -48,7 +49,7 @@ class EvidenceDigest(BaseModel):
     created_at: str = ""
     # As `EvidenceChunk.source_class`, from the rows the digest is derived from
     # (`copied_digests`).
-    source_class: str = ""
+    source_class: str | None = None
 
 
 class EvidenceEdge(BaseModel):
@@ -157,10 +158,11 @@ class MemoryImportEvidenceOutput(BaseModel):
     # `session_id` and counted in `skipped`; two sent digests can share a session id, which
     # is listed once for each one left out.
     forgotten_digests: list[str] = Field(default_factory=list)
-    # Chunks left out because they name a class of copied text (`source_class`) that this
-    # namespace would read as its own, from the rows they are linked to and their source,
-    # each as `session_id:chunk_index` and counted in `skipped`: an import never makes
-    # copied text Loom's own.
+    # Chunks left out because they name a class of copied text, or none (`source_class`),
+    # and this namespace would read them as its own (every live head of a memory they are
+    # linked to is Loom's own, or they are linked to none), each as
+    # `session_id:chunk_index` and counted in `skipped`: an import never makes copied text
+    # Loom's own.
     copied_chunks: list[str] = Field(default_factory=list)
     # As `copied_chunks`, for digests, each as its `session_id`.
     copied_digests: list[str] = Field(default_factory=list)

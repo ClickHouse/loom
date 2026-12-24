@@ -2214,21 +2214,26 @@ class EvidenceMarks(NamedTuple):
 
     high: set[str]  # the keys with any version labelled 'high'
     own: set[str]  # the keys every version of which holds one of Loom's own classes
+    # The keys with a live head, every live head of which holds one of Loom's own classes:
+    # the class a reader of the key's rows reads.
+    heads_own: set[str]
 
 
 async def evidence_marks(
     org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> EvidenceMarks:
     """Of `keys`, live or deleted, under any memory id (a key deleted and written again
-    gets a new one): those with any version labelled 'high', and those every version of
-    which holds one of Loom's own classes (a class of `SOURCE_CLASSES` outside
-    `UNTRUSTED_CLASSES`; an empty one is none). The raw chunks and digests behind a key
-    may hold the text of any of its versions. memory_key follows the identity columns in
-    loom.memory_versions' sort key, so this reads the namespace's memory_key, sensitivity
-    and source_class columns. A guard: every version of the namespace's names counts, one
-    the request may not read too."""
+    gets a new one): those with any version labelled 'high'; those every version of which
+    holds one of Loom's own classes (a class of `SOURCE_CLASSES` outside
+    `UNTRUSTED_CLASSES`; an empty one is none); and those with a live head whose every
+    live head (the newest version of each identity) holds one. The raw chunks and digests
+    behind a key may hold the text of any of its versions; a reader reads its heads.
+    memory_key follows the identity columns in loom.memory_versions' sort key, so this
+    reads the namespace's identity, version, tombstone, sensitivity and source_class
+    columns. A guard: every version of the namespace's names counts, one the request may
+    not read too."""
     if not keys:
-        return EvidenceMarks(set(), set())
+        return EvidenceMarks(set(), set(), set())
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -2238,12 +2243,22 @@ async def evidence_marks(
     sql = await label_scope.filled(
         """
         SELECT memory_key,
-               max(sensitivity = 'high') AS high,
-               min(source_class IN {own:Array(String)}) AS own
-        FROM loom.memory_versions
-        WHERE org = {org:String}
-          AND /*key*/
-          AND memory_key IN {keys:Array(String)}
+               max(any_high) AS high,
+               min(all_own) AS own,
+               minIf(head_own, head_live) AS heads_own,
+               max(head_live) AS live
+        FROM (
+            SELECT memory_key,
+                   max(sensitivity = 'high') AS any_high,
+                   min(source_class IN {own:Array(String)}) AS all_own,
+                   argMax(source_class IN {own:Array(String)}, version) AS head_own,
+                   argMax(tombstoned_at IS NULL, version) AS head_live
+            FROM loom.memory_versions
+            WHERE org = {org:String}
+              AND /*key*/
+              AND memory_key IN {keys:Array(String)}
+            GROUP BY namespace, agent, user_id, session_id, memory_key
+        )
         GROUP BY memory_key
         """,
         params,
@@ -2254,6 +2269,7 @@ async def evidence_marks(
     return EvidenceMarks(
         {str(r["memory_key"]) for r in rows if int(r["high"])},
         {str(r["memory_key"]) for r in rows if int(r["own"])},
+        {str(r["memory_key"]) for r in rows if int(r["live"]) and int(r["heads_own"])},
     )
 
 

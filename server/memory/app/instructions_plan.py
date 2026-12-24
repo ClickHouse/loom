@@ -384,7 +384,7 @@ class _Copied:
     source_class: str
 
 
-def _copied_text(head: MemoryRow) -> str:
+def _copied_class(head: MemoryRow) -> str:
     """The class of a memory whose text was copied from outside Loom, '' for Loom's own: a
     row stored with no class, or one this build does not know, counts as copied
     (`provenance.fenced_class`)."""
@@ -712,7 +712,7 @@ class _Planner:
         refusal = self._refusal(memory, head, read, named=named)
         if refusal is not None:
             return refusal
-        if cls := _copied_text(head):
+        if cls := _copied_class(head):
             return _Copied(cls)
         return _Rule(memory, read.text, read.sha, named)
 
@@ -809,7 +809,7 @@ class _Planner:
                 and not declined_at(ref, sha8)
                 and REDACTED not in line_text
             ):
-                if cls := _copied_text(head):
+                if cls := _copied_class(head):
                     self._copied(cited.memory, cls, _COPIED_NOT_REWRITTEN)
                 else:
                     self._rewrite(cited, line_text, read, applied=applied)

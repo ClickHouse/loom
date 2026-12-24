@@ -21,7 +21,7 @@ re-hashed.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol, runtime_checkable
 
@@ -30,7 +30,7 @@ import yaml
 from server.core import ifc
 from server.core.hashing import sha256_text
 from server.memory.domain.okf_bundle import slugify, split_frontmatter
-from server.memory.domain.provenance import class_from_trace, fenced_class
+from server.memory.domain.provenance import class_from_trace
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 
 EVIDENCE_DIR = "evidence"
@@ -57,8 +57,9 @@ class ChunkRecord:
     created_at: str = ""
     source_url: str = ""
     # `imported` or `external` when the text was copied from outside Loom, '' for Loom's
-    # own (`evidence_class`).
-    source_class: str = ""
+    # own (`evidence_class`); None when the file names no class, which an import reads as
+    # copied.
+    source_class: str | None = None
     # The bundle file the record was read from; empty for one an export builds.
     file: str = field(default="", compare=False)
 
@@ -78,7 +79,7 @@ class DigestRecord:
     valid_at: str = ""
     created_at: str = ""
     # As `ChunkRecord.source_class`.
-    source_class: str = ""
+    source_class: str | None = None
     # The bundle file the record was read from; empty for one an export builds.
     file: str = field(default="", compare=False)
 
@@ -111,9 +112,9 @@ def evidence_keys(item: ChunkLike | DigestLike) -> list[str]:
     return [item.parent_memory_key, *item.memory_keys]
 
 
-# The class evidence names when what it rests on does not show its text Loom's own: that
-# of a row stored with no class (`provenance.fenced_class`), `imported`.
-COPIED_EVIDENCE: Final = fenced_class("")
+# The class evidence names when what it rests on does not show its text Loom's own: the
+# one `provenance.fenced_class` gives a row stored with no class.
+COPIED_EVIDENCE: Final = "imported"
 
 
 def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trace: str = "") -> str:
@@ -128,6 +129,17 @@ def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trac
     if keys and keys <= set(own_keys) and not ifc.copied_class(class_from_trace(trace)):
         return ""
     return COPIED_EVIDENCE
+
+
+def reads_as_own(item: ChunkLike | DigestLike, heads_own: Collection[str]) -> bool:
+    """Whether a namespace whose keys `heads_own` names (`evidence_marks`: every live
+    head Loom's own) could read `item`'s text as Loom's own once it is written there. The
+    chunk and digest tables keep no class, so a reader can take one only from a memory the
+    item is linked to (a chunk's parent or links, a digest's `derived_from`), and an item
+    linked to any key in `heads_own` may be read as Loom's own. An item linked to no key is
+    taken as Loom's own: no head would name it copied."""
+    keys = {k for k in evidence_keys(item) if k}
+    return not keys or not keys.isdisjoint(heads_own)
 
 
 def evidence_is_high(item: ChunkLike | DigestLike, held_keys: set[str]) -> bool:
@@ -168,10 +180,17 @@ def _render(fm: dict[str, Any], body: str) -> str:
     return f"---\n{head}\n---\n{body}\n"
 
 
-def _class_field(source_class: str) -> dict[str, str]:
-    """The `loom:` block's class of copied text, which an import keeps; none for Loom's
-    own, so a bundle of Loom's own text reads as before."""
-    return {"source_class": source_class} if source_class else {}
+def _class_field(source_class: str | None) -> dict[str, str]:
+    """The `loom:` block's class of the text, which an import sends back: '' for Loom's
+    own, and none when the record names none, which an import reads as copied."""
+    return {} if source_class is None else {"source_class": source_class}
+
+
+def class_named(fields: Mapping[str, Any]) -> str | None:
+    """The class an item's fields name (a `loom:` block, `_class_field`, or an exported
+    item's JSON), None when they name none."""
+    found = fields.get("source_class")
+    return None if found is None else str(found)
 
 
 def chunk_to_file(c: ChunkRecord) -> str:
@@ -290,7 +309,7 @@ def parse_file(rel_path: str, text: str) -> ChunkRecord | DigestRecord | None:
             line_end=int(loom.get("line_end") or 0),
             created_at=str(loom.get("created_at") or ""),
             source_url=str(loom.get("source_url") or ""),
-            source_class=str(loom.get("source_class") or ""),
+            source_class=class_named(loom),
             file=rel_path,
         )
     if kind == "digest":
@@ -305,7 +324,7 @@ def parse_file(rel_path: str, text: str) -> ChunkRecord | DigestRecord | None:
             derived_from=[str(k) for k in (loom.get("derived_from") or []) if str(k)],
             valid_at=str(loom.get("valid_at") or ""),
             created_at=str(loom.get("created_at") or ""),
-            source_class=str(loom.get("source_class") or ""),
+            source_class=class_named(loom),
             file=rel_path,
         )
     return None

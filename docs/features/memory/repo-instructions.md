@@ -216,7 +216,9 @@ Ask the agent to put Loom's rules for the repository into its instruction file. 
   stays in place; a file that holds a private key block is not edited;
 - writes the file only while it still holds the text the plan read, and commits nothing;
 - numbers each line it added, rewrote, removed or skipped, and warns with a `!` line about a
-  rule from your private namespace, which anyone who reads the repository will see.
+  rule from your private namespace, which anyone who reads the repository will see;
+- prints an `x Left out <key> (<id>): <reason>` line for each memory in `copied`, so you
+  can review it and write it again with `memory.set` to make it a rule.
 
 Then say, in the same session or a later one:
 

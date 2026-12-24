@@ -1751,7 +1751,7 @@ Write exported evidence chunks and digests into a namespace, re-embedded here an
 | `unchecked` | `int` | Of the skipped, those the blacklist could not check: the request's values are too long for its regexes; sent in a smaller request they are checked, unless one is too long alone, which must be shortened. |
 | `forgotten_chunks` | `list[str]` | Chunks left out because they hold a text a previous deletion refuses, each as `session_id:chunk_index` and counted in `skipped`; two sent chunks can share an id, which is listed once for each one left out. |
 | `forgotten_digests` | `list[str]` | Digests left out because they hold a text a previous deletion refuses, each as its `session_id` and counted in `skipped`; two sent digests can share a session id, which is listed once for each one left out. |
-| `copied_chunks` | `list[str]` | Chunks left out because they name a class of copied text (`source_class`) that this namespace would read as its own, from the rows they are linked to and their source, each as `session_id:chunk_index` and counted in `skipped`: an import… |
+| `copied_chunks` | `list[str]` | Chunks left out because they name a class of copied text, or none (`source_class`), and this namespace would read them as its own (every live head of a memory they are linked to is Loom's own, or they are linked to none), each as… |
 | `copied_digests` | `list[str]` | As `copied_chunks`, for digests, each as its `session_id`. |
 
 ## `memory.inspect`

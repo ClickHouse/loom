@@ -520,7 +520,7 @@ async def _fetch_evidence(
                     line_end=int(c.get("line_end") or 0),
                     created_at=str(c.get("created_at") or ""),
                     source_url=str(c.get("source_url") or ""),
-                    source_class=str(c.get("source_class") or ""),
+                    source_class=okf_ev.class_named(c),
                 )
             )
         cursor = str(resp.get("next_cursor") or "")
@@ -547,7 +547,7 @@ async def _fetch_evidence(
             derived_from=[str(k) for k in (d.get("derived_from") or [])],
             valid_at=str(d.get("valid_at") or ""),
             created_at=str(d.get("created_at") or ""),
-            source_class=str(d.get("source_class") or ""),
+            source_class=okf_ev.class_named(d),
         )
         for d in (resp.get("digests") or [])
     ]
@@ -1272,6 +1272,13 @@ def _files_by_id(items: Iterable[tuple[str, str]]) -> dict[str, list[str]]:
     return held
 
 
+# Why the target left out an item it names, by the prefix of the answer's lists of them.
+_LEFT_OUT = {
+    "forgotten": "refused by a previous deletion",
+    "copied": "copied from outside Loom, and this namespace would read it as its own",
+}
+
+
 async def _import_evidence(
     client: _Client,
     org: str,
@@ -1293,6 +1300,7 @@ async def _import_evidence(
         "edited": 0,
         "skipped": 0,
         "forgotten": 0,
+        "copied": 0,
         "failed": 0,
     }
 
@@ -1351,16 +1359,18 @@ async def _import_evidence(
         for k in ("chunks_written", "links_written", "digests_written", "skipped"):
             totals[k] += int(res.get(k) or 0)
         totals["edited"] += len(res.get("edited") or [])
-        # A call carries chunks or digests, so its answer names ids of one kind.
-        forgotten = [*(res.get("forgotten_chunks") or []), *(res.get("forgotten_digests") or [])]
-        for item, times in Counter(forgotten).items():
-            totals["forgotten"] += times
-            held = files.get(item) or [item]
-            # The answer names an id, not a file: one line a file when every file of the
-            # call that holds the id is left out, else one a left-out item naming them all.
-            names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
-            for name in names:
-                print(f"  skipped {name}: refused by a previous deletion")
+        for kind, reason in _LEFT_OUT.items():
+            # A call carries chunks or digests, so its answer names ids of one kind.
+            left = [*(res.get(f"{kind}_chunks") or []), *(res.get(f"{kind}_digests") or [])]
+            for item, times in Counter(left).items():
+                totals[kind] += times
+                held = files.get(item) or [item]
+                # The answer names an id, not a file: one line a file when every file of
+                # the call that holds the id is left out, else one a left-out item naming
+                # them all.
+                names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
+                for name in names:
+                    print(f"  skipped {name}: {reason}")
     return totals
 
 
@@ -1368,13 +1378,14 @@ def _evidence_line(ev: dict[str, int], chunks: int, digests: int, not_sent: int)
     """What an import prints for the evidence of a bundle that holds `chunks` raw chunks
     and `digests` session digests, `not_sent` of which the import did not send
     (`_split_digests`): those written, then each count that is not zero. The skipped are
-    the items the target skipped, and one it left out for a text deleted there is named
-    apart from them."""
+    the items the target skipped, and one it left out for a text deleted there or for its
+    copied text is named apart from them."""
     counts = (
         (ev["edited"], "chunk(s) edited since export"),
         (not_sent, "digest(s) not sent"),
-        (ev["skipped"] - ev["forgotten"], "skipped"),
+        (ev["skipped"] - ev["forgotten"] - ev["copied"], "skipped"),
         (ev["forgotten"], "refused by a previous deletion"),
+        (ev["copied"], "left out as copied text"),
         (ev["failed"], "FAILED"),
     )
     return (
