@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "body": "{\"query\":\"\\nquery($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: String) {\\n  repository(owner: $owner, name: $name) {\\n    issue(number: $number) {\\n      comments(last: $last, before: $before) {\\n        totalCount\\n        pageInfo { hasPreviousPage startCursor }\\n        nodes {\\n          databaseId body url createdAt isMinimized\\n          author { __typename login ... on User { databaseId } ... on Bot { databaseId } }\\n        }\\n      }\\n    }\\n  }\\n}\\n\",\"variables\":{\"owner\":\"acme\",\"name\":\"handbook\",\"number\":1,\"last\":100,\"before\":null}}"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"data\":{\"repository\":{\"issue\":{\"comments\":{\"totalCount\":2,\"pageInfo\":{\"hasPreviousPage\":false,\"startCursor\":\"c0\"},\"nodes\":[{\"databaseId\":9001,\"body\":\"Done for the last release.\",\"url\":\"https://github.com/acme/handbook/issues/1#issuecomment-9001\",\"createdAt\":\"2026-01-01T01:00:00Z\",\"isMinimized\":false,\"author\":{\"__typename\":\"User\",\"login\":\"acme-dev\",\"databaseId\":502}},{\"databaseId\":9002,\"body\":\"Off topic.\",\"url\":\"https://github.com/acme/handbook/issues/1#issuecomment-9002\",\"createdAt\":\"2026-01-01T01:00:00Z\",\"isMinimized\":true,\"author\":{\"__typename\":\"User\",\"login\":\"acme-ops\",\"databaseId\":503}}]}}}}}"
+  }
+}

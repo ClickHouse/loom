@@ -19,11 +19,13 @@ import {
   addFileType,
   allDocumentsOnly,
   ASSIGN_WORDS,
+  AUTHOR_TAGS_ISSUES_DEFAULT,
   credentialLabel,
   DEFAULT_FILE_TYPES,
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
   fileTypesProblem,
+  GITHUB_INSTALLATION_HELP,
   isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
@@ -243,6 +245,71 @@ export function DatabaseRefusal({
 }
 
 /** The chosen kind's ids and filters, as the server's config for that kind takes them. */
+/** A github source's App: its id, the installation's id and its private key, which a
+ *  password field holds and the add sends as one JSON credential. */
+function GithubCredentialFields({ form, set }: { form: SourceForm; set: SetField }) {
+  return (
+    <>
+      <TextField
+        label="App ID (or client ID)"
+        autoComplete="off"
+        value={form.githubAppId}
+        onChange={(v) => set("githubAppId", v)}
+      />
+      <TextField
+        label="Installation ID"
+        autoComplete="off"
+        value={form.githubInstallationId}
+        onChange={(v) => set("githubInstallationId", v)}
+      />
+      <PasswordField
+        label="App private key (PEM; stored encrypted, never shown again)"
+        value={form.credential}
+        autoComplete="new-password"
+        onChange={(v) => set("credential", v)}
+      />
+      <p className="text-xs text-text-muted">{GITHUB_INSTALLATION_HELP}</p>
+    </>
+  );
+}
+
+/** A github source's repositories, and the ignore lists each of them takes. */
+function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
+  return (
+    <>
+      <TextAreaField
+        id="ksrc-repositories"
+        label="Repositories (owner/name or repository links, one per line)"
+        rows={3}
+        className="font-mono"
+        value={form.repositories}
+        onChange={(v) => set("repositories", v)}
+      />
+      <fieldset className="space-y-3">
+        <legend className="text-sm">Leave out, in every repository (comma-separated)</legend>
+        <TextField
+          label="Issues with these labels"
+          autoComplete="off"
+          value={form.ignoreLabels}
+          onChange={(v) => set("ignoreLabels", v)}
+        />
+        <TextField
+          label="Issues opened by these logins"
+          autoComplete="off"
+          value={form.ignoreIssueAuthors}
+          onChange={(v) => set("ignoreIssueAuthors", v)}
+        />
+        <TextField
+          label="Comments by these logins"
+          autoComplete="off"
+          value={form.ignoreCommentAuthors}
+          onChange={(v) => set("ignoreCommentAuthors", v)}
+        />
+      </fieldset>
+    </>
+  );
+}
+
 function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
   if (linearTeams(form)) return <LinearTeamFields form={form} set={set} restricted={restricted} />;
   if (notionWorkspace(form))
@@ -328,6 +395,8 @@ function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetFie
       );
     case "slack":
       return <SlackFields form={form} set={set} />;
+    case "github":
+      return <GithubFields form={form} set={set} />;
   }
 }
 
@@ -670,7 +739,7 @@ export function SourceRegistrationFields({
         )}
         {!worker && (
           <>
-            {connected && form.kind !== "recording" && form.kind !== "slack" ? (
+            {connected && form.kind !== "recording" && form.kind !== "slack" && form.kind !== "github" ? (
               <>
                 <SourceAccountField kind={form.kind} account={account} />
                 {destination?.hint && <p className="text-xs text-text-muted">{destination.hint}</p>}
@@ -685,7 +754,9 @@ export function SourceRegistrationFields({
                     options={LINEAR_CREDENTIAL_OPTIONS}
                   />
                 )}
-                {linearApp(form) ? (
+                {form.kind === "github" ? (
+                  <GithubCredentialFields form={form} set={set} />
+                ) : linearApp(form) ? (
                   <>
                     <TextField
                       label="Client ID"
@@ -805,7 +876,12 @@ export function SourceRegistrationFields({
         )}
         {/* A connected account's source takes no kind options. */}
         {form.credentialMode === "shared" && (
-          <SourceAuthorTags value={form.authorTags} onChange={(v) => set("authorTags", v)} id="ksrc-author-tags" />
+          <SourceAuthorTags
+            value={form.authorTags}
+            onChange={(v) => set("authorTags", v)}
+            id="ksrc-author-tags"
+            defaultLabel={form.kind === "github" ? AUTHOR_TAGS_ISSUES_DEFAULT : undefined}
+          />
         )}
         {form.credentialMode === "shared" && form.kind === "gdrive" && (
           <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />

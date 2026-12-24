@@ -40,7 +40,12 @@ from server.knowledge.domain.kinds.issues import (
     IssueRecord,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
-from server.knowledge.domain.sources import GITHUB_SOURCE_MIGRATION, IGNORE_LISTS, ITEM_FIELDS
+from server.knowledge.domain.sources import (
+    GITHUB_SOURCE_MIGRATION,
+    IGNORE_LISTS,
+    ITEM_FIELDS,
+    KnowledgeSource,
+)
 
 ADDRESS_ROOT = "github://"
 ITEM_TYPE = "issue_thread"
@@ -121,6 +126,15 @@ def synced_at(detail: Mapping[str, Any], source_uri: str) -> datetime | None:
         return None
     entry = repositories.get(f"{found['owner']}/{found['repo']}")
     return parse_iso_aware(entry.get("listed_at")) if isinstance(entry, Mapping) else None
+
+
+def repositories_of(src: KnowledgeSource) -> dict[str, Mapping[str, Any]]:
+    """Each `repository` item of the source by its id, `owner/name` lower-cased."""
+    return {
+        str(item["id"]): item
+        for item in src.items
+        if item.get("type") == "repository" and item.get("id")
+    }
 
 
 def repo_id_of(state: Mapping[str, Any]) -> int | None:
@@ -402,6 +416,7 @@ __all__ = [
     "record_of",
     "repo_id_in",
     "repo_id_of",
+    "repositories_of",
     "revision",
     "synced_at",
     "tags",

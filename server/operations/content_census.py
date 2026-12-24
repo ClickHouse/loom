@@ -1040,6 +1040,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceChannel.proposed_since": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceChannel.read_floor": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceChannel.read_from": "time",
+    "server.knowledge.api.models_sources:KnowledgeSourceCheck.detail": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceCheckOutput.missing_scope": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceCheckOutput.summary": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceCrawlProof.read_scopes": "config",

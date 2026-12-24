@@ -406,3 +406,69 @@ describe("EditSourceItemsDialog", () => {
     expect(callbacks.onClose).toHaveBeenCalledOnce();
   });
 });
+
+describe("a GitHub source's edit", () => {
+  const GITHUB: KnowledgeSource = {
+    ...SOURCE,
+    name: "issues",
+    kind: "github",
+    credential_mode: "shared",
+    owned_by_caller: false,
+    access: "namespace",
+    items: [{ type: "repository", id: "acme/api", owner: "acme", name: "api" }],
+    include: [],
+  };
+  const unattested = () =>
+    new ApiError({
+      status: 422,
+      code: "BAD_CONFIG",
+      message:
+        "private repositories need a person's attestation that this namespace's readers are their intended audience: acme/secret",
+      detail: { reason: "private_not_attested", repositories: ["acme/secret"] },
+    });
+  const statement =
+    "I confirm this namespace's readers are the intended audience of these private repositories: acme/secret";
+
+  it("adds a repository by name, and resends a refused one with the statement once ticked", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] } });
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(unattested()).mockResolvedValueOnce(UPDATED);
+    const { onClose } = open(GITHUB);
+    const field = screen.getByLabelText(/^Repositories to add/);
+    fireEvent.input(field, { target: { value: "acme/api" } });
+    expect(screen.getByText(/Already a repository of this source: acme\/api/)).toBeVisible();
+    fireEvent.input(field, { target: { value: "https://github.com/acme/secret" } });
+    await review();
+    expect(parseKnowledgeSourceLinks).not.toHaveBeenCalled();
+    expect(await screen.findByText(/1 repository to add/)).toBeVisible();
+    const save = screen.getByRole("button", { name: "Save changes" });
+    await userEvent.click(save);
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+      add_items: [{ type: "repository", owner: "acme", name: "secret" }],
+    });
+    const box = await screen.findByRole("checkbox", { name: statement });
+    expect(save).toBeDisabled();
+    expect(await axeViolations(document.body)).toEqual([]);
+    await userEvent.click(box);
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({
+      add_items: [{ type: "repository", owner: "acme", name: "secret" }],
+      kind_options: { private_repositories_attested: true },
+    });
+  });
+
+  it("asks again once the repositories change", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] } });
+    vi.mocked(updateKnowledgeSource).mockRejectedValue(unattested());
+    open(GITHUB);
+    const field = screen.getByLabelText(/^Repositories to add/);
+    fireEvent.input(field, { target: { value: "acme/secret" } });
+    await review();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: statement }));
+    fireEvent.input(field, { target: { value: "acme/secret acme/web" } });
+    expect(screen.queryByRole("checkbox", { name: statement })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+});

@@ -8,20 +8,26 @@ export function SourceAuthorTags({
   onChange,
   stored = "default",
   id,
+  defaultLabel,
 }: {
   value: AuthorTagsChoice;
   onChange: (value: AuthorTagsChoice) => void;
   /** The value the source holds: one it holds is never sent back to the kind's default. */
   stored?: AuthorTagsChoice;
   id: string;
+  /** The kind default's label, for a kind whose default is not off. */
+  defaultLabel?: string;
 }) {
+  const choices = authorTagsChoices(stored).map((c) =>
+    c.value === "default" && defaultLabel ? { ...c, label: defaultLabel } : c,
+  );
   return (
     <div>
       <Select
         label={AUTHOR_TAGS_LABEL}
         value={value}
         onSelect={(v) => onChange(v as AuthorTagsChoice)}
-        options={authorTagsChoices(stored)}
+        options={choices}
         aria-describedby={`${id}-help`}
       />
       <p id={`${id}-help`} className="mt-1 text-xs text-text-muted">

@@ -1049,6 +1049,24 @@ class KnowledgeSourceTraversal(BaseModel):
     ancestry_unknown: int = 0
 
 
+# The longest detail of one checklist line, and the most lines a check answers.
+CHECK_DETAIL_MAX = 300  # not a setting: wire contract
+CHECKS_MAX = 20  # not a setting: wire contract
+
+
+class KnowledgeSourceCheck(BaseModel):
+    """One line of a check's checklist, in the order the check ran its steps."""
+
+    # The step: credential, permissions, repositories, private_repositories, issues or
+    # mode (github).
+    name: str = Field(max_length=40)
+    # passed; refused, which refuses the call; attention: a person has something to do
+    # before the source is saved.
+    outcome: Literal["passed", "refused", "attention"]
+    # What the step found, in plain text: never a key, a token or an issue's text.
+    detail: str = Field("", max_length=CHECK_DETAIL_MAX)
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -1089,6 +1107,9 @@ class KnowledgeSourceProbe(BaseModel):
     # whether it is the installation's (named by the pages of the installation's list
     # the probe read, or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
+    # The check's lines, in order; [] for a kind that states none (every kind but github).
+    # A refused call carries the lines it reached in its error's `detail.checks`.
+    checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
 
 
 class KnowledgeSourceFollow(BaseModel):
@@ -3560,6 +3581,9 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # the installation's (named by the pages of the installation's list the probe read,
     # or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
+    # The check's lines, in order, those it reached when it failed included; [] for a kind
+    # that states none (every kind but github).
+    checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
 
 
 class KnowledgeSourceRotateInput(PerItemInput, AudienceInput):
