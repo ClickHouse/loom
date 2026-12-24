@@ -8732,6 +8732,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
@@ -8843,6 +8846,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "formats": "",
         "include_turns": "",
         "kinds": "",
@@ -21071,6 +21077,7 @@ class DocSetSpec(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     date: NotRequired[Optional[Literal["modified", "created"]]]
+    facets: NotRequired[Optional[dict[str, Any]]]
 
 
 class InsightsQueryBody(TypedDict, total=False):
@@ -25058,8 +25065,12 @@ class KnowledgeQueryInput(TypedDict, total=False):
 
 class QueryDataset(TypedDict, total=False):
     alias: NotRequired[str]
-    source_uri: Required[str]
-    dataset_id: Required[str]
+    kind: NotRequired[Literal["dataset", "facets"]]
+    source_uri: NotRequired[Optional[str]]
+    dataset_id: NotRequired[Optional[str]]
+    sources: NotRequired[Optional[list[str]]]
+    kinds: NotRequired[Optional[list[str]]]
+    fields: NotRequired[Optional[list[str]]]
 
 
 class QueryFilter(TypedDict, total=False):
@@ -26000,6 +26011,9 @@ class KnowledgeSearchInput(TypedDict, total=False):
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
     expand: NotRequired[Optional["ExpandRequest"]]
+    facets: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[list[str]]]
+    facet_values: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26099,6 +26113,9 @@ class KnowledgeSearchBody(TypedDict, total=False):
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
     expand: NotRequired[Optional["ExpandRequest"]]
+    facets: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[list[str]]]
+    facet_values: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26124,6 +26141,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     columns: NotRequired[Optional[list[str]]]
     rows: NotRequired[Optional[list[list[Any]]]]
     constants: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[dict[str, "FacetFieldCounts"]]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -26194,6 +26212,7 @@ class SearchHit(TypedDict, total=False):
     hidden: NotRequired[str]
     linked: NotRequired[Optional[list["LinkedItem"]]]
     linked_cut: NotRequired[Optional["NodeCut"]]
+    facets: NotRequired[Optional[dict[str, list[str]]]]
 
 
 class Alternate(TypedDict, total=False):
@@ -26296,6 +26315,18 @@ class GlossaryDefinition(TypedDict, total=False):
     version: Required[int]
     promotion_event: Required[str]
     content_sha256: Required[str]
+
+
+class FacetFieldCounts(TypedDict, total=False):
+    values: Required[list["FacetValueCount"]]
+    other_count: Required[int]
+    distinct_values: Required[int]
+    missing: Required[int]
+
+
+class FacetValueCount(TypedDict, total=False):
+    value: Required[str]
+    count: Required[int]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
@@ -26746,6 +26777,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     missing_scope: NotRequired[str]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
+    checks: NotRequired[list["KnowledgeSourceCheck"]]
 
 
 class KnowledgeSourceChannel(TypedDict, total=False):
@@ -26777,6 +26809,14 @@ class KnowledgeSourceRepository(TypedDict, total=False):
     id: NotRequired[int]
     private: NotRequired[bool]
     installed: NotRequired[bool]
+
+
+class KnowledgeSourceCheck(TypedDict, total=False):
+    "One line of a check's checklist, in the order the check ran its steps."
+
+    name: Required[str]
+    outcome: Required[Literal["passed", "refused", "attention"]]
+    detail: NotRequired[str]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -26836,6 +26876,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     missing_scope: NotRequired[str]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
+    checks: NotRequired[list["KnowledgeSourceCheck"]]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -27161,6 +27202,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     too_large: NotRequired[int]
     comments_cut: NotRequired[int]
     comments_unread: NotRequired[int]
+    skipped_blocks: NotRequired[dict[str, int]]
     secrets_masked: NotRequired[int]
     secrets_held: NotRequired[int]
     documents_refused: NotRequired[int]
@@ -27507,6 +27549,8 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     slack_private_channels: NotRequired[bool]
     revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
     extractor_defaults: NotRequired[Optional[list["ExtractorDefault"]]]
+    facet_fields: NotRequired[Optional[list["FacetFieldDeclared"]]]
+    facet_count_fields_max: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceEntry(TypedDict, total=False):
@@ -27612,6 +27656,11 @@ class ExtractorDefault(TypedDict, total=False):
 
     id: Required[str]
     version: Required[int]
+
+
+class FacetFieldDeclared(TypedDict, total=False):
+    field: Required[str]
+    types: Required[list[str]]
 
 
 class KnowledgeSourceListOrgInput(TypedDict, total=False):
@@ -43419,6 +43468,9 @@ class SearchQueryInput(TypedDict, total=False):
     brute_force: NotRequired[bool]
     rerank: NotRequired[str]
     expand: NotRequired[Optional["ExpandRequest"]]
+    facets: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[list[str]]]
+    facet_values: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -43493,6 +43545,9 @@ class SearchQueryBody(TypedDict, total=False):
     brute_force: NotRequired[bool]
     rerank: NotRequired[str]
     expand: NotRequired[Optional["ExpandRequest"]]
+    facets: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[list[str]]]
+    facet_values: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -43505,6 +43560,7 @@ class SearchQueryOutput(TypedDict, total=False):
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     searched: NotRequired[str]
+    facet_counts: NotRequired[Optional[dict[str, "FacetFieldCounts"]]]
     applied: NotRequired[list["Applied"]]
     abstain_code: NotRequired[Optional[str]]
     set_changed: NotRequired[Optional[bool]]
@@ -43955,6 +44011,7 @@ class SessionListInput(TypedDict, total=False):
     repo: NotRequired[str]
     branch: NotRequired[str]
     limit: NotRequired[int]
+    fields: NotRequired[Optional[list[str]]]
     cursor: NotRequired[str]
 
 
@@ -43970,6 +44027,7 @@ class SessionListBody(TypedDict, total=False):
     repo: NotRequired[str]
     branch: NotRequired[str]
     limit: NotRequired[int]
+    fields: NotRequired[Optional[list[str]]]
     cursor: NotRequired[str]
 
 

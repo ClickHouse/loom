@@ -820,22 +820,26 @@ Each adapter in `tests/integration/native_conformance.py` reads through the call
 kind's sync makes, replaying `tests/fixtures/native_conformance/<kind>/`. A kind whose
 sync reads its whole listing in one call is listed in pages of two. The `repository`
 adapter replays the documents leg's git reads (`head_sha`, `ls_tree_blobs`,
-`show_file`) as calls by those names. A word no adapter proves stays unproven on every
-card:
+`show_file`) as calls by those names. The `github` adapter walks each epoch as a turn
+does, by `updated_at` from the stamp the epoch before left, proves a deletion by the
+issue's own lookup, records the installation's read-only permissions as its granted
+scopes, and replays the fresh read of a cited issue as its live operation. A word no
+adapter proves stays unproven on every card:
 
-- `identities` and `live_ops`: no adapter records an identity reader or a live
-  operation.
-- `service_auth`: no recording holds the granted scopes, from which the criterion reads
-  a read-only credential.
+- `identities`: no adapter records an identity reader.
+- `live_ops`: only the `github` adapter records a live operation.
+- `service_auth`: only the `github` recording holds the granted scopes, from which the
+  criterion reads a read-only credential.
 - `subscriptions`: the word has no criterion.
 
-| Kind         | Proven                                                                             | Also unproven                                                               |
-| ------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions` | `complete_enumeration`                                                      |
-| `linear`     | `listing`, `revisions`, `removal_evidence`                                         | `list_changes`, `complete_enumeration`, `document_permissions`              |
-| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                         | —                                                                           |
-| `repository` | `listing`, `revisions`, `complete_enumeration`                                     | `list_changes`, `removal_evidence`                                          |
-| `slack`      | `listing`, `removal_evidence`                                                      | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
+| Kind         | Proven                                                                                                         | Also unproven                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions`                             | `complete_enumeration`                                                      |
+| `github`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `complete_enumeration`, `service_auth`, `live_ops` | —                                                                           |
+| `linear`     | `listing`, `revisions`, `removal_evidence`                                                                     | `list_changes`, `complete_enumeration`, `document_permissions`              |
+| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                                                     | —                                                                           |
+| `repository` | `listing`, `revisions`, `complete_enumeration`                                                                 | `list_changes`, `removal_evidence`                                          |
+| `slack`      | `listing`, `removal_evidence`                                                                                  | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
 
 Why each of those stays unproven:
 

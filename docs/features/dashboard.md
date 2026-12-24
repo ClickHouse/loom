@@ -1108,6 +1108,8 @@ at their dates, each with a **Private** badge. Only their owner is sent them.
 - **Filters, search and Recently deleted** show the notes that match, counted apart. A search
   returns at most three by similarity, and up to 50 that hold the words typed. When the team
   has no strong match, the low-confidence notice speaks of the team's memories alone.
+- **The header search** lists up to three that match among its best matches, each with the
+  badge. One opens in the namespace that holds it.
 - **More than 50.** The list first carries the newest 50. **Show all your private notes** reads
   the others.
 - **Bulk actions leave them out.** A private note has no checkbox, and while memories are
@@ -2123,7 +2125,16 @@ page, with its query string. There a person can:
   collection the server also reads the collections inside it that the person reads, which
   the panel's hint names when the Library lists one, the panel says how many it left out
   past the server's cap, and a hit of one of them says which one it is in; each hit is cited by its revision and place, in lines, a key, pages
-  or slides, or rows, and opens its document.
+  or slides, or rows, and opens its document. Beside its filters, a facets panel lists the
+  [facet fields](knowledge.md#facets) the place's sources declare: each counted field's
+  values with how many readable items that pass the filters hold each, a value that
+  filters by itself, and a control by type for a field it does not count, under **More
+  fields**. Every pick that no control shows is listed with a remove button: under a
+  counted field, a bound set before it was counted; under a field it does not count, a
+  value its range control cannot hold. A pick of a field the place does not declare, such
+  as one kept from another place, is listed as not applied and is not sent, since the
+  search would be refused for it. `?passage_facets=` holds the picks. A later page of the
+  hits asks no counts and keeps those of the first.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;
 **Ask AI** beside the page narrows it), a tree beside the documents lists where they can

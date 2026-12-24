@@ -115,6 +115,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
+    document_facets,
     document_removals,
     documents,
     held_items,
@@ -1727,6 +1728,25 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "team",
         ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A search's facet counts admit a mirror's copies by the list each group carries, and
+    # count them by the admission term that picks the copies of the admitted lists.
+    "facet counts' access-list groups": lambda c: document_facets.mirror_groups(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}"],
+        {"org": "acme", "nss": ["acl-mirror"]},
+        mirrors=["acl-mirror"],
+        source_tags=["source-id:s1"],
+        coarse=["anyone"],
+        groups=2,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "facet counts over admitted mirrored copies": lambda c: document_facets.counts(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}", document_facets.admission_sql()],
+        {"org": "acme", "nss": ["docs", "acl-mirror"]},
+        fields=["component"],
+        values=10,
+        mirrors=True,
         ch=c,  # type: ignore[arg-type]
     ),
 }

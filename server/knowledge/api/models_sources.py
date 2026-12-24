@@ -42,6 +42,7 @@ from server.knowledge.api.models_contract import (
     ModesField,
     TermsField,
 )
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -1048,6 +1049,24 @@ class KnowledgeSourceTraversal(BaseModel):
     ancestry_unknown: int = 0
 
 
+# The longest detail of one checklist line, and the most lines a check answers.
+CHECK_DETAIL_MAX = 300  # not a setting: wire contract
+CHECKS_MAX = 20  # not a setting: wire contract
+
+
+class KnowledgeSourceCheck(BaseModel):
+    """One line of a check's checklist, in the order the check ran its steps."""
+
+    # The step: credential, permissions, repositories, private_repositories, issues or
+    # mode (github).
+    name: str = Field(max_length=40)
+    # passed; refused, which refuses the call; attention: a person has something to do
+    # before the source is saved.
+    outcome: Literal["passed", "refused", "attention"]
+    # What the step found, in plain text: never a key, a token or an issue's text.
+    detail: str = Field("", max_length=CHECK_DETAIL_MAX)
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -1088,6 +1107,9 @@ class KnowledgeSourceProbe(BaseModel):
     # whether it is the installation's (named by the pages of the installation's list
     # the probe read, or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
+    # The check's lines, in order; [] for a kind that states none (every kind but github).
+    # A refused call carries the lines it reached in its error's `detail.checks`.
+    checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
 
 
 class KnowledgeSourceFollow(BaseModel):
@@ -1582,6 +1604,13 @@ class KnowledgeSourceSync(BaseModel):
         description="Drive only, with `kind_options.include_comments`: the files the last "
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
+    )
+    skipped_blocks: dict[str, int] = Field(
+        default_factory=dict,
+        description="notion only: the blocks the pages the last sync pass wrote left out, "
+        "summed by block type (child_database, file, pdf, audio, ...); a page's own count is "
+        "its copy's `skipped_blocks` metadata. Empty for other kinds and when no page the "
+        "pass wrote left one out.",
     )
     secrets_masked: int = Field(
         default=0,
@@ -2332,6 +2361,14 @@ class KnowledgeSourceListOutput(AudienceEcho):
         None,
         description="The reference extractors Loom ships, by id and version, sorted by id: "
         "a profile names one as {default: id}.",
+    )
+    # The facets the namespace's active sources declare, by field, each with the value
+    # types they declare it as; empty when none does, null when they could not be read.
+    facet_fields: list[FacetFieldDeclared] | None = Field(default_factory=list)
+    facet_count_fields_max: int | None = Field(
+        None,
+        description="The most fields one facet_counts request may count: the setting "
+        "knowledge_facet_count_max_fields.",
     )
 
 
@@ -3160,9 +3197,9 @@ class KnowledgeSourceDocument(BaseModel):
     )
     time_precision: str = Field(
         default="",
-        description="Its turn map's precision: turn, marker or section; '' with no map (as "
-        "for a document that is no meeting or chat) or for a caller not shown the source's "
-        "details.",
+        description="Its turn map's precision: turn, marker or section (a page store's page, "
+        "whose map holds its blocks' authors, is section); '' with no map (as for a document "
+        "that is no meeting, chat or page) or for a caller not shown the source's details.",
     )
 
     @model_serializer(mode="wrap")
@@ -3544,6 +3581,9 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # the installation's (named by the pages of the installation's list the probe read,
     # or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
+    # The check's lines, in order, those it reached when it failed included; [] for a kind
+    # that states none (every kind but github).
+    checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
 
 
 class KnowledgeSourceRotateInput(PerItemInput, AudienceInput):

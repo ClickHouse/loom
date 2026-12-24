@@ -12,6 +12,7 @@ from server.core.datetimes import utc_now
 from server.insights.api.models_session import SessionListInput, SessionListOutput, SessionListRow
 from server.insights.app.session_receipt import session_principals
 from server.observability.otel import set_session_attributes
+from server.operations.read_projection import resolve
 from server.tasks.app import coding_sessions
 
 # As long as a closed run's live state is kept (`loom.run_state`'s TTL).
@@ -20,7 +21,9 @@ _LISTED_FOR = timedelta(days=30)  # not a setting: follows the table's TTL
 
 async def handle_session_list(input: SessionListInput) -> SessionListOutput:
     org = input.org
-    # What a cursor is bound to; `limit` may change from page to page.
+    # An unknown field is refused before any read, also where the list would be empty.
+    keep = resolve(SessionListRow, input.fields, always=frozenset({"session_id"}))
+    # What a cursor is bound to; `limit` and `fields` may change from page to page.
     filters = {
         "org": org,
         "namespace": input.namespace,
@@ -64,7 +67,7 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
     if len(found) > input.limit:
         last = page[-1]
         next_cursor = encode_keyset(Keyset(last.last_ts, last.session_id, until), filters)
-    return SessionListOutput(
+    out = SessionListOutput(
         sessions=[
             SessionListRow(
                 session_id=s.session_id,
@@ -80,3 +83,6 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
         ],
         next_cursor=next_cursor,
     )
+    for row in out.sessions:
+        row._projection = keep
+    return out
