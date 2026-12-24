@@ -2338,6 +2338,12 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
   set carries per-item entries. Under the Postgres memory authority it fails while any
   label set carries them, read from Postgres, since ClickHouse may not yet hold every row
   Postgres committed. Erase those rows first, or roll forward instead.
+- `rollback_per_item_reads`, below the release that records per-item reads, warns while
+  any is held. Each names the person who read a mirrored document and the document's
+  address. The older build purges a document without deleting its item reads, and under
+  the Postgres memory authority none of its erasures or org deletions reads
+  `loom.run_read_items`. What it leaves stays until it expires,
+  `run_reads_retention_days` after its last read.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

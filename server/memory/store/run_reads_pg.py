@@ -2,7 +2,7 @@
 ClickHouse: one statement a reply, which stores nothing for a row already held. Item
 entries and their markers go to `loom.run_read_items`, whose key holds the item, the person
 read as and the delegator: a repeated one moves its read time and expiry forward
-(`insert_items`), so the stored time is the newest read. Every committed row is seen by
+(`record`), so the stored time is the newest read. Every committed row is seen by
 every read, so the markers need no read of their own beyond the same `SELECT`. A writer
 identity's rows and markers count only within the window that starts at `since`.
 `pg_retention_sweep` deletes the rows past `expires_at`.
@@ -157,18 +157,12 @@ async def insert(rows: Sequence[dict[str, Any]]) -> None:
         await pg.execute(_INSERT, *_columns(rows))
 
 
-async def insert_items(rows: Sequence[dict[str, Any]]) -> None:
-    """Write item entries or their markers in one statement: a row already held takes the
-    later of the two read times and expiries. Rows that repeat a key go as one, with the
-    latest times, since one statement may not update a row twice: the recorder sends
-    each key once, a direct caller may not. Refused (422) before any statement for text
-    Postgres cannot store."""
-    if rows:
-        await pg.execute(_INSERT_ITEMS, *_item_columns(rows))
-
-
 async def record(rows: Sequence[dict[str, Any]], items: Sequence[dict[str, Any]]) -> None:
-    """A reply's namespace rows and item entries in one transaction."""
+    """A reply's namespace rows and its item entries or their markers in one transaction.
+    An item row already held takes the later of the two read times and expiries; item
+    rows that repeat a key go as one, with the latest times, since one statement may not
+    update a row twice. Refused (422) before any statement for text Postgres cannot
+    store."""
     if not items:
         await insert(rows)
         return

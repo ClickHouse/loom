@@ -11,9 +11,13 @@ namespace default label exists. Below the release that checks a label's per-item
 (`label_scope.PER_ITEM_LABEL_MIGRATION`) a build would serve a row whose label carries
 items to every reader its other entries admit, so the check refuses while a shadow row's
 label set carries items, and under the Postgres memory authority while any label set
-carries items. Every line reads ClickHouse with the deployment's credentials, except the
-label sets, which it reads from Postgres under that memory authority; none needs a
-running server (docs/operations/upgrades.md).
+carries items. Below the release that records per-item reads
+(`label_scope.PER_ITEM_MIGRATION`) a build's document purge leaves the item reads of a
+purged document, and under the Postgres memory authority its erasures leave every item
+read, so the check warns while any exists. Every line reads ClickHouse with the
+deployment's credentials, except the label sets and the item reads, which it reads from
+Postgres under that memory authority; none needs a running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from server.core.label_scope import (
     LABEL_READER_MIGRATION,
     LABELLED_TABLES,
     PER_ITEM_LABEL_MIGRATION,
+    PER_ITEM_MIGRATION,
 )
 from server.settings import settings
 
@@ -87,6 +92,11 @@ SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(defa
 _ITEM_LABEL_SETS = "SELECT DISTINCT label_set_id FROM loom.label_sets WHERE item_set_id != 0"
 # Whether a label set carries items, in the Postgres twin.
 _PG_ITEM_LABEL_SET = "SELECT 1 FROM loom.label_sets WHERE item_set_id != 0 LIMIT 1"
+
+# The per-item reads, which name the people who read and the documents read.
+_ITEM_READS = "SELECT count() AS n FROM loom.run_reads WHERE kind = 'item' AND expires_at > now()"
+# Whether a per-item read is held, in the Postgres twin.
+_PG_ITEM_READS = "SELECT 1 FROM loom.run_read_items LIMIT 1"
 
 # The shadow rows of one labelled table by label set: row metadata alone.
 _SHADOW_ROWS_BY_SET = """
@@ -230,8 +240,9 @@ def _label_state_line(query: Query) -> Line:
     return ("rollback_label_state", PASS, "no labelled state")
 
 
-def _pg_label_sets(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """`sql` on the Postgres twin, where the label sets live under its authority."""
+def _pg_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`sql` on the Postgres twin, where the label sets and the item reads live under its
+    authority."""
 
     async def read(conn: Any) -> list[dict[str, Any]]:
         return [dict(r) for r in await conn.fetch(sql)]
@@ -280,6 +291,40 @@ def _per_item_line(query: Query, pg_query: Query | None) -> Line:
     )
 
 
+def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
+    """WARN while per-item reads are held: an older build's document purge leaves those of
+    a purged document, and under the Postgres memory authority (`pg_query`) it erases
+    none, so they keep the people and documents they name until they expire."""
+    try:
+        if pg_query is None:
+            n = int(query(_ITEM_READS, {})[0]["n"])
+            found = (
+                f"{n} per-item read(s) are held, and a build below migration "
+                f"{PER_ITEM_MIGRATION} purges a document without deleting its item reads"
+                if n
+                else ""
+            )
+        elif pg_query(_PG_ITEM_READS, {}):
+            found = (
+                "per-item reads are held in loom.run_read_items, which a build below "
+                f"migration {PER_ITEM_MIGRATION} never erases: none of its erasure steps, "
+                "org deletion or document purge reads that table"
+            )
+        else:
+            found = ""
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_per_item_reads", WARN, f"could not read the per-item reads: {e}")
+    if not found:
+        return ("rollback_per_item_reads", PASS, "no per-item read is held")
+    days = int(settings.run_reads_retention_days)
+    return (
+        "rollback_per_item_reads",
+        WARN,
+        f"{found}. The ones it leaves keep the people and document addresses they name "
+        f"until they expire, run_reads_retention_days ({days} days) after their last read.",
+    )
+
+
 def rollback_checks(
     target_schema: int,
     *,
@@ -291,16 +336,16 @@ def rollback_checks(
 ) -> list[Line]:
     """The `rollback_*` doctor lines for a rollback to a build at `target_schema`. Each
     statement reads with sequential consistency; a line whose read fails FAILs (the
-    registered bots' WARN says it could not read them), so the check never passes on an
-    unread store. `query` and `now_ms` stand in for ClickHouse and the clock in tests,
-    `pg_query` for Postgres under its authority."""
+    registered bots' and the per-item reads' WARNs say they could not read them), so the
+    check never passes on an unread store. `query` and `now_ms` stand in for ClickHouse
+    and the clock in tests, `pg_query` for Postgres under its authority."""
     import time
 
     run: Query = query or (lambda sql, params: _doctor_ch_query(settings, sql, params))
-    pg_read = (pg_query or _pg_label_sets) if pg.enabled() else None
+    pg_read = (pg_query or _pg_rows) if pg.enabled() else None
     now = int(time.time() * 1000) if now_ms is None else now_ms
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= PER_ITEM_LABEL_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= PER_ITEM_MIGRATION:
         return lines
     with sequential_reads():
         if target_schema < LABEL_MIGRATION:
@@ -308,5 +353,7 @@ def rollback_checks(
             lines.append(_registered_line(run))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(run))
-        lines.append(_per_item_line(run, pg_read))
+        if target_schema < PER_ITEM_LABEL_MIGRATION:
+            lines.append(_per_item_line(run, pg_read))
+        lines.append(_item_reads_line(run, pg_read))
     return lines

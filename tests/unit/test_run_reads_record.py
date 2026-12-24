@@ -568,6 +568,34 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
     assert (await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))).incomplete
 
 
+def _parent(key: str, parent: str) -> dict[str, Any]:
+    return {"run_key": key, "kind": "parent", "namespace": parent, "incarnation": 0, "audience": ""}
+
+
+@pytest.mark.parametrize(
+    ("levels", "chain"),
+    [
+        ({"run:r2": "run:s-1"}, ("run:r2", "run:s-1")),
+        ({"run:r2": "run:r1", "run:r1": "run:s-1"}, ("run:r2", "run:r1", "run:s-1")),
+    ],
+)
+async def test_a_run_that_continues_the_session_run_is_held_by_its_incomplete_marker(
+    store: _CH, levels: dict[str, str], chain: tuple[str, ...]
+) -> None:
+    """A `parent` row that names the MCP session's run, at any depth, makes it a run of
+    the chain, read once with the first level: its incomplete marker marks the run, as it
+    does without the session run among the extra keys."""
+    for key, parent in levels.items():
+        store.levels[key] = [_parent(key, parent)]
+    store.marked = [{"run_key": "run:s-1", "kind": "incomplete"}]
+    got = await run_reads.reads_of(ORG, "run:r2", extra_keys=("run:s-1", "wid:tok:jti-2"))
+    assert got.chain == chain and got.incomplete
+    # The begin row, one statement a level read, and the markers.
+    assert len(store.reads) == len(levels) + 2
+    marker_keys = next(p["keys"] for sql, p in store.params if "DISTINCT" in sql)
+    assert marker_keys == [*chain, "wid:tok:jti-2"]
+
+
 def _level_rows(kind: str, n: int) -> list[dict[str, Any]]:
     return [
         {

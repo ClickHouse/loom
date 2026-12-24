@@ -65,6 +65,24 @@ def test_a_mirror_read_with_no_item_entry_is_named() -> None:
     assert got.mirror_without_items == (SECOND,)
 
 
+def test_a_mirror_whose_only_item_entry_is_another_contexts_is_named() -> None:
+    """An entry dropped for its context covers no mirror: the namespace row that names
+    the mirror is a read no kept item entry records."""
+    other = _entry(WID, "bo@example.com", "g1")
+    got = rules.item_evidence(
+        (other,),
+        (f"{MIRROR}#0",),
+        incomplete=False,
+        writer_key=WID,
+        context=("ana@example.com", "g1"),
+    )
+    assert got.entries == () and got.mirror_without_items == (MIRROR,)
+    kept = rules.item_evidence(
+        (other,), (f"{MIRROR}#0",), incomplete=False, writer_key=WID, context=None
+    )
+    assert kept.entries == (other,) and kept.mirror_without_items == ()
+
+
 def _reads(*items: ItemEntry) -> RunReads:
     return RunReads(
         run_key="run:r1",

@@ -274,16 +274,16 @@ def item_evidence(
     """The item evidence of a run record's item entries and namespace `entries`. An entry
     under the writer identity key `writer_key` attributes only when its (delegator,
     audience) is `context`, the write's own, for a writer that keeps contexts apart (None
-    for any other); an entry under a hold key attributes whatever its context. `truncated`:
+    for any other); an entry under a hold key attributes whatever its context. A mirror a
+    namespace entry names is without items unless a kept entry is of it. `truncated`:
     whether a level of those reads held more item entries than it returned."""
-    items = tuple(items)
     kept = tuple(
         e
         for e in items
         if context is None or e.key != writer_key or (e.delegator, e.audience) == context
     )
     named = {ns for e in entries if naming.is_mirror_name(ns := ns_of(e))}
-    held = {e.item.mirror for e in items}
+    held = {e.item.mirror for e in kept}
     return ItemEvidence(kept, incomplete, tuple(sorted(named - held)), truncated)
 
 

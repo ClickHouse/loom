@@ -195,7 +195,7 @@ def writer_key(p: Principal | None, auth: AuthInfo | None) -> str:
     return f"{WRITER_KEY_PREFIX}{w}" if w else ""
 
 
-def reader_person(auth: AuthInfo) -> str:
+def person_read_as(auth: AuthInfo) -> str:
     """The person a request's item reads are made as: the person a delegated or strict
     acting-for read reads as, '' for a bot reading under its own roles, else the person
     of the caller's own credential (`reader_subject`)."""
@@ -264,16 +264,18 @@ async def record_reply(
         _refuse(p, "store_unavailable" if p.rule == "bot" else "store", e)
         return
     writer = writer_key(p, auth) if items_recorded() else ""
-    # An item may sit in a served shadow row's item set as well as in a noted document.
-    noted_items = bool(served.items or served.label_sets or served.fallback_shadows)
-    if not keys and not (writer and noted_items):
+    if not keys and not (writer and _may_hold_items(served)):
         return  # no run, and no item read noted: nothing to record
     if state == "lost":
         await _failed(org, p, keys, ident, "fleet")
         return
     names = _served_names(op, namespace, served, answer)
-    maybe_items = bool(writer) and (served.unknown or noted_items or bool(served.fallback_shadows))
-    item_keys = await _item_keys(org, p, keys, writer) if maybe_items else []
+    item_keys: list[str] = []
+    session_begin: list[dict[str, Any]] = []
+    # Asked again: `_served_names` may have noted the answer's shadow rows since, and an
+    # answer too large to name may hold any item.
+    if writer and (served.unknown or _may_hold_items(served)):
+        item_keys, session_begin = await _item_keys(org, p, keys, writer, ident)
     if served.unknown:
         await _failed(org, p, keys, ident, "served_unknown", item_keys=item_keys)
         return
@@ -290,7 +292,7 @@ async def record_reply(
     except namespace_labels.LabelStateUnavailable as e:
         await _failed(org, p, keys, ident, "label_state", e, item_keys=item_keys)
         return
-    rows = list(begin_rows)
+    rows = [*begin_rows, *session_begin]
     for key in keys:
         for entry in entries:
             if (org, key, READ, entry.namespace, entry.incarnation, audience) not in _seen:
@@ -299,7 +301,7 @@ async def record_reply(
                 )
     item_rows: list[dict[str, Any]] = []
     if items:
-        context = (reader_person(auth), p.delegator, audience)
+        context = (person_read_as(auth), p.delegator, audience)
         item_rows = _item_rows(org, item_keys, sorted(items), context, p, ident)
     if not rows and not item_rows:
         return
@@ -310,6 +312,12 @@ async def record_reply(
         await _failed(org, p, keys, ident, "store_unavailable", e, item_keys=lost)
         return
     _remember(rows, item_rows)
+
+
+def _may_hold_items(served: Served) -> bool:
+    """Whether a reply may have served an item: a noted document, or a shadow row, whose
+    label set may carry an item set."""
+    return bool(served.items or served.label_sets or served.fallback_shadows)
 
 
 def _served_names(op: Operation, namespace: str | None, served: Served, answer: Any) -> set[str]:
@@ -448,26 +456,33 @@ async def _keys(
     return keys, begin_rows
 
 
-async def _item_keys(org: str, p: Principal, keys: Sequence[str], writer: str) -> list[str]:
-    """The keys a reply's item reads go under, each once: the request's run when its reads
-    go under it (`keys`; a token's run key holds no item), the MCP session's run when that
-    differs and its begin row names the caller's family, and the writer identity key
-    `writer`. A session run whose begin row cannot be read holds them too: the transport
-    derived it from the caller's own subject, and an extra item entry only narrows the
-    writes that read it."""
+async def _item_keys(
+    org: str, p: Principal, keys: Sequence[str], writer: str, ident: Ident
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """The keys a reply's item reads go under, each once, and the begin row of the MCP
+    session's run when it has none yet: the request's run when its reads go under it
+    (`keys`; a token's run key holds no item), the session's run when that differs and
+    its begin row names the caller's family, and the writer identity key `writer`. The
+    transport derived the session's run from the caller's own subject, so one without a
+    begin row gets one, as `_keys` writes it, and one whose begin row cannot be read holds
+    them too: an extra item entry only narrows the writes that read it."""
     rid = request_run()
     run = labels.run_key(rid) if rid else ""
     holds = [run] if run in keys else []
+    begin_rows: list[dict[str, Any]] = []
     session = run_context.current_session_run()
     if session and session != rid:
+        key = labels.run_key(session)
         try:
             b = await family_of_run(org, session)
-            own = b is not None and b.family == p.family
         except RunReadsUnavailable:
-            own = True
-        if own:
-            holds.append(labels.run_key(session))
-    return [k for k in dict.fromkeys((*holds, writer)) if k]
+            holds.append(key)
+        else:
+            if b is None:
+                begin_rows.append(_row(org, key, BEGIN, "", 0, "", p, ident))
+            if b is None or b.family == p.family:
+                holds.append(key)
+    return [k for k in dict.fromkeys((*holds, writer)) if k], begin_rows
 
 
 async def entries_of(org: str, names: Iterable[str], *, bot: str = "") -> list[ServedEntry]:
@@ -798,10 +813,11 @@ async def reads_of(
     each item they read, and whether any of them lost reads. Follows `parent` rows up to
     `PARENT_CHAIN_MAX` runs, each once. `extra_keys` (the MCP session's run, the writer
     identity key) join the first level's statement: their namespace rows join the
-    entries and their item entries and item markers count, but their incomplete markers
-    do not mark the run, so a write from a new run is not held for them. A writer
-    identity key's rows and markers count only within `labels_token_run_window_s`, which
-    the statements bind. Raises `RunReadsUnavailable`."""
+    entries and their item entries and item markers count. An extra key a `parent` row
+    names is a run of the chain, read once; the incomplete markers of the others do not
+    mark the run, so a write from a new run is not held for them. A writer identity key's
+    rows and markers count only within `labels_token_run_window_s`, which the statements
+    bind. Raises `RunReadsUnavailable`."""
     reads = _reads()
     since = naive_utc_now_ms() - timedelta(seconds=int(settings.labels_token_run_window_s))
     extra = [k for k in dict.fromkeys(extra_keys) if k and k != key]
@@ -809,7 +825,7 @@ async def reads_of(
         reads.begin_of(org, key), reads.read_level(org, [key, *extra], READS_MAX + 1, since)
     )
     chain_keys = [key]  # the run and the parents followed, which PARENT_CHAIN_MAX bounds
-    held = {key, *extra}
+    followed = {key}
     entries: set[str] = set()
     audiences: set[str] = set()
     items: list[ItemEntry] = []
@@ -833,16 +849,18 @@ async def reads_of(
                 marked_runs.add(str(r["run_key"]))
             elif kind == ITEM_INCOMPLETE:
                 items_incomplete = True
-            elif kind == PARENT and str(r["namespace"]) not in held:
-                held.add(str(r["namespace"]))
-                parents.append(str(r["namespace"]))
+            elif kind == PARENT and (parent := str(r["namespace"])) not in followed:
+                followed.add(parent)
+                parents.append(parent)
         room = PARENT_CHAIN_MAX - len(chain_keys)
         if not chain or not parents or room <= 0:
             break
         parents = parents[:room]
         chain_keys += parents
-        level = await reads.read_level(org, parents, READS_MAX + 1, since)
-    keys = [*chain_keys, *extra]
+        # An extra key the chain continues was read by the first level's statement.
+        unread = [k for k in parents if k not in extra]
+        level = await reads.read_level(org, unread, READS_MAX + 1, since) if unread else []
+    keys = list(dict.fromkeys((*chain_keys, *extra)))
     # Each key holds at most one marker of each kind: incomplete and item incomplete.
     for run_key, kind in await reads.incomplete_of(org, keys, 2 * len(keys), since):
         if kind == INCOMPLETE:
@@ -856,7 +874,7 @@ async def reads_of(
         audiences=frozenset(audiences),
         chain=tuple(chain_keys),
         recorded=bool(entries),
-        incomplete=bool(marked_runs - set(extra)),
+        incomplete=bool(marked_runs - set(extra).difference(chain_keys)),
         truncated=truncated,
         items=tuple(items),
         items_incomplete=items_incomplete,

@@ -1446,7 +1446,7 @@ async def _session_run_reads(org: str, scope_value: str, table: str = _RUN_READS
     return int(n or 0)
 
 
-# The item entries of a run's reads (`server.memory.store.run_reads_pg.insert_items`),
+# The item entries of a run's reads (`server.memory.store.run_reads_pg.record`),
 # deleted as `loom.run_reads`: those of a namespace (an item's mirror), those whose
 # `subjects` name a user, and those of a session.
 _RUN_READ_ITEMS = "loom.run_read_items"

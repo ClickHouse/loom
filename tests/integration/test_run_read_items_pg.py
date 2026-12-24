@@ -108,8 +108,8 @@ async def test_a_repeated_read_moves_the_entry_forward_and_counts_within_the_win
 ) -> None:
     window = timedelta(seconds=settings.labels_token_run_window_s)
     async with _authority(monkeypatch) as admin:
-        await run_reads_pg.insert_items([_item(WID_X, P, ago=window * 1.5)])
-        await run_reads_pg.insert_items([_item(WID_X, P, ago=window * 0.6)])
+        await run_reads_pg.record([], [_item(WID_X, P, ago=window * 1.5)])
+        await run_reads_pg.record([], [_item(WID_X, P, ago=window * 0.6)])
         assert await admin.fetchval("SELECT count(*) FROM loom.run_read_items") == 1
         got = await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))
         assert [e.item for e in got.items] == [P]
@@ -119,7 +119,7 @@ async def test_two_delegators_reads_stay_apart_and_a_context_keeps_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with _authority(monkeypatch) as admin:
-        await run_reads_pg.insert_items([_item(WID_B, P, BOT_FOR_X), _item(WID_B, P, BOT_FOR_Z)])
+        await run_reads_pg.record([], [_item(WID_B, P, BOT_FOR_X), _item(WID_B, P, BOT_FOR_Z)])
         assert await admin.fetchval("SELECT count(*) FROM loom.run_read_items") == 2
         got = await run_reads.reads_of(ORG, "run:r9", extra_keys=(WID_B,))
         kept = rules.item_evidence(
@@ -183,8 +183,8 @@ async def test_a_repeated_marker_keeps_one_row_at_its_latest_time(
     async with _authority(monkeypatch) as admin:
         marker = _item("run:r1", ItemRef("", ""), kind="item_incomplete", ago=timedelta(hours=1))
         later = {**marker, "first_read_at": naive_utc_now_ms()}
-        await run_reads_pg.insert_items([marker])
-        await run_reads_pg.insert_items([later])
+        await run_reads_pg.record([], [marker])
+        await run_reads_pg.record([], [later])
         rows = await admin.fetch("SELECT first_read_at FROM loom.run_read_items")
         assert len(rows) == 1
         assert rows[0]["first_read_at"].replace(tzinfo=None) == later["first_read_at"]
@@ -196,11 +196,12 @@ async def test_an_old_identity_marker_refuses_nothing_and_a_runs_does(
 ) -> None:
     old = timedelta(seconds=settings.labels_token_run_window_s + 60)
     async with _authority(monkeypatch):
-        await run_reads_pg.insert_items(
+        await run_reads_pg.record(
+            [],
             [
                 _item(WID_X, ItemRef("", ""), kind="item_incomplete", ago=old),
                 _item("run:r1", ItemRef("", ""), kind="item_incomplete", ago=old),
-            ]
+            ],
         )
         assert not (await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))).items_incomplete
         assert (await run_reads.reads_of(ORG, "run:r1")).items_incomplete
@@ -209,7 +210,7 @@ async def test_an_old_identity_marker_refuses_nothing_and_a_runs_does(
 async def test_the_sweep_deletes_expired_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     async with _authority(monkeypatch) as admin:
         gone = {**_item("run:old", P), "expires_at": naive_utc_now() - timedelta(days=1)}
-        await run_reads_pg.insert_items([gone, _item("run:new", P)])
+        await run_reads_pg.record([], [gone, _item("run:new", P)])
         deleted, _ = await run_reads_pg.sweep_expired_items(100)
         assert deleted == 1
         keys = await admin.fetchval("SELECT array_agg(run_key) FROM loom.run_read_items")
@@ -221,13 +222,14 @@ async def test_the_erasure_steps_and_a_document_purge_leave_none_of_their_rows(
 ) -> None:
     other = ItemRef("acl-" + "cd" * 12, "https://docs.example.com/notes")
     async with _authority(monkeypatch) as admin:
-        await run_reads_pg.insert_items(
+        await run_reads_pg.record(
+            [],
             [
                 _item("run:a", P),
                 _item("run:b", other, session="s1"),
                 _item("run:c", other, BOT_FOR_Z),
                 _item("run:d", P3, BOT_FOR_Z),
-            ]
+            ],
         )
         whole = pg_documents.WHOLE
         await pg_documents.delete_pg_knowledge_by_uris(

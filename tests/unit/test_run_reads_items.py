@@ -331,6 +331,35 @@ async def test_a_session_run_whose_begin_row_cannot_be_read_holds_the_item(
     assert keys == ["run:r-2", "run:s-1", "wid:tok:jti-2"]
 
 
+async def test_a_session_run_without_a_begin_row_gets_one_and_holds_the_item(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The transport derived the session's run from the caller's own subject: one with no
+    begin row gets it in the reply's insert and holds the item, and a later reply reads
+    that row once instead of looking for it every time."""
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r-2")
+    began = run_reads.BeginRow("ana@example.com", run_reads.naive_utc_now())
+    run_reads._families.put((ORG, "run:r-2"), began)
+    await _record(_person(), _served(DOC))
+    assert len(store.inserts) == 1
+    keys = [r["run_key"] for r in _item_rows(store)]
+    assert keys == ["run:r-2", "run:s-1", "wid:tok:jti-2"]
+    begins = [r for r in store.rows() if r["kind"] == "begin"]
+    assert [(r["run_key"], r["family"]) for r in begins] == [("run:s-1", "ana@example.com")]
+    store.begin = [{"family": "ana@example.com", "first_read_at": begins[0]["first_read_at"]}]
+    looked_up: list[int] = []
+    for _ in range(2):
+        store.inserts.clear()
+        store.reads.clear()
+        run_reads._items_seen.clear()
+        await _record(_person(), _served(DOC))
+        assert [r["run_key"] for r in _item_rows(store)] == keys
+        assert all(r["kind"] != "begin" for r in store.rows())
+        looked_up.append(_begin_reads(store))
+    assert looked_up == [1, 0]  # found once, then held
+
+
 async def test_a_lowered_window_records_an_item_again_at_its_own_eighth(
     store: _CH, clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,8 +391,7 @@ async def test_without_a_run_only_the_item_sets_are_read(
 
 
 def test_postgres_item_rows_that_repeat_a_key_go_as_one_at_the_latest_times() -> None:
-    """The recorder sends each key once; a direct caller's repeat is merged, since one
-    statement may not update a row twice."""
+    """A repeated key is merged, since one statement may not update a row twice."""
     p = run_reads.principal(_person())
     assert p is not None
     first = run_reads._row(ORG, "run:r1", "item", MIRROR, 0, "", p, run_reads.Ident())

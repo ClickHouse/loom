@@ -1001,7 +1001,9 @@ that holds it:
 
 - the request's run, when its reads go under it, and the MCP session's run, when its begin
   row names the caller's family or cannot be read (a bot's token run key holds no item).
-  The session run is looked up only for a reply that may have served an item;
+  A session run with no begin row yet gets one in the same statement, as when it is the
+  request's run. The session run is looked up only for a reply that may have served an
+  item;
 - the reader's writer identity key, `wid:<identity>`, built only by `run_reads.writer_key`:
   `ses:<sid>` for a sign-in session (a dashboard, CLI or OAuth client login), `bot:<bot>`
   for a request that follows the bot rules (a bot's own, delegated and acting-for tokens
@@ -1034,7 +1036,9 @@ records, so item reads add no statement to a write:
 - the request run's chain read (`run_reads.reads_of`) reads the MCP session's run in its
   first statement, beside the run. The session run's namespace rows join the run's
   entries, which only narrows a label; its `incomplete` marker does not mark the run
-  incomplete, so a new run still writes, while its `item_incomplete` marker counts;
+  incomplete, so a new run still writes, while its `item_incomplete` marker counts. A run
+  whose chain continues the session's run (a `parent` row names it) takes it as a run of
+  the chain, read once, and is held by its `incomplete` marker too;
 - a bot's token run read takes its writer identity key, so a bot's write finds what the
   bot read whether or not it names a run;
 - for any other writer, the run's chain read takes the writer identity key. A person's
@@ -1052,7 +1056,7 @@ identity read many documents across its users is not refused `label_too_wide` fo
 `labels.item_evidence` gathers what attributes a write from its run's and its token run's
 records: each item entry, whether an `item_incomplete` marker was read, whether item
 entries were truncated, and each mirror a namespace row of the run's record names that no
-item entry covers, a read a build that records no items served.
+item entry it keeps covers, a read a build that records no items served.
 
 A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
 field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer
