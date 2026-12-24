@@ -1128,8 +1128,9 @@ identity tuple the read answered, and a document the caller reads opens on the D
 
 Under the related reports the dialog lists the corrections opened on the report, read
 with `knowledge.corrections.list` (`report_id`, 20 rows) under the caller's token, so an
-admin reads the namespace's and anyone else their own. An id opens the correction on the
-Corrections tab, and past 20 a link opens that tab filtered to the report (`for_report`).
+admin reads the namespace's and anyone else their own. An id opens the correction under
+**Reports** → **Corrections**. Past 20 a link opens that view filtered to the report
+(`for_report`).
 A failed read says so with Retry and never reads as none, and below `writer` the section
 names the role and reads nothing. The resolve dialog and the dismiss form say when a
 listed correction is open. The run and a `run:` evidence reference link to the Runs page.

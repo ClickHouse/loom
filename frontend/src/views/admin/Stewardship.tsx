@@ -302,7 +302,7 @@ export function StewardshipPanel() {
           description={
             assignReason
               ? "A namespace admin names a steward for a shared memory or a document."
-              : "To assign a reviewer, open a memory and choose Stewardship from its More menu, or choose Stewardship from a document’s menu. A fallback steward alone does not add items here."
+              : "Choose Stewardship from a shared memory or document’s menu. Assign a writer, admin or group and set a review interval. A fallback steward alone does not add items here."
           }
         />
       ) : (

@@ -819,7 +819,7 @@ test.describe("open overlays", () => {
     test(`the document view's Links section at two steps with leads at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await installApi(page, { knowledgeRows: 4 });
-      const sent = await routeDocumentLinks(page);
+      const { links: sent } = await routeDocumentLinks(page);
       await page.goto("/documents");
       await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
       const dialog = page.getByRole("dialog");
@@ -836,7 +836,7 @@ test.describe("open overlays", () => {
     test(`the document view's Links section with derived links at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await installApi(page, { knowledgeRows: 4 });
-      const sent = await routeDocumentLinks(page, { derivedLinks: DERIVED_LINKS });
+      const { links: sent } = await routeDocumentLinks(page, { derivedLinks: DERIVED_LINKS });
       await page.goto("/documents");
       await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
       const dialog = page.getByRole("dialog");
@@ -845,6 +845,25 @@ test.describe("open overlays", () => {
       await dialog.getByRole("checkbox", { name: "Include derived" }).click();
       await expect(dialog.getByRole("region", { name: "Derived", exact: true }).getByRole("listitem")).toHaveCount(2);
       expect(sent.at(-1)).toEqual({ derived: true });
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+
+  for (const width of [1400, 375]) {
+    test(`the document view's Links section with an agent finding and its Confirm at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      await routeDocumentLinks(page, { linksConfirm: "ok" });
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await dialog.getByRole("checkbox", { name: "Show leads" }).click();
+      const row = dialog.getByRole("listitem").filter({ hasText: "Agent finding" });
+      await expect(row).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await row.getByRole("button", { name: "Confirm", exact: true }).click();
+      await expect(page.getByRole("dialog", { name: "Confirm this finding?" })).toBeVisible();
       expect(await violations(page)).toEqual([]);
     });
   }

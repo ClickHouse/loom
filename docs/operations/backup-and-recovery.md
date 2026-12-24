@@ -838,6 +838,10 @@ every insert into `loom.memory` (merges drop superseded versions from `loom.memo
 itself). The mirror keeps every version unless a
 [memory retention window](../features/memory/retention-and-erasure.md#configured-retention)
 is in force, which removes a key's versions one window after the key's first write.
+A rollback and a [past-time read](../features/memory/past-time-reads.md) turn an instant
+into a version stamp the same way: the last nanosecond of the microsecond named, so
+`known_as_of` on a read and `as_of` on a rollback count the same versions at one
+instant.
 Rollback:
 
 - refuses an `as_of` older than the namespace's retained history or in the future;

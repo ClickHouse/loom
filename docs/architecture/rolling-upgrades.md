@@ -18157,7 +18157,59 @@ in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-769. **A personal agent token reads its creator's connected accounts live** (no
+769. **A namespace can deny grouping by person facets**
+     (`390_namespace_facet_person_grouping.sql`, and the namespace registry's
+     `158_namespace_facet_person_grouping.sql` under the Postgres authority;
+     `facet_grouping.FACET_GROUPING_MIGRATION`): a namespace gains
+     `facet_person_grouping`, `allow` by default. Under the ClickHouse authority N-1's
+     `namespace.register` writes the row without the column, which reads `allow` again,
+     and N-1 counts and groups by a person field wherever it serves. So N changes the
+     setting only once `machines.fleet_at` says every live replica runs the migration:
+     until then the call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) and writes nothing. Under the Postgres authority an N-1 write
+     keeps the stored value, since its upsert names only the columns it knows. N reads a
+     row N-1 wrote, which holds the default, as `allow`, and N's `registry_row` and the
+     take-back's kept columns carry the stored value on every other write. N-1 ignores the
+     field and names it in `ignored_args`; `APPLIED_FIELDS` names it on both ops, told by
+     `ignored_args` alone, so the SDKs raise their not-applied error and
+     `loom namespace set` exits 1. A `collection.settings_set` that sends the field alone
+     sends no setting N-1 knows, so N-1 refuses it with a 422
+     (`supply at least one collection setting`) and stores nothing. N-1's `namespace.get`
+     and `collection.list` do not serve the field, so the dashboard shows the row
+     read-only. N's refusal, 422 `person_grouping_denied`, is a reason N-1 never sends; a
+     client that receives it stops counting person fields. A rollback leaves the column,
+     which N-1 neither serves nor enforces: after it, N-1 counts person fields in a
+     namespace that denies them, and under the ClickHouse authority an N-1 write resets
+     the setting to `allow`, so an administrator sets `deny` again once N serves.
+     `tests/unit/test_facet_grouping.py` checks the gate, the refusal and its audit rows,
+     and the mixed-version gate checks that N-1 names the field in `ignored_args`, that N
+     refuses a change while N-1 serves and that N stores it once N-1 stops
+     (`person_grouping_waits_for_the_fleet`).
+
+770. **A handler's `HTTPException` is recorded by its status and code on both
+     transports** (no migration, no statement; the stored form is `error` in the `args`
+     map of a failed call's row of `loom.agent_events`): N writes `<status>: <code>` for
+     a handler's `HTTPException` whose detail is a dict, over HTTP and over MCP, and the
+     status alone (`422:`) when the dict has no code or the detail is neither a dict nor
+     a string. For a string detail it writes the status and the string with its lines
+     joined, bounded as any error's text is: the quoted spans `bounded_error` pairs are
+     replaced, and the text, its status included, is cut at 200 characters. N-1 writes
+     the same text over HTTP for a dict with a code. Otherwise
+     its text can differ: over MCP it is the exception's own text bounded the same way,
+     of which the first line is kept, and over HTTP, for a dict without a code, a string
+     or any other detail, the first 80 characters of the detail as printed, its lines
+     joined, with the quoted spans that close inside them replaced. A one-line string of
+     at most 80 characters reads alike on both builds. `error_class`, `error_code` and
+     the row's `status_class` are the same on both builds, and both read the code of the
+     request metrics from the exception the caller was answered with. Each build writes
+     the rows of the calls it serves and no build rewrites one, so the rows of a rollout
+     hold both texts for one refusal. No server, dashboard, CLI or SDK reader parses the
+     text; a history rule whose leaf names `error` in `args_equal` compares the text of
+     the build that wrote the row. Rolled back to N-1: no step.
+     `tests/unit/test_request_metrics.py` checks N's text; the mixed-version gate does
+     not check this rule.
+
+771. **A personal agent token reads its creator's connected accounts live** (no
      migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
      signs the optional Boolean `live_accounts` claim into a personal agent token unless
      the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
@@ -18166,8 +18218,10 @@ in ClickHouse as before.
      them for that token and answers it as before (`owner` or `identity` skips,
      `not_permitted`): a mixed fleet fails closed. A token N-1 mints carries no claim, and
      N reads a missing claim as false, so it keeps what it had until the person mints
-     another. N-1 ignores the body's `live_accounts` as an unknown key and answers none.
-     N also counts a delegated token's flat `admin` in the closed rows of
+     another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
+     the SDKs raise `NotAppliedError` with the minted token when it was asked true, and
+     the dashboard notes that such a token does not search connected accounts live. N
+     also counts a delegated token's flat `admin` in the closed rows of
      `namespace.browse` and `code.repos` only where its creator holds an admin grant in
      the org, and caps a delegated token's memory search `top_k` at its creator's grant,
      where N-1 goes by the token's own role: each replica answers by its own rule, and
@@ -18351,6 +18405,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   Each is a process of its build with its server's environment that refreshes the
   sealing root as that build's servers do, the base build reading from ClickHouse whether
   the fleet seals under it (`sealed_values_across`, rule 658);
+- a base build without the person grouping column names `facet_person_grouping` in
+  `ignored_args` of `namespace.register` and stores nothing; while it serves, this build
+  refuses a change of the field with a 503 `rollout_incomplete` and a 30-second retry and
+  stores nothing, and once it stops, this build stores the change
+  (`person_grouping_waits_for_the_fleet`, rule 769; skipped where the base build has the
+  column);
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with
   no echo and the field in `ignored_args`, which the Python SDK built with that audience

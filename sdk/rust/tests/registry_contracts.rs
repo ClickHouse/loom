@@ -12587,6 +12587,11 @@ fn namespace_get() {
         "namespace.get:attribution_opt_out"
     );
     assert_eq!(
+        encoded["facet_person_grouping"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:facet_person_grouping"
+    );
+    assert_eq!(
         encoded["created_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:created_at"

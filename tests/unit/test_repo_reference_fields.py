@@ -183,6 +183,7 @@ TYPED_FIELDS = {
     "RunProgressInput.repo",
     "SessionBriefListInput.repo",
     "SessionBriefSaveInput.repo",
+    "SessionListInput.repo",
     "SkillSource.repo",
 }
 # The two that declare no bound of their own: the type's cap is the one they meet.
