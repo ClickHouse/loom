@@ -569,13 +569,14 @@ class _Dependencies:
         C++ or Go files may each define a function of one name and signature: they share an
         id (`_shares_ids`), whose row names one of the files, and each file calls its own. A
         Go file that defines it builds only where the other does not, and nothing calls
-        `init`. A Go file whose directory has another package scope (`go_dir_scope`) is in
-        another package, and its names hold that scope (`go_scope`), so no id of the two is
-        the same and neither file is read. Two directories may have one scope: the root and
-        `root/`, or `a/b/` and `a.b/`."""
+        `init`. Of two Go files, one whose directory has another package scope
+        (`go_dir_scope`) is in another package, and its names hold that scope (`go_scope`),
+        so no id of the two is the same and neither file is read. Two directories may have
+        one scope: the root and `root/`, or `a/b/` and `a.b/`. A callee of another language
+        holds no Go scope, so an id it shares with the Go file is read like any other."""
         if path == place[0] or not _shares_ids(path):
             return place
-        if language(path) == "go" and _go_scope(path) != _go_scope(place[0]):
+        if language(path) == language(place[0]) == "go" and _go_scope(path) != _go_scope(place[0]):
             return place
         own = (await self._prints(end, path) or {}).get(_local(place))
         named = (await self._prints(end, place[0]) or {}).get(_local(place))
