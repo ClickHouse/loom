@@ -960,7 +960,7 @@ migrations each earlier build of the saga waited for: 261 knows the scope, and 2
 `speaker.receipts` erases, which a replica below it would skip on a resume while its
 census passed with the receipts left. Until then `erasure.request` answers 503
 `OVERLOADED`, reason `rollout_incomplete`, with the message `machines.ROLLOUT_INCOMPLETE`
-and a retry in 30 seconds ([rolling upgrades](rolling-upgrades.md), rules 505 and 746). A
+and a retry in 30 seconds ([rolling upgrades](rolling-upgrades.md), rules 505 and 747). A
 non-empty `reference` is written
 only once every live replica runs migration 261, which stores it; until then the request
 answers 503 `OVERLOADED` with its own message and a retry in 30 seconds. After a
@@ -1093,7 +1093,7 @@ may have left such versions: once N serves alone,
 `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the steps
 that own them again, which judge their decisions first; a decision whose version a build
 before 380 purged is found by no build ([rolling upgrades](rolling-upgrades.md), rule
-746).
+747).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a
