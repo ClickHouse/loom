@@ -462,6 +462,7 @@ def test_the_journal_files() -> None:
         "378_notion_workspace_gate.sql",
         "379_entity_pairs.sql",
         "380_speaker_scope_versions_gate.sql",
+        "381_code_registrations_created_at.sql",
     ]
 
 
