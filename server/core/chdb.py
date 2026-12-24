@@ -175,8 +175,8 @@ def _count_rows_written(client: Any) -> None:
     except AttributeError:
         raise ChdbUnavailable(
             "this clickhouse-connect's chDB client has no ChdbBackend._summary, which Loom "
-            "wraps to count the rows a statement wrote: install clickhouse-connect "
-            f"{LOCKED_CLICKHOUSE_CONNECT}, the release Loom Lite installs"
+            "wraps to count the rows a statement wrote: "
+            f"pip install 'clickhouse-connect=={LOCKED_CLICKHOUSE_CONNECT}'"
         ) from None
 
     def with_written(result: Any) -> dict[str, Any]:

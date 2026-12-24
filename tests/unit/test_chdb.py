@@ -737,7 +737,9 @@ def test_a_driver_without_the_summary_lite_wraps_is_refused_naming_the_release(
     wraps stops Lite with a bare AttributeError, which the preflight does not catch."""
     with pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb._count_rows_written(client)
-    assert f"install clickhouse-connect {chdb.LOCKED_CLICKHOUSE_CONNECT}," in str(refused.value)
+    assert str(refused.value).endswith(
+        f"pip install 'clickhouse-connect=={chdb.LOCKED_CLICKHOUSE_CONNECT}'"
+    )
 
 
 def test_the_wrapped_summary_keeps_the_drivers_keys_and_adds_the_rows_written() -> None:

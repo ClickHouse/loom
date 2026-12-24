@@ -90,6 +90,8 @@ def test_statements_reach_the_engine_as_over_a_server(shim_port: int) -> None:
     )
     client.command("INSERT INTO loom.t (k, s) SELECT k + 10, s FROM updates", external_data=updates)
     assert client.query("SELECT s FROM loom.t WHERE k = 12").result_rows == [("z",)]
+    # An INSERT ... SELECT sent as a query: the summary says what it wrote.
+    assert client.command("INSERT INTO loom.t SELECT 3, 'd', 0").written_rows == 1
     # A guarded INSERT ... SELECT reading the body through input(), as Loom sends a
     # carried batch to a server.
     guarded = (
@@ -106,7 +108,7 @@ def test_statements_reach_the_engine_as_over_a_server(shim_port: int) -> None:
         parameters={"k": 12},
         settings={"lightweight_deletes_sync": 2},
     )
-    assert client.command("SELECT count() FROM loom.t") == 2
+    assert client.command("SELECT count() FROM loom.t") == 3
     client.close()
 
 

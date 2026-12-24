@@ -323,20 +323,17 @@ class ChdbHttpShim:
     def _insert(self, conn: Any, match: re.Match[bytes], data: bytes) -> Any:
         head, clause, fmt = (g.decode() if g else "" for g in match.groups())
         result = self._from_file(conn, head, clause, fmt, data)
-        summary = self._summary(result)
-        summary["written_rows"], summary["written_bytes"] = (
-            summary["read_rows"],
-            summary["read_bytes"],
-        )
-        return b"", None, summary
+        return b"", None, self._summary(result)
 
     @staticmethod
     def _summary(result: Any) -> dict[str, str]:
+        """What a server's summary header says of a statement, an `INSERT ... SELECT` sent
+        as a query included."""
         return {
             "read_rows": str(result.rows_read()),
             "read_bytes": str(result.bytes_read()),
-            "written_rows": "0",
-            "written_bytes": "0",
+            "written_rows": str(result.rows_written()),
+            "written_bytes": str(result.bytes_written()),
             "elapsed_ns": str(int(result.elapsed() * 1e9)),
         }
 
