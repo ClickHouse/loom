@@ -810,10 +810,11 @@ newest mark alone in `names_replaced`, with a shorter `text`, and count the othe
 `memory.for_file` and the coding-agent plugins that print them) say it after the label and
 before the memory's own text: "names `REDIS_URL`; a decision about Redis was replaced on 3
 December (acme/decisions/session-store)". On a memory copied from outside Loom that sentence
-opens the fenced text over MCP, since the names it quotes are text that writers chose. In the
-dashboard, the
-memory's drawer has a line for each mark with a link to the decision. The memories of a
-namespace that carry one are listed by
+is fenced with the text, since the names it quotes are text that writers chose: it opens the
+fenced text on the lines of `memory.for_file` and `loom_search` and in the reader block of
+`memory.search`, on every transport, and sits inside the fence of the section that prints it
+in `context.pack`. In the dashboard, the memory's drawer has a line for each mark with a link
+to the decision. The memories of a namespace that carry one are listed by
 [`namespace.worklist`](../namespaces-and-sharing.md#names-of-a-replaced-decision-in-the-worklist),
 `loom worklist --kind names_replaced` and the Review queue. `memory.ask`, a read for a past
 time and the rows a search answers in `taken_up_results` carry none. A

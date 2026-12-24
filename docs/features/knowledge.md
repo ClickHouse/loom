@@ -377,8 +377,10 @@ operation.
   allows them and the namespace is restricted, or with
   `loom knowledge source add --private-channels members|namespace [--audience-attested]`
   ([private channels](../guides/slack-channels.md#private-channels)). A tracker source's
-  private teams are chosen with the `private_teams` kind option, and the attestation
-  that namespace access needs with `loom knowledge source add --private-teams-attested`
+  private teams are chosen in the dashboard's **Private teams** choice, whose members
+  option is shown where the deployment offers it, or with the `private_teams` kind
+  option, and the attestation that namespace access needs with
+  `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
@@ -3064,10 +3066,11 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. Over MCP a copied document's facet
-values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
-answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
-pass ([facets](../guides/source-profiles.md#facets)).
+served text for a value read from the revision served, and the block and its author for
+a value read from a machine block. Over MCP a copied document's facet values, excerpts and
+block authors are fenced as its text is. A dry run lists each sampled item's facet changes
+and drops; `knowledge.source.list` answers each source's `facets_written`, `facets_dropped`
+and per-rule counts of its last pass ([facets](../guides/source-profiles.md#facets)).
 
 A profile's `blocks` read machine blocks, such as a bot's verdict in a fenced block or
 an HTML comment, as typed keys: the last valid block by an author the rule lists sets
@@ -5113,7 +5116,10 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   customer requests no public team of the source reaches. A team that drops out of what
   the key's account sees, and none of whose issues the key can open any more, is taken
   as private too: that is how a team made private to accounts the key's is not among
-  looks. To read private teams, choose at add who reads their issues:
+  looks. To read private teams, choose at add who reads their issues: in the dashboard,
+  Add a source's **Private teams** choice (**Members of each private team**, shown where
+  the deployment runs sign-in and mirrored sources, or **Every reader of the namespace**,
+  with the attestation to tick), or with the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -5130,12 +5136,15 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   and a team with more members than `knowledge_source_acl_max_entries`, or whose members
   could not be read, admits nobody (`acl_state`). The choice is fixed: to withdraw an
   attestation or change who reads private teams, remove the source and add a new one.
-  The source's details list each team with its status: a private team in full to its
-  members and to a platform admin, by its name and state to a namespace admin.
+  Edit items shows the choice without a control to change it. The source's details list
+  each team with its status, a private team with a lock: in full, with how its members
+  were read, to its members and to a platform admin, by its name and state to a
+  namespace admin.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
-  removes archived issues too, and can be set on update:
+  removes archived issues too, and can be set on update: in the dashboard, the
+  **Archived issues** choice of Add a source and Edit items, or
   `loom knowledge source update --namespace eng --name tracker --kind-option archived=retire`.
 - **Deleted comments.** A deleted comment leaves its issue's copy at the next comment
   reconcile, every `knowledge_source_linear_comment_reconcile_days` (7) per team; a team
@@ -6831,14 +6840,15 @@ or `lead` for records it ties between), `outcome` (`exact`, `verified`, `tied`,
 `suggested` or `unresolved`) and the `rule` that picked one record when one did
 ([entity suggestions](entity-graph.md#entity-suggestions)). Each node names its
 `address` (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind
-of source that wrote it, `document`, or an entity's kind), `namespace`, `source_class`
-(where its text came from, as a document read names it; left out for an entity) and
-`state`: `live`; `revised` when a link that found it names an older revision of it;
-`gone` when it is deleted; or `unresolved` for an entity that resolves to no record, or
-only to leads. A node whose item moved names the address the link holds in
-`moved_from`. An address is one node: when the links to one address find items in
-different namespaces, all of them name the first live item a link finds in key order
-(below), else the first deleted one.
+of source that wrote it, `document`, an entity's kind, or `record` for an agent's finding,
+read with `memory.record.query`: [findings as links](memory/writing.md#findings-as-links)),
+`namespace`, `source_class` (where its text came from, as a document read names it; left
+out for an entity) and `state`: `live`; `revised` when a link that found it names an
+older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
+resolves to no record, or only to leads. A node whose item moved names the address the
+link holds in `moved_from`. An address is one node: when the links to one address find
+items in different namespaces, all of them name the first live item a link finds in key
+order (below), else the first deleted one.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -6954,7 +6964,9 @@ read, so a derived link never names or goes through one you cannot. `links.relat
 names the rules to walk; unset walks the first 16 by name. A paged read carries the
 derived links on its first page, whole: a graph the reply budget cuts leaves out stored
 links instead. With `as_of`, the rules walk the links as they stood then, and a
-projected facet's values are the item's now. Nothing is stored: each read computes the
+projected facet's values are the item's now. Over MCP the projected values are fenced
+as data whatever the item's class, as an edge's attributes are, since the edge keeps no
+class of the item that holds them. Nothing is stored: each read computes the
 links again, so a changed or deleted link or item changes the next answer. A search's
 [link filters](#link-filters) read stored links alone, so one that names a rule matches
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
