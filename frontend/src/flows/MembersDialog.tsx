@@ -31,7 +31,7 @@ import { humanizeError } from "../lib/errorWords";
 import { oneOf } from "../lib/oneOf";
 import { isCollectionName, roleWord as kindRoleWord } from "../lib/namespace";
 import { allGrants, GRANTS_READ } from "../lib/grantPages";
-import { andList, fmtInt } from "../lib/format";
+import { andList, fmtCount, fmtInt } from "../lib/format";
 import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
 import { PlaceLink } from "../components/ui/PlaceLink";
@@ -183,11 +183,13 @@ export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => 
       : "No source writes into it.",
     ...p.lapsed_withheld.map(
       (w) =>
-        `${rowsWords({ title: "", rows: w.rows, counted: w.counted !== false })} in ${title(w.namespace)} stay withheld from readers outside the org.`,
+        `${rowsWords({ title: "", rows: w.rows, counted: w.counted !== false })} in ${title(w.namespace)} ${w.rows === 1 ? "stays" : "stay"} withheld from readers outside the org.`,
     ),
     ...(p.lapsed_withheld_truncated ? ["More places hold such rows than shown."] : []),
     ...(p.shadow_rows_withheld
-      ? [`${fmtInt(p.shadow_rows_withheld)} rows written from places the public does not read stay withheld.`]
+      ? [
+          `${fmtCount(p.shadow_rows_withheld, "row")} written from places the public does not read ${p.shadow_rows_withheld === 1 ? "stays" : "stay"} withheld.`,
+        ]
       : []),
     ...Object.entries(p).flatMap(([key, n]) =>
       typeof n === "number" && !named.has(key) ? [`${key.replaceAll("_", " ")}: ${fmtInt(n)}`] : [],
@@ -255,7 +257,7 @@ function PublicGrant({
     const a = answer.applied;
     toast(
       a
-        ? `Readable outside the org: ${fmtInt(a.items_readable)} items and ${fmtInt(a.rows_readable)} rows.`
+        ? `Readable outside the org: ${fmtCount(a.items_readable, "item")} and ${fmtCount(a.rows_readable, "row")}.`
         : "Readable outside the org.",
       "ok",
     );

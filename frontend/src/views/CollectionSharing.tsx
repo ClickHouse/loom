@@ -9,7 +9,7 @@ import { errorLine } from "../lib/errorWords";
 import { andList, fmtInt } from "../lib/format";
 import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
 import { allGrants, type GrantsAt } from "../lib/grantPages";
-import { PUBLIC_MEMBER_LINE } from "../lib/publicGrantWords";
+import { PUBLIC_LABEL } from "../lib/publicGrantWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
@@ -106,7 +106,7 @@ export function whoCanSee({
   const inheritedFrom = fromTitles.length > 0 ? `Inherited from ${andList(fromTitles)}` : "";
   const tail = [inheritedFrom, ...unseen.map((u) => u.text)];
   const shared = empty ? "Anything added here is shared with them" : "";
-  if (others.includes("public")) return { who: PUBLIC_MEMBER_LINE, how: shared, onlyYou: false };
+  if (others.includes("public")) return { who: PUBLIC_LABEL, how: shared, onlyYou: false };
   if (others.includes("everyone")) {
     // Only where the grant to everyone comes from: nothing when it is on the collection itself.
     const at = from.get("everyone");

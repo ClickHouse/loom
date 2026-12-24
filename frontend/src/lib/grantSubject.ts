@@ -4,7 +4,7 @@
  * these do too.
  */
 import type { GrantEntry } from "../api";
-import { PUBLIC_MEMBER_LINE } from "./publicGrantWords";
+import { PUBLIC_LABEL } from "./publicGrantWords";
 
 /** Service-account subjects are minted as `sa:<client>-<6 hex>` (see
  *  server/identity/app/me_service_accounts.py). Nobody should read that string on a card:
@@ -57,7 +57,7 @@ export function mySpellings(subject: string, rows: Iterable<Pick<GrantEntry, "su
  *  reserved subject no account takes), else the subject itself. */
 export function subjectLabel(subject: string, org = ""): string {
   if (subject === "everyone") return org ? `Everyone in ${org}` : "Everyone";
-  if (subject === "public") return PUBLIC_MEMBER_LINE;
+  if (subject === "public") return PUBLIC_LABEL;
   if (subject.startsWith("group:")) return `group ${subject.slice(6)}`;
   if (subject.startsWith("agent:")) return `agent ${subject.slice(6)}`;
   if (isServiceSubject(subject)) return displaySubject(subject);

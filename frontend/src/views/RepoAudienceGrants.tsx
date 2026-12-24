@@ -1,31 +1,26 @@
 /**
  * A repository's audience grants, on its card for every reader of the trunk: the groups
  * (`group:<id>`), or `public`, that read the repository under an audience, each with who set
- * it, and a line saying who may set them. The trunk's admins add and remove groups,
- * each change one call that sends the whole list (`code.repo.set_access` with
- * `audience_grants` alone). On a restricted repository only an org admin with a direct admin
- * grant on the trunk adds a group, and none is public. Adding `public` is a dry run first
- * and then its confirm with the dry run's hash, offered by `publicGrantAllowed`. A list the
- * deployment's repository configuration sets is read-only. A server without audience grants
- * sends no list, and nothing is shown; one that ignores the field says the change was not
- * applied, as a failure.
+ * it, and a line saying who may set them. Whom the op's gate admits on the trunk adds and
+ * removes groups, each change one call that sends the whole list (`code.repo.set_access`
+ * with `audience_grants` alone). On a restricted repository only an org admin with a direct
+ * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
+ * the list stored now, then its confirm with the dry run's hash, offered by
+ * `publicGrantAllowed`. A list the deployment's repository configuration sets is read-only.
+ * A server that ignores the field says the change was not applied, as a failure.
  */
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import {
-  type CodeRepoSetAudienceResult,
-  type CodeRepoSummary,
-  type RepoAudienceCounts,
-  setCodeRepoAudienceGrants,
-} from "../api";
+import { type CodeRepoSummary, type RepoAudienceCounts, setCodeRepoAudienceGrants } from "../api";
 import { toast } from "../components/Toast";
 import { Alert, Unavailable } from "../components/ui";
 import { DryRunConfirm } from "../flows/namespaceSettings/DryRunConfirm";
 import { humanizeError } from "../lib/errorWords";
-import { andList, fmtInt } from "../lib/format";
+import { andList, fmtCount, fmtInt } from "../lib/format";
 import { subjectLabel } from "../lib/grantSubject";
+import { canCallOn } from "../lib/namespaceUpdate";
 import { requireApplied } from "../lib/notApplied";
 import {
   PUBLIC_CHANGED_LINE,
@@ -33,10 +28,11 @@ import {
   PUBLIC_GRANT_ACTION,
   PUBLIC_RESTRICTED_REASON,
 } from "../lib/publicGrantWords";
-import { adminEverywhere, hasOrgAdminClaim, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
+import { hasOrgAdminClaim, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
 import { useStore } from "../lib/state";
 
 const OP = "code.repo.set_access";
+const PUBLIC = "public";
 // The words a not-applied line names each sent field by.
 const LABELS = { audience_grants: "audience grants", dry_run: "the dry run", preview_sha256: "the confirm" };
 
@@ -45,6 +41,8 @@ export const STANDARD_WHO_SETS =
 export const RESTRICTED_GROUP_REASON = "Only an org admin with a direct grant on this repository adds a group.";
 export const RESTRICTED_WHO_SETS = `${RESTRICTED_GROUP_REASON} Its maintainers remove them. ${PUBLIC_RESTRICTED_REASON}`;
 export const CONFIG_NOTE = "Set in the deployment's repository configuration";
+/** Why the group field takes no `public`: that addition has a dry run of its own. */
+export const PUBLIC_TYPED = `To make it readable outside the org, use ${PUBLIC_GRANT_ACTION}`;
 
 /** What a public addition's dry run counts, in words, its namespaces by name. */
 function countLines(counts: RepoAudienceCounts): string[] {
@@ -58,15 +56,13 @@ function countLines(counts: RepoAudienceCounts): string[] {
 
 /** The toast of a confirmed public addition, from its counts as it applied. */
 export const appliedLine = (c: RepoAudienceCounts): string =>
-  `Readable outside the org: ${fmtInt(c.chunks)} code chunks, ${fmtInt(c.files)} files and ${fmtInt(c.rows)} rows.`;
+  `Readable outside the org: ${fmtCount(c.chunks, "code chunk")}, ${fmtCount(c.files, "file")} and ${fmtCount(c.rows, "row")}.`;
+
+/** Whether two lists hold the same entries, as the server keeps each entry once. */
+const sameGrants = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((g) => b.includes(g));
 
 type Asked = { next: string[]; counts: RepoAudienceCounts; hash: string };
-
-/** The dry run an answer holds, for the list it was sent with; null for a stored change. */
-function asked(next: string[], answer: CodeRepoSetAudienceResult): Asked | null {
-  const p = answer.audience_preview;
-  return p?.preview_sha256 ? { next, counts: p, hash: p.preview_sha256 } : null;
-}
 
 /** One entry as a person reads it: a group by name with its spelling in code beside it. */
 function EntryName({ entry }: { entry: string }) {
@@ -80,11 +76,14 @@ function EntryName({ entry }: { entry: string }) {
 
 export function RepoAudienceGrants({
   trunk,
+  served,
   busy,
   onSaved,
 }: {
   /** The trunk's row, whose grants every branch that takes its readers reads. */
   trunk: CodeRepoSummary;
+  /** The trunk's audience grants as `code.repos` listed them. */
+  served: string[];
   /** Another write of the card is out. */
   busy: boolean;
   /** The op stored a change: read the repositories again. */
@@ -95,22 +94,20 @@ export function RepoAudienceGrants({
     (s) =>
       !!s.myNamespaces?.some((m) => m.namespace === trunk.namespace && m.role === "admin" && m.status !== "pending"),
   );
-  const served = trunk.audience_grants;
-  // The list a save answered, kept over the row it changed until the repositories are read again.
+  // The list the server answered last, kept over the row it changed until the repositories
+  // are read again.
   const [stored, setStored] = useState<{ over: string; grants: string[] } | null>(null);
   const [adding, setAdding] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<Asked | null>(null);
-  if (served === undefined) return null;
 
   const key = served.join("\n");
   const grants = stored?.over === key ? stored.grants : served;
   const config = trunk.audience_grants_source === "config";
   const restricted = trunk.classification === "restricted";
-  // The gate's admin on the trunk: its maintainers, and on a repository that is not
-  // restricted an admin claim, which reaches every such namespace of the org.
-  const admin = trunk.my_role === "admin" || (!restricted && adminEverywhere(whoami));
+  // The controls follow the op's gate on the trunk, as the card's other per-row controls do.
+  const admin = canCallOn(OP, trunk, whoami);
   const maintainer = admin && !config;
   // On a restricted repository a group is added only by an org admin with a grant of their own.
   const addReason = restricted && !(hasOrgAdminClaim(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
@@ -122,28 +119,24 @@ export function RepoAudienceGrants({
   // An open confirm holds the list it previewed: nothing else changes it meanwhile.
   const locked = busy || saving || preview !== null;
 
-  const kept = (answer: CodeRepoSetAudienceResult) => {
-    setStored({ over: key, grants: answer.audience_grants });
-    setPreview(null);
-    onSaved();
-  };
+  /** One call that sends `next` as the whole list, its sent keys checked applied. */
+  const send = async (next: string[], opts: { dryRun?: boolean; previewSha256?: string } = {}) =>
+    requireApplied(
+      OP,
+      await setCodeRepoAudienceGrants(trunk.org, trunk.namespace, next, opts),
+      ["audience_grants", ...(opts.dryRun ? ["dry_run"] : []), ...(opts.previewSha256 ? ["preview_sha256"] : [])],
+      { governance: true, labels: LABELS },
+    );
 
-  /** Sends `next`: an answer with a preview opens its confirm, any other stored the list. */
-  const save = async (next: string[], opts: { dryRun?: boolean } = {}) => {
+  /** Shows `list`, the one the server holds, until the repositories are read again. */
+  const show = (list: string[]) => setStored({ over: key, grants: list });
+
+  /** Runs `call` as the card's one write: the controls wait, and a refusal shows beside them. */
+  const write = async (call: () => Promise<void>) => {
     setSaving(true);
     setError(null);
     try {
-      const answer = requireApplied(
-        OP,
-        await setCodeRepoAudienceGrants(trunk.org, trunk.namespace, next, opts),
-        ["audience_grants", ...(opts.dryRun ? ["dry_run"] : [])],
-        { governance: true, labels: LABELS },
-      );
-      const dry = asked(next, answer);
-      if (dry) return setPreview(dry);
-      toast("Saved the audience grants", "ok");
-      setAdding("");
-      kept(answer);
+      await call();
     } catch (e) {
       setError(humanizeError(e));
     } finally {
@@ -151,29 +144,52 @@ export function RepoAudienceGrants({
     }
   };
 
-  const confirm = async (next: string[], hash: string) => {
-    const answer = requireApplied(
-      OP,
-      await setCodeRepoAudienceGrants(trunk.org, trunk.namespace, next, { previewSha256: hash }),
-      ["audience_grants", "preview_sha256"],
-      { governance: true, labels: LABELS },
-    );
-    toast(answer.audience_applied ? appliedLine(answer.audience_applied) : "Saved the audience grants", "ok");
-    kept(answer);
+  /** Stores `next`: a group added, or an entry removed. */
+  const save = (next: string[]) =>
+    write(async () => {
+      show((await send(next)).audience_grants);
+      toast("Saved the audience grants", "ok");
+      setAdding("");
+      onSaved();
+    });
+
+  /** The dry run of adding `public` to `from`, the list shown. Its answer names the list
+   *  stored now: when another change moved it since `from` was read, the card shows that
+   *  list and the dry run runs again on it, so the confirm adds `public` to what is stored
+   *  and never restores an entry that change removed or drops one it added. */
+  const dryRun = async (from: readonly string[]) => {
+    let base = from;
+    for (let tries = 0; tries < 2; tries++) {
+      const next = [...base, PUBLIC];
+      const answer = await send(next, { dryRun: true });
+      const now = answer.audience_grants;
+      const p = answer.audience_preview;
+      if (sameGrants(now, base)) {
+        if (!p?.preview_sha256) throw new Error("This server answered no dry run; nothing was changed.");
+        return setPreview({ next, counts: p, hash: p.preview_sha256 });
+      }
+      show(now);
+      // Another change made it readable outside the org already.
+      if (now.includes(PUBLIC)) return setPreview(null);
+      base = now;
+    }
+    throw new Error(PUBLIC_CHANGED_LINE);
   };
 
-  const rerun = async (next: string[]) => {
-    const answer = requireApplied(
-      OP,
-      await setCodeRepoAudienceGrants(trunk.org, trunk.namespace, next, { dryRun: true }),
-      ["audience_grants", "dry_run"],
-      { governance: true, labels: LABELS },
-    );
-    const dry = asked(next, answer);
-    if (dry) setPreview(dry);
+  const confirm = async (next: string[], hash: string) => {
+    const answer = await send(next, { previewSha256: hash });
+    toast(answer.audience_applied ? appliedLine(answer.audience_applied) : "Saved the audience grants", "ok");
+    show(answer.audience_grants);
+    setPreview(null);
+    onSaved();
   };
 
   const group = adding.trim();
+  const add = () => {
+    if (!group || addReason) return;
+    if (group.toLowerCase() === PUBLIC) setError(PUBLIC_TYPED);
+    else void save([...grants, group]);
+  };
   return (
     <div className="space-y-2 text-sm">
       <p className="text-xs text-text-muted">{restricted ? RESTRICTED_WHO_SETS : STANDARD_WHO_SETS}</p>
@@ -210,26 +226,21 @@ export function RepoAudienceGrants({
               value={adding}
               disabled={locked || addReason !== null}
               onChange={(value) => setAdding(value)}
-              onKeyDown={(e) => e.key === "Enter" && group && !addReason && void save([...grants, group])}
+              onKeyDown={(e) => e.key === "Enter" && add()}
             />
           </div>
           <Unavailable reason={addReason}>
-            <Button
-              type="secondary"
-              htmlType="button"
-              disabled={locked || (!addReason && !group)}
-              onClick={() => void save([...grants, group])}
-            >
+            <Button type="secondary" htmlType="button" disabled={locked || (!addReason && !group)} onClick={add}>
               Add group
             </Button>
           </Unavailable>
-          {!grants.includes("public") && (
+          {!grants.includes(PUBLIC) && (
             <Unavailable reason={publicReason}>
               <Button
                 type="secondary"
                 htmlType="button"
                 disabled={locked}
-                onClick={() => void save([...grants, "public"], { dryRun: true })}
+                onClick={() => void write(() => dryRun(grants))}
               >
                 {PUBLIC_GRANT_ACTION}
               </Button>
@@ -254,7 +265,7 @@ export function RepoAudienceGrants({
             }
             locked={busy}
             confirm={(hash) => confirm(preview.next, hash)}
-            rerun={() => rerun(preview.next)}
+            rerun={() => dryRun(grants)}
             cancel={() => setPreview(null)}
           />
         </section>

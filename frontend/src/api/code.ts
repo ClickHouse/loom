@@ -102,6 +102,11 @@ export interface CodeRepoSummary {
   inherits_trunk_access?: boolean | null;
   inheritance?: BranchInheritance;
   inheritance_blocked_by?: InheritanceBlockedBy;
+  /** The repository's trunk, whose access change also reaches every branch that takes its
+   *  readers: the row's own namespace on the trunk, "" where the repository has none, on a
+   *  branch registered before its trunk, on another entry on `master` or `main`, and on a
+   *  row the caller may not read; absent from an older server. */
+  trunk_namespace?: string;
 }
 
 /** Who set a repository's audience grants. */

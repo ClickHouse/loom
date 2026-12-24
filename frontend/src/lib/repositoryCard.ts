@@ -373,6 +373,13 @@ export function inheritanceLine(b: Pick<CodeRepoSummary, "inheritance" | "inheri
   }
 }
 
+/** The repository's trunk among the listed rows: the one the server names its own
+ *  `trunk_namespace`, whose access change reaches its branches. None where the trunk is not
+ *  listed, the repository has none or the server does not say. */
+export function trunkOf(facet: Pick<CodeFacet, "branches">): CodeRepoSummary | undefined {
+  return facet.branches.find((b) => b.readable !== false && !!b.namespace && b.trunk_namespace === b.namespace);
+}
+
 /**
  * Open when they read something (code first, then the record); else the
  * first facet the person cannot yet read — Join beats Request access, code

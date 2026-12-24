@@ -1106,8 +1106,14 @@ describe("RepositoryCard: the tracker line", () => {
 });
 
 describe("RepositoryCard: the trunk's audience grants, for every reader", () => {
+  const trunk = {
+    primary_namespace: "code-clickhouse",
+    trunk_namespace: "code-clickhouse",
+    my_status: "member",
+    my_role: "viewer",
+  } as const;
+
   it("lists the trunk's grants outside Settings, and none from a branch row", () => {
-    const trunk = { primary_namespace: "code-clickhouse", my_status: "member", my_role: "viewer" } as const;
     mount(
       [
         branch({ ...trunk, audience_grants: ["group:eng"], audience_grants_source: "op" }),
@@ -1121,8 +1127,32 @@ describe("RepositoryCard: the trunk's audience grants, for every reader", () => 
     expect(screen.queryByText("Settings")).toBeNull();
   });
 
-  it("shows no section where the server sends no grants", () => {
-    mount([branch({ primary_namespace: "code-clickhouse", my_status: "member", my_role: "viewer" })], []);
+  it("finds the trunk the server names, not the primary namespace", () => {
+    // A primary namespace registered before its trunk names none: the branch named the trunk
+    // holds the list a save may change.
+    mount(
+      [
+        branch({ ...trunk, trunk_namespace: "", audience_grants: ["group:eng"] }),
+        branch({
+          ...trunk,
+          namespace: "code-clickhouse-main",
+          branch: "main",
+          trunk_namespace: "code-clickhouse-main",
+          audience_grants: ["group:ops"],
+        }),
+      ],
+      [],
+    );
+    const grants = screen.getByRole("group", { name: "Audience grants" });
+    expect(within(grants).getByText("group:ops")).toBeInTheDocument();
+    expect(within(grants).queryByText("group:eng")).toBeNull();
+  });
+
+  it("shows no section where the server sends no grants, or names no trunk", () => {
+    const { unmount } = mount([branch(trunk)], []);
+    expect(screen.queryByRole("group", { name: "Audience grants" })).toBeNull();
+    unmount();
+    mount([branch({ ...trunk, trunk_namespace: undefined, audience_grants: ["group:eng"] })], []);
     expect(screen.queryByRole("group", { name: "Audience grants" })).toBeNull();
   });
 });

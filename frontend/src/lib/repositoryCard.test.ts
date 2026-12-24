@@ -13,6 +13,7 @@ import {
   retireAllSummary,
   retireAllTargets,
   retireMessage,
+  trunkOf,
   verbForState,
   waiting,
 } from "./repositoryCard";
@@ -487,5 +488,34 @@ describe("inheritanceLine", () => {
   it("shows no line on a trunk, or from a server without inheritance", () => {
     expect(inheritanceLine({ inheritance: "" })).toBeNull();
     expect(inheritanceLine({})).toBeNull();
+  });
+});
+
+describe("trunkOf", () => {
+  const trunk = branch({
+    repo: "acme/widgets",
+    namespace: "code-widgets",
+    branch: "main",
+    primary_namespace: "code-widgets",
+    trunk_namespace: "code-widgets",
+  });
+  const taking = branch({ ...trunk, namespace: "code-widgets-1-1", branch: "1.1", inheritance: "inherits" });
+
+  it("finds the trunk the server names, whatever the primary namespace or the branch order", () => {
+    expect(trunkOf({ branches: [taking, trunk] })?.namespace).toBe("code-widgets");
+    // No listed trunk, or a server that names none: no row is the trunk.
+    expect(trunkOf({ branches: [taking] })).toBeUndefined();
+    expect(trunkOf({ branches: [branch({ ...trunk, trunk_namespace: undefined })] })).toBeUndefined();
+    // A branch registered before its trunk names none, though it is the primary namespace.
+    expect(trunkOf({ branches: [branch({ ...trunk, trunk_namespace: "" })] })).toBeUndefined();
+    const develop = branch({
+      ...trunk,
+      namespace: "code-widgets-develop",
+      branch: "develop",
+      trunk_namespace: "code-widgets-develop",
+    });
+    expect(trunkOf({ branches: [{ ...trunk, trunk_namespace: develop.namespace }, develop] })?.namespace).toBe(
+      "code-widgets-develop",
+    );
   });
 });

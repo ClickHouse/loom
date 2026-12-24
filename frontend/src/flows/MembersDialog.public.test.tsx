@@ -255,4 +255,11 @@ describe("publicPreviewLines", () => {
     expect(lines).toContain("docs opened: 3");
     expect(lines).toContain("2 rows written from places the public does not read stay withheld.");
   });
+
+  it("words a count of one in the singular", () => {
+    const one = { namespace: "team-notes", rows: 1, counted: true };
+    const lines = publicPreviewLines({ ...COUNTS, lapsed_withheld: [one], shadow_rows_withheld: 1 }, (ns) => ns);
+    expect(lines).toContain("About 1 row in team-notes stays withheld from readers outside the org.");
+    expect(lines).toContain("1 row written from places the public does not read stays withheld.");
+  });
 });

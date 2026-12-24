@@ -269,6 +269,9 @@ export function fmtInt(n: number | null | undefined): string {
   return _int.format(Number(n ?? 0));
 }
 
+/** `n` with its noun picked by count: "1 row", "1,200 rows". */
+export const fmtCount = (n: number, one: string, many = `${one}s`): string => `${fmtInt(n)} ${n === 1 ? one : many}`;
+
 /** A full local date and time for tooltips: the cached formatter, not a
  *  `Date.toLocaleString()` that builds one per row. */
 export function absoluteTime(time: string | null | undefined): string {
