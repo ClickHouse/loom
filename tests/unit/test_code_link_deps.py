@@ -750,8 +750,8 @@ def _calls_f(path: str) -> str:
 
 
 # (caller, callee, whether the caller's file is read for the callee): it is read where `f`
-# has one local name in both files, as where a definition of the caller may share its id,
-# and under a directory named like the callee's file, where none can (`_definition_called`)
+# has one local name in both files, whether or not a definition there can share its id
+# (`_definition_called`)
 _READ_FOR_CALLEE = [
     pytest.param("pkg/use.py", "pkg/rules.py", False, id="python"),
     pytest.param("web/x.ts", "web/y.ts", False, id="typescript"),

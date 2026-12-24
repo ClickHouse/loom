@@ -593,14 +593,18 @@ class _Dependencies:
         (`go_dir_scope`) is in another package, and its names hold that scope (`go_scope`),
         so no id of the two is the same and neither file is read, though the local names of
         `a/` and `a/b/` may match. Two directories may have one scope: the root and `root/`,
-        or `a/b/` and `a.b/`. The condition is necessary, not sufficient: some files it
-        reads can hold no definition with the id. `local_name` falls back to the directory,
-        so a caller under a directory named like the callee's file (`web/app/x.ts` calling
-        `web/app.ts`, `pkg/` beside `pkg.py`) gives the callee its own local name, though
-        the caller's names hold its own file. Two HCL files of one module give a name one
-        local name, and a valid module declares it once. A Rust caller gives a C or C++
-        callee its own name, and Rust names always hold the crate. Such a file is read once
-        a pass and finds nothing."""
+        or `a/b/` and `a.b/`. The condition is necessary except for HCL's `root` scope,
+        which the top level and a `root/` directory share under two local names:
+        `root::var.region` is `root.var.region` in `main.tf` and `var.region` in
+        `root/variables.tf`, so the two can share its id and neither is read for the other.
+        It is not sufficient: some files it reads can hold no definition with the id.
+        `local_name` falls back to the caller's own directory, so a caller in a directory
+        named like the callee's file (`web/app/x.ts` calling `web/app.ts`, `pkg/` beside
+        `pkg.py`) gives the callee its own local name, though the caller's names hold its
+        own file. Two HCL files of one module give a name one local name, and a valid
+        module declares it once. A Rust caller gives a C or C++ callee its own name, and
+        Rust names always hold the crate. Such a file is read once a pass and finds
+        nothing."""
         if path == place[0] or local_name(place[1], path) != _local(place):
             return place
         if language(path) == language(place[0]) == "go" and _go_scope(path) != _go_scope(place[0]):
@@ -647,10 +651,11 @@ def _shares_ids(path: str) -> bool:
     file may have the same id. In C and C++: a static function, one in an anonymous
     namespace, `main`. In Go: a function of two files that build for two platforms by
     their names (`open_linux.go`, `open_windows.go`) with no `//go:build` line or the same
-    one, or two `init` functions on the same line (`init@L<n>`). Names of other languages
-    hold a module path, and two files of one module path share an id too: `lib/index.mjs`
-    and `lib/index.cjs`, or a TypeScript file and the Go package of the same directory
-    path (`_definition_called`)."""
+    one, or two `init` functions on the same line (`init@L<n>`). Two files of one module
+    path in another language, such as `lib/index.mjs` and `lib/index.cjs`, can share an id
+    too, but are not counted here: a link's own file is read only when the index holds no
+    id at the link's place (`_callees_with_own_file`), and a caller's file only where the
+    callee has its local name there (`_definition_called`)."""
     return pathless(path) or language(path) == "go"
 
 
