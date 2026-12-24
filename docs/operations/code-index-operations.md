@@ -1203,7 +1203,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   `node_modules` for, or that names no package and moves one of those fields, as a
   relative import of its directory resolves by its `main`, `types`, `typings` and
   `typesVersions`, or, where a link a member reads leads to the package, its `imports` or
-  `type`, which its own files' imports read; a `package.json` link changes with its file),
+  `type`, which its own files' imports read (not where only a `paths` alias reaches it,
+  which selects its nearest members alone); a `package.json` link changes with its file),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. So does a window whose added or deleted files move the source the
   workspace `paths` rewrite maps an export to, or that changes a link (a
@@ -1301,25 +1302,27 @@ memory the workers process has. The full index of such a tree takes about an hou
   `src/node_modules/@x/lib/index.ts`, `src/node_modules/@x/lib.ts`,
   `src/node_modules/@x/chart.ts` for `@x/chart.js`, or
   `src/node_modules/@types/x__lib/index.d.ts`, and so does a change to the copy's
-  `package.json` alone, of those fields, which name the file the compiler takes, or to
-  the file a `package.json` link leads to. Any other name that begins so counts too,
-  which rebuilds more than the copy needs, as for a dependency the checkout commits,
-  `webpack/` for a package `web` or `typescript/` for `types`. A link on the way to such a
-  name leads it elsewhere, whether a link reaches the package or not, so a path the window
-  adds or deletes counts too below the real path of a `node_modules` a member reads, or of
-  a scope directory there, `@types` among them, at a name that begins so, unless the entry
-  there leads to the package of that name, whose own path and files the check reads as
-  above, and at or below what an entry at such a name that leads elsewhere leads to:
-  `vendor/lib/index.ts`, `vendor/lib.ts` or any path below `vendor/lib/` where a nearer
-  `node_modules/@x` is a link to `vendor/`, and `vendor/types/x__lib.d.ts` where a nearer
-  `node_modules/@types` is one to `vendor/types`, as for a nearer `node_modules` linked to
-  `vendor/nm`, one that leads nowhere at the head among them, or a `node_modules/@x/lib`
-  linked to `vendor/lib`. A link in such a copy counts by what it leads to, `shared/x.ts`
-  for a copy's `index.ts` linked to it, and so does a `types`, `typings`, `main` or
-  `typesVersions` target of its `package.json` that climbs out of it, joined to the path
-  the copy is read at, as the compiler joins it, not to its real path: any path that
-  begins as that join does less its extension counts, `packages/shared/lib.d.ts` and
-  `packages/shared/lib-old.d.ts` for `../../../../shared/lib.d.ts` of `vendor/lib` read at
+  `package.json` alone, of those fields, `imports` and `type` among them, and in a
+  `node_modules` its `version`, as the compiler merges two copies of one name and version,
+  which name the file the compiler takes, or to the file a `package.json` link leads to.
+  Any other name that begins so counts too, which rebuilds more than the copy needs, as
+  for a dependency the checkout commits, `webpack/` for a package `web` or `typescript/`
+  for `types`. A link on the way to such a name leads it elsewhere, whether a link reaches
+  the package or not, so a path the window adds or deletes counts too below the real path
+  of a `node_modules` a member reads, or of a scope directory there, `@types` among them,
+  at a name that begins so, unless the entry there leads to the package of that name,
+  whose own path and files the check reads as above, and at or below what an entry at such
+  a name that leads elsewhere leads to: `vendor/lib/index.ts`, `vendor/lib.ts` or any path
+  below `vendor/lib/` where a nearer `node_modules/@x` is a link to `vendor/`, and
+  `vendor/types/x__lib.d.ts` where a nearer `node_modules/@types` is one to
+  `vendor/types`, as for a nearer `node_modules` linked to `vendor/nm`, one that leads
+  nowhere at the head among them, or a `node_modules/@x/lib` linked to `vendor/lib`. A
+  link in such a copy counts by what it leads to, `shared/x.ts` for a copy's `index.ts`
+  linked to it, and so does a `types`, `typings`, `main` or `typesVersions` target of its
+  `package.json` that climbs out of it, joined to the path the copy is read at, as the
+  compiler joins it, not to its real path: any path that begins as that join does less its
+  extension counts, `packages/shared/lib.d.ts` and `packages/shared/lib-old.d.ts` for
+  `../../../../shared/lib.d.ts` of `vendor/lib` read at
   `packages/app/node_modules/@x/lib`, `lib.d.ts` at the checkout's root; and so does such
   a target of a package an entry leads to, where that join names another place than the
   package's own path does. A `package.json` the window changes in a dot-directory counts,

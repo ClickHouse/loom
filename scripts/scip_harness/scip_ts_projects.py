@@ -1846,11 +1846,27 @@ class _CommitTree(NamedTuple):
     asked: dict[bytes, list[str]]  # the blob of an asked regular file -> its asked names
 
 
+def _listing_at(checkout: Path, commit: str) -> bytes:
+    """`git ls-tree -r` of `commit`, read once where it is a full object name, which names
+    one tree for good (`_held_listing`): a window reads its base's tree for each manifest
+    check (`exports_moved`, `sources_moved_for`), and a large tree takes a third of a
+    second to list. A name a later commit can move is read each time."""
+    if _OBJECT_ID.fullmatch(commit.encode()):
+        return _held_listing(checkout, commit)
+    return _git_out(checkout, "ls-tree", "-r", "-z", "--full-tree", commit)
+
+
+@functools.lru_cache(maxsize=2)
+def _held_listing(checkout: Path, commit: str) -> bytes:
+    """`git ls-tree -r` of the commit of the full object name `commit`, once."""
+    return _git_out(checkout, "ls-tree", "-r", "-z", "--full-tree", commit)
+
+
 def _tree_at(checkout: Path, commit: str, asked: set[str]) -> _CommitTree:
     """`commit`'s links and the blobs of its `asked` regular files (`git ls-tree`), and its
     regular files when an asked name is a link, the one case that reads them. A name that
     is not UTF-8 is left out: no window lists it (`_read_lines`)."""
-    listed = _git_out(checkout, "ls-tree", "-r", "-z", "--full-tree", commit)
+    listed = _listing_at(checkout, commit)
     links: dict[str, bytes] = {}
     found: dict[bytes, list[str]] = {}
     for mode, kind, oid, name in _entries(listed):
@@ -1882,18 +1898,28 @@ def _entries(listed: bytes) -> Iterator[tuple[bytes, bytes, bytes, str]]:
 _OBJECT_ID = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
+def _utf8(name: str) -> bool:
+    """Whether `name` is UTF-8 text, no `os.fsdecode` escape of a byte that is none."""
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _followed_at(
     checkout: Path, commit: str, names: list[str]
 ) -> tuple[dict[str, bytes], set[str]]:
     """The blob each of `names` leads to at `commit`, read through the links on its way in
     the tree, a link to a directory included (`git cat-file --batch-check
     --follow-symlinks`), by name, and the names whose read leads out of the tree, to
-    nothing or round in a loop, or that the batch input cannot name (a newline, or a
-    carriage return at the end, which git strips). A name the tree holds no file at is in
-    neither. git answers a link it cannot follow on two lines: `dangling`, `loop` or
+    nothing or round in a loop, or that the batch input cannot name (a newline, a
+    carriage return at the end, which git strips, or a name that is no UTF-8, as
+    `os.fsdecode` gives one from a file system name). A name the tree holds no file at is
+    in neither. git answers a link it cannot follow on two lines: `dangling`, `loop` or
     `notdir` with the name asked, or `symlink` with the target outside the tree, of the
     size the header gives; a name it cannot find, on one, after the name."""
-    unread = {name for name in names if "\n" in name or name.endswith("\r")}
+    unread = {name for name in names if "\n" in name or name.endswith("\r") or not _utf8(name)}
     asked = [name for name in names if name not in unread]
     if not asked:
         return {}, unread
@@ -2065,8 +2091,9 @@ _ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module
 
 # The fields the imports of a package's own files resolve by, a `#` import (`imports`) and
 # the conditions of the format `type` gives them: they move another member's program where
-# it reaches those files through a link (`sources_moved_for`, `_Links.leads_into`), and
-# otherwise those of the members whose nearest manifest it is (`_nearest_above`)
+# a link it reads leads to those files (`sources_moved_for`, `_Links.leads_into`), and the
+# members whose nearest manifest it is (`_nearest_above`); a member that reaches them
+# through a `paths` alias alone, its own or the rewrite's, is not selected by them
 _SCOPE_FIELDS = ("imports", "type")
 
 
@@ -2083,6 +2110,21 @@ def _scope_fields(data: object) -> tuple[str, ...]:
     """A manifest's `_SCOPE_FIELDS`, read as `_alias_fields` reads its own."""
     fields = data if isinstance(data, dict) else {}
     return tuple(json.dumps(fields.get(field)) for field in _SCOPE_FIELDS)
+
+
+def _resolved_fields(data: object) -> tuple[str, ...]:
+    """The fields of a manifest the compiler resolves its package's imports by:
+    `_alias_fields` and `_scope_fields`."""
+    return (*_alias_fields(data), *_scope_fields(data))
+
+
+def _copy_fields(data: object) -> tuple[str, ...]:
+    """The fields of a copy's manifest in a `node_modules` the compiler reads:
+    `_resolved_fields` and its `version`, as the compiler merges two copies of one `name`
+    and `version` into the first it reads, so bumping the nearer brings the other's files
+    into the program."""
+    fields = data if isinstance(data, dict) else {}
+    return (*_resolved_fields(data), json.dumps(fields.get("version")))
 
 
 def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
@@ -2109,22 +2151,23 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
         and "node_modules" not in Path(path).parts
         and not any(part.startswith(".") for part in Path(path).parts[:-1])
     }
-    return bool(_fields_moved(checkout, base, wanted))
+    return bool(_fields_moved(checkout, base, wanted)[0])
 
 
 def _fields_moved(
     checkout: Path,
     base: str | None,
     wanted: set[str],
-    fields: Callable[[object], tuple[str, ...]] = _alias_fields,
-) -> frozenset[str]:
-    """The `package.json` files of `wanted` whose `fields`, `_alias_fields` where none are
-    given, differ at `base`: one the base holds as a link, or below a link to a directory,
-    read through it to the file it leads to in the tree, as TypeScript reads it
-    (`_followed_at`), and each of them without `base`, or where the base's link leads out
-    of the tree or to nothing, or its manifest is past the read limit."""
+    fields: tuple[Callable[[object], tuple[str, ...]], ...] = (_alias_fields,),
+) -> tuple[frozenset[str], ...]:
+    """For each of `fields`, the `package.json` files of `wanted` whose fields it reads
+    differ at `base`, all from one read of the base: one the base holds as a link, or
+    below a link to a directory, read through it to the file it leads to in the tree, as
+    TypeScript reads it (`_followed_at`), and each of them without `base`, or where the
+    base's link leads out of the tree or to nothing, or its manifest is past the read
+    limit."""
     if not wanted or not base:
-        return frozenset(wanted)
+        return tuple(frozenset(wanted) for _ in fields)
     tree = _tree_at(checkout, base, wanted)
     asked = {oid: list(names) for oid, names in tree.asked.items()}
     unknown: set[str] = set()
@@ -2139,16 +2182,17 @@ def _fields_moved(
     read = _rewrite().manifest  # as the rewrite reads a manifest
     before: dict[str, object] = {}
     for oid, data in _read_blobs(checkout, list(asked)):
-        before.update(dict.fromkeys(asked[oid], fields(read(data))))
-    moved = set(unknown)
+        before.update(dict.fromkeys(asked[oid], read(data)))
+    moved: list[set[str]] = [set(unknown) for _ in fields]
     for path in wanted - unknown:
         try:
             head = read((checkout / path).read_bytes())
         except OSError:  # deleted at the head, or no file there
             head = None
-        if fields(head) != before.get(path, fields(None)):
-            moved.add(path)
-    return frozenset(moved)
+        for found, field in zip(moved, fields, strict=True):
+            if field(head) != field(before.get(path)):
+                found.add(path)
+    return tuple(frozenset(found) for found in moved)
 
 
 def sources_moved(
@@ -2273,27 +2317,24 @@ def sources_moved_for(
     added = _added_at(checkout, base, changed)
     relinked = _relinked_at(checkout, base, changed | deleted)
     # each `package.json` the window changes that `exports_moved` leaves out, in a
-    # `node_modules` or a dot-directory, whose fields the compiler resolves by moved at the
-    # base: a copy's, or one a link leads the compiler to, moves the import of its name
-    # (`_Links.copied`, `_Links.leads_into`)
-    manifests = _fields_moved(
-        checkout,
-        base,
-        {
-            path
-            for path in changed
-            if (parts := path.split("/"))[-1] == "package.json"
-            and any(part == "node_modules" or part.startswith(".") for part in parts[:-1])
-        },
+    # `node_modules` or a dot-directory, whose fields the compiler resolves it by moved at
+    # the base, which moves the import of a copy's name (`_Links.copied`) or one a link
+    # leads the compiler to (`_Links.leads_into`), and in a `node_modules` its `version`,
+    # which can merge copies (`_copy_fields`); and each other whose `imports` or `type`
+    # moved, which moves the program of a member a link leads to its package
+    # (`_SCOPE_FIELDS`); all from one read of the base
+    named = {path for path in changed if path.rpartition("/")[2] == "package.json"}
+    copies = {
+        path
+        for path in named
+        if any(part == "node_modules" or part.startswith(".") for part in path.split("/")[:-1])
+    }
+    in_modules = {path for path in copies if "node_modules" in path.split("/")[:-1]}
+    copy_moved, resolved_moved, scope_moved = _fields_moved(
+        checkout, base, named, (_copy_fields, _resolved_fields, _scope_fields)
     )
-    # each other `package.json` whose `imports` or `type` moved, which moves the program
-    # of a member that reaches its package by its name (`_SCOPE_FIELDS`)
-    scope_moved = _fields_moved(
-        checkout,
-        base,
-        {path for path in changed if path.rpartition("/")[2] == "package.json"} - manifests,
-        _scope_fields,
-    )
+    entered = resolved_moved & copies
+    manifests, scope_moved = (copy_moved & in_modules) | entered, scope_moved - copies
     if not added and not deleted and not relinked and not manifests and not scope_moved:
         return SourcesMoved(False, frozenset())
     rewrite = _rewrite()
@@ -2449,10 +2490,9 @@ def sources_moved_for(
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
     # with the rewrite or without it: a link on the way from an entry, or a copy (`_Links`)
     moved = (
-        links.leads_into(scope_moved)
+        links.leads_into(scope_moved | entered)
         or (bool(relinked) and links.passed(relinked))
         or links.copied(touched, manifests)
-        or links.leads_into(manifests)
         or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
     )
     return SourcesMoved(moved, by_name)
@@ -3277,6 +3317,11 @@ def _resolution_moved(
     return any(p == n or p.startswith(_prefix(n)) for p in modules for n in names)
 
 
+# a surrogate code point, which a Python string holds alone where the JSON it was read from
+# escapes one with no partner
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def _spells_a_path(text: str) -> bool:
     """Whether the file system can hold a path `text` spells: one with a NUL, or a lone
     surrogate its encoding cannot spell (`os.fsencode`), names no file."""
@@ -3289,22 +3334,21 @@ def _spells_a_path(text: str) -> bool:
 def _climbing(data: dict[str, Any]) -> list[str]:
     """The targets of a manifest's `types`, `typings`, `main` and `typesVersions` entries
     that climb out of its directory, or name a rooted path: those a link to the package,
-    or to a copy of it, can lead the compiler past it by (`_Links._led_on`). One that holds
-    a NUL, or a lone surrogate, names no file (`_spells_a_path`)."""
+    or to a copy of it, can lead the compiler past it by (`_Links._led_on`), each as Node
+    writes it to the file system, a lone surrogate as U+FFFD: `../\\ud800/x.d.ts` names
+    `../\ufffd/x.d.ts`. One that holds a NUL, which Node refuses, names no file."""
     targets: list[object] = [data.get(field) for field in ("types", "typings", "main")]
     versions = data.get("typesVersions")
     for paths in versions.values() if isinstance(versions, dict) else ():
         for listed in paths.values() if isinstance(paths, dict) else ():
             targets += listed if isinstance(listed, list) else []
     return [
-        target.replace("\\", "/")
+        written
         for target in targets
         if isinstance(target, str)
-        and _spells_a_path(target)
-        and (
-            os.path.isabs(target)
-            or os.path.normpath(target.replace("\\", "/")).split("/")[0] == ".."
-        )
+        and "\0" not in target
+        and (written := _LONE_SURROGATE.sub("\ufffd", target.replace("\\", "/")))
+        and (os.path.isabs(written) or os.path.normpath(written).split("/")[0] == "..")
     ]
 
 
@@ -3416,6 +3460,8 @@ class _Links:
         self.named: dict[str, dict[Path, Path]] = {}
         self.climbing: dict[str, tuple[str, list[str]]] = {}
         for name, pkg_dir, data in packages:
+            if not _spells_a_path(name):  # no `node_modules` entry can spell it
+                continue
             self.named.setdefault(name, {})[pkg_dir.resolve()] = pkg_dir
             if climbing := _climbing(data):
                 self.climbing[str(pkg_dir.resolve())] = (name, climbing)
@@ -3644,8 +3690,8 @@ class _Links:
         return False
 
     def _in_modules(self, path: str, read: set[str] | None = None) -> bool:
-        """Whether `path` lies in a `node_modules`, any of those on its way, or of those
-        whose real path is one of `read` where they are given, at a name that begins with
+        """Whether `path` lies in a `node_modules`, any of those on its way, or where `read`
+        are given, one whose real path is one of them or below one, at a name that begins with
         that of a package of the checkout less its extension (`_stem`):
         `<nm>/@x/lib/index.ts`, or `<nm>/@x/lib.ts`, `<nm>/@x/chart.ts` for `@x/chart.js`
         and `<nm>/@x/lib-native.ts` under `-native`, as the compiler tries the package's
@@ -3660,9 +3706,11 @@ class _Links:
         dependency the checkout commits, `webpack/` for a package `web`, `typescript/` for
         `types`, or `@x/chart/` for `@x/chart.js`. A path in a `node_modules` by any other
         name counts for nothing here."""
-        parts = path.split("/")
+        parts, inside = path.split("/"), read is None
         for at in (at for at, part in enumerate(parts[:-1]) if part == "node_modules"):
-            if read is not None and os.path.join(self.root, *parts[: at + 1]) not in read:
+            # past one the check reads, the compiler reads each below it from its files
+            inside = inside or os.path.join(self.root, *parts[: at + 1]) in read
+            if not inside:
                 continue
             group, rest = parts[at + 1], parts[at + 2 :]
             if not group.startswith("@"):
@@ -3745,7 +3793,11 @@ class _Links:
                 for at in ats:
                     if landing and empty[at[: -len(landing[0])], landing[1]]:
                         continue
-                    if (start := self._start(at, target)) is not None and start != own:
+                    # the package's own join `_resolution_moved` reads, but where Node
+                    # writes a lone surrogate of the target as U+FFFD, which it does not
+                    if (start := self._start(at, target)) is None:
+                        continue
+                    if start != own or "\ufffd" in target:
                         starts.add(start)
         return any(
             (names and any(name in names for name in (path, *_directories([path]))))
