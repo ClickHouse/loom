@@ -160,8 +160,8 @@ def sync_client(
 def _count_rows_written(client: Any) -> None:
     """Add the rows each statement wrote to its summary, as a server's
     `X-ClickHouse-Summary` carries them: clickhouse-connect's chDB client maps only the
-    engine's read counts and time, so `server.core.ch.execute` would return 0 for every
-    write. The engine's count includes the rows its materialized views wrote, as a
+    engine's read counts and time, so `server.core.ch.CHClient.execute` would return 0 for
+    every write. The engine's count includes the rows its materialized views wrote, as a
     server's does. It wraps the driver's private `ChdbBackend._summary`, so a driver
     release without it fails here, at the first connection."""
     backend = client._backend
