@@ -2266,7 +2266,12 @@ Registration, update and rotation require a current org administrator who also
 administers the source namespace. Each approval binds the signing-key lifecycle,
 canonical registrant, exact selectors, items, credential hash, verified Workspace
 customer and source generation. Workers recheck that authority after provider and
-model waits and under the source lease. An indexed read uses the same local approval
+model waits and under the source lease. The process that runs the workers reads the
+signing keyring and the revocation list at its start and keeps both current, whether it
+also serves requests or is the workers' own process; a turn that starts while either is
+unread or older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` is refused, and the next
+pass tries again; `loom knowledge sync` reads neither at its start, so a crawl source's
+turn is refused there. An indexed read uses the same local approval
 without opening a credential or contacting Google. Only a complete union listing stamped
 with the source generation admits copies; updating a registration cannot reuse its old
 listing. A check reports delegation standing without document titles or counts.
@@ -3210,7 +3215,9 @@ by its stable id; by one of the group's addresses only where the source declares
 directory authoritative; and never by a display name, so a group the directory knows only
 by its name admits nobody. Only a source whose copies are mirrored may declare it
 (`group_evidence_unmirrored` otherwise), so no dry run of a source with no group entry
-confirms what a later switch to mirrored access admits.
+confirms what a later switch to mirrored access admits. On a source assigned to a worker
+only the subject that assigned it declares it (`SOURCE_MANAGED_BY_REGISTRANT`), and a
+source worker's own registration refuses it (`SOURCE_WORKER_OWNED`).
 
 A designated source's turn writes under the org's key (namespace `''` of
 `loom.knowledge_group_members`) whatever its `access`: each group's own members

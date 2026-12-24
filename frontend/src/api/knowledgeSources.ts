@@ -250,7 +250,7 @@ export async function setSourceDerivation(
 }
 
 /** Pause or resume a worker source: `paused` is the one change the request names, since
- *  the server refuses it beside any other. */
+ *  the server refuses it beside any other change but an assigned source's `rate_budget`. */
 export function pauseSource(id: Ns, name: string, paused: boolean): Promise<KnowledgeSourcePauseResult> {
   return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }

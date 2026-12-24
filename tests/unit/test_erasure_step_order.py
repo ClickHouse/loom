@@ -535,6 +535,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("authority_copy.forget", ()),
+    ("knowledge_composites.delete", ((D, "loom.knowledge_composites"),)),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
     ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
