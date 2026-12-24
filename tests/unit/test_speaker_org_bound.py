@@ -62,7 +62,7 @@ def org(monkeypatch: pytest.MonkeyPatch) -> Org:
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
     monkeypatch.setattr(docs, "discussion_namespaces", discussion_namespaces)
     monkeypatch.setattr(org_view, "org_wide_view", view)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: True)
     monkeypatch.setattr(settings, "erasure_preview_org_max_namespaces", 10_000)
     return o
 

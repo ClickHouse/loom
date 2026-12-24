@@ -75,7 +75,7 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'session', 'speaker']` | required | What `scope_value` names: `user_id` (the rows filed under one user id, the end user an agent or an end-user token named, across the org's namespaces, org admin only; what a person writes under their own account is filed under another user… |
-| `scope_value` | `str` | required | The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ..., "session_id": ...}, whose session id is never "-"; only a platform admin with auth… |
+| `scope_value` | `str` | required | The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ..., "session_id": ...}, whose session id is never "-"; no caller names a mirror, a… |
 | `requester` | `str` | required | email or service account that requested the erasure |
 | `urgency` | `Literal['normal', 'urgent']` | `'normal'` | `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way. |
 | `purge` | `bool` | `False` | Removed, as every erasure deletes its scope's rows and none tombstones them: accepted, unused and named in `ignored_args`, as is a `purge` key of a namespace list's object. |

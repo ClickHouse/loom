@@ -158,17 +158,16 @@ input admits: at most 20 audiences and 100 email domains. `org.domain.add` store
 and writes no row.
 
 The rows of the `org` and `person` ops above are filed under the org's `-` namespace.
-`audit.list` answers them to a platform admin and to an org admin of the org, on its own
-sign-in or with a token that claims `*`, whether the call names no namespace or `-`. To a
-call that names `-` it also answers them to any other token of the org that holds `viewer`
-or above, claims `*`, and is neither scoped to namespaces nor delegated. It answers them to
-no other token: not to one scoped to namespaces, a delegated one or one whose claim lists
-namespaces alone ([reading the trail](#reading-the-trail)). SQL on `loom.audit_log`
-reads them by its ClickHouse grant. Each of these readers reads the issuers, key URLs,
-audiences, client ids and domains the rows name, which `org.issuers.get`, `org.sso.get`
-and `org.domain.list` answer to an org admin only. A domain that one person holds names
-that person: like the principals above, it stays in `loom.audit_log` in clear after an
-erasure.
+`audit.list` answers them to an org admin of the org, on its own sign-in or with a token
+that claims `*`, whether the call names no namespace or `-`. To a call that names `-` it
+also answers them to any other token of the org that holds `viewer` or above, claims `*`,
+and is neither scoped to namespaces nor delegated. It answers them to no other token: not to
+one scoped to namespaces, a delegated one or one whose claim lists namespaces alone
+([reading the trail](#reading-the-trail)). SQL on `loom.audit_log` reads them by its
+ClickHouse grant. Each of these readers reads the issuers, key URLs, audiences, client ids
+and domains the rows name, which `org.issuers.get`, `org.sso.get` and `org.domain.list`
+answer to an org admin only. A domain that one person holds names that person: like the
+principals above, it stays in `loom.audit_log` in clear after an erasure.
 
 `grants.resolve` changes nothing, but its answer tells a namespace admin which member each
 address it sends is the verified email or verified alias of, so each answer writes a row,
@@ -496,46 +495,41 @@ names `actor` in `ignored_args`.
 The op needs `viewer` and scopes itself. A named namespace passes the same gate as a read of
 it; naming one you cannot read returns an empty page, not a 403. With no `namespace`, an org
 admin of the org, on its own sign-in or with a token that claims `*`, reads the org except
-the restricted namespaces and collections it cannot read, and a platform admin reads the
-org except the restricted namespaces it cannot read, whatever its claim (a dashboard
-session names only the person's own namespaces). Any other caller, an org admin's
-third-party client session or delegated token included, reads the namespaces its token or
-grants reach. A token scoped to namespaces (a bot's, or one minted
-with `--namespace-role`) never reads the org as a whole. With no `namespace` it reads the
-namespaces its token names that the gate admits at viewer, and its subject's grants add
-none. Naming a namespace its token does not name returns the empty page, except a
-repository, which it reads as any read of a repository does: one the org reads, or one its
-subject holds a viewer grant on. An event that belongs to no namespace, such as
-`auth.machine_token`, is filed under `-`, which is no namespace a token names: a token
-scoped to namespaces reads no such row, and a call that names `-` names no namespace.
+the restricted namespaces and collections it cannot read, whatever its claim (a dashboard
+session names only the person's own namespaces). A platform admin holds no role in the org
+and reads none of it. Any other caller, an org admin's third-party client session or
+delegated token included, reads the namespaces its token or grants reach. A token scoped to
+namespaces (a bot's, or one minted with `--namespace-role`) never reads the org as a whole.
+With no `namespace` it reads the namespaces its token names that the gate admits at viewer,
+and its subject's grants add none. Naming a namespace its token does not name returns the
+empty page, except a repository, which it reads as any read of a repository does: one the
+org reads, or one its subject holds a viewer grant on. An event that belongs to no
+namespace, such as `auth.machine_token`, is filed under `-`, which is no namespace a token
+names: a token scoped to namespaces reads no such row, and a call that names `-` names no
+namespace.
 
 An erasure that spans namespaces (a namespace list, a speaker or a user) files its
-`erasure.*` rows under `-` too. An org admin or a platform admin from whom an org-wide read
-hides a restricted namespace or a repository does not see there, reading the org or `-`:
-the rows of a saga that names a namespace hidden from it, a speaker request or preview that
-names one, the record of a namespace-list export that names one, or any other erasure row
-filed there, such as a namespace or namespace-list request or export, which keeps its scope
-only as a hash. A speaker saga, request or preview that names a collection the caller
-cannot read is left out too, as `erasure.list` leaves it out. A user's request, export and
-export record, and the record of an export of `-`, stay. The rows of a saga that names only
-mirrors and code stores name none of them and stay, though `erasure.list` shows such a saga
-to a platform admin alone. While Loom cannot tell what to hide, no erasure row under `-` is
-shown. The audit section of `erasure.export` follows the same rule.
+`erasure.*` rows under `-` too. An org admin from whom an org-wide read hides a restricted
+namespace or a repository does not see there, reading the org or `-`: the rows of a saga
+that names a namespace hidden from it, a speaker request or preview that names one, the
+record of a namespace-list export that names one, or any other erasure row filed there, such
+as a namespace or namespace-list request or export, which keeps its scope only as a hash. A
+speaker saga, request or preview that names a collection the caller cannot read is left out
+too, as `erasure.list` leaves it out. A user's request, export and export record, and the
+record of an export of `-`, stay. The rows of a saga that names only mirrors and code stores
+name none of them and stay, though `erasure.list` shows such a saga to a platform admin
+alone. While Loom cannot tell what to hide, no erasure row under `-` is shown. The audit
+section of `erasure.export` follows the same rule.
 
 A namespace's mirror, where its mirrored sources' documents live, is a namespace no token
 names ([the mirror](../../architecture/document-sources.md#the-mirror)), so no other
-`audit.list` call answers its rows. A platform admin that names a namespace and sends
-`mirror_purges: true` gets, beside the namespace's own rows, the
-`knowledge.document.purged` rows of every mirror the namespace has had, each answered
-with `namespace` set to the namespace named and `mirror: true`, never with the mirror's
-name. Every row carries `mirror`, `false` on the namespace's own, unless a `fields`
-projection leaves it out; a call that sends `mirror_purges` keeps it whatever the
-projection. Those rows say which documents an erasure purged in a mirror, by the sha256
-of each address and the erasure's id as `pass_id`. Any other caller, and every caller
-with auth off, is refused the field with the same 403 whatever the namespace, and a call
-that names no namespace is refused with 422 `mirror_purges_without_namespace`. A server
-that does not know the field answers the namespace's rows alone and names
-`mirror_purges` in `ignored_args`; the SDKs raise their not-applied error on that answer.
+`audit.list` call answers its rows. `audit.mirror_purges`, a platform admin's op, answers
+the `knowledge.document.purged` rows of every mirror a namespace has had, each with
+`namespace` set to the namespace named and `mirror: true`, never with the mirror's name, and
+`mirror` whatever a `fields` projection names. Those rows say which documents an erasure
+purged in a mirror, by the sha256 of each address and the erasure's id as `pass_id`. Any
+other caller, and every caller with auth off, is refused with the same 403 whatever the
+namespace. `audit.list` rows carry `mirror` too, always `false`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \
@@ -640,27 +634,25 @@ Who reads which receipts:
 - A namespace's admin reads that namespace's receipts. Naming a namespace the caller reads
   but does not administer is refused with 403; naming one it cannot read returns the empty
   page, as a namespace that does not exist does.
-- With no `namespace`, the caller reads every namespace of the org it administers. A
-  platform admin reads every namespace `audit.list` shows it. An org admin reads the org's
-  namespaces less the restricted namespaces, repositories and collections it does not
-  administer: a restricted namespace needs its direct admin grant and a token that names it
-  or a sign-in, and a collection an admin grant in its tree. A token of the org with the
-  admin role and a claim of `*` reads the same view: the claim makes it admin of every
-  namespace it reaches. So does an org admin's token with a claim of `*` that its principal
-  does not use itself, such as a session of another application or a call acting for another
-  subject. Such a token also leaves out each namespace it names where the person's grant is
-  below admin, as that grant caps the claim there. Any other caller, a token scoped to
-  namespaces or made from another token included, reads the namespaces its grants or token
-  make it admin of. A caller who administers no namespace of the org is refused with 403.
+- With no `namespace`, the caller reads every namespace of the org it administers. An org
+  admin reads the org's namespaces less the restricted namespaces, repositories and
+  collections it does not administer: a restricted namespace needs its direct admin grant
+  and a token that names it or a sign-in, and a collection an admin grant in its tree. A
+  token of the org with the admin role and a claim of `*` reads the same view: the claim
+  makes it admin of every namespace it reaches. So does an org admin's token with a claim of
+  `*` that its principal does not use itself, such as a session of another application or a
+  call acting for another subject. Such a token also leaves out each namespace it names
+  where the person's grant is below admin, as that grant caps the claim there. Any other
+  caller, a token scoped to namespaces or made from another token included, reads the
+  namespaces its grants or token make it admin of. A caller who administers no namespace of
+  the org is refused with 403.
 - A write claim (`ns_write`) that names namespaces keeps a token's admin authority to them,
-  a platform or org admin's too: with no `namespace`, the token reads those of them it can
-  read and the namespaces its grants make it admin of, and no private receipts.
-- Only a platform admin also reads the org's private receipts: those of mirror legs, of
-  private work and of reserved names. Such a row has `store: "private"`, its namespace reads
+  an org admin's too: with no `namespace`, the token reads those of them it can read and the
+  namespaces its grants make it admin of.
+- The org's private receipts, those of mirror legs, of private work and of reserved names,
+  are read only with sign-in off. Such a row has `store: "private"`, its namespace reads
   `mirror` or `private`, and it carries no version and no content hash. The answer's
-  `private_read` says whether the page read them. A token whose platform admin role counts
-  lower reads none: a session of another application counts it as writer, and a call on an
-  [org host](../../architecture/cells.md#org-hosts) as org admin.
+  `private_read` says whether the page read them.
 
 | Field        | Meaning                                                                                                                                                |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |

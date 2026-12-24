@@ -835,7 +835,7 @@ describe("ErasuresPanel", () => {
     expect(within(section).getByText("More sources than are listed here.")).toBeInTheDocument();
     expect(
       within(section).getByText(
-        "Nothing was retired: each source keeps syncing. Erase the collection, or ask a platform administrator to grant a reader.",
+        "Nothing was retired: each source keeps syncing. Erase the collection, or grant it a reader as an org admin.",
       ),
     ).toBeInTheDocument();
   });

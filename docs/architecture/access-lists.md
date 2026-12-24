@@ -139,19 +139,18 @@ document.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
-`knowledge.source.worker_assign`, where a call that leaves it out keeps the held value).
-It is stored as a key of the source's options (`options_json`), in the history bytes of a
-source assigned to a worker, and only when on; a crawl source's selectors are read
-without it, so its approval's scope is unchanged. On a crawl source the call also needs
-`org_admin` or `platform_admin`, as every change of a crawl source does
-(`crawl_sources.require_operator`). On a source assigned to a worker, only the subject
-that assigned it changes it (`SOURCE_MANAGED_BY_REGISTRANT`), as every other change of the
-assignment. A source worker's own registration refuses it
-(`SOURCE_WORKER_OWNED`): its copies are its owner's. `knowledge.source.list` and
-`knowledge.source.inspect` answer each source's `discover_org_wide`, and the
-[governance journal](governance-journal.md) records turning it on as a widening and off
-as a restriction. The class holds no content, and the key is no row of its own, so
-erasure is unchanged.
+`knowledge.source.worker_assign`, where a call that leaves it out keeps the held value). It
+is stored as a key of the source's options (`options_json`), in the history bytes of a
+source assigned to a worker, and only when on; a crawl source's selectors are read without
+it, so its approval's scope is unchanged. On a crawl source the call also needs an org admin
+of the source's org, as every change of a crawl source does
+(`crawl_sources.require_operator`). On a source assigned to a worker, only the subject that
+assigned it changes it (`SOURCE_MANAGED_BY_REGISTRANT`), as every other change of the
+assignment. A source worker's own registration refuses it (`SOURCE_WORKER_OWNED`): its
+copies are its owner's. `knowledge.source.list` and `knowledge.source.inspect` answer each
+source's `discover_org_wide`, and the [governance journal](governance-journal.md) records
+turning it on as a widening and off as a restriction. The class holds no content, and the
+key is no row of its own, so erasure is unchanged.
 
 A report names the address of the copy it is about. `knowledge.reports.list` and
 `knowledge.reports.get` show that address to a caller whom the copy's list admits now,
@@ -458,15 +457,12 @@ a sign-in of theirs, from what is stored, never from a token's claim:
   everyone's, there or on a collection above it; or the namespace is their personal one.
   On a restricted namespace only a grant held directly counts, never the one a service
   account reads through its creator;
-- else their org admin row in the org, for a namespace that is not restricted, a
-  repository or a shared collection;
-- else the deployment's platform admin list naming their login handle or a verified email,
-  for a namespace that is not restricted or is a configured repository.
+- else their org admin row in the org, for a namespace that is not restricted, a repository
+  or a shared collection.
 
-The platform admin list is the deployment's. A caller who is not a platform admin is told
-that it names a person's login handle only when the person has a verified email in the
-org: an address with no account in the org is answered as one with no admin role, so a
-namespace admin cannot test names against the list.
+The deployment's platform admin list gives no role in an org, so it admits nobody here. An
+operator's platform grants are the org's to list (`org.platform_grants`), not explained
+here.
 
 While restricted reads are switched off (`LOOM_RESTRICTED_SERVE=false`), a restricted
 namespace admits nobody. Two reads the gate allows are not counted, so the answer is
@@ -488,10 +484,9 @@ A mirror holds no stamp and no such withhold, so a mirrored copy is judged by it
 alone.
 
 A namespace admin explains the items of the namespace's shared sources, the ones no person
-owns; a platform admin explains any item, a person's connected source included. Which
-sources the caller may explain is decided from the registry before any document row is
-read, so an item of a personal source costs a namespace admin the same reads, and gets the
-same answer, as an item that does not exist: `item_not_found`.
+owns. Which sources the caller may explain is decided from the registry before any document
+row is read, so an item of a personal source costs a namespace admin the same reads, and
+gets the same answer, as an item that does not exist: `item_not_found`.
 
 Since the admin may name any address, an answer tells them some facts beyond the
 access decision:
@@ -499,9 +494,7 @@ access decision:
 - that the item exists, by any code but `item_not_found`;
 - whether the address ties to more than one account (`identity_ambiguous`) and, with a
   copy held, whether the person has a verified email (`no_verified_email`);
-- whether the person is an org admin or a platform admin, when no grant admits them
-  (`org_admin`, `platform_admin`), the second for a person with a verified email in the
-  org unless the caller is a platform admin;
+- whether the person is an org admin, when no grant admits them (`org_admin`);
 - whether a group a copy's list names holds the person (`listed_group`,
   `membership_stale`), never which group;
 - whether reads withhold the item (`copy_withheld`), whoever the person is: its source's
@@ -513,7 +506,6 @@ access decision:
 | `item_not_found`     | No such item in the namespace, or one the caller may not explain                                                                 |
 | `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                                                             |
 | `org_admin`          | No grant, but the person is an org admin, who reads this namespace                                                               |
-| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it                                                     |
 | `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace                                                       |
 | `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                                                                 |
 | `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it                                                           |

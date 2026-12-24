@@ -772,12 +772,9 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
             "procedure.fork requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
         )
     if not await row_in_scope(org, namespace, Role.VIEWER):
-        raise await scope_refusal(
+        raise scope_refusal(
             f"{quoted_name(subject)} cannot read {quoted_scope(org, namespace)}; "
-            "cannot fork from it",
-            Role.VIEWER,
-            org,
-            namespace,
+            "cannot fork from it"
         )
     return subject
 

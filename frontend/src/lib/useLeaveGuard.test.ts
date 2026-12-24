@@ -13,13 +13,13 @@ afterEach(() => {
 
 // A switch away from a page with unsent work asks first; the picker saves its pick before
 // the answer. Staying saves the namespace the tab is on again (`savePick`: server-side for a
-// platform admin only where list_mine has an active row for it), unless a link opened it:
+// an org admin only where list_mine has an active row for it), unless a link opened it:
 // then the pick saved before the switch comes back.
 it.each([
-  ["a namespace its grant names", "PLATFORM_ADMIN", "joined", null, null, "joined", ["joined"]],
-  ["a namespace only the role opens", "PLATFORM_ADMIN", "group-b", null, null, "group-b", []],
-  ["a link's namespace, with an earlier pick", "PLATFORM_ADMIN", "group-b", "group-b", "joined", "joined", ["joined"]],
-  ["a link's namespace, with no earlier pick", "PLATFORM_ADMIN", "group-b", "group-b", null, null, []],
+  ["a namespace its grant names", "ORG_ADMIN", "joined", null, null, "joined", ["joined"]],
+  ["a namespace only the role opens", "ORG_ADMIN", "group-b", null, null, "group-b", []],
+  ["a link's namespace, with an earlier pick", "ORG_ADMIN", "group-b", "group-b", "joined", "joined", ["joined"]],
+  ["a link's namespace, with no earlier pick", "ORG_ADMIN", "group-b", "group-b", null, null, []],
   ["a link's namespace, without the role", "ADMIN", "group-b", "group-b", "joined", "joined", ["elsewhere", "joined"]],
 ])("staying on %s", async (_what, role, here, linkOpened, savedBefore, savedAfter, defaults) => {
   vi.stubGlobal(
@@ -32,7 +32,14 @@ it.each([
   );
   if (savedBefore) localStorage.setItem("loom_namespace_v1", savedBefore);
   useStore.setState({
-    whoami: { authenticated: true, subject: "ada", org: "dev", namespaces: [], roles: [role] },
+    whoami: {
+      authenticated: true,
+      subject: "ada",
+      org: "dev",
+      namespaces: [],
+      roles: [role],
+      reads_org: role === "ORG_ADMIN",
+    },
     identity: { org: "dev", namespace: here, agent: "loom-ui" },
     linkOpened,
   });

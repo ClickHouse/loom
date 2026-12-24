@@ -125,9 +125,11 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     expect(canCallOn("knowledge.add", row({ my_role: "viewer" }), token(["ADMIN"], ["*"]))).toBe(true);
   });
 
-  it("a platform_admin the token does not wield claims writer on a namespace it covers", () => {
+  it("platform_admin counts for nothing on a namespace: the member role beside it decides", () => {
     const heldOnly: WhoAmI = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
-    expect(canCallOn("knowledge.source.rotate", row(), token(["PLATFORM_ADMIN"], ["*"]))).toBe(true);
+    expect(canCallOn("knowledge.add", row(), token(["PLATFORM_ADMIN"], ["*"]))).toBe(false);
+    expect(canCallOn("knowledge.source.rotate", row(), token(["WRITER", "PLATFORM_ADMIN"], ["*"]))).toBe(false);
+    expect(canCallOn("knowledge.add", row(), token(["WRITER", "PLATFORM_ADMIN"], ["*"]))).toBe(true);
     expect(canCallOn("knowledge.source.rotate", row(), heldOnly)).toBe(false);
     expect(canCallOn("knowledge.add", row(), heldOnly)).toBe(true);
   });

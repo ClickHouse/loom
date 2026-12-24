@@ -455,6 +455,7 @@ def test_the_journal_files() -> None:
         "373_run_reads.sql",
         "374_grant_expiry.sql",
         "403_org_owner_email.sql",
+        "411_org_owner_claim_opens_at.sql",
     ]
 
 

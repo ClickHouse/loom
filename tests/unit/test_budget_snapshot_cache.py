@@ -105,17 +105,17 @@ async def _settle() -> None:
 
 @pytest.fixture
 def status(ch: _CH, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """`cost.budget_status` as a platform admin of org 'o'."""
+    """`cost.budget_status` as an org admin of org 'o', who is shown a user's spend."""
     from server.auth.jwt import AuthInfo
     from server.insights.api.models_cost import BudgetStatusInput
     from server.insights.app import cost
     from server.operations.base import Role
 
     auth = AuthInfo(
-        subject="operator",
+        subject="owner",
         org="o",
         namespaces=("*",),
-        roles=(Role.PLATFORM_ADMIN,),
+        roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)

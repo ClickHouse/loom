@@ -153,7 +153,7 @@ async def test_the_rule_admits_its_three_writes_and_never_a_read(
     included, only the three writes are admitted."""
 
     async def check_authorized(auth, required_role, org=None, namespace=None, **kw):
-        if "allow_repository_read" not in kw:  # the op's own check, not the member's read
+        if "allow_trunk_read" not in kw:  # the op's own check, not the member's read
             raise PermissionError("the gate's own refusal")
 
     monkeypatch.setattr(authz, "check_authorized", check_authorized)

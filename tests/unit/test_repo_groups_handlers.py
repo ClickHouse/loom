@@ -127,9 +127,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             caller.org == org and namespace in caller.namespaces and max(caller.roles) >= role
         )
 
-    async def scope_refusal(
-        message: str, required_role: Role, org: str, *namespaces: str
-    ) -> AuthInsufficientError:
+    def scope_refusal(message: str) -> AuthInsufficientError:
         return AuthInsufficientError(message)
 
     @asynccontextmanager

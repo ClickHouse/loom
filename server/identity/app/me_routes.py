@@ -39,9 +39,9 @@ async def me_set_default_namespace(
     this order: one past the bound a call may send (`sent_name_refusal`), before
     anything is read of it; the name `*`; and a new name of another alphabet than the
     rule's, as a first write into it is (`namespace_autoregister.refuse_new_name`).
-    Any other name is stored as given: the read (`caller_home._gate_view`) counts it
-    only where the token making the call reaches it by its claims and the caller's
-    grants, never by platform reach, which also covers a grant revoked later.
+    Any other name is stored as given: the read (`caller_home._gate_view`) counts it only
+    where the token making the call reaches it by its claims and the caller's grants, never
+    by an org admin's reach, which also covers a grant revoked later.
     """
     import time as _time
 

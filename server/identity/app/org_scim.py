@@ -36,7 +36,7 @@ def _require_postgres() -> None:
 async def handle_issue(input: OrgScimIssueInput) -> OrgScimIssueOutput:
     org = input.org
     one_org(org)
-    own_authority(org)
+    await own_authority(org)
     _require_postgres()
     if not org_host.suffix():
         raise PreconditionFailedError(
@@ -58,7 +58,7 @@ async def handle_issue(input: OrgScimIssueInput) -> OrgScimIssueOutput:
 async def handle_revoke(input: OrgScimRevokeInput) -> OrgScimRevokeOutput:
     org = input.org
     one_org(org)
-    own_authority(org)
+    await own_authority(org)
     _require_postgres()
     revoked, input._held = await org_scim_tokens.revoke(org, input.token_id)
     return OrgScimRevokeOutput(revoked=revoked)

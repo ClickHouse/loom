@@ -167,7 +167,7 @@ export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceE
  *  active row of `mine` does: a grant, a live claim's token row, or a row reach added
  *  (`reachedNamespaces` in the store). A pending request reads nothing, and without
  *  rows (list_mine failed) only the claims count. A token the server admits past its claim
- *  and grants (`readsOrg`: an org or platform admin, a `*` claim) reads more than it lists:
+ *  and grants (`readsOrg`: an org admin, a `*` claim) reads more than it lists:
  *  boot asks namespace.get for its link (`reachAtBoot`), which adds the row. */
 export function canReadNamespace(
   namespace: string,

@@ -38,7 +38,7 @@ import {
 } from "../../lib/knowledgeSources";
 import { breakerLine } from "../../lib/liveSources";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
+import { hasOrgAdminClaim } from "../../lib/role";
 import {
   breakerCell,
   DETAIL_CUT,
@@ -124,7 +124,7 @@ interface LiveRow {
 /**
  * Health → Sources: every source's state, last sync, success age against its bound, rate,
  * failed items and last probe, with the totals of the caller's scope, and each live source's
- * breaker and outcomes. An org or platform admin reads the org's pages
+ * breaker and outcomes. An org admin reads the org's pages
  * (`knowledge.source.list_org`), which a State filter narrows; a namespace admin, or an org
  * admin the server refuses, reads each namespace they administer. Both refresh every 30 s
  * while the tab is shown.
@@ -138,7 +138,7 @@ export function HealthSources() {
 function OrgHealth({ org }: { org: string }) {
   const whoami = useStore((s) => s.whoami);
   const [refused, setRefused] = useState(false);
-  const orgWide = (hasOrgAdminClaim(whoami) || hasPlatformAdminClaim(whoami)) && !refused;
+  const orgWide = hasOrgAdminClaim(whoami) && !refused;
   const onRefused = useCallback(() => setRefused(true), []);
   return orgWide ? <OrgSources org={org} onRefused={onRefused} /> : <NamespaceSources org={org} />;
 }

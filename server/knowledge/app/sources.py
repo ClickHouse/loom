@@ -845,7 +845,7 @@ async def require_source_admin(
     refused: str = "a namespace administrator is required for a shared source",
 ) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-        raise await authz.scope_refusal(refused, Role.ADMIN, org, namespace)
+        raise authz.scope_refusal(refused)
 
 
 def _require_native(src: KnowledgeSource) -> None:
@@ -2236,23 +2236,12 @@ async def _fill_retirements(
 ) -> None:
     """How the source's documents were retired and removed over the last
     RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
-    check); for a mirrored source, whose counts would tell of copies the caller may not
-    read, for a platform admin alone. Anyone else, and a failed read, leaves None."""
-    from server.knowledge.app import mirrors  # it imports this module
-
-    if src.access == domain.MIRRORED_ACCESS:
-        if not authz.is_platform_admin(current_auth()):
-            return
-    elif not await viewer.admin(src):
+    check); never for a mirrored source, whose counts would tell of copies the caller may
+    not read. Anyone else, and a failed read, leaves None."""
+    if src.access == domain.MIRRORED_ACCESS or not await viewer.admin(src):
         return
     name, days = src.name, RETIREMENT_WINDOW_DAYS
     try:
-        if src.access == domain.MIRRORED_ACCESS and not src.mirror:
-            # The registry row names no mirror: the namespace's live one holds the copies.
-            src = dataclasses.replace(src, mirror=await mirrors.live_mirror(src.org, src.namespace))
-            if not src.mirror:  # none made yet: nothing synced, so nothing retired
-                output.retirements = SourceRetirements(days=days)
-                return
         namespace = domain.home(src)[0]
         counts, last = await asyncio.gather(
             removals_store.retirement_summary(src.org, namespace, source_name=name, days=days),
@@ -4847,26 +4836,22 @@ async def require_manager(src: KnowledgeSource) -> None:
 
 def _require_registrant_or_operator(src: KnowledgeSource, does: str = "removes it") -> None:
     """An assigned source is removed only by the subject that assigned it, which
-    `managed_by` shows every reader of the namespace. The deployment's operator, a
-    token that wields `platform_admin`, removes it too, which is how a rollback takes
-    the copies away. Anyone else, a namespace or org administrator included, is
-    refused. With sign-in off no transport asks for a token, so there is no caller to
-    refuse. The same callers accept a retirement its turn held; `does` ends the refusal
-    with what the two alone do."""
+    `managed_by` shows every reader of the namespace. An org admin of the source's org
+    removes it too, which is how a rollback takes the copies away. Anyone else, a namespace
+    administrator included, is refused. With sign-in off no transport asks for a token, so
+    there is no caller to refuse. The same callers accept a retirement its turn held; `does`
+    ends the refusal with what the two alone do."""
     auth = current_auth()
     if auth is None:
         if not settings.auth_actually_required():
             return
-    elif auth.subject == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
+    elif auth.subject == src.registrant_subject or authz.org_admin_of(auth, src.org):
         return
     refused = (
         f"source {src.name!r} is managed by {src.registrant_subject}; only that subject "
-        f"or a platform administrator {does}"
+        f"or an org admin of the org {does}"
     )
-    raise AuthInsufficientError(
-        authz.unwielded_note(refused, authz.wielding_admits(auth), auth),
-        code="SOURCE_MANAGED_BY_REGISTRANT",
-    )
+    raise AuthInsufficientError(refused, code="SOURCE_MANAGED_BY_REGISTRANT")
 
 
 async def _require_syncable(src: KnowledgeSource) -> None:

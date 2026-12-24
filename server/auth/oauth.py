@@ -1,12 +1,11 @@
 """OAuth 2.1 Authorization Server: sign-in for the CLI, the SDK and MCP clients.
 
-`router` (mounted whenever auth is on) serves the device grant (device.py),
-the token and revocation endpoints, the IdP callback and the dashboard's SSO
-sign-in; `connect_router` adds MCP one-click connect when
-`LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
-`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py),
-and members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as
-platform_admin. On an org's host, an org with its own sign-in connection
+`router` (mounted whenever auth is on) serves the device grant (device.py), the token and
+revocation endpoints, the IdP callback and the dashboard's SSO sign-in; `connect_router`
+adds MCP one-click connect when `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py), and members of
+one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in with platform_admin beside
+their member role. On an org's host, an org with its own sign-in connection
 (`org_connections`) signs in through its IdP instead, which calls back on that host and
 confers no platform role. State lives in oauth_store.py. The flows, sessions and threat
 model are in docs/architecture/security.md ("OIDC and OAuth").
@@ -1337,7 +1336,9 @@ async def _signed_in_as(
         # be finished after the operator changed or cleared the setting.
         matched = pending.get("matched_admin_group")
         if matched and matched == settings.oidc_platform_admin_group:
-            identity = (identity[0], identity[1], identity[2], ["platform_admin"])
+            from server.auth.login import with_platform_admin
+
+            identity = (identity[0], identity[1], identity[2], with_platform_admin(identity[3]))
     if verified_claims is not None:
         try:
             await sso_links.attest_domain(email, identity[1], identity[0], verified_claims)
@@ -2411,7 +2412,7 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
 async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     """The refresh grant's checks and new tokens, once the old token is spent."""
     _refuse_lost_upstream(grant)  # first: a failure below puts the grant back
-    from server.auth.login import refreshed_roles
+    from server.auth.login import refreshed_roles, with_platform_admin
 
     # exp is always saved as mint time + _REFRESH_TTL.
     issued_at = int(grant["exp"]) - _REFRESH_TTL
@@ -2458,9 +2459,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if connection is not None:
         roles = await _connection_roles(grant, connection, id_token, access_token)
     # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
-    elif roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
+    elif "platform_admin" not in roles and "platform_admin" in grant["roles"]:
         if await _still_in_group(grant, oidc.env(), id_token, access_token):
-            roles = ["platform_admin"]
+            roles = with_platform_admin(roles)
         else:
             log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
     return await issue_tokens(

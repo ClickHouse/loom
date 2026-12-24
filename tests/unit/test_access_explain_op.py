@@ -223,26 +223,19 @@ async def test_a_personal_copy_answers_a_namespace_admin_as_a_missing_item(world
     world.grant_role.assert_not_awaited()
 
 
-async def test_a_platform_admin_explains_a_personal_copy(world):
-    world.auth = PLATFORM_ADMIN
+async def test_a_platform_admin_explains_no_personal_copy(world):
+    """A personal copy is its owner's: a platform admin, wielded or not, is answered as for
+    a missing item, as a namespace admin is."""
     world.copy(PERSONAL, AccessList(owner="Lee", emails=("ana@example.com",)))
     world.readers["lee@example.com"] = ReaderIdentity(
         "lee", frozenset({"lee@example.com"}), frozenset()
     )
     world.grants["lee"] = Role.WRITER
-
-    assert await explain("lee@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["namespace_grant", "listed_owner"]
-    )
-    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["namespace_grant", "listed_email"]
-    )
-
-    # A platform_admin in a third-party client's session is wielded as no more than writer.
-    world.auth = _auth((Role.PLATFORM_ADMIN,), org="*", namespaces=("*",))
-    assert await explain("lee@example.com") == KnowledgeAccessExplainOutput(
-        reads=False, codes=["item_not_found"]
-    )
+    for auth in (PLATFORM_ADMIN, _auth((Role.PLATFORM_ADMIN,), org="*", namespaces=("*",))):
+        world.auth = auth
+        assert await explain("lee@example.com") == KnowledgeAccessExplainOutput(
+            reads=False, codes=["item_not_found"]
+        )
 
 
 async def test_a_shared_copy_is_explained_by_grant_and_list(world):
@@ -609,54 +602,21 @@ async def test_an_org_admin_named_in_another_case_is_one(world):
         )
 
 
-async def test_a_platform_admin_the_deployment_names_reads_with_no_grant(world, monkeypatch):
+async def test_a_platform_admin_the_deployment_names_reads_by_its_grants_alone(world, monkeypatch):
+    """The deployment's platform admin list gives a person no read of a namespace, a
+    repository or a restricted repository the deployment configures: only a grant does."""
     world.doc(NS, ITEM)
     world.readers["pat@example.com"] = ReaderIdentity(
         "pat", frozenset({"pat@example.com"}), frozenset()
     )
-    # An address no account verifies is no platform admin, whatever the list says.
-    monkeypatch.setattr(ae.settings, "platform_admins", "Pat@example.com, zed@example.com")
+    monkeypatch.setattr(ae.settings, "platform_admins", "pat@example.com, pat")
+    no_grant = KnowledgeAccessExplainOutput(reads=False, codes=["no_namespace_grant"])
+    assert await explain("pat@example.com") == no_grant
     world.repositories.add(NS)
-
-    assert await explain("pat@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["platform_admin"]
-    )
-    assert await explain("zed@example.com") == KnowledgeAccessExplainOutput(
-        reads=False, codes=["no_namespace_grant"]
-    )
+    assert await explain("pat@example.com") == no_grant
     world.restricted.add(NS)
-    assert await explain("pat@example.com") == KnowledgeAccessExplainOutput(
-        reads=False, codes=["no_namespace_grant"]
-    )
-    # A restricted repository the deployment configures is a platform admin's to read.
     world.configured.add(NS)
-    assert await explain("pat@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["platform_admin"]
-    )
-
-
-async def test_a_handle_on_the_platform_admin_list_is_told_only_for_a_person_of_the_org(
-    world, monkeypatch
-):
-    world.doc(NS, ITEM)
-    world.readers["pat@example.com"] = ReaderIdentity(
-        "pat", frozenset({"pat@example.com"}), frozenset()
-    )
-    monkeypatch.setattr(ae.settings, "platform_admins", "ops, pat")
-
-    # `ops` has no account in the org: a namespace admin cannot test it against the list.
-    assert await explain("ops") == KnowledgeAccessExplainOutput(
-        reads=False, codes=["no_namespace_grant"]
-    )
-    # A person of the org whose handle the list names is told.
-    assert await explain("pat@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["platform_admin"]
-    )
-
-    world.auth = PLATFORM_ADMIN
-    assert await explain("ops") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["platform_admin"]
-    )
+    assert await explain("pat@example.com") == no_grant
 
 
 async def test_an_admin_role_read_that_failed_refuses(world):
@@ -737,7 +697,7 @@ async def test_a_collection_is_read_through_a_groups_or_everyones_grant_above_it
     assert await explain("bob@example.com", namespace=team) == KnowledgeAccessExplainOutput(
         reads=False, codes=["no_namespace_grant"]
     )
-    # An org admin reads no collection without a grant; a platform admin reads any.
+    # An org admin reads no collection without a grant, nor does a platform admin.
     assert await explain("cy@example.com", namespace=team) == KnowledgeAccessExplainOutput(
         reads=False, codes=["no_namespace_grant"]
     )
@@ -747,7 +707,7 @@ async def test_a_collection_is_read_through_a_groups_or_everyones_grant_above_it
     )
     monkeypatch.setattr(ae.settings, "platform_admins", "pat@example.com")
     assert await explain("pat@example.com", namespace=team) == KnowledgeAccessExplainOutput(
-        reads=True, codes=["platform_admin"]
+        reads=False, codes=["no_namespace_grant"]
     )
 
     ranks["everyone"] = {team: 1}
@@ -806,7 +766,7 @@ async def test_a_membership_read_that_failed_refuses(world):
 
 
 async def test_a_workers_copy_for_its_owner_admits_no_one_else(world, monkeypatch):
-    world.auth = PLATFORM_ADMIN
+    world.auth = None  # with sign-in off every source's copies are explained
     world.sources = [_source(PERSONAL, owner="lee", mode="worker")]
     world.copy(PERSONAL, AccessList(anyone=True))
     world.readers["lee@example.com"] = ReaderIdentity(

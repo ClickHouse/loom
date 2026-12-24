@@ -66,7 +66,7 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
  *  (the files a required regression suite holds, with the cases of their text) and Jobs.
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
- *  subject that assigned it, a platform administrator). A section a caller does not see is
+ *  subject that assigned it, an org admin). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
  *  where its copies are stored. Where the source keeps an exclusion list, the
  *  administrator excludes a listed document, and whoever may change the list lets an

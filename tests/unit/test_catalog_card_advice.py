@@ -94,14 +94,6 @@ def test_a_namespace_admin_reads_the_figures_and_may_apply(world: cards._World) 
     assert card.mode_advice.computed_at == READ
 
 
-def test_a_platform_admin_reads_the_figures_but_sets_no_mode_without_the_grant(
-    world: cards._World,
-) -> None:
-    world.platform = True
-    (move,) = _moves(_ask())
-    assert move.signals is not None and move.applicable is False
-
-
 def test_every_to_is_a_value_the_update_takes_unchanged(world: cards._World) -> None:
     for move in _moves(_ask()):
         sent = RungChoice.model_validate(move.to.model_dump())

@@ -722,8 +722,9 @@ describe("a link's namespace", () => {
   const JOINED = { ...MINE[0], namespace: "joined", role: "writer" };
   let calls: { path: string; body: Record<string, unknown> | null }[];
   // `got`: what namespace.get answers per namespace (a body, a status, or a function
-  // returning either), for a platform admin's link or saved pick.
-  // `more.whoami`: whoami's other fields (`reads_org`); `more.orgList`: namespace.list's rows.
+  // returning either), for an org admin's link or saved pick.
+  // `more.whoami`: whoami's other fields (`reads_org`, by default an org admin's own reach);
+  // `more.orgList`: namespace.list's rows.
   function serve(
     rows: unknown[] | "failing",
     roles = ["ADMIN"],
@@ -742,7 +743,15 @@ describe("a link's namespace", () => {
           .replace("/v1/", "");
         calls.push({ path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
         if (path === "whoami")
-          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: claims, roles, ...more.whoami });
+          return json({
+            authenticated: true,
+            subject: "alice",
+            org: ORG,
+            namespaces: claims,
+            roles,
+            reads_org: roles.includes("ORG_ADMIN"),
+            ...more.whoami,
+          });
         if (path === "namespace.list_mine")
           return rows === "failing" ? new Response("{}", { status: 500 }) : json({ ...GENERIC, rows });
         if (path === "namespace.list" && more.orgList) return json({ rows: more.orgList, truncated: false });
@@ -797,7 +806,7 @@ describe("a link's namespace", () => {
 
   it.each([
     ["an account", ["ADMIN"]],
-    ["a platform admin, who asks namespace.get nothing", ["PLATFORM_ADMIN"]],
+    ["an org admin, who asks namespace.get nothing", ["ORG_ADMIN"]],
   ])("opens a namespace an active grant reaches for this tab, and saves nothing: %s", async (_who, roles) => {
     window.history.replaceState(null, "", "/memories?namespace=joined");
     serve([...MINE, JOINED], roles);
@@ -1109,32 +1118,35 @@ describe("a link's namespace", () => {
   });
 
   // A platform admin opens another org from Admin → Orgs, for this tab: every call the page
-  // makes names that org. The same tab mark means nothing to any other token.
+  // makes names that org, where only its platform grants let it in, so no list of the org's
+  // namespaces is read. The same tab mark means nothing to any other token, and an org
+  // admin's own reach lists its org's namespaces.
   it.each([
-    ["a platform admin works in the org it opened", ["PLATFORM_ADMIN"], "adm"],
-    ["an org admin stays in its token's org", ["ORG_ADMIN"], ORG],
-  ])("%s", async (_who, roles, org) => {
+    ["a platform admin works in the org it opened", ["PLATFORM_ADMIN"], "adm", false],
+    ["an org admin stays in its token's org", ["ORG_ADMIN"], ORG, true],
+  ])("%s", async (_who, roles, org, reach) => {
     sessionStorage.setItem("loom_opened_org_v1", "adm");
     window.history.replaceState(null, "", "/memories");
     serve([], roles, {}, [NS], {
-      whoami: { reads_org: true },
+      whoami: { reads_org: reach },
       orgList: [
         { namespace: "adm-team", kind: "memory", owner_email: "", description: "", tags: [], visibility: "private" },
       ],
     });
     render(<App />);
-    await until(() => calls.some((c) => c.path === "namespace.list"));
-    expect(useStore.getState().identity?.org).toBe(org);
     const named = (path: string) => calls.filter((c) => c.path === path).map((c) => c.body?.org);
+    await until(() => named("namespace.list_mine").includes(org) && (!reach || named("namespace.list").length > 0));
+    await settle();
+    expect(useStore.getState().identity?.org).toBe(org);
     // The read that starts before whoami names the token's org; the one the page keeps, this one.
     expect(named("namespace.list_mine").at(-1)).toBe(org);
-    expect(named("namespace.list")).toEqual([org]);
+    expect(named("namespace.list")).toEqual(reach ? [org] : []);
   });
 
-  // A platform admin's link to a namespace it holds nothing on, which namespace.get finds.
+  // An org admin's link to a namespace it holds nothing on, which namespace.get finds.
   async function bootReached(listed: unknown[] = [...MINE]) {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-    serve(listed, ["PLATFORM_ADMIN"], {
+    serve(listed, ["ORG_ADMIN"], {
       "group-b-shared": { found: true, active: true, kind: "memory", visibility: "private" },
     });
     render(<App />);
@@ -1148,7 +1160,7 @@ describe("a link's namespace", () => {
     await until(() => document.querySelector('[data-nav="ns:joined-later"]') !== null);
   }
 
-  it("opens a platform admin's link to a namespace it holds nothing on, reading it there", async () => {
+  it("opens an org admin's link to a namespace it holds nothing on, reading it there", async () => {
     await bootReached();
     expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-b-shared" }, deniedNamespace: null });
     expect(screen.queryByRole("heading", { name: /No access/ })).toBeNull();
@@ -1156,7 +1168,7 @@ describe("a link's namespace", () => {
     expect(JSON.parse(localStorage.getItem("loom_kinds_v1") || "{}")).not.toHaveProperty("group-b-shared");
   });
 
-  it("keeps a platform admin's reached namespace through a later membership read and the picker's own", async () => {
+  it("keeps an org admin's reached namespace through a later membership read and the picker's own", async () => {
     const listed: unknown[] = [...MINE];
     await bootReached(listed);
     useStore.getState().setMyNamespaces(MINE as MyNamespaceEntry[]);
@@ -1165,7 +1177,7 @@ describe("a link's namespace", () => {
     expect(document.querySelector('[data-nav="ns:group-b-shared"]')).not.toBeNull();
   });
 
-  it("lists a platform admin's reached namespace once when a second boot (StrictMode's) reaches it again", async () => {
+  it("lists an org admin's reached namespace once when a second boot (StrictMode's) reaches it again", async () => {
     await bootReached();
     const [row] = useStore.getState().reachedNamespaces;
     useStore.getState().addReachedNamespace({ ...row });
@@ -1173,7 +1185,7 @@ describe("a link's namespace", () => {
     expect(useStore.getState().myNamespaces?.filter((m) => m.namespace === "group-b-shared")).toHaveLength(1);
   });
 
-  it("drops a platform admin's reached namespace from the store and the open picker when whoami loses the role", async () => {
+  it("drops an org admin's reached namespace from the store and the open picker when whoami loses the role", async () => {
     const listed: unknown[] = [...MINE];
     await bootReached(listed);
     const [row] = useStore.getState().reachedNamespaces;
@@ -1183,15 +1195,15 @@ describe("a link's namespace", () => {
     const w = useStore.getState().whoami;
     if (w) useStore.getState().setWhoami({ ...w });
     expect(useStore.getState().reachedNamespaces).toEqual([row]);
-    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
+    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"], reads_org: false });
     expect(useStore.getState()).toMatchObject({ myNamespaces: MINE, reachedNamespaces: [] });
     await until(() => document.querySelector('[data-nav="ns:group-b-shared"]') === null);
     expect(document.querySelector('[data-nav="ns:joined-later"]')).not.toBeNull();
   });
 
-  it("saves a platform admin's picker pick of a namespace only the role opens in the browser only", async () => {
+  it("saves an org admin's picker pick of a namespace only the role opens in the browser only", async () => {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], {
+    serve(MINE, ["ORG_ADMIN"], {
       "group-b-shared": { found: true, active: true, kind: "memory", visibility: "private" },
     });
     render(<App />);
@@ -1213,11 +1225,18 @@ describe("a link's namespace", () => {
     expect(savedDefault()).toBe(false);
   });
 
-  it("lands a platform admin's second boot on a saved pick the first one reached, asking nothing again", async () => {
+  it("lands an org admin's second boot on a saved pick the first one reached, asking nothing again", async () => {
     // StrictMode's second boot: the first boot's namespace.get row is already stored.
     localStorage.setItem("loom_namespace_v1", "group-b-shared");
     useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["PLATFORM_ADMIN"] },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: ORG,
+        namespaces: [NS],
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+      },
       reachedNamespaces: [
         {
           namespace: "group-b-shared",
@@ -1230,20 +1249,20 @@ describe("a link's namespace", () => {
         },
       ],
     });
-    serve(MINE, ["PLATFORM_ADMIN"]);
+    serve(MINE, ["ORG_ADMIN"]);
     render(<App />);
     await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared"));
     expect(useStore.getState().identity?.namespace).toBe("group-b-shared");
     expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
   });
 
-  it("leaves a platform admin's link as the claims and grants decided when the reach module cannot load", async () => {
+  it("leaves an org admin's link as the claims and grants decided when the reach module cannot load", async () => {
     vi.doMock("./lib/ownReach", () => {
       throw new Error("chunk failed to load");
     });
     try {
       window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-      serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
+      serve(MINE, ["ORG_ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
       render(<App />);
       await until(() => screen.queryByRole("heading", { level: 1, name: "No access to group-b-shared" }) !== null);
       expect(useStore.getState()).toMatchObject({ deniedNamespace: "group-b-shared", reachedNamespaces: [] });
@@ -1257,10 +1276,10 @@ describe("a link's namespace", () => {
     ["lands there when namespace.get finds it live", { found: true, active: true, kind: "memory" }, "vault"],
     ["passes it over when namespace.get finds it soft-deleted", { found: true, active: false, kind: "memory" }, NS],
   ])(
-    "asks namespace.get for a platform admin's saved pick a claim names but list_mine leaves out, and %s",
+    "asks namespace.get for an org admin's saved pick a claim names but list_mine leaves out, and %s",
     async (_, answer, lands) => {
       localStorage.setItem("loom_namespace_v1", "vault");
-      serve(MINE, ["PLATFORM_ADMIN"], { vault: answer }, [NS, "vault"]);
+      serve(MINE, ["ORG_ADMIN"], { vault: answer }, [NS, "vault"]);
       render(<App />);
       await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === lands));
       expect(useStore.getState().identity?.namespace).toBe(lands);
@@ -1284,12 +1303,9 @@ describe("a link's namespace", () => {
     }
   });
 
-  it("lands a platform admin on a saved pick its request to join waits on, asking namespace.get nothing", async () => {
+  it("lands an org admin on a saved pick its request to join waits on, asking namespace.get nothing", async () => {
     localStorage.setItem("loom_namespace_v1", "group-c-shared");
-    serve(
-      [...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }],
-      ["PLATFORM_ADMIN"],
-    );
+    serve([...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }], ["ORG_ADMIN"]);
     render(<App />);
     await until(() => useStore.getState().identity?.namespace === "group-c-shared");
     expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
@@ -1298,13 +1314,13 @@ describe("a link's namespace", () => {
   // Another tab signs the same person in without the role before namespace.get answers.
   const losingTheRole = (answer: unknown) => () => {
     const w = useStore.getState().whoami;
-    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"] });
+    if (w) useStore.getState().setWhoami({ ...w, roles: ["ADMIN"], reads_org: false });
     return answer;
   };
 
   it("keeps a link denied when its namespace.get fails after whoami lost the role", async () => {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": losingTheRole(500) });
+    serve(MINE, ["ORG_ADMIN"], { "group-b-shared": losingTheRole(500) });
     render(<App />);
     await until(() => screen.queryByRole("heading", { level: 1, name: "No access to group-b-shared" }) !== null);
     expect(useStore.getState()).toMatchObject({ deniedNamespace: "group-b-shared", reachRefused: null });
@@ -1313,7 +1329,7 @@ describe("a link's namespace", () => {
 
   it("passes over a saved pick namespace.get found after whoami lost the role", async () => {
     localStorage.setItem("loom_namespace_v1", "group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], {
+    serve(MINE, ["ORG_ADMIN"], {
       "group-b-shared": losingTheRole({ found: true, active: true, kind: "memory", visibility: "private" }),
     });
     render(<App />);
@@ -1324,7 +1340,7 @@ describe("a link's namespace", () => {
 
   it("keeps and opens nothing namespace.get found once whoami lost the role while it was asked", async () => {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], {
+    serve(MINE, ["ORG_ADMIN"], {
       "group-b-shared": losingTheRole({ found: true, active: true, kind: "memory", visibility: "private" }),
     });
     render(<App />);
@@ -1337,15 +1353,11 @@ describe("a link's namespace", () => {
     expect(calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared")).toBe(false);
   });
 
-  it("opens a platform admin's link to a namespace its request to join waits on, when namespace.get finds it", async () => {
+  it("opens an org admin's link to a namespace its request to join waits on, when namespace.get finds it", async () => {
     window.history.replaceState(null, "", "/memories?namespace=group-c-shared");
-    serve(
-      [...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }],
-      ["PLATFORM_ADMIN"],
-      {
-        "group-c-shared": { found: true, active: true, kind: "memory", visibility: "private" },
-      },
-    );
+    serve([...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }], ["ORG_ADMIN"], {
+      "group-c-shared": { found: true, active: true, kind: "memory", visibility: "private" },
+    });
     render(<App />);
     await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-c-shared"));
     expect(useStore.getState()).toMatchObject({ identity: { namespace: "group-c-shared" }, deniedNamespace: null });
@@ -1355,9 +1367,9 @@ describe("a link's namespace", () => {
     ["opens it when namespace.get finds it", { found: true, active: true, kind: "memory" }, "group-b-shared"],
     ["passes over it when namespace.get does not", { found: false }, NS],
     ["passes over it when namespace.get fails", 500, NS],
-  ])("on the bare root, a platform admin's saved pick no claim or grant reaches: %s", async (_why, answer, landed) => {
+  ])("on the bare root, an org admin's saved pick no claim or grant reaches: %s", async (_why, answer, landed) => {
     localStorage.setItem("loom_namespace_v1", "group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": answer });
+    serve(MINE, ["ORG_ADMIN"], { "group-b-shared": answer });
     render(<App />);
     await until(() => useStore.getState().identity !== null && calls.some((c) => c.path === "namespace.get"));
     expect(useStore.getState()).toMatchObject({
@@ -1367,19 +1379,19 @@ describe("a link's namespace", () => {
     });
   });
 
-  it("opens a platform admin's saved pick no claim or grant reaches on a deep link that names no namespace", async () => {
+  it("opens an org admin's saved pick no claim or grant reaches on a deep link that names no namespace", async () => {
     window.history.replaceState(null, "", "/memories");
     localStorage.setItem("loom_namespace_v1", "group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
+    serve(MINE, ["ORG_ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
     render(<App />);
     await until(() => useStore.getState().identity?.namespace === "group-b-shared");
     expect(useStore.getState()).toMatchObject({ view: "memories", deniedNamespace: null });
   });
 
-  it("leaves a platform admin's denied link on the saved pick a visit without it opens, which only the role reaches", async () => {
+  it("leaves an org admin's denied link on the saved pick a visit without it opens, which only the role reaches", async () => {
     window.history.replaceState(null, "", "/memories?namespace=nowhere");
     localStorage.setItem("loom_namespace_v1", "group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], {
+    serve(MINE, ["ORG_ADMIN"], {
       nowhere: { found: false },
       "group-b-shared": { found: true, active: true, kind: "memory" },
     });
@@ -1395,17 +1407,21 @@ describe("a link's namespace", () => {
     ]);
   });
 
-  it("lands a platform admin's bare link to a repository on Repositories, from namespace.get's kind", async () => {
+  it("lands a `*` claim's bare link to a repository on Repositories, from namespace.get's kind", async () => {
     window.history.replaceState(null, "", "/?namespace=code-x");
-    serve(MINE, ["PLATFORM_ADMIN"], { "code-x": { found: true, active: true, kind: "code", visibility: "private" } });
+    serve(MINE, ["ADMIN"], { "code-x": { found: true, active: true, kind: "code", visibility: "private" } }, ["*"], {
+      whoami: { reads_org: true },
+    });
     render(<App />);
     await until(() => useStore.getState().identity?.namespace === "code-x");
     expect(useStore.getState()).toMatchObject({ view: "code", deniedNamespace: null });
   });
 
-  it("shows a platform admin's Memories link to a repository as a repository index, from namespace.get's kind", async () => {
+  it("shows a `*` claim's Memories link to a repository as a repository index, from namespace.get's kind", async () => {
     window.history.replaceState(null, "", "/memories?namespace=code-x");
-    serve(MINE, ["PLATFORM_ADMIN"], { "code-x": { found: true, active: true, kind: "code", visibility: "private" } });
+    serve(MINE, ["ADMIN"], { "code-x": { found: true, active: true, kind: "code", visibility: "private" } }, ["*"], {
+      whoami: { reads_org: true },
+    });
     render(<App />);
     await until(() => screen.queryByText("code-x is a repository index") !== null);
     expect(useStore.getState()).toMatchObject({ view: "memories", deniedNamespace: null });
@@ -1417,9 +1433,9 @@ describe("a link's namespace", () => {
     ["deleted", { found: true, active: false, kind: "memory" }],
     ["refused", 403],
     ["not served", 404],
-  ])("says a platform admin has no access to a namespace namespace.get answers %s", async (_why, answer) => {
+  ])("says an org admin has no access to a namespace namespace.get answers %s", async (_why, answer) => {
     window.history.replaceState(null, "", "/memories?namespace=nowhere");
-    serve(MINE, ["PLATFORM_ADMIN"], { nowhere: answer });
+    serve(MINE, ["ORG_ADMIN"], { nowhere: answer });
     render(<App />);
     await until(() => screen.queryByRole("heading", { level: 1, name: "No access to nowhere" }) !== null);
     expect(
@@ -1429,17 +1445,17 @@ describe("a link's namespace", () => {
     expect(calls.filter((c) => c.body?.namespace === "nowhere").map((c) => c.path)).toEqual(["namespace.get"]);
   });
 
-  it("opens a platform admin's link when namespace.get cannot answer, leaving each read to the server", async () => {
+  it("opens an org admin's link when namespace.get cannot answer, leaving each read to the server", async () => {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-    serve(MINE, ["PLATFORM_ADMIN"], { "group-b-shared": 500 });
+    serve(MINE, ["ORG_ADMIN"], { "group-b-shared": 500 });
     render(<App />);
     await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === "group-b-shared"));
     expect(useStore.getState()).toMatchObject({ deniedNamespace: null, reachedNamespaces: [] });
   });
 
-  it("asks nothing for a platform admin's link when the membership read fails: its access could not be checked", async () => {
+  it("asks nothing for an org admin's link when the membership read fails: its access could not be checked", async () => {
     window.history.replaceState(null, "", "/memories?namespace=group-b-shared");
-    serve("failing", ["PLATFORM_ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
+    serve("failing", ["ORG_ADMIN"], { "group-b-shared": { found: true, active: true, kind: "memory" } });
     render(<App />);
     await until(
       () => screen.queryByRole("heading", { level: 1, name: "Couldn't check your access to group-b-shared" }) !== null,
@@ -1449,7 +1465,7 @@ describe("a link's namespace", () => {
 
   it.each([
     ["an account", ["ADMIN"], {}],
-    ["a platform admin namespace.get refuses", ["PLATFORM_ADMIN"], { "group-c-shared": 403 }],
+    ["an org admin namespace.get refuses", ["ORG_ADMIN"], { "group-c-shared": 403 }],
   ])("tells %s when its request to join is still waiting", async (_who, roles, got) => {
     window.history.replaceState(null, "", "/memories?namespace=group-c-shared");
     serve([...MINE, { ...MINE[0], namespace: "group-c-shared", role: "writer", status: "pending" }], roles, got);

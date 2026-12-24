@@ -109,7 +109,7 @@ def delete_audit_subject(input: OrgIssuersDeleteInput, response: Any) -> dict[st
 
 async def handle_set(input: OrgIssuersSetInput) -> OrgIssuersOutput:
     one_org(input.org)
-    own_authority(input.org)
+    await own_authority(input.org)
     _require_postgres()
     await _refuse(input.issuer, input.jwks_url)
     if input.required_claims:  # {} clears them, which an older build reads the same way
@@ -145,7 +145,7 @@ async def handle_get(input: OrgIssuersGetInput) -> OrgIssuersOutput:
 
 async def handle_delete(input: OrgIssuersDeleteInput) -> OrgIssuersDeleteOutput:
     one_org(input.org)
-    own_authority(input.org)
+    await own_authority(input.org)
     _require_postgres()
     return OrgIssuersDeleteOutput(
         deleted=await org_issuers.delete(input.org, input.issuer),

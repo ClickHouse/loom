@@ -1,18 +1,18 @@
 """The org-wide view: what a caller may not reach of an org, whatever its role.
 
-An org admin admitted by the org-wide view alone (`authz.org_wide_admin`) never reaches a
+An org admin admitted by the org-wide view alone (`authz.org_reach`) never reaches a
 restricted namespace hidden from it, nor a collection it may not read, and its reads never
 reach a repository its reach does not cover. A read that names namespaces by the view (a
-speaker preview, the consents a person or an org admin lists and revokes) keeps each one
-the view admits (`admits_org_wide`), and a view that cannot be told admits nothing.
+speaker preview, the consents a person or an org admin lists and revokes) keeps each one the
+view admits (`admits_org_wide`), and a view that cannot be told admits nothing.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from server.auth import authz, fail_closed, sharing
 from server.auth import context as auth_context
+from server.auth import fail_closed, sharing
 from server.auth.jwt import AuthInfo
 
 
@@ -21,7 +21,7 @@ class OrgWideView:
     """What the current caller may not reach of the org, whatever its role."""
 
     hidden: frozenset[str]  # namespaces hidden from it by name; never "*"
-    readable: frozenset[str] | None  # collections it may read; None: every one
+    readable: frozenset[str]  # collections it may read
 
 
 async def org_wide_view(auth: AuthInfo, org: str, *, erasing: bool = False) -> OrgWideView | None:
@@ -37,8 +37,8 @@ async def org_wide_view(auth: AuthInfo, org: str, *, erasing: bool = False) -> O
         if "*" in repositories:
             return None
         hidden = [*hidden, *repositories]
-    readable = None if authz.is_platform_admin(auth) else await sharing.readable(auth, org)
-    return OrgWideView(frozenset(hidden), None if readable is None else frozenset(readable))
+    readable = await sharing.readable(auth, org)
+    return OrgWideView(frozenset(hidden), frozenset(readable))
 
 
 async def org_wide_view_read(
@@ -58,4 +58,4 @@ def admits_org_wide(ns: str, view: OrgWideView) -> bool:
     """Whether the view reaches `ns`: not hidden, and not a collection it may not read."""
     if ns in view.hidden:
         return False
-    return not (sharing.is_collection(ns) and view.readable is not None and ns not in view.readable)
+    return not (sharing.is_collection(ns) and ns not in view.readable)

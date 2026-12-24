@@ -4,24 +4,22 @@ A private container in listings): each channel is judged by `catalog_card.visibl
 the rule the catalogue judges its items by, and counted from the catalogue's count rows.
 
 A reader whose access list admits a mirrored channel's copies sees the channel in full,
-counted over the copies that admit it; a platform admin sees every channel, counted over
-every copy; a namespace admin the copies do not admit sees a private channel's name and
-state alone (`listing_visibility.NAME_ONLY_FIELDS`), and anyone else nothing of it. A
-source shown to every reader of its namespace shows them each channel it reads, counted
-over every copy; a followed channel whose copies a source of private channels does not
-keep (waiting for its notice, left out by the follow limit before it was read, read by an
-older source, stopped) is private. The items and the follow block name channels too: a
-channel item is projected as its channel is, and the follow item and the channel names of
-the follow block of a source of private channels go only to an admin. A channel a propose
-item offered, until a turn reads it, goes only to an admin of the namespace or a platform
-admin, by name and state alone: an offer is an admin's to confirm.
+counted over the copies that admit it; a namespace admin the copies do not admit sees a
+private channel's name and state alone (`listing_visibility.NAME_ONLY_FIELDS`), and anyone
+else nothing of it. A source shown to every reader of its namespace shows them each channel
+it reads, counted over every copy; a followed channel whose copies a source of private
+channels does not keep (waiting for its notice, left out by the follow limit before it was
+read, read by an older source, stopped) is private. The items and the follow block name
+channels too: a channel item is projected as its channel is, and the follow item and the
+channel names of the follow block of a source of private channels go only to an admin. A
+channel a propose item offered, until a turn reads it, goes only to an admin of the
+namespace, by name and state alone: an offer is an admin's to confirm.
 
 A mirrored source's counts live in its namespace's mirror. They are read as the catalogue
 reads them (`catalog.read_mirrored`): once the request's mirror plan is prepared, which
-marks the request, only for a platform admin or a source the plan binds, inside the
-private scope, each access list judged by `ReadPlan.admits`. A count that cannot be read,
-or an access list that cannot be judged, admits nobody and counts nothing
-(`container_counts_unread`).
+marks the request, only for a source the plan binds, inside the private scope, each access
+list judged by `ReadPlan.admits`. A count that cannot be read, or an access list that cannot
+be judged, admits nobody and counts nothing (`container_counts_unread`).
 """
 
 from __future__ import annotations
@@ -30,7 +28,6 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.auth import authz
 from server.auth.context import current_auth
 from server.core.request_work import mark_mirrored
 from server.knowledge.api.models_sources import KnowledgeSourceChannel
@@ -55,7 +52,6 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store.catalog import ShownStat
 from server.observability import degradations
-from server.settings import settings
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,15 +72,14 @@ class ItemsView:
 
 @dataclass(frozen=True, slots=True)
 class Seen:
-    """What one caller may see of the channels of its namespace's chat sources: whether it
-    reads as a platform admin, the sources whose channels it reads as an admin of the
-    namespace (`admin_of`, by source id), the op whose answer it is (which names a
-    degraded read), the mirror plan that judged its counts, and each source's copies per
-    channel key that it may count (`catalog.may_count`), by source id, absent for one
-    whose copies were not counted or could not be read, and whether it is shown the
-    channels a propose item offered (`proposals`)."""
+    """What one caller may see of the channels of its namespace's chat sources: the sources
+    whose channels it reads as an admin of the namespace (`admin_of`, by source id), the op
+    whose answer it is (which names a degraded read), the mirror plan that judged its
+    counts, and each source's copies per channel key that it may count
+    (`catalog.may_count`), by source id, absent for one whose copies were not counted or
+    could not be read, and whether it is shown the channels a propose item offered
+    (`proposals`)."""
 
-    platform_admin: bool
     admin_of: frozenset[str]
     op: str
     plan: ReadPlan | None = None
@@ -96,9 +91,7 @@ class Seen:
         mirrored = src.access != NAMESPACE_ACCESS
         private_source = private_slack(src)
         counts = self.counts.get(src.source_id)
-        viewer = Viewer(
-            namespace_admin=src.source_id in self.admin_of, platform_admin=self.platform_admin
-        )
+        viewer = Viewer(namespace_admin=src.source_id in self.admin_of)
         visibility: dict[str, Visibility] = {}
         documents: dict[str, int] = {}
         for c in channels:
@@ -116,9 +109,7 @@ class Seen:
             visibility,
             documents,
             source_access.listing_state(self.plan, src) if mirrored else "",
-            shows_follow_names=(
-                not private_source or viewer.namespace_admin or viewer.platform_admin
-            ),
+            shows_follow_names=not private_source or viewer.namespace_admin,
             proposals=self.proposals,
         )
 
@@ -134,23 +125,22 @@ async def read(
     op: str,
 ) -> Seen:
     """What the caller may see of the channels of the chat sources among `sources`, all of
-    `namespace`: whether it reads as a platform admin, which of them it reads as an admin
-    of the namespace (`admin`, asked of each source of private channels, the one kind it
-    changes anything for), whether it is shown the offers of a propose item (`admin_role`,
-    the admin grant alone, asked only of a source that holds one), and their copies
-    counted per channel. A mirrored source's counts are judged by `plan`, prepared here
-    when the caller holds none. `op` names a degraded read."""
+    `namespace`: which of them it reads as an admin of the namespace (`admin`, asked of each
+    source of private channels, the one kind it changes anything for), whether it is shown
+    the offers of a propose item (`admin_role`, the admin grant alone, asked only of a
+    source that holds one), and their copies counted per channel. A mirrored source's counts
+    are judged by `plan`, prepared here when the caller holds none. `op` names a degraded
+    read."""
     chat = [s for s in sources if s.kind == CHAT_KIND]
-    platform_admin = settings.auth_actually_required() and authz.is_platform_admin(current_auth())
     admin_of = frozenset([s.source_id for s in chat if private_slack(s) and await admin(s)])
     if not chat:
-        return Seen(platform_admin, admin_of, op, plan)
+        return Seen(admin_of, op, plan)
     proposing = next((s for s in chat if propose_item(s.items) is not None), None)
-    proposals = proposing is not None and (platform_admin or await admin_role(proposing))
+    proposals = proposing is not None and await admin_role(proposing)
     if plan is None and any(s.access != NAMESPACE_ACCESS for s in chat):
         plan = await source_access.prepare(org, [namespace])
-    counts = await _counts(org, namespace, chat, platform_admin, plan, op=op)
-    return Seen(platform_admin, admin_of, op, plan, counts, proposals)
+    counts = await _counts(org, namespace, chat, plan, op=op)
+    return Seen(admin_of, op, plan, counts, proposals)
 
 
 async def update_view(
@@ -243,17 +233,15 @@ async def _counts(
     org: str,
     namespace: str,
     sources: Sequence[KnowledgeSource],
-    platform_admin: bool,
     plan: ReadPlan | None,
     *,
     op: str,
 ) -> dict[str, dict[str, int]]:
     """{source id: its copies per channel that the caller may count} of `sources`, by the
-    catalogue's rule (`catalog.may_count`): a source shown to every reader of the
-    namespace from its rows there; a mirrored one from its rows in the namespace's mirror
-    (`catalog.read_mirrored`), read for a platform admin and for a source `plan` binds. A
-    failed read leaves its sources out, and access lists the plan fails to judge admit
-    nobody; `op` names both."""
+    catalogue's rule (`catalog.may_count`): a source shown to every reader of the namespace
+    from its rows there; a mirrored one from its rows in the namespace's mirror
+    (`catalog.read_mirrored`), read for a source `plan` binds. A failed read leaves its
+    sources out, and access lists the plan fails to judge admit nobody; `op` names both."""
     from server.knowledge.app import catalog  # it reaches this module through catalog_stats
 
     rows: dict[str, list[ShownStat]] = {}
@@ -270,9 +258,8 @@ async def _counts(
             namespace,
             sorted(mirrored),
             ("count",),
-            platform_admin=platform_admin,
             plan=plan,
-            shows=lambda sid: platform_admin,
+            shows=lambda sid: False,
             op=op,
             code="container_counts_unread",
         )
@@ -280,11 +267,7 @@ async def _counts(
         admitted = found.admitted
     return {
         sid: _summed(
-            r
-            for r in own
-            if catalog.may_count(
-                r, mirrored=sid in mirrored, platform_admin=platform_admin, admitted=admitted
-            )
+            r for r in own if catalog.may_count(r, mirrored=sid in mirrored, admitted=admitted)
         )
         for sid, own in rows.items()
     }

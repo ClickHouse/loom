@@ -17,7 +17,7 @@ List the credentials the caller answers for, cut to its view, with each one's ag
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str \| None` | `None` | The org to list; default the caller's own. |
-| `scope` | `Literal['org', 'deployment']` | `'org'` | org: the org's credentials; deployment: every org's and the deployment's own, for a platform admin. |
+| `scope` | `Literal['org', 'deployment']` | `'org'` | org: the org's credentials; deployment: the deployment's own too, sent by /v1/admin/credentials.list alone, for a platform admin. |
 | `kinds` | `list[Literal['source', 'push_source', 'repository', 'live_registration', 'query_history_registration', 'connected_account', 'read_service_connection', 'delegation', 'bot_key', 'tracker_source', 'sign_in_connection', 'signing_key', 'model_provider', 'service_secret', 'audit_key']]` | *(computed)* | Only these kinds; default every one. |
 | `holders` | `list[CredentialHolder]` | *(computed)* | Only the rows created with, or used by, one of these holders. |
 | `overdue_only` | `bool` | `False` | Only the credentials past their age. |

@@ -655,7 +655,7 @@ def test_a_copy_between_namespaces_is_filed_in_the_one_it_writes_to(
     async def _reach(_org: str, namespace: str, _role: Role) -> bool:
         return namespace == "source" or admitted_on_destination
 
-    async def _refusal(message: str, *_a: Any) -> AuthInsufficientError:
+    def _refusal(message: str) -> AuthInsufficientError:
         return AuthInsufficientError(message)
 
     async def _absent(*_a: Any, **_k: Any) -> None:
@@ -1144,7 +1144,6 @@ def test_a_verify_by_key_that_finds_no_row_is_filed_in_the_namespace_its_check_a
         return False
 
     monkeypatch.setattr(authz, "row_reach", _reach)
-    monkeypatch.setattr(memory_verify, "wielding_admits_read", _unnoted)
     monkeypatch.setattr(memory_repo, "get_by_key", _absent)
 
     async def answered() -> MemoryVerifyOutput | int:
@@ -1739,6 +1738,8 @@ _GROUP_MEMBERS = "a group names several namespaces and the handler checks each m
 # Those whose row is filed under no namespace, each with the reason.
 _FILED_UNDER_NO_NAMESPACE = {
     "admin.users": _ORG_ADMIN_ONLY,
+    "audit.mirror_purges": "a platform admin's op: no role on the namespace decides it, and "
+    "its rows are of the namespace's mirrors, which no token names",
     "extraction_policy.clear": _ORG_ADMIN_ONLY,
     "extraction_policy.set": _ORG_ADMIN_ONLY,
     "ops.health": _ORG_ADMIN_ONLY,

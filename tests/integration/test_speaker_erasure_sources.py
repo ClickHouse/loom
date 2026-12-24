@@ -392,7 +392,10 @@ def test_an_included_mirror_line_loses_the_persons_words_and_counts_for_a_platfo
     org, ns = unique_org("speaker-mirror"), f"eng-{uuid.uuid4().hex[:8]}"
     chats = _Chats(ch_client, org, ns)
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
-    platform = mint_test_token(org=org, roles=["platform_admin"], subject="root")
+    # The platform role adds the mirror counts to a member's read of the receipt.
+    platform = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "platform_admin"], subject="root"
+    )
     sent = _request(control_plane_url, admin, org, ns)
     assert json.loads(sent["scope_value"])["mirrors"] == {chats.mirror: "include"}
     assert any(ANSWER in content for content in chats.contents(chats.mirror))

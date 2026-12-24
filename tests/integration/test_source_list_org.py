@@ -1,12 +1,12 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
-"""`knowledge.source.list_org` on the test's own ClickHouse, through the real HTTP transport in
-this process on a server that requires a token: an org admin's pages over two namespaces in
-(namespace, name) order; a restricted namespace listed only to an org admin its gate admits
-(a claim naming it and a grant on it), with a rate to its admin alone, and a mirror's
+"""`knowledge.source.list_org` on the test's own ClickHouse, through the real HTTP transport
+in this process on a server that requires a token: an org admin's pages over two namespaces
+in (namespace, name) order; a restricted namespace listed only to an org admin its gate
+admits (a claim naming it and a grant on it), with a rate to its admin alone, and a mirror's
 sources never; a cursor read back for another org or the other table refused; a namespace
-admin refused and a platform admin listed; a standing registration's live leg out of the
-caller's scope left out; the first page's totals and the state and kind filters within the
-same scope; a kind filter matching each row by the kind it shows; and a registration whose
+admin and a platform admin refused; a standing registration's live leg out of the caller's
+scope left out; the first page's totals and the state and kind filters within the same
+scope; a kind filter matching each row by the kind it shows; and a registration whose
 breaker three failing `live.query` calls opened in this process, listed open with its
 outcomes by another server process on the same stores."""
 
@@ -326,7 +326,7 @@ async def test_the_kind_filter_lists_the_rows_by_the_kind_they_show(
     assert await kinds("mcp", "gdrive") == [*native, (w["b"], "worker", "mcp")]
 
 
-async def test_a_namespace_admin_is_refused_and_a_platform_admin_listed(
+async def test_a_namespace_admin_and_a_platform_admin_are_refused_and_an_org_admin_listed(
     served: Any, ch_client: Any, mint_test_token: Any
 ) -> None:
     w = await _world(ch_client)
@@ -334,12 +334,14 @@ async def test_a_namespace_admin_is_refused_and_a_platform_admin_listed(
     ns_admin = mint_test_token(
         org=org, namespaces=[w["a"]], roles=["admin"], subject="na@example.com"
     )
-    refused = await _list(served, ns_admin, {"org": org})
-    assert refused.status_code == 403, refused.text[:400]
-    assert "alpha" not in refused.text
-
     platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
-    listed = await _list(served, platform, {"org": org})
+    for token in (ns_admin, platform):
+        refused = await _list(served, token, {"org": org})
+        assert refused.status_code == 403, refused.text[:400]
+        assert "alpha" not in refused.text
+
+    org_admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"])
+    listed = await _list(served, org_admin, {"org": org})
     assert listed.status_code == 200, listed.text[:400]
     assert (w["a"], "alpha") in _names(listed.json())
     assert MIRROR not in listed.text

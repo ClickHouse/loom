@@ -11844,6 +11844,26 @@ fn audit_reads() {
     );
 }
 #[test]
+fn audit_mirror_purges() {
+    let value: clickhouse_loom::AuditMirrorPurgesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AuditListOutput = serde_json::from_str("{\"rows\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:next_cursor"
+    );
+    assert_eq!(
+        encoded["document_sha256s"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:document_sha256s"
+    );
+}
+#[test]
 fn compliance_export() {
     let value: clickhouse_loom::ComplianceExportInput =
         serde_json::from_str("{\"org\":\"sample\",\"since\":\"sample\",\"until\":\"sample\"}")

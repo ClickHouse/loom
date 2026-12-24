@@ -1,15 +1,13 @@
 """The spend line of a catalogue card (`CatalogCard.cost_30d`), shown to namespace admins:
-the source's embedding and model-call dollars over the window, summed from the ledger
-rows booked to it. A namespace admin reads the rows of the source's namespace alone; the
-spend on a mirrored source's copies sits in its mirror's private rows, which only a
-platform admin reads, since those rows follow items a namespace admin may not be admitted
-to."""
+the source's embedding and model-call dollars over the window, summed from the ledger rows
+booked to it. A namespace admin reads the rows of the source's namespace alone; the spend on
+a mirrored source's copies sits in its mirror's private rows, which no card reads, since
+those rows follow items a namespace admin may not be admitted to."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-from server.core.background import gather_or_cancel
 from server.knowledge.api.models_catalog import CostView
 from server.knowledge.domain.catalog_card import Viewer
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
@@ -25,26 +23,17 @@ async def cost_views(
     line reads null, never a partial figure."""
     if not viewer.admin or not sources:
         return {}
-    mirrored = (
-        [s.source_id for s in sources if s.access != NAMESPACE_ACCESS]
-        if viewer.platform_admin
-        else []
-    )
     try:
-        home, private = await gather_or_cancel(
-            catalog_store.source_costs(org, namespace, [s.source_id for s in sources]),
-            catalog_store.mirror_costs_of(org, mirrored),
-        )
+        home = await catalog_store.source_costs(org, namespace, [s.source_id for s in sources])
     except Exception as e:  # noqa: BLE001 — the spend line must not fail the catalogue
         degradations.partial(op, "cost_unread", type(e).__name__)
         return None
     out: dict[str, CostView] = {}
     for src in sources:
         embedding, extraction = home.get(src.source_id, (0.0, 0.0))
-        mirror_embedding, mirror_extraction = private.get(src.source_id, (0.0, 0.0))
         out[src.source_id] = CostView(
-            embedding_usd=round(embedding + mirror_embedding, 6),
-            extraction_usd=round(extraction + mirror_extraction, 6),
-            includes_mirrors=viewer.platform_admin or src.access == NAMESPACE_ACCESS,
+            embedding_usd=round(embedding, 6),
+            extraction_usd=round(extraction, 6),
+            includes_mirrors=src.access == NAMESPACE_ACCESS,
         )
     return out

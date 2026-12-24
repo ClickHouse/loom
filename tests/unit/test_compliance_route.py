@@ -88,7 +88,7 @@ class World:
         self.readers: dict[str, Reader] = {s: Reader([AUDIT]) for s in sections}
         plan = plan_of(sections)
 
-        async def admit_org(info: Any, org: str, doing: str) -> None:
+        async def admit_org(info: Any, org: str, doing: str, *, platform: bool) -> None:
             return None
 
         async def prepare(info: Any, input: Any, *, now: Any) -> Any:

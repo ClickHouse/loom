@@ -206,7 +206,7 @@ def _cmd_mint_token(args: argparse.Namespace) -> int:
         if isinstance(minted, int):
             return minted
         token, summary = minted
-        if args.platform_admin and not await _audit_platform_admin_mint(args, summary):
+        if _audited_mint(args) and not await _audit_host_mint(args, summary):
             print("  ✗ the mint could not be recorded in the audit log; no token", file=sys.stderr)
             return 1
         return _emit_minted_token(args, token, summary)
@@ -458,14 +458,16 @@ def _platform_admin_refusal(args: argparse.Namespace) -> str | None:
 async def _org_admin_refusal(org: str, subject: str) -> str | None:
     """Why `--roles org_admin` cannot mint for `subject` in `org`, or None: the role
     administers the token's org, so it goes only to a subject holding a live org admin row
-    there, the row a sign-in reads."""
+    there, the row a sign-in reads. A deployment that keeps no rows (Postgres with no
+    router) mints it from the host alone, audited (`_audit_host_mint`): there the host is
+    the org-wide authority, as a gateway's signed `org_admin` is."""
     from server.core import org_admins
     from server.core.cell import ORG_FREE
 
     if org in ORG_FREE:
         return f"a token of org {org!r} administers no org: pass --org <the org they administer>"
     if not org_admins.kept():
-        return "this deployment keeps no org admins (Postgres with no router): no org_admin to mint"
+        return None
     if not await org_admins.is_admin(org, subject):
         return (
             f"{subject} is not an org admin of {org}: make them one first (the dashboard's "
@@ -486,17 +488,28 @@ async def _platform_admin_rollout_ready(ch: Any) -> bool:
         return False
 
 
-async def _audit_platform_admin_mint(args: argparse.Namespace, summary: dict[str, Any]) -> bool:
-    """Record a platform-admin mint before it is handed out; False when the
-    audit row could not be written."""
+def _audited_mint(args: argparse.Namespace) -> bool:
+    """A mint the host's own authority stands behind: platform_admin, and org_admin where
+    the deployment keeps no org admin rows (Postgres with no router)."""
+    from server.core import org_admins
+
+    if args.platform_admin:
+        return True
+    return "org_admin" in args.roles and not org_admins.kept()
+
+
+async def _audit_host_mint(args: argparse.Namespace, summary: dict[str, Any]) -> bool:
+    """Record a mint `_audited_mint` names before it is handed out, in the token's org;
+    False when the audit row could not be written."""
     import getpass
 
     from server.observability import audit
 
+    event = "auth.platform_admin_minted" if args.platform_admin else "auth.org_admin_minted"
     try:
         return bool(
             await audit.emit(
-                "auth.platform_admin_minted",
+                event,
                 org=args.org,
                 namespace="-",
                 actor=f"cli:{getpass.getuser()}",
@@ -1021,16 +1034,17 @@ def _add_mint_token_parser(sub: Any) -> None:
         choices=["viewer", "writer", "admin", "org_admin"],
         help="Roles the token grants (default writer). org_admin is minted only for a "
         "subject that already is an org admin of --org (the dashboard's Users → Make org "
-        "admin, or org.admin.add).",
+        "admin, or org.admin.add); with Postgres and no router, which keeps no org admin "
+        "rows, for any subject, audited in the org.",
     )
     p_mint.add_argument(
         "--platform-admin",
         action="store_true",
-        help="Mint the platform_admin role, which spans every org, instead of --roles: "
-        "for a service account (--subject sa:<name>, never an agent's) and with --ttl-days "
-        "(at most 90); each mint is audited. The token reads, writes and administers every "
-        "standard namespace of every org whatever --namespaces names: that claim (default '*') "
-        "adds only what a claim covers, such as its own org's repositories.",
+        help="Mint the platform_admin role, the deployment's operations role, instead of "
+        "--roles: for a service account (--subject sa:<name>, never an agent's) and with "
+        "--ttl-days (at most 90); each mint is audited. It runs the platform ops and admin "
+        "routes in every org, and reaches a namespace of another org only through a "
+        "platform grant there; --namespaces (default '*') names its own org's.",
     )
     p_mint.add_argument(
         "--namespace-role",

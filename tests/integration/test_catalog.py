@@ -321,9 +321,7 @@ async def _card(client: Any, bearer: str, org: str, ns: str) -> dict[str, Any]:
     return card
 
 
-async def test_each_viewer_sees_the_mirrored_item_as_its_lists_allow(
-    served: Any, mint_test_token: Any
-) -> None:
+async def test_each_viewer_sees_the_mirrored_item_as_its_lists_allow(served: Any) -> None:
     org, ns = unique_org("catalog-mirror"), "team"
     member = f"member-{uuid.uuid4().hex[:6]}"
     await private_channel(org, ns, member)
@@ -345,11 +343,6 @@ async def test_each_viewer_sees_the_mirrored_item_as_its_lists_allow(
     assert item["content_state"] is None and a["documents"] == 0
     # An admin's clocks of the mirror are codes, with no time.
     assert a["clocks"]["deletion"] == {"at": None, "bound_s": 3600, "state": "current"}
-
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
-    p = await _card(served, platform, org, ns)
-    assert p["items"][0]["documents"] == 13 and p["documents"] == 13
-    assert p["clocks"]["deletion"]["at"] is not None
 
     n = await _card(served, person(org, ns, "viewer-n", "viewer"), org, ns)
     assert n["items"] == [] and n["documents"] == 0
@@ -375,11 +368,11 @@ async def _source(client: Any, bearer: str, op: str, org: str, ns: str) -> dict[
 
 @pytest.mark.parametrize("op", ["knowledge.source.list", "knowledge.source.inspect"])
 async def test_each_viewer_sees_the_private_channel_of_a_source_as_its_lists_allow(
-    served: Any, mint_test_token: Any, op: str
+    served: Any, op: str
 ) -> None:
     """The catalogue's rule for a private channel, in a source's answer: m sees the channel
-    with the copies its list admits, a its name alone, the platform admin every copy, and
-    n neither the channel nor its id."""
+    with the copies its list admits, a its name alone, and n neither the channel nor its
+    id."""
     from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
 
     org, ns, tag = unique_org("source-channel"), "team", uuid.uuid4().hex[:6]
@@ -401,10 +394,6 @@ async def test_each_viewer_sees_the_private_channel_of_a_source_as_its_lists_all
     assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
     assert (named["name"], named["documents"], named["listing_state"]) == (channel, None, "fresh")
     assert [{"type": "channel", "id": "p"}] == [i for i in a["items"] if i.get("id") == "p"]
-
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
-    p = await _source(served, platform, op, org, ns)
-    assert [(c["id"], c["documents"]) for c in p["channels"]] == [("p", 13)]
 
     n = await _source(served, person(org, ns, "viewer-n", "viewer"), op, org, ns)
     assert n["channels"] == [] and n["items"] == []

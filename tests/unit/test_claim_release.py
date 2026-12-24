@@ -1,10 +1,9 @@
 """`claim_release` retires a claim: grants revoked, the credential cleared, the row kept (and the name reserved) with every other column carried forward.
 
-Only an org/platform admin of the namespace's org may release it; a
-restricted namespace needs an org admin's own token of its org or the caller's
-own direct admin grant, and is otherwise answered like a missing name; the
-directory row keeps every column but the claim. Hermetic: ClickHouse and the
-classification are faked.
+Only an org admin of the namespace's org may release it; a restricted namespace needs an org
+admin's own token of its org or the caller's own direct admin grant, and is otherwise
+answered like a missing name; the directory row keeps every column but the claim. Hermetic:
+ClickHouse and the classification are faked.
 """
 
 from __future__ import annotations
@@ -114,6 +113,12 @@ def _tok(roles: list[str], org: str = "acme") -> str:
     return mint_token("op", org, ["*"], roles)
 
 
+def _third_party_session() -> str:
+    """An org admin's token of the org in a third-party client's session: it holds
+    org_admin, but its principal does not use it itself, so it administers no access."""
+    return mint_token("op", "acme", ["*"], ["org_admin"], session_id="s", first_party=False)
+
+
 def _status(run: Any, *a: Any, **k: Any) -> int:
     # The auth gates refuse with an HTTPException; a name the caller may not release is
     # refused with the NamespaceNotFoundError a missing one gets.
@@ -157,18 +162,25 @@ def test_an_org_admin_of_another_org_is_refused(env: Any) -> None:
     assert _status(run, _tok(["org_admin"], org="other")) == 403
 
 
+@pytest.mark.parametrize("org", ["ops", "acme"])
+def test_a_platform_admin_is_refused(env: Any, org: str) -> None:
+    """A claim is the org's: the operations role releases none, in its own org or
+    another."""
+    run, _ = env
+    assert _status(run, _tok(["platform_admin"], org=org)) == 403
+
+
 def test_a_restricted_namespace_is_answered_like_a_missing_one(env: Any) -> None:
-    """An org admin's own token of the org administers access on every namespace of it;
-    anyone else releases a restricted one only where the restricted gate admits them, a
-    platform admin's token of the org included: it is no org admin there."""
+    """An org admin's own token of the org administers access on every namespace of it; any
+    other org admin's token releases a restricted one only where the restricted gate admits
+    it."""
     run, state = env
     state["restricted"] = True
     assert run(_tok(["org_admin"]))[0].released
-    for other in (_tok(["platform_admin"], org="ops"), _tok(["platform_admin"])):
-        assert _status(run, other) == 404
-        assert _status(run, other, row=None) == 404
+    assert _status(run, _third_party_session()) == 404
+    assert _status(run, _third_party_session(), row=None) == 404
     state["allows"] = True  # a direct admin grant + a claim naming it
-    assert run(_tok(["platform_admin"], org="ops"))[0].released
+    assert run(_third_party_session())[0].released
 
 
 def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(
@@ -193,7 +205,7 @@ def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(
     monkeypatch.setattr(nc, "is_restricted", _REAL_IS_RESTRICTED)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())
     monkeypatch.setattr(nc, "_cache", {})  # cold, and restored after the test
-    assert _status(run, _tok(["platform_admin"], org="ops")) == 404
+    assert _status(run, _third_party_session()) == 404
     assert rows == []  # refused: nothing was reached
     assert run(_tok(["org_admin"]))[0].released
     ((event, kw),) = rows
@@ -226,7 +238,7 @@ def test_a_collection_is_answered_like_a_missing_namespace(env: Any) -> None:
 def test_a_row_restricted_after_the_snapshot_is_answered_like_a_missing_one(env: Any) -> None:
     run, _ = env
     fresh = dict(_ROW, classification="restricted")
-    assert _status(run, _tok(["platform_admin"], org="ops"), row=fresh) == 404
+    assert _status(run, _third_party_session(), row=fresh) == 404
     assert run(_tok(["org_admin"]), row=fresh)[0].released
 
 

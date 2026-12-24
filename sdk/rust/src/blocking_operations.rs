@@ -4664,6 +4664,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::AuditReadsOutput>, crate::CallFailure> {
         self.call("audit.reads", &request, options)
     }
+    /// Call `audit.mirror_purges`.
+    pub fn audit_mirror_purges(
+        &self,
+        request: crate::AuditMirrorPurgesInput,
+    ) -> Result<crate::AuditListOutput, crate::Error> {
+        self.audit_mirror_purges_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `audit.mirror_purges` with per-request options and metadata.
+    pub fn audit_mirror_purges_with_options(
+        &self,
+        request: crate::AuditMirrorPurgesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AuditListOutput>, crate::CallFailure> {
+        self.call("audit.mirror_purges", &request, options)
+    }
     /// Call `compliance.export`.
     pub fn compliance_export(
         &self,

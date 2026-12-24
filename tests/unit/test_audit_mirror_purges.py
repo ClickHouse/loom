@@ -1,8 +1,8 @@
-"""`audit.list` with `mirror_purges`: the `knowledge.document.purged` rows of a
-namespace's mirrors, answered to a platform admin under the namespace with `mirror: true`
-and never under the mirror's reserved name, so an operator learns which addresses an
-erasure purged whole there. Every other caller is refused alike for every namespace, and
-a namespace the gate refuses answers the empty page of one holding nothing.
+"""`audit.mirror_purges`: the `knowledge.document.purged` rows of a namespace's mirrors,
+answered to a platform admin under the namespace with `mirror: true` and never under the
+mirror's reserved name, so an operator learns which addresses an erasure purged whole there.
+It reads none of the namespace's own rows, so platform_admin alone decides it, with no
+namespace gate; every other caller is refused alike for every namespace.
 
 The refusals read no store (`RecordingCH` with no route). The read-back tests write the
 rows through the writers the erasure and the sync use (`removal_audit.audit_removed`,
@@ -19,8 +19,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.auth import authz
-from server.core.errors import AuthInsufficientError, ValidationError
-from server.insights.api.models_audit import AuditListInput, AuditListOutput
+from server.core.errors import AuthInsufficientError
+from server.insights.api.models_audit import (
+    AuditListInput,
+    AuditListOutput,
+    AuditMirrorPurgesInput,
+)
 from server.insights.app import audit as handler
 from server.knowledge.app.removal_audit import (
     PURGED,
@@ -33,6 +37,7 @@ from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.knowledge.store import mirrors as knowledge_mirrors
 from server.observability import audit
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -94,9 +99,9 @@ async def test_a_caller_below_platform_admin_is_refused_alike_for_every_namespac
     said = set()
     with acting_as(BELOW[caller]):
         for namespace in (NS, OTHER, "never-registered"):
-            asked = AuditListInput(org=ORG, namespace=namespace, mirror_purges=True)
+            asked = AuditMirrorPurgesInput(org=ORG, namespace=namespace)
             with pytest.raises(AuthInsufficientError) as refused:
-                await handler.handle_audit_list(asked)
+                await handler.handle_audit_mirror_purges(asked)
             said.add(refused.value.message)
     assert len(said) == 1, said
     assert not unread.calls
@@ -110,19 +115,17 @@ async def test_a_platform_admin_is_refused_with_auth_off(unread: RecordingCH) ->
         acting_as(PLATFORM),
         pytest.raises(AuthInsufficientError),
     ):
-        await handler.handle_audit_list(AuditListInput(org=ORG, namespace=NS, mirror_purges=True))
+        await handler.handle_audit_mirror_purges(AuditMirrorPurgesInput(org=ORG, namespace=NS))
     assert not unread.calls
 
 
-async def test_mirror_purges_names_the_namespace(auth_on: None, unread: RecordingCH) -> None:
-    with acting_as(PLATFORM), pytest.raises(ValidationError) as refused:
-        await handler.handle_audit_list(AuditListInput(org=ORG, mirror_purges=True))
-    detail = refused.value.to_detail()
-    assert (detail["reason"], detail["field"]) == (
-        "mirror_purges_without_namespace",
-        "mirror_purges",
-    )
-    assert not unread.calls
+def test_the_op_is_a_platform_admins_and_audit_list_takes_no_mirror_purges() -> None:
+    """Fails when the op is decided by a namespace gate, which refuses a platform admin
+    every namespace it holds no platform grant on, or when `audit.list` still takes the
+    field, whose VIEWER gate on the namespace would decide the read first."""
+    op = OPERATIONS_BY_NAME["audit.mirror_purges"]
+    assert (op.required_role, op.skip_namespace_authz) == (Role.PLATFORM_ADMIN, True)
+    assert "mirror_purges" not in AuditListInput.model_fields
 
 
 class _Store:
@@ -178,8 +181,7 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     """The rows of one speaker erasure: a whole purge in `legal`, a whole purge and a purge
     below a rewritten head in its live mirror, and a whole purge in the mirror it had
     before, since forgotten; a removal record in the live mirror; another namespace's purge
-    and its mirror's; and a `knowledge.delete` in `legal`. The gate admits the caller to
-    every namespace."""
+    and its mirror's; and a `knowledge.delete` in `legal`. No namespace gate is asked."""
     kept = _Store()
     for target in ("server.core.ch", *_TARGETS):
         monkeypatch.setattr(f"{target}.get_client", lambda: kept)
@@ -204,8 +206,8 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     )
     assert len(kept.audit) == 8 and len(kept.mirrors) == 4
 
-    monkeypatch.setattr(authz, "row_in_scope", AsyncMock(return_value=True))
-    monkeypatch.setattr(handler, "gate_row", AsyncMock())
+    monkeypatch.setattr(authz, "row_in_scope", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(handler, "gate_row", AsyncMock(side_effect=AssertionError))
     return kept
 
 
@@ -238,19 +240,18 @@ async def test_a_platform_admin_reads_the_mirrors_purges_under_the_namespace(
 ) -> None:
     """Fails when a whole purge an erasure made in a mirror is missing (an operator could
     not take the same document's old copies out of backups kept outside Loom), when a row
-    names the mirror, or when the mirror's other rows or another namespace's mirror join."""
-    asked = AuditListInput(org=ORG, namespace=NS, event_type=PURGED, mirror_purges=True)
+    names the mirror, or when the namespace's own rows, the mirror's other rows or another
+    namespace's mirror join."""
     with acting_as(PLATFORM):
-        out = await handler.handle_audit_list(asked)
+        out = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS)
+        )
     expected = [
-        {**_stored(store, NS, OWN_DOC), "mirror": False},
-        *(
-            {**_stored(store, mirror, uri), "namespace": NS, "mirror": True}
-            for mirror, uri in ((MIRROR, MIRRORED), (MIRROR, REWRITTEN), (FORGOTTEN, OLD_COPY))
-        ),
+        {**_stored(store, mirror, uri), "namespace": NS, "mirror": True}
+        for mirror, uri in ((MIRROR, MIRRORED), (MIRROR, REWRITTEN), (FORGOTTEN, OLD_COPY))
     ]
     assert _answered(out) == _by_hash(expected)
-    whole = [json.loads(r.subject) for r in out.rows if r.mirror]
+    whole = [json.loads(r.subject) for r in out.rows]
     assert sorted((s["address_sha256"], s["purge_cause"], s["pass_id"]) for s in whole) == sorted(
         (address_sha256(u), "erasure", ERASURE) for u in (MIRRORED, REWRITTEN, OLD_COPY)
     )
@@ -260,57 +261,23 @@ async def test_a_platform_admin_reads_the_mirrors_purges_under_the_namespace(
 
 
 @needs_clickhouse
-async def test_the_namespaces_own_rows_keep_every_event_and_the_mirrors_add_purges_alone(
+async def test_a_page_says_which_rows_are_a_mirrors_whatever_the_fields(
     auth_on: None, store: _Store
 ) -> None:
+    asked = AuditMirrorPurgesInput(org=ORG, namespace=NS, fields=["subject"])
     with acting_as(PLATFORM):
-        out = await handler.handle_audit_list(
-            AuditListInput(org=ORG, namespace=NS, mirror_purges=True)
-        )
-        plain = await handler.handle_audit_list(AuditListInput(org=ORG, namespace=NS))
-    assert sorted((r.event_type, r.mirror) for r in out.rows) == [
-        ("knowledge.delete", False),
-        (PURGED, False),
-        (PURGED, True),
-        (PURGED, True),
-        (PURGED, True),
-    ]
-    # Without the field the page is the namespace's alone, as before it.
-    assert _answered(plain) == [r for r in _answered(out) if not r["mirror"]]
-
-
-@needs_clickhouse
-async def test_a_page_of_mirror_purges_says_which_rows_are_a_mirrors_whatever_the_fields(
-    auth_on: None, store: _Store
-) -> None:
-    asked = AuditListInput(
-        org=ORG, namespace=NS, event_type=PURGED, mirror_purges=True, fields=["subject"]
-    )
-    with acting_as(PLATFORM):
-        out = await handler.handle_audit_list(asked)
+        out = await handler.handle_audit_mirror_purges(asked)
     shown = [r.model_dump() for r in out.rows]
     assert {tuple(sorted(r)) for r in shown} == {("mirror", "subject", "ts")}
-    assert sorted(r["mirror"] for r in shown) == [False, True, True, True]
+    assert [r["mirror"] for r in shown] == [True, True, True]
 
 
 @needs_clickhouse
-async def test_a_namespace_the_gate_refuses_answers_as_one_holding_nothing(
-    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+async def test_a_namespace_with_no_mirror_answers_the_empty_page(
+    auth_on: None, store: _Store
 ) -> None:
-    """Fails when a namespace whose mirrors hold purges, which the gate refuses the caller
-    (a restricted namespace without its grant), answers anything a namespace with no row
-    and no mirror does not: the page would tell what it holds. A policy rule that refuses
-    the read answers its own 403 (`gate_row`) before any mirror is looked up."""
-
-    async def in_scope(org: str, namespace: str, *_: Any, **__: Any) -> bool:
-        return namespace != NS
-
-    monkeypatch.setattr(authz, "row_in_scope", in_scope)
     with acting_as(PLATFORM):
-        refused = await handler.handle_audit_list(
-            AuditListInput(org=ORG, namespace=NS, mirror_purges=True)
+        nothing = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace="never-registered")
         )
-        nothing = await handler.handle_audit_list(
-            AuditListInput(org=ORG, namespace="never-registered", mirror_purges=True)
-        )
-    assert refused == nothing == AuditListOutput(rows=[], next_cursor=None)
+    assert nothing == AuditListOutput(rows=[], next_cursor=None)

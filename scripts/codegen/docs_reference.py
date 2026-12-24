@@ -184,7 +184,8 @@ def render_operations() -> str:
         "Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as "
         "the MCP tool `loom_<op>` (dots become underscores).\n",
         "Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < "
-        "`org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, "
+        "`org_admin`), or `platform_admin`, the operations role, which counts for its own "
+        "ops alone; **Kind** is `read` (idempotent, viewer, "
         "unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), "
         f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it), "
         f"`write` or `{WRITE_NO_REPLAY_KIND}` (the server stores no answer of it); an "

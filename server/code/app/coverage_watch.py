@@ -34,9 +34,7 @@ async def _authorize(org: str, ns: str, inbox: str) -> dict[str, Any]:
     from server.tasks.app.inboxes import fetch_inbox
 
     if not await row_in_scope(org, ns, Role.VIEWER):
-        raise await scope_refusal(
-            f"not a viewer of code namespace {quoted_name(ns)}", Role.VIEWER, org, ns
-        )
+        raise scope_refusal(f"not a viewer of code namespace {quoted_name(ns)}")
     row = await fetch_inbox(org, inbox)
     # Someone who cannot even read the owner namespace gets the unknown-inbox answer,
     # so the refusal does not confirm the inbox exists; a reader short of writer
@@ -45,9 +43,7 @@ async def _authorize(org: str, ns: str, inbox: str) -> dict[str, Any]:
         raise NotFoundError(f"inbox {inbox!r} is not registered")
     owner = str(row["owner_namespace"])
     if not await row_in_scope(org, owner, Role.WRITER):
-        raise await scope_refusal(
-            "not a writer on the inbox's owner namespace", Role.WRITER, org, owner
-        )
+        raise scope_refusal("not a writer on the inbox's owner namespace")
     return row
 
 

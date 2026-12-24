@@ -40,13 +40,13 @@ describe("a refused change of an exclusion list", () => {
       [
         refusal(403, "SOURCE_MANAGED_BY_REGISTRANT"),
         "exclude",
-        "Only the subject that assigned notes, or a platform administrator, can change what it excludes.",
+        "Only the subject that assigned notes, or an org admin, can change what it excludes.",
         EXCLUDED,
       ],
       [
         refusal(403, "SOURCE_MANAGED_BY_REGISTRANT"),
         "let-in",
-        "Only the subject that assigned notes, or a platform administrator, can change what it excludes.",
+        "Only the subject that assigned notes, or an org admin, can change what it excludes.",
         CHANGED,
       ],
       // A path the server does not serve answers 404 with no code.

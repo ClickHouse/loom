@@ -38,11 +38,17 @@ from tests.unit.principals import acting_as, principal
 
 
 @pytest.fixture(autouse=True)
-def _platform_admin():
-    """These ops change how the org's people sign in: a platform admin calls them here
-    (`org_admin.own_authority`)."""
-    with acting_as(principal("PLATFORM_ADMIN", service_account=False)):
+def _org_admin():
+    """These ops change how the org's people sign in: an org admin of the org, signed in
+    itself, calls them here (`org_admin.own_authority`)."""
+    with acting_as(principal("ORG_ADMIN", service_account=False)):
         yield
+
+
+def _admin_of(org: str) -> Any:
+    """An org admin of `org`, signed in itself, for a call in another org than the one the
+    fixture acts in."""
+    return acting_as(principal("ORG_ADMIN", org=org, service_account=False))
 
 
 # ── one spelling of a domain ──────────────────────────────────────────────
@@ -222,7 +228,7 @@ async def test_verify_claims_the_domain_only_when_the_record_matches(cell: dict[
 async def test_a_second_orgs_verify_answers_domain_claimed(cell: dict[str, Any]) -> None:
     cell["claimed_by"]["acme.com"] = "acme"
     cell["dns"]["_loom-challenge.acme.com"] = [org_domains.challenge("beta", "acme.com")]
-    with pytest.raises(DomainClaimedError) as claimed:
+    with _admin_of("beta"), pytest.raises(DomainClaimedError) as claimed:
         await org_domains.handle_verify(OrgDomainVerifyInput(org="beta", domain="acme.com"))
     assert claimed.value.status_code == 409 and claimed.value.code == "DOMAIN_CLAIMED"
     assert cell["claimed_by"] == {"acme.com": "acme"}
@@ -266,7 +272,8 @@ async def test_remove_releases_the_orgs_claim_and_nothing_else(cell: dict[str, A
     subject = OPERATIONS_BY_NAME["org.domain.remove"].audit_subject
     assert subject is org_domains.remove_audit_subject
     asked = OrgDomainRemoveInput(org="beta", domain="acme.com")
-    out = await org_domains.handle_remove(asked)
+    with _admin_of("beta"):
+        out = await org_domains.handle_remove(asked)
     assert out.removed is False and cell["claimed_by"] == {"acme.com": "acme"}
     # The audit row of a remove that released nothing holds null for the domain it named.
     assert subject(asked, out.model_dump()) == {"org": "beta", "domain": None, "removed": False}

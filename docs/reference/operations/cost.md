@@ -56,7 +56,7 @@ This namespace's daily upstream spend against its cap.
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `user_id` | `str \| None` | The selected logical end user, or None for namespace and org totals. |
-| `spent_24h_usd` | `float \| None` | Upstream spend in USD over the current hour and the 24 before it (org-wide: the last 24 hours); user mode returns null unless the caller is a platform admin without namespace-role restrictions. |
+| `spent_24h_usd` | `float \| None` | Upstream spend in USD over the current hour and the 24 before it (org-wide: the last 24 hours); user mode returns null unless the caller is an org admin of the org. |
 | `cap_usd` | `float` | Effective namespace or named-user cap: namespace override, else server default. 0.0 means uncapped; org-wide rollups are always uncapped. |
 | `cap_source` | `Literal['namespace', 'global', 'namespace_user', 'global_user', 'uncapped', 'org']` | `namespace` / `global` for namespace caps, `namespace_user` / `global_user` for user caps, `uncapped` when disabled, or `org` for an org-wide rollup. |
 | `over_cap` | `bool` | True when real spend reaches the selected cap, even if withheld; false org-wide. |

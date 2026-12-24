@@ -230,11 +230,11 @@ class Approval:
             raise Refused()
 
     async def validate(self, *, fresh: bool = True) -> None:
-        """`fresh` re-reads the registrant's grants, groups and collections, as the worker and
-        registration need; an indexed read uses the cached reads every request uses. The
+        """`fresh` re-reads the registrant's grants, groups and collections, as the worker
+        and registration need; an indexed read uses the cached reads every request uses. The
         claims are the registrant's, so they are judged off any host, as the crawl worker
-        judges them: the host of a request that reads the source, which counts a platform
-        admin's role as `org_admin` (`AuthInfo.wielded_roles`), does not change them."""
+        judges them: the host of a request that reads the source, where a platform admin's
+        role counts as nothing (`AuthInfo.wielded_roles`), does not change them."""
         unbound = org_host.bind("")  # no host org, whatever the reading request's host
         try:
             await self._validate(fresh)

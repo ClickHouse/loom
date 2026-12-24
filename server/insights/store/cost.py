@@ -274,7 +274,7 @@ def summary_where(
 
 def _unpriced(include_marked: bool) -> str:
     """The rows of an op that called a model with no price: a marked op's only with
-    `include_marked`, since a marked op's model goes to a platform admin alone."""
+    `include_marked`, since a marked op's model goes to an org admin of the org alone."""
     return "unpriced_calls > 0" + ("" if include_marked else " AND mirror_marked = 0")
 
 

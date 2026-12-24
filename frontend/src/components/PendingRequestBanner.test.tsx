@@ -100,30 +100,31 @@ describe("PendingRequestBanner", () => {
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
       ["alerts"],
     ],
-    // No grant caps platform authority, nor a `*` claim that does not name the namespace, and
-    // what either gives there the notice cannot see: it says nothing of their access.
+    // The platform admin role counts for nothing on a namespace: it is told as any token.
     [
-      "a platform admin member's request says they keep their current access, which may exceed the role",
+      "a platform admin member's request says they keep the role their grant gives",
       pending,
-      "You keep your current access meanwhile.",
+      "You keep your viewer access meanwhile.",
       "Keeps your current access; the request just leaves the admin queue.",
       ["alerts"],
       ["platform_admin"],
     ],
+    [
+      "a platform admin's request beside the token's claim says withdrawing does not give the token's access back",
+      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
+      "The request itself gives no access until an admin approves it.",
+      "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
+      ["alerts"],
+      ["platform_admin"],
+    ],
+    // No grant caps a `*` claim that does not name the namespace, and what it gives there the
+    // notice cannot see: it says nothing of their access.
     [
       "a member's request beside a `*` claim says they keep their current access",
       pending,
       "You keep your current access meanwhile.",
       "Keeps your current access; the request just leaves the admin queue.",
       ["*"],
-    ],
-    [
-      "a platform admin's request beside the token's claim says nothing of their access",
-      { ...pending, role: "writer", pending_role: undefined, status: "pending" } as MyNamespaceEntry,
-      "",
-      "The admins stop seeing it. You can ask again any time.",
-      ["alerts"],
-      ["platform_admin"],
     ],
     [
       "a request beside a `*` claim that does not name the namespace says nothing of their access",

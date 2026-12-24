@@ -39,13 +39,10 @@ async def check_may_set_logging(org: str, namespace: str) -> None:
     if admin is None:  # the admin check could not be read: the refusal is the server's
         note_answered_unverified()
     if await creator_owns(org, namespace, owner, auth):
-        raise await scope_refusal(TOKEN_IS_NOT_YOU, Role.ADMIN, org, namespace)
-    raise await scope_refusal(
+        raise scope_refusal(TOKEN_IS_NOT_YOU)
+    raise scope_refusal(
         f"only an admin of {quoted_name(namespace)} can turn its recording on or off; "
-        "in your own namespace you can",
-        Role.ADMIN,
-        org,
-        namespace,
+        "in your own namespace you can"
     )
 
 

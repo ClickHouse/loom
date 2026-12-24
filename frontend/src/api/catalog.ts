@@ -242,7 +242,7 @@ export interface ModeMove {
   /** Codes: `reads_high`, `latency_over_share`, `rate_limited`, `repeats`, `reads_low`,
    *  `cost_high`, `capped_by_terms`, `capped_by_capability`. */
   reasons: string[];
-  /** The figures read, by name; null for anyone but a namespace or platform admin. */
+  /** The figures read, by name; null for anyone but a namespace admin. */
   signals: Record<string, number> | null;
   /** Whether the reader may set the data set's mode. */
   applicable: boolean;

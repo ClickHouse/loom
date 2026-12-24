@@ -49,13 +49,13 @@ Each credential has an owning scope, the scope it was created in:
 - the deployment, for the signing keys, the model-provider configuration and the analysis
   service secrets.
 
-A row is listed to a platform admin when the deployment owns it, to the org's admins and
-platform admins when the org owns it, and to every admin whose view holds its owning
-namespace or the namespace of one of its uses. A bot key is listed to the org's admins and
-platform admins alone, never to a namespace admin. A delegation is listed, as
-`delegation.list` lists it, to each admin whose view holds one of its namespaces. No other
-caller learns that the row exists: it is not counted, does not shorten a page and never
-names a cursor.
+A row is listed to the org's admins when the org owns it, to every admin whose view holds
+its owning namespace or the namespace of one of its uses, and every row to a platform admin
+on `/v1/admin/credentials.list`, which no other caller reaches. A bot key is listed to the
+org's admins and platform admins alone, never to a namespace admin. A delegation is listed,
+as `delegation.list` lists it, to each admin whose view holds one of its namespaces. No
+other caller learns that the row exists: it is not counted, does not shorten a page and
+never names a cursor.
 
 An org admin's view is the org less the restricted namespaces hidden from it, the
 collections it may not read and the repositories its reach does not cover; a namespace
@@ -112,9 +112,9 @@ holds a value, which `loom secrets reseal` clears.
 ## Where to use it
 
 - `credentials.list` ([reference](../reference/operations/credentials.md#credentialslist)):
-  on the dashboard under Users → Credentials, for org and platform admins, where each
-  holder links to its page, and on the pages where namespace admins manage a source, a
-  live registration, a query-history registration, a repository or a tracker source; or
-  `loom call credentials.list`, and as a platform admin
-  `loom call credentials.list scope=deployment` for every org's rows and the deployment's.
-  Not an MCP tool.
+  on the dashboard under Users → Credentials, for org and platform admins, where each holder
+  links to its page, and on the pages where namespace admins manage a source, a live
+  registration, a query-history registration, a repository or a tracker source; or
+  `loom call credentials.list`. A platform admin lists every org's rows and the deployment's
+  on `POST /v1/admin/credentials.list`, which takes the op's body without `scope`. Not an
+  MCP tool.

@@ -1565,13 +1565,7 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
         # The server's refusal only when the reads that failed decided it.
         if _decides(need, [a or f for a, f in zip(admitted, failed, strict=True)]):
             note_answered_unverified()
-        # The note where the role wielded would administer what `need` names.
-        wielded = [
-            a or await authz.wielding_admits_read(auth, Role.ADMIN, org, ns)
-            for a, ns in zip(admitted, sorted(src.namespaces), strict=True)
-        ]
-        noted = _decides(need, wielded)
-        raise AuthInsufficientError(authz.unwielded_note(refusal, noted, auth))
+        raise AuthInsufficientError(refusal)
     return key, src
 
 

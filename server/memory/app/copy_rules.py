@@ -220,12 +220,9 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
         )
     # The same answer whether the source exists or not.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
-        raise await scope_refusal(
+        raise scope_refusal(
             f"{quoted_name(owner)} cannot read "
-            f"{quoted_scope(input.org, input.from_namespace)}; cannot copy from it",
-            Role.VIEWER,
-            input.org,
-            input.from_namespace,
+            f"{quoted_scope(input.org, input.from_namespace)}; cannot copy from it"
         )
     conditions = canonical(input.conditions)
     # A save is three reads and one insert, four reads for a new rule, which also counts
@@ -430,11 +427,8 @@ async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCop
         caller = current_auth()
         owns = caller is not None and caller.subject == stored["owner"]
         if not owns and not await row_in_scope(input.org, input.namespace, Role.ADMIN):
-            raise await scope_refusal(
-                "a copy rule is deleted by its owner or an administrator of the namespace",
-                Role.ADMIN,
-                input.org,
-                input.namespace,
+            raise scope_refusal(
+                "a copy rule is deleted by its owner or an administrator of the namespace"
             )
         version = await repo.next_rule_version(input.org, input.namespace, input.rule_id)
         await repo.insert(repo.tombstoned(stored, at=naive_utc_now(), version=version))
@@ -470,12 +464,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     # caller need not be the owner.
     if not await row_in_scope(input.org, source, Role.VIEWER):
         # The source is named only to a reader of it.
-        raise await scope_refusal(
-            f"the caller cannot read the source of copy rule {input.rule_id!r}",
-            Role.VIEWER,
-            input.org,
-            source,
-        )
+        raise scope_refusal(f"the caller cannot read the source of copy rule {input.rule_id!r}")
     await note_restricted_access(
         caller, op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"
     )

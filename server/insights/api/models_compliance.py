@@ -1,7 +1,7 @@
 """`compliance.export`: the plan of one org's evidence pack for a window. The op answers the
 plan; the stream route it names (POST /v1/compliance/pack) writes the zip.
 
-Required role: ORG_ADMIN of the org, or platform admin for any org. Not on MCP.
+Required role: ORG_ADMIN of the org. Not on MCP.
 """
 
 from __future__ import annotations

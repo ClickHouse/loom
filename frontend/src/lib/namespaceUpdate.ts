@@ -10,11 +10,9 @@ import {
 import { OP_MIN_ROLE, RANK, type GatedOp } from "./canCall";
 import {
   adminEverywhere,
-  canAdministerOrgs,
   claimIn,
   hasAdminClaim,
   hasOrgAdminClaim,
-  hasPlatformAdminClaim,
   isNamespaceAdmin,
   rolePerRow,
   wieldedRoles,
@@ -31,16 +29,15 @@ import { isServiceSubject } from "./grantSubject";
 
 /** How the caller's token stands to a grant row on `ns` (`authz.claim_cap`). `claimed`: the
  *  token names `ns`, and a row there caps all it reaches. `uncapped`: it may reach what no row
- *  of its own caps, which the dashboard cannot see: platform authority (a platform admin reads
- *  a restricted repository), a `*` claim that does not name `ns` (none reads a restricted
- *  namespace), or a service account's (an `sa:` subject), which reads through its creator's
+ *  of its own caps, which the dashboard cannot see: a `*` claim that does not name `ns` (none
+ *  reads a restricted namespace), or a service account's (an `sa:` subject), which reads through its creator's
  *  live grant: a delegated token always (`authz._check_delegated`; every one a client holds
  *  has such a subject), and an account that inherits its creator's grants wherever its own
  *  row grants nothing live (`authz._grant_role`), which no token shows. The server reads a
  *  creator for no other subject, so a person's token is capped whatever its `sa` claim says
  *  (`loom mint-token` sets it unless told otherwise). */
 export function claimStanding(whoami: WhoAmI | null, ns: string): { claimed: boolean; uncapped: boolean } {
-  const unseen = hasPlatformAdminClaim(whoami) || isServiceSubject(whoami?.subject);
+  const unseen = isServiceSubject(whoami?.subject);
   const named = whoami?.namespaces ?? [];
   const names = named.includes(ns);
   return { claimed: !unseen && names, uncapped: unseen || (!names && named.includes(WILDCARD_NAMESPACE)) };
@@ -57,7 +54,7 @@ export const withdrawWords = ({ held, claimed = false, kind }: { held: boolean; 
     : `The ${admin}s stop seeing it.${claimed && kind !== "code" ? " Your token's access here does not come back: the withdrawn request still caps it." : ""} You can ask again any time.`;
 };
 
-const WRITER_CLAIMS = new Set(["writer", "admin", "org_admin", "platform_admin"]);
+const WRITER_CLAIMS = new Set(["writer", "admin", "org_admin"]);
 
 /** The flat claim reaches WRITER: what an op authorized for the org (`skip_namespace_authz`)
  *  at WRITER checks before its handler reads any grant. */
@@ -80,9 +77,9 @@ export function holdsAdminGrant(
   return grant?.role === "admin" && grant.status !== "pending";
 }
 
-/** A platform admin, or an org admin of `org`, on a server with auth on. */
+/** An org admin of `org` on a server with auth on (`org_admin.own_authority`). */
 export function canChangeOrgAdmins(whoami: WhoAmI | null, org: string): boolean {
-  return canAdministerOrgs(whoami) || (!!whoami?.authenticated && whoami.org === org && hasOrgAdminClaim(whoami));
+  return !!whoami?.authenticated && whoami.org === org && hasOrgAdminClaim(whoami);
 }
 
 /** Whether the caller may write the namespace's guide: a known writer or admin, never a
@@ -202,8 +199,9 @@ export function restrictedReason(
   return restrictedLine(misses, { ...scope, ...wording, claimRole: role });
 }
 
-// The flat claims, lowercased: org and platform admin reach no more than admin here.
-export const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.admin, platform_admin: RANK.admin };
+// The flat claims, lowercased: org admin reaches no more than admin here, and
+// platform_admin, an operations role, nothing.
+export const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.admin };
 
 /** The ops `canCallOn` answers: the card's namespace-gated verbs and its Check documents. */
 export type RowOp = Extract<

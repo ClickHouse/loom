@@ -261,7 +261,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> None:
     async def listing_gates(auth: Any, org: str, namespaces: Any = None) -> dict[str, Any]:
         return {ns: (None if ns == "secret" else True) for ns in namespaces or ()}
 
-    async def scope_refusal(message: str, *a: Any) -> AuthInsufficientError:
+    def scope_refusal(message: str) -> AuthInsufficientError:
         return AuthInsufficientError(message)
 
     def repositories(org: str, members: Any) -> dict[str, tuple[str, str]]:

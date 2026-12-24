@@ -1250,7 +1250,7 @@ async def _resolve_held_roles(gate: CachedGate, namespaces: list[str]) -> dict[s
     from server.auth.directory import repositories_read_once
 
     held: dict[str, GrantRoleStr] = {}
-    # one registry read answers a platform admin's checks of the rows no grant covers
+    # one registry read answers an org admin's checks of the rows no grant covers
     with repositories_read_once(namespaces):
         for ns in namespaces:
             for role in reversed(GRANT_ROLES):
@@ -1301,7 +1301,7 @@ async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:
             publishing = [r for r in active if r.role in ("writer", "admin")]
         else:
             gate = CachedGate(auth, org)
-            # one registry read answers a platform admin's checks of the rows no grant covers
+            # one registry read answers an org admin's checks of the rows no grant covers
             with repositories_read_once([r.namespace for r in active]):
                 publishing = [r for r in active if await gate.admits(r.namespace, Role.WRITER)]
         counts = await drafts.review_counts(org, [r.namespace for r in publishing])

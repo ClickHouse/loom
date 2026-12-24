@@ -55,7 +55,6 @@ async def _require_poster(inbox: InboxRow, subject: str, agent: str) -> None:
     """Refuse a caller that may not post to `inbox`. One that may not read its namespace
     either gets the unregistered-name answer: the name is guessable, and a 403 would
     confirm the inbox exists."""
-    from server.operations.base import Role
 
     org, namespace = inbox["org"], inbox["owner_namespace"]
     if await _poster_may_post(inbox, subject, agent):
@@ -65,7 +64,7 @@ async def _require_poster(inbox: InboxRow, subject: str, agent: str) -> None:
     # Write on the owner namespace admits a poster the list leaves out, so the note goes
     # where the role wielded gives that write.
     message = "this principal may not post to that inbox"
-    raise await _role_refused(message, Role.WRITER, org, namespace)
+    raise _role_refused(message)
 
 
 async def _is_owner_principal(inbox: InboxRow, subject: str) -> bool:

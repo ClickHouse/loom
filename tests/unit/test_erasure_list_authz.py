@@ -237,24 +237,19 @@ def _named(*namespaces: str) -> str:
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_list_hides_namespace_list_sagas_naming_a_hidden_namespace(monkeypatch):
-    """A namespace-list saga, a platform admin's say, that names a namespace hidden from
-    the org admin is not listed to it: its scope would name the namespace. A platform
-    admin without the namespace's grant is decided the same way, its own saga included,
-    as for a namespace saga."""
+    """A namespace-list saga that names a namespace hidden from the org admin is not listed
+    to it, its own saga included: its scope would name the namespace."""
     sagas = [
         ("namespace_list", _named("mine"), "human:ops"),
         ("namespace_list", _named("mine", "vault"), "human:root"),
     ]
-    for caller in (
-        _auth("ops", ("*",), (Role.ORG_ADMIN,)),
-        _auth("root", ("*",), (Role.PLATFORM_ADMIN,)),
-    ):
-        listed = await _listed(monkeypatch, caller, hidden=["vault"], sagas=sagas)
-        assert listed == [_named("mine")], caller.subject
+    caller = _auth("ops", ("*",), (Role.ORG_ADMIN,))
+    listed = await _listed(monkeypatch, caller, hidden=["vault"], sagas=sagas)
+    assert listed == [_named("mine")]
 
 
 def _status_row(*namespaces: str) -> dict[str, str]:
-    """A namespace-list saga's ledger row, a platform admin's."""
+    """A namespace-list saga's ledger row."""
     return {
         "org": "dev",
         "scope_type": "namespace_list",
@@ -319,22 +314,19 @@ async def _decided(row) -> tuple[bool, bool]:
 async def test_a_namespace_list_saga_naming_a_hidden_namespace_is_not_served_by_id(
     monkeypatch, classified
 ):
-    """erasure.status serves a namespace-list saga to an org admin, a platform admin or a
-    member's flat token only where it names no restricted namespace the restricted gate
-    does not admit it to, and none whose scope does not parse. A platform admin reads a
-    restricted repository without a grant, as every org-wide read of it does."""
+    """erasure.status serves a namespace-list saga to an org admin or a member's flat token
+    only where it names no restricted namespace the restricted gate does not admit it to,
+    and none whose scope does not parse, nor a restricted repository without a grant."""
     import server.auth.context as ctx
 
     for auth in (
         _auth("ops", ("*",), (Role.ORG_ADMIN,)),
-        _auth("root", ("personal",), (Role.PLATFORM_ADMIN,)),
         _auth("bob", ("mine",), (Role.VIEWER,)),
     ):
         monkeypatch.setattr(ctx, "current_auth", lambda auth=auth: auth)
         assert (await _decided(_status_row("mine")))[0], auth.subject
         assert not (await _decided(_status_row("mine", "vault")))[0], auth.subject
-        repository = (await _decided(_status_row("mine", "code-vault")))[0]
-        assert repository is (auth.subject == "root"), auth.subject
+        assert not (await _decided(_status_row("mine", "code-vault")))[0], auth.subject
     assert not (await _decided({**_status_row("mine"), "scope_value": "not json"}))[0]
 
 
@@ -415,8 +407,7 @@ def _viewers() -> list[tuple[str, AuthInfo, object, list[tuple[str, ...]]]]:
     """(label, token, its subject's grant map, the lists of `_NAMES` whose namespace-list
     saga erasure.status serves it) for a caller with the org-wide view: an org admin whose
     reach covers no repository; one with a `*` claim, which reads every repository but one
-    it also names while its grant there is gone (`authz.claim_cap`); and a platform admin,
-    which also reads a restricted repository, its named claim capped or not."""
+    it also names while its grant there is gone (`authz.claim_cap`)."""
     from server.core import grant_cache
 
     none = grant_cache.GrantMap({})
@@ -424,13 +415,10 @@ def _viewers() -> list[tuple[str, AuthInfo, object, list[tuple[str, ...]]]]:
     capped = grant_cache.GrantMap({"code-private": 0})
     star = _auth("ops", ("*",), (Role.ORG_ADMIN,))
     star_capped = _auth("ops", ("*", "code-private"), (Role.ORG_ADMIN,))
-    every = [n for n in _NAMES if "vault" not in n]
     return [
         ("ops", _OPS, none, [("mine",)]),
         ("ops-star", star, none, [("mine",), ("mine", "code-private")]),
         ("ops-star-capped", star_capped, capped, [("mine",)]),
-        ("root", _auth("root", ("personal",), (Role.PLATFORM_ADMIN,)), none, every),
-        ("root-capped", _auth("root", ("code-private",), (Role.PLATFORM_ADMIN,)), capped, every),
     ]
 
 
@@ -792,10 +780,7 @@ _SPEAKER_SCOPES: list[Any] = [
 ]
 _SPEAKER_CALLERS = {
     "org_admin": (_auth("ops", ("*",), (Role.ORG_ADMIN,)), set(), []),
-    "platform_admin": (_auth("root", ("*",), (Role.PLATFORM_ADMIN,)), set(), []),
-    # R is hidden from neither: the platform admin's view hides nothing, as it reads every
-    # collection, while the org admin's still leaves out a collection it may not read.
-    "platform_admin_hides_nothing": (_auth("root", ("*",), (Role.PLATFORM_ADMIN,)), set(), []),
+    # R is not hidden from it, yet its view still leaves out a collection it may not read.
     "org_admin_hides_no_namespace": (_auth("ops", ("*",), (Role.ORG_ADMIN,)), set(), []),
     "wildcard_admin": (_auth("svc", ("*",), (Role.ADMIN,)), {"A", "B", _COL_READ}, []),
     "admin_of_a": (_auth("ana", ("A",), (Role.ADMIN,)), {"A"}, ["A"]),
@@ -856,9 +841,7 @@ def _speaker_world(monkeypatch, who: str) -> None:
     async def _hidden(org):
         if failed == "grant":
             fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
-        return (
-            [] if who in ("platform_admin_hides_nothing", "org_admin_hides_no_namespace") else ["R"]
-        )
+        return [] if who == "org_admin_hides_no_namespace" else ["R"]
 
     async def _member(org, **_k):
         return list(member)
@@ -894,23 +877,18 @@ async def _served(scope: Any) -> bool:
 
 
 # What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin
-# by its view alone (R hidden, the unreadable collection refused, a platform admin reads
-# every collection), an admin of a scope namespace when its view reaches all of them. A
-# view leaves out a repository the gate does not admit the caller to; only a `*` claim that
-# is not delegated reads `code-private` unasked. A scope the parser refuses, the last ten,
-# goes to an org-wide admin alone: through a view that reaches every namespace it holds,
-# or, for the six whose namespaces cannot be read, a view that hides nothing. A cut view
-# shows no speaker saga.
-_PARSED_PLATFORM = [True, True, False, True, True, True, True, True]
-# Not JSON; refused naming A, A and R, A at an unknown version, A and the collection; then
-# the five shapes whose namespaces cannot be read, which no view that hides R shows.
+# by its view alone (R hidden, the unreadable collection refused), an admin of a scope
+# namespace when its view reaches all of them. A view leaves out a repository the gate does
+# not admit the caller to; only a `*` claim that is not delegated reads `code-private`
+# unasked. A scope the parser refuses, the last ten, goes to an org-wide admin alone,
+# through a view that reaches every namespace it holds; one whose namespaces cannot be read
+# goes to no one. A cut view shows no speaker saga. Not JSON; refused naming A, A and R, A
+# at an unknown version, A and the collection; then the five shapes whose namespaces cannot
+# be read, which no view shows.
 _REFUSED_ORG = [False, True, False, True, False] + [False] * 5
-_REFUSED_PLATFORM = [False, True, False, True, True] + [False] * 5
 _REFUSED_ELSE = [False] * 10
 _SERVED = {
     "org_admin": [True, True, False, True, True, False, True, True, *_REFUSED_ORG],
-    "platform_admin": [*_PARSED_PLATFORM, *_REFUSED_PLATFORM],
-    "platform_admin_hides_nothing": [True] * 18,
     "org_admin_hides_no_namespace": [True, True, True, True, True, False, True, True]
     + [False, True, True, True, False]
     + [False] * 5,
@@ -971,9 +949,6 @@ async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection
         where, params = await h._list_scope("dev")
         assert "{sp_hidden:Array(String)}" in where and params["sp_hidden"] == hidden, who
         assert params["sp_col_readable"] == [_COL_READ] and params["sp_col_prefix"] == "col-"
-    _speaker_world(monkeypatch, "platform_admin")
-    where, params = await h._list_scope("dev")
-    assert params["sp_hidden"] == ["R"] and "sp_col_readable" not in params
 
 
 @pytest.mark.asyncio
@@ -1016,7 +991,6 @@ async def test_a_failed_sharing_read_lists_no_saga_it_would_cut_and_says_so(
     ("who", "read", "flat"),
     [
         ("org_admin", 1, False),
-        ("platform_admin", 0, False),
         ("wildcard_admin", 1, False),
         ("admin_of_a", 1, True),
         ("admin_of_a_and_b", 1, False),
@@ -1030,9 +1004,8 @@ async def test_a_list_reads_the_callers_shares_once_for_every_filter(
     """Fails when a filter reads the shares again: a second read could answer otherwise
     than the first, and a failure of the first would go unmarked. A `*` claim's collection
     filter and its speaker view take one read; a flat member's namespaces (`shares` of
-    `rollup_member_namespaces`) and its speaker view take one; a scoped or delegated
-    token's namespaces hold no collection, and its speaker view reads them; a platform
-    admin reads every collection and reads none."""
+    `rollup_member_namespaces`) and its speaker view take one; a scoped or delegated token's
+    namespaces hold no collection, and its speaker view reads them."""
     import server.auth.context as ctx
     from server.auth import sharing
     from server.erasure.app import handlers as h
@@ -1267,10 +1240,9 @@ async def test_the_ledgers_list_shows_each_caller_the_speaker_sagas_status_serve
             )
         listed = {str(r["id"]): r for r in rows}
         assert [i in listed for i in ids] == _SERVED[who], who
-        auth = _SPEAKER_CALLERS[who][0]
         for erasure_id, value in zip(ids, values, strict=True):
             if erasure_id in listed:
-                shown = h._shown_scope_of_row(auth, listed[erasure_id])
+                shown = h._shown_scope_of_row(listed[erasure_id])
                 assert shown == shown_scope("speaker", value), who
                 assert (shown == "{}") == (erasure_id in refused), who
 

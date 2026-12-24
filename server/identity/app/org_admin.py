@@ -17,37 +17,45 @@ def one_org(org: str) -> None:
         raise ValidationError(f"org must name one org, got {quoted_name(org)}")
 
 
-def caller() -> tuple[str, bool]:
-    """(the caller's subject, whether it is a platform admin). With auth off
-    (development) there is no caller: "admin", and nothing to lock against."""
+def caller() -> str:
+    """The caller's subject, the setting's `updated_by`; with auth off (development) there
+    is no caller: "admin"."""
     from server.auth.context import current_auth
-    from server.operations.base import Role
 
     auth = current_auth()
     if auth is None:
-        return "admin", True
-    return auth.subject or "admin", auth.has_role(Role.PLATFORM_ADMIN)
+        return "admin"
+    return auth.subject or "admin"
 
 
-def own_authority(org: str) -> None:
+async def own_authority(org: str) -> None:
     """Refuse a caller that may not change who is or becomes an org admin of `org`, or how
     the org's people sign in (`org.admin.*`, `org.sso.set|delete`, `org.issuers.set|delete`,
-    `org.domain.add|verify|remove`, `org.scim.issue|revoke`): only a platform admin, or an
-    org admin of `org` on a token its principal uses itself (`authz.org_reach`), may. A
-    scoped, delegated or impersonated token, or a third-party client's session, keeps
-    org_admin for the org's other ops, but through these it could make the org admins of
-    its next sign-in. With auth off there is no caller to check."""
-    from server.auth import authz
+    `org.domain.add|verify|remove`, `org.scim.issue|revoke`): an org admin of `org` on a
+    token its principal uses itself (`authz.org_reach`) may, and a platform admin only while
+    the org is open to it (`org_claims.open_to`). A scoped, delegated or impersonated token,
+    or a third-party client's session, keeps org_admin for the org's other ops, but through
+    these it could make the org admins of its next sign-in. With auth off there is no caller
+    to check."""
+    from server.auth import authz, org_claims
     from server.auth.context import current_auth
     from server.settings import settings
 
     auth = current_auth()
     if auth is None and not settings.auth_actually_required():
         return
-    if auth is None or not (authz.is_platform_admin(auth) or authz.org_reach(auth, org)):
+    if auth is not None and authz.org_reach(auth, org):
+        return
+    message = (
+        f"changing who administers org {quoted_name(org)}, or how its people sign in, needs "
+        "an org admin of it signed in itself"
+    )
+    if auth is None or not authz.is_platform_admin(auth):
+        raise AuthInsufficientError(message)
+    if not await org_claims.open_to(org, auth.subject):
         raise AuthInsufficientError(
-            f"changing who administers org {quoted_name(org)}, or how its people sign in, needs "
-            "an org admin of it signed in itself, or a platform admin"
+            f"{message}: a platform admin changes it only while the org has no admin and holds "
+            "no namespace or grant of anyone else"
         )
 
 

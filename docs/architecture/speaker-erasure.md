@@ -28,30 +28,29 @@ namespace it names (`skip_namespace_authz`), since `namespaces` is a list:
 | Request            | Admitted when                                                                                                                                                    |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | One namespace      | The caller is admin there (`authz.row_in_scope`, a grant counts), or an org admin whose org-wide view reaches it.                                                |
-| Several namespaces | An org admin (`authz.org_wide_admin`) whose org-wide view reaches each of them.                                                                                  |
+| Several namespaces | An org admin (`authz.org_reach`) whose org-wide view reaches each of them.                                                                                       |
 | `["*"]`            | An org admin. Loom searches the first 500 namespaces, by name, that hold a turn map or a discussion document, leaving out what the org-wide view does not reach. |
 | A reserved name    | Never: `acl-`, `crs-` and `~derived` names are refused by name, and the namespace list of `["*"]` leaves them out in SQL (`not_reserved_sql`).                   |
 
 The org-wide view (`server/auth/org_view.py`) is what an org admin reaches without a grant,
-on a token its principal uses itself (`authz.org_wide_admin`): every
-namespace but the restricted ones hidden from them (`restricted_namespaces_hidden_from`),
-the repositories their reach does not cover (`repositories_hidden`) and the collections
-they may not read (`sharing.readable`; a platform admin reads every collection). The
-preview answers titles, addresses and turns, so an org admin who names a namespace outside
-that view is refused with the words of a missing grant, "Previewing an erasure needs admin
-on '{namespace}'.", the same answer as for a namespace that does not exist, and `["*"]`
-leaves such namespaces out. When the restricted namespaces or the repositories cannot be
-told, the view admits nothing: a named namespace the caller is not admin of is refused,
-and `["*"]` answers "cannot preview '{org}': namespace classification unavailable". When
-a read the view needs fails without an outage, the view is cut (a sharing read that fails
-leaves only the caller's own collection): a named namespace the cut view leaves out is
-refused with the same words, `["*"]` answers "cannot preview '{org}': your view of its
-namespaces cannot be read yet", as it does when the org's namespace scope it searches is
-cut the same way, and each refusal counts as the server's failure. A named namespace the
-cut view reaches is still previewed. The erasure's own check (`erasure.request`) reads the
-view without the repositories left out: deleting what the person wrote in a repository
-reads none of it. It refuses a namespace a cut view leaves out in the same way, as the
-server's failure.
+on a token its principal uses itself (`authz.org_reach`): every namespace but the restricted
+ones hidden from them (`restricted_namespaces_hidden_from`), the repositories their reach
+does not cover (`repositories_hidden`) and the collections they may not read
+(`sharing.readable`). The preview answers titles, addresses and turns, so an org admin who
+names a namespace outside that view is refused with the words of a missing grant,
+"Previewing an erasure needs admin on '{namespace}'.", the same answer as for a namespace
+that does not exist, and `["*"]` leaves such namespaces out. When the restricted namespaces
+or the repositories cannot be told, the view admits nothing: a named namespace the caller is
+not admin of is refused, and `["*"]` answers "cannot preview '{org}': namespace
+classification unavailable". When a read the view needs fails without an outage, the view is
+cut (a sharing read that fails leaves only the caller's own collection): a named namespace
+the cut view leaves out is refused with the same words, `["*"]` answers "cannot preview
+'{org}': your view of its namespaces cannot be read yet", as it does when the org's
+namespace scope it searches is cut the same way, and each refusal counts as the server's
+failure. A named namespace the cut view reaches is still previewed. The erasure's own check
+(`erasure.request`) reads the view without the repositories left out: deleting what the
+person wrote in a repository reads none of it. It refuses a namespace a cut view leaves out
+in the same way, as the server's failure.
 
 A decision found in another namespace (a decision copied there from this namespace's
 documents) is listed only when the caller administers that namespace. Otherwise it is
@@ -271,9 +270,9 @@ The erasure's purges in an included mirror leave their `knowledge.document.purge
 under the mirror, as its purges in a namespace leave theirs under the namespace, and the
 receipt counts the mirror's documents only on its line. A mirror's documents live only
 there, so no row under the namespace names them. A platform admin reads those rows with
-`audit.list` naming the namespace with `mirror_purges`, each answered under the
-namespace with `mirror: true`, and keeps the erasure's by their `pass_id`, the erasure
-id ([the mirror](document-sources.md#the-mirror)).
+`audit.mirror_purges` naming the namespace, each answered under the namespace with
+`mirror: true`, and keeps the erasure's by their `pass_id`, the erasure id ([the
+mirror](document-sources.md#the-mirror)).
 
 ## Statements
 

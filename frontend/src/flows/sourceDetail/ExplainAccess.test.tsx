@@ -28,7 +28,7 @@ const ADMIN: SourceCaller = {
   subject: "admin@example.com",
   admin: true,
   writer: true,
-  platformAdmin: false,
+  orgAdmin: false,
   closed: false,
 };
 const EXPLAIN = "/v1/knowledge.access.explain";
@@ -225,12 +225,12 @@ describe("Explain access", () => {
 
   // Fails when a role the Access section is hidden from sees the control, or a role it is
   // shown to cannot ask.
-  it("shows the control in the Access section to an admin and a platform admin only", async () => {
+  it("shows the control in the Access section to an admin only", async () => {
     const callerOf = (role: TestRole): SourceCaller => ({
       subject: `${role}@example.com`,
-      admin: role === "admin" || role === "platform_admin",
+      admin: role === "admin",
       writer: role !== "viewer",
-      platformAdmin: role === "platform_admin",
+      orgAdmin: false,
       closed: false,
     });
     const details = (role: TestRole) => () => (
@@ -247,7 +247,7 @@ describe("Explain access", () => {
     for (const role of ["viewer", "writer", "admin", "platform_admin"] as const) {
       await renderAsRoles(details(role), [role], async (_role, view) => {
         await view.findByRole("heading", { name: "Overview" });
-        if (role === "viewer" || role === "writer") {
+        if (role !== "admin") {
           expect(view.queryByRole("heading", { name: "Explain access" }), role).toBeNull();
           return;
         }

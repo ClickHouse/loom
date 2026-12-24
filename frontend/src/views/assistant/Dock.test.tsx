@@ -427,14 +427,16 @@ describe("reasons, worded per reader", () => {
       );
     });
 
-    it("a platform admin under the lock is sent to Guardrails", async () => {
+    it("a platform admin, who switches no org's calls from its pages, reads the org's words", async () => {
       modelCalls = () => json({ enabled: false, locked: true, locked_by: "root" });
       signIn("platform");
       show();
       chat.push(off);
       await askIt("Who?");
       await waitFor(async () =>
-        expect(await unavailable()).toHaveTextContent("Switch on model calls in Admin › Guardrails"),
+        expect(await unavailable()).toHaveTextContent(
+          "An org admin can switch them on in Admin › Guardrails, unless a platform admin locked them.",
+        ),
       );
     });
 

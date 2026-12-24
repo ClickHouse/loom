@@ -179,7 +179,7 @@ describe("LibraryCollections", () => {
   });
 
   // Fails when a collection's settings are offered to a member who cannot change them,
-  // withheld from its admin or a platform admin, or open on anything but the four tabs.
+  // withheld from its admin, or open on anything but the four tabs.
   describe("the Settings… item", () => {
     afterEach(() => useStore.setState({ whoami: null }));
     const settings = async (current: CollectionEntry) => {
@@ -199,11 +199,11 @@ describe("LibraryCollections", () => {
       expect(names.indexOf("Budget…")).toBe(names.indexOf("Settings…") + 1);
     });
 
-    it("is enabled for a platform admin who only reads the collection", async () => {
+    it("is held from a platform admin who only reads the collection", async () => {
       useStore.setState({
-        whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["platform_admin"] },
+        whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["writer", "platform_admin"] },
       });
-      expect(await settings(ROWS[0]!)).not.toHaveAttribute("aria-disabled");
+      expect(await settings(ROWS[0]!)).toHaveAttribute("aria-disabled", "true");
     });
 
     it("opens the collection's settings on four tabs for its admin, reading only its settings", async () => {

@@ -127,12 +127,6 @@ def test_audit_list_sends_the_document_filters_only_when_given() -> None:
     assert not {"document", "document_source", "document_day"} & set(plain)
 
 
-def test_audit_list_sends_mirror_purges_only_when_set() -> None:
-    assert _body(lambda a: a.audit.list(mirror_purges=True))["mirror_purges"] is True
-    assert "mirror_purges" not in _body(lambda a: a.audit.list())
-    assert "mirror_purges" not in _body(lambda a: a.audit.list(mirror_purges=False))
-
-
 def test_the_term_kind_type_is_the_servers() -> None:
     """Fails when `audit.list` takes a term kind the client's type refuses, or the
     client's type offers one the server answers 422."""

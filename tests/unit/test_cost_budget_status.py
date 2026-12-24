@@ -20,6 +20,13 @@ from server.insights.app import cost
 from server.operations.base import Role
 from tests.unit.budget_fake import spend_rows
 
+ORG_ADMIN = AuthInfo(
+    subject="owner",
+    org="o",
+    namespaces=("*",),
+    roles=(Role.ORG_ADMIN,),
+    is_service_account=False,
+)
 OPERATOR = AuthInfo(
     subject="operator",
     org="o",
@@ -101,21 +108,25 @@ def test_an_unpriced_op_in_the_caps_window_makes_the_spend_partial(
 
 
 @pytest.mark.parametrize("namespace", ["n", None])
-def test_a_platform_admin_counts_marked_requests_too(
-    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+@pytest.mark.parametrize("caller", ["org_admin", "platform_admin"])
+def test_an_org_admin_counts_marked_requests_too(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None, caller: str
 ) -> None:
-    """A marked request's model goes to a platform admin alone, and so does its count."""
+    """Fails when a marked request's count, which tells of its model, goes to anyone but an
+    org admin of the org, a platform admin included, or is kept from the org admin."""
 
     async def resolve(org: str) -> OrgScopeFilter:
         return OrgScopeFilter(accessible=True, where="", params={})
 
-    monkeypatch.setattr("server.auth.context.current_auth", lambda: OPERATOR)
+    auth = ORG_ADMIN if caller == "org_admin" else OPERATOR
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
     monkeypatch.setattr("server.auth.context.resolve_org_scope", resolve)
     ch = _CH(cap=2.0, spent=0.5, unpriced=3)
     out = _status(monkeypatch, ch, namespace=namespace)
     assert (out.partial, out.unpriced_ops) == (True, 3)
     ((sql, _),) = ch.unpriced_reads
-    assert "unpriced_calls > 0" in sql and "mirror_marked = 0" not in sql
+    assert "unpriced_calls > 0" in sql
+    assert ("mirror_marked = 0" in sql) == (caller == "platform_admin")
 
 
 def test_a_withheld_user_spend_withholds_the_count_but_says_partial(

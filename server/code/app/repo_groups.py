@@ -120,9 +120,7 @@ async def _require_admin(
     gates = await listing_gates(current_auth(), org, refused)
     named = [m for m in refused if gates.get(m) is not None or m in typed]
     hidden = len(refused) - len(named)
-    err = await scope_refusal(
-        refusal_text(op, "maintain", name, named, hidden), Role.ADMIN, org, *refused
-    )
+    err = scope_refusal(refusal_text(op, "maintain", name, named, hidden))
     err.extra.update(repo_group=name, not_maintained=named, hidden_members=hidden)
     raise err
 

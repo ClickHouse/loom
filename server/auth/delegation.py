@@ -182,7 +182,7 @@ class Delegated:
                 for ns in inside
                 if (role := authz.grant_role(ns_roles.get(ns))) is not None and role >= Role.WRITER
             )
-        flat = max(auth.wielded_roles, default=None)
+        flat = max(auth.tenant_roles, default=None)
         if flat is None or flat < Role.WRITER:
             return frozenset()
         # `ceiling_role` reads no claim of a primary flat token, which writes by its
@@ -459,14 +459,12 @@ def delegable_role(name: str | None) -> Role | None:
 
 
 def _primary(token: AuthInfo) -> bool:
-    """A flat token minted from no other: Loom's own sign-in, or
-    `loom mint-token` with `--roles`. Its flat role is a platform role, not
-    its role on a namespace: the gate admits it to a standard namespace on
-    the subject's grant alone (`authz.check_authorized`), so a scoped child
-    takes that grant there; a platform admin's own authority over every
-    standard namespace (`authz._platform_covers`) is never delegated either. A
-    restricted namespace needs the role from the token too (`_check_restricted`),
-    so the token role stays a cap there."""
+    """A flat token minted from no other: Loom's own sign-in, or `loom mint-token` with
+    `--roles`. Its flat role is a platform role, not its role on a namespace: the gate
+    admits it to a standard namespace on the subject's grant alone
+    (`authz.check_authorized`), so a scoped child takes that grant there; an org admin's
+    reach (`authz.org_reach`) is never delegated either. A restricted namespace needs the
+    role from the token too (`_check_restricted`), so the token role stays a cap there."""
     return not token.has_ns_roles() and not token.creator
 
 
@@ -489,7 +487,7 @@ def ceiling_role(
         if write and token.write_namespaces and not token.can_write(org, namespace):
             return None
         return token.effective_role(org, namespace)
-    flat = max(token.wielded_roles, default=None)
+    flat = max(token.tenant_roles, default=None)
     if flat is None:
         return None
     if token.creator:

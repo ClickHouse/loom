@@ -144,7 +144,9 @@ def run(client: httpx.Client, stream: TextIO, curation_check: bool) -> None:
     content = "\n\n".join(f"# Panel {idx + 1}\n\n{p}" for idx, p in enumerate(passages))
     org = "glossary-dash-" + secrets.token_hex(8)
     scope = dict(org=org, namespace="reporting")
-    admin = caller(client, org, "sa:" + org, "--platform-admin", "--namespaces", "*")
+    # Admin on every namespace of the run's own org by its claim; a platform admin reaches
+    # no tenant content.
+    admin = caller(client, org, "sa:" + org, "--roles", "admin", "--namespaces", "*")
     reader = caller(
         client,
         org,

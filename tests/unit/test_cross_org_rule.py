@@ -1,10 +1,10 @@
 """One cross-org rule on both transports and in the handlers.
 
-`authz.may_act_in_org`: a token of the org, an org-wide (`*`) token, or a
-platform admin may act in an org; anyone else is refused without learning
-anything about it. HTTP's gate (check_authorized), MCP's pre-dispatch screen
-and the handlers' own same-org checks all apply that one rule, so a platform
-admin is admitted across orgs on every path.
+`authz.may_act_in_org`: a token of the org, an org-wide (`*`) token, or a platform admin may
+act in an org; anyone else is refused without learning anything about it. HTTP's gate
+(check_authorized), MCP's pre-dispatch screen and the handlers' own same-org checks all
+apply that one rule. A platform admin passes it across orgs on every path, and the role gate
+then admits it to an org-level op of another org only where the op is a platform op.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ TOKENS = {
         subject="pat", org="p", namespaces=("*",), roles=(Role.ADMIN,), is_service_account=True
     ),
     # A platform admin's sign-in session held by a third-party client: the role counts as
-    # writer (`AuthorizationClaims.wielded_roles`).
+    # nothing (`AuthorizationClaims.wielded_roles`).
     "third-party-session": AuthInfo(
         subject="ops@example.com",
         org="plat",
@@ -140,10 +140,15 @@ def _mcp(c: dict[str, Any], who: str, org: str) -> dict[str, Any]:
     return r.json()["result"]
 
 
-def test_a_platform_admin_acts_in_another_org_on_both(clients: dict[str, Any]) -> None:
-    assert _http(clients, "platform", "o").status_code == 200
-    assert _mcp(clients, "platform", "o")["isError"] is False
-    assert clients["ran"] == ["o", "o"]
+def test_a_platform_admin_runs_no_org_level_tenant_op_in_another_org_on_both(
+    clients: dict[str, Any],
+) -> None:
+    """Fails when a platform admin, which may act in another org, runs an org-level op there
+    that is no platform op (`authz._check_other_org`)."""
+    r = _http(clients, "platform", "o")
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert _mcp(clients, "platform", "o")["isError"] is True
+    assert clients["ran"] == []
 
 
 def test_an_org_admin_acts_in_its_own_org_on_both(clients: dict[str, Any]) -> None:
@@ -165,7 +170,7 @@ def test_a_platform_admin_it_does_not_wield_is_refused_on_both_saying_why(
     clients: dict[str, Any],
 ) -> None:
     """`/v1/whoami` lists the role as minted, so each transport's refusal of another org
-    says the role counts as writer on this token."""
+    says the role counts for nothing on this token."""
     from server.auth.authz import UNWIELDED_NOTE
 
     r = _http(clients, "third-party-session", "o")

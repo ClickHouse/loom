@@ -332,8 +332,8 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
     """An export of `-` reads the org's own audit rows, where the erasures that span
     namespaces file theirs: it leaves out what an org-wide read hides from the caller, the
     restricted namespaces the restricted gate does not admit it to and the collections it
-    cannot read; a platform admin reads every collection. Another namespace's export is
-    read as the namespace's own."""
+    cannot read. A platform admin, which holds no role in the org, exports none of it.
+    Another namespace's export is read as the namespace's own."""
     from unittest.mock import AsyncMock
 
     from server.auth import sharing
@@ -353,7 +353,6 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
     for auth, scope_value, shown in (
         (_admin("*", role=Role.ORG_ADMIN), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
         (_admin("*"), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
-        (platform, "-", Shown(hidden=(PRIV,))),
         (_admin("*", role=Role.ORG_ADMIN), STD, Shown()),
     ):
         set_current_auth(auth)
@@ -363,6 +362,12 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
             )
         )
         assert read.pop() == shown, (auth.subject, auth.roles, scope_value)
+    set_current_auth(platform)
+    with pytest.raises(AuthInsufficientError):
+        await h.handle_erasure_export(
+            ErasureExportInput(org=ORG, scope_type="namespace", scope_value="-", requester="ops@x")
+        )
+    assert read == []
 
 
 @pytest.mark.asyncio

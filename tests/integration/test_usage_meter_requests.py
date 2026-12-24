@@ -324,12 +324,13 @@ def _other_org_refused(c: httpx.Client, mint: Any, calls: _Calls) -> None:
 
 
 def _platform_admin_elsewhere(c: httpx.Client, mint: Any, calls: _Calls) -> None:
-    """A platform admin acting in another org is served and billed to neither org."""
+    """A platform admin with no platform grant in another org is refused there, and neither
+    org is billed for it."""
     home, other = unique_org("meter-pa-home"), unique_org("meter-pa-other")
     token = mint(org=home, roles=("platform_admin",))
     r = c.post("/v1/memory.set", json=_set(other, "n", "k", "v"), headers=_headers(token))
-    assert r.status_code == 200, r.text
-    assert _mcp_ok(_mcp(c, token, "loom_memory_set", _set(other, "n", "k2", "v")))
+    assert r.status_code == 403, r.text
+    assert not _mcp_ok(_mcp(c, token, "loom_memory_set", _set(other, "n", "k2", "v")))
     calls.expected["platform_admin_home"] = (home, {})
     calls.expected["platform_admin_acted_in"] = (other, {})
 

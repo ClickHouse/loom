@@ -190,8 +190,9 @@ async def test_a_platform_admins_pack_lists_the_failed_checks_and_an_org_admins_
     # key's private part: this process cannot tell which key the governance journal signs with.
     await audit_keys.ensure(keep=None)
 
+    # The pack is an org admin's; the platform role adds the deployment's canary to it.
     platform = mint_test_token(
-        org=org, namespaces=["*"], roles=["platform_admin"], subject="ops@example.com"
+        org=org, namespaces=["*"], roles=["org_admin", "platform_admin"], subject="ops@example.com"
     )
     listed = await _pack_rows(client, platform, org, tmp_path, "platform")
     fields = {"round_id", "check", "result", "detail", "started_at", "ended_at"}

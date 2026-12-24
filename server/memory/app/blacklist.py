@@ -76,6 +76,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
     from server.auth import authz
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
 
     auth = current_auth()
     if auth is None:
@@ -87,7 +88,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
                 f"blacklist.{verb} scope={scope!r} requires role {needed.name}; "
                 f"principal has {[r.name for r in auth.wielded_roles]} "
                 "(namespace-scoped patterns need only the op's own role)",
-                authz.wielding_admits(auth),
+                needed is Role.PLATFORM_ADMIN and authz.holds_unwielded(auth),
                 auth,
             )
         )

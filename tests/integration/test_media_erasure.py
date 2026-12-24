@@ -379,7 +379,8 @@ async def test_a_mirrors_open_job_is_counted_and_its_receipt_withheld(
     assert await ingestions.get_ingestion(org, mirror, job["ingestion_id"]) is None
     assert [s for s in await _audited_steps(ch, out["erasure_id"]) if s["step"] == CUT] == []
 
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    # The platform role adds the census to a member's read of the status.
+    platform = mint_test_token(org=org, namespaces=[ns], roles=["viewer", "platform_admin"])
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         r = await c.post(
             "/v1/erasure.status",

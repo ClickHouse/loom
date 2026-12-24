@@ -1285,9 +1285,9 @@ that serves it, and give it a `viewer` token in any case. On it:
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
-  namespace is the one it may write. For a platform admin's own token, "may read" counts
-  what their claims and their grants and shares open, never platform reach, as for any
-  default namespace. A token whose claim names none, or none it may read, keeps the
+  namespace is the one it may write. For an org admin's own token, "may read" counts
+  what their claims and their grants and shares open, never the org admin's reach, as for
+  any default namespace. A token whose claim names none, or none it may read, keeps the
   caller's default workspace. An `audience` does not move it: a call whose audience does
   not read that namespace is refused as for a namespace that does not exist.
 - **A read names whose rows it reads.** The assistant writes nothing, so its client's own

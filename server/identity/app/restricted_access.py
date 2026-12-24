@@ -137,7 +137,7 @@ async def note_restricted_access(
                 **({"act": auth.act} if auth.act else {}),
                 "roles": [r.name.lower() for r in roles],
                 # The roles the checks counted, where they differ from the minted ones: a
-                # platform_admin the token does not wield counts as writer, so no platform
+                # platform_admin the token does not wield counts as nothing, so no platform
                 # authority admitted the request.
                 **(
                     {"wielded_roles": [r.name.lower() for r in counted]} if counted != roles else {}

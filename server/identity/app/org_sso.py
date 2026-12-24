@@ -78,7 +78,7 @@ async def _refuse_issuer(issuer: str) -> None:
 async def handle_set(input: OrgSsoSetInput) -> OrgSsoSetOutput:
     org = input.org
     one_org(org)
-    own_authority(org)
+    await own_authority(org)
     _require_postgres()
     if refusal := await org_connections.serve_refusal(org):
         raise PreconditionFailedError(refusal)
@@ -136,7 +136,7 @@ async def handle_get(input: OrgSsoGetInput) -> OrgSsoOutput:
 
 async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
     one_org(input.org)
-    own_authority(input.org)
+    await own_authority(input.org)
     _require_postgres()
     input._removed = await org_connections.delete(input.org, input.connection_id)
     return OrgSsoDeleteOutput(

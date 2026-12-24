@@ -142,17 +142,19 @@ async def org_here(org: str, *, asked: str = "the change") -> dict[str, Any]:
     return row
 
 
-def _changer(org: str) -> str:
-    """The caller's actor, where it may change the org admins of `org`: a platform admin, or
-    an org admin of `org` itself on a token its principal uses itself (`authz.org_reach`),
-    never one of another org, a `*` token, a scoped or delegated token, or a third-party
-    client's session. Refused with auth off, and on a Postgres deployment with no router,
-    which keeps no org admins."""
+async def _changer(org: str) -> str:
+    """The caller's actor, where it may change the org admins of `org` (`own_authority`):
+    an org admin of `org` itself on a token its principal uses itself, or a platform admin
+    while the org is open to it, never one of another org, a `*` token, a scoped or
+    delegated token, or a third-party client's session. Refused with auth off, and on a
+    Postgres deployment with no router, which keeps no org admins. Asked before `org_here`,
+    so a refused caller learns nothing of where the org is placed; on another cell the org
+    reads as open, and `org_here` then refuses the change."""
     one_org(org)
     auth = current_auth()
     if not settings.auth_actually_required() or auth is None:
         raise AuthInsufficientError("org admins need a server with sign-in on")
-    own_authority(org)
+    await own_authority(org)
     if not org_admins.kept():
         raise OrgRegistryUnavailableError(
             "this deployment keeps no org admins: under LOOM_STORAGE_AUTHORITY=postgres they "
@@ -164,7 +166,7 @@ def _changer(org: str) -> str:
 async def handle_add(input: OrgAdminChangeInput) -> OrgAdminChangeOutput:
     """Make an account of the org an org admin: it administers every standard namespace of
     the org and its org-wide settings from its next sign-in."""
-    actor = _changer(input.org)
+    actor = await _changer(input.org)
     await org_here(input.org)
     changed = await add(input.org, input.subject, actor)
     return OrgAdminChangeOutput(
@@ -175,7 +177,7 @@ async def handle_add(input: OrgAdminChangeInput) -> OrgAdminChangeOutput:
 async def handle_remove(input: OrgAdminChangeInput) -> OrgAdminChangeOutput:
     """Remove an org admin of the org, ending its tokens that carry the role; the org's last
     org admin is refused (409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`)."""
-    actor = _changer(input.org)
+    actor = await _changer(input.org)
     await org_here(input.org)
     changed = await remove(input.org, input.subject, actor, keep_one=True)
     return OrgAdminChangeOutput(

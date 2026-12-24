@@ -955,12 +955,23 @@ _HELD_ORG_CALLS: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
 
 
 def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A platform admin of org `o` on cell `eu-1`, which does not hold `o` and holds `acme`
-    (the code plane's org too)."""
+    """A platform admin's sign-in of org `o` (its member role beside the operations role,
+    with a grant on `alice`) on cell `eu-1`, which does not hold `o` and holds `acme` (the
+    code plane's org too), where a platform grant admits it to `team` and `code-repo`."""
     from server.auth import tenancy
-    from server.operations.base import Role
+    from server.core import grant_cache
+    from server.operations.base import Role, grant_rank
     from tests.unit.ch_fake import RecordingCH
     from tests.unit.principals import principal
+
+    async def _grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        if org == "acme" and subject.startswith("platform:"):
+            granted: tuple[str, ...] = ("team", "code-repo")
+        else:
+            granted = ("alice",) if org == "o" else ()
+        return grant_cache.GrantMap(dict.fromkeys(granted, grant_rank("writer")))
+
+    monkeypatch.setattr(grant_cache, "grant_map", _grant_map)
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(settings, "code_org", "acme")
@@ -970,7 +981,9 @@ def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
     tenancy._not_held.clear()
     tenancy._elsewhere.clear()
     RecordingCH(strict=False).install(monkeypatch)
-    return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
+    return principal(
+        Role.WRITER, Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False
+    )
 
 
 @pytest.fixture

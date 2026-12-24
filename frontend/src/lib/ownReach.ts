@@ -48,7 +48,7 @@ export async function reachAtBoot(org: string, linked: string | null, saved: str
   return readable;
 }
 
-/** The org's memory namespaces an org or platform admin manages (`namespace.list`, one
+/** The org's memory namespaces an org admin manages (`namespace.list`, one
  *  page), shared by the boot's picker rows and Namespaces in your org for 30 s. A repository
  *  is its maintainers' (an org admin's reach covers none), a collection opens in the
  *  Library, and the other kinds are reference data or someone's own: none is listed. */
@@ -64,7 +64,7 @@ export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]
   );
 }
 
-/** An org or platform admin's org namespaces as token rows in the store's `orgNamespaces`,
+/** An org admin's org namespaces as token rows in the store's `orgNamespaces`,
  *  which the picker lists. Fail-quiet: without the list, links still open through
  *  `reachAtBoot`. */
 export async function reachOrg(org: string): Promise<void> {

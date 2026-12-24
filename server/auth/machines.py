@@ -13,9 +13,10 @@ another lifetime (`expires_in`) up to that maximum:
   for this run, accepted only from exactly the registered issuer, for its
   audience, with every listed claim matching (RFC 8693 token exchange).
 
-Disabling one (`loom bot disable`) refuses every later proof and revokes the
-tokens it already has. One registered `--platform-admin` names no namespace:
-each of its tokens holds the platform_admin role, which spans every org.
+Disabling one (`loom bot disable`) refuses every later proof and revokes the tokens it
+already has. One registered `--platform-admin` names no namespace: each of its tokens holds
+the platform_admin role alone, an operations role that reaches the platform routes and ops
+and no namespace.
 
 Under the Postgres authority the bots are rows of the Postgres table
 (`server.auth.pg_machines`, schemas/pg_migrations/090_service_accounts.sql), copied
@@ -109,8 +110,8 @@ class Machine(FlagColumns):
     # The longest token a proof may be issued when the request asks for one
     # (`expires_in`); without one it gets an hour, or this when shorter.
     max_access_token_s: int
-    # Its tokens carry the platform_admin role, which spans every org; such a
-    # bot names no namespace and tells no agents apart (`account_admin.bot_from`).
+    # Its tokens carry the platform_admin role alone, which reaches no namespace; such a bot
+    # names none and tells no agents apart (`account_admin.bot_from`).
     platform_admin: bool
 
 

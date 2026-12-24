@@ -40,7 +40,7 @@ async def view_for(info: AuthInfo | None, org: str) -> OrgWideView | None:
 class Cut(NamedTuple):
     """A view as a statement keeps to it: the namespaces it hides by name, and the WHERE
     fragment on `namespace` that leaves out the collections it may not read, with its
-    parameters (`collections_where`; "" for every collection)."""
+    parameters (`collections_where`; "" with no view)."""
 
     hidden: list[str]
     scope: str
@@ -51,8 +51,7 @@ def cut_of(view: OrgWideView | None) -> Cut:
     """The statements' form of `view`, each list in order; with no view, nothing is cut."""
     if view is None:
         return Cut([], "", {})
-    readable = None if view.readable is None else sorted(view.readable)
-    return Cut(sorted(view.hidden), *collections_where(readable))
+    return Cut(sorted(view.hidden), *collections_where(sorted(view.readable)))
 
 
 def in_view(ns: str, view: OrgWideView | None) -> bool:

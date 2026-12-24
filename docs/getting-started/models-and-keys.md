@@ -1028,15 +1028,17 @@ curl -s -X POST "$LOOM_BASE_URL/v1/org.set_model_calls" -H "Authorization: Beare
   even when Loom makes it for itself; only its own calls that name no org (the
   startup check, calibration) go on.
 - `"enabled": true` switches it back on, and the waiting work runs.
-- **A platform admin's lock.** A platform admin can add `"locked": true`: the
-  org's own admins can then still switch it off, but switching it back on or
-  unlocking it is refused (403, naming who locked it) until a platform admin
-  sends `"locked": false`. A platform admin's change that sends no `locked`
-  keeps the lock. [`org.model_calls`](../reference/operations/org.md#orgmodel_calls)
-  reads the setting, the lock and who set it.
+- **A platform admin's lock.** A platform admin sets the switch with
+  `POST /v1/admin/model_calls.set`, which also takes `"locked": true`: the org's own admins
+  can then still switch it off, but switching it back on or unlocking it is refused (403,
+  naming who locked it) until a platform admin sends `"locked": false` there. A change on
+  that route that sends no `locked` keeps the lock.
+  [`org.model_calls`](../reference/operations/org.md#orgmodel_calls) reads the setting, the
+  lock and who set it.
 - **Offboarding an org** is manual: a platform admin sends
-  `"enabled": false, "locked": true`. The org's cached query vectors expire
-  after 30 days. No Loom path switches an org off by itself.
+  `{"org": "acme", "enabled": false, "locked": true}` to `/v1/admin/model_calls.set`. The
+  org's cached query vectors expire after 30 days. No Loom path switches an org off by
+  itself.
 - Every server applies a change within `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS`
   (default 10; the process that took it, on its next call). A server that
   cannot read the switch for longer than

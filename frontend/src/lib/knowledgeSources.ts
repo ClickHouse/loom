@@ -1071,7 +1071,7 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  older server. */
   time_precision_counts?: Record<string, number>;
   /** How its documents were retired and removed over the days it names, answered to an
-   *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
+   *  admin of the namespace (never for a mirrored source); absent for
    *  anyone else and from an older server. */
   retirements?: SourceRetirements | null;
   /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
@@ -4331,7 +4331,8 @@ export interface SourceCaller {
   admin: boolean;
   /** Holds the writer role on the place. */
   writer: boolean;
-  platformAdmin: boolean;
+  /** An org admin of the place's org, who manages an assigned source as its registrant does. */
+  orgAdmin: boolean;
   /** The place takes no new source: only a removal is served there. */
   closed: boolean;
 }
@@ -4354,9 +4355,9 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
 }
 
 /** Why a caller cannot accept the loss of the copies a held retirement keeps: the server
- *  takes it only from the subject that assigned the source and from a platform admin. */
+ *  takes it only from the subject that assigned the source and from an org admin. */
 export function acceptAbsentOnly(managedBy: string): string {
-  return `Only ${managedBy}, who assigned this source, or a platform administrator can accept the loss.`;
+  return `Only ${managedBy}, who assigned this source, or an org admin can accept the loss.`;
 }
 
 /** The items a worker source's row offers this caller, in menu order; none for any other
@@ -4368,12 +4369,12 @@ export function acceptAbsentOnly(managedBy: string): string {
  *    id: the server answers it only where it replaces selections, and answers an
  *    administrator's replacement `denied`.
  *  - A source assigned to a worker subject: to the subject that assigned it, Edit
- *    assignment first with the admin role (the server refuses everyone else, a platform
+ *    assignment first with the admin role (the server refuses everyone else, an org
  *    admin included), then Pause with the writer role and Resume with the admin role, as
- *    the server asks of each; Sync now to any writer; Retire to that subject or a platform
+ *    the server asks of each; Sync now to any writer; Retire to that subject or an org
  *    admin. While it holds a retirement (`sync.absent_held` above 0), Accept the loss
- *    after Sync now, to every caller, a reader included: usable by that subject and a
- *    platform admin, unless the source is paused or its access withdrawn, and listed with
+ *    after Sync now, to every caller, a reader included: usable by that subject and an
+ *    org admin, unless the source is paused or its access withdrawn, and listed with
  *    who can accept for anyone else. A server that sends no count offers none.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
@@ -4387,9 +4388,7 @@ export function sourceActions(
   if (!kind) return [];
   const registrant = kind === "assigned" && !!caller.subject && s.managed_by === caller.subject;
   const retires =
-    kind === "assigned"
-      ? registrant || caller.platformAdmin
-      : caller.admin || (s.owned_by_caller === true && caller.writer);
+    kind === "assigned" ? registrant || caller.orgAdmin : caller.admin || (s.owned_by_caller === true && caller.writer);
   const retire: SourceAction[] = retires ? [{ action: "retire" }] : [];
   if (caller.closed) return retire;
   const pauses =
@@ -4400,7 +4399,7 @@ export function sourceActions(
   const reason = syncRefusal(s, kind);
   const held = kind === "assigned" && (s.sync.absent_held ?? 0) > 0;
   // The acceptance asks no role of the browser: the server admits who may retire the source.
-  const acceptReason = registrant || caller.platformAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
+  const acceptReason = registrant || caller.orgAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
   return [
     ...(registrant && caller.admin ? [{ action: "edit-assignment" } as const] : []),
     ...(edits ? [{ action: "edit-selection" } as const] : []),
@@ -4580,7 +4579,7 @@ export function hasExclusionList(
 
 /** Why this caller cannot change a source's exclusion list; null when they can. The
  *  server takes a change of an assigned source's list only from the subject that assigned
- *  it and from a platform admin, and of any other list from an administrator of the
+ *  it and from an org admin, and of any other list from an administrator of the
  *  place. It decides only what to offer: the server authorizes the call. */
 export function exclusionRefusal(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">,
@@ -4588,8 +4587,8 @@ export function exclusionRefusal(
   noun: PlaceNoun,
 ): string | null {
   if (isAssignedSource(s)) {
-    if ((!!caller.subject && s.managed_by === caller.subject) || caller.platformAdmin) return null;
-    return `Only ${s.managed_by}, who assigned this source, or a platform administrator can change what it excludes.`;
+    if ((!!caller.subject && s.managed_by === caller.subject) || caller.orgAdmin) return null;
+    return `Only ${s.managed_by}, who assigned this source, or an org admin can change what it excludes.`;
   }
   return caller.admin ? null : `Only an administrator of this ${noun} can change what its sources exclude.`;
 }
@@ -4930,7 +4929,7 @@ export const EXCLUSION_REFUSALS = {
   notACopy: (source: string) => `This document is no longer a copy of ${source}.`,
   listFull: "The exclusion list is full. Let a document back in first.",
   registrant: (source: string) =>
-    `Only the subject that assigned ${source}, or a platform administrator, can change what it excludes.`,
+    `Only the subject that assigned ${source}, or an org admin, can change what it excludes.`,
 } as const;
 
 /** What Add a source holds for a source assigned to a worker subject, as typed: numbers

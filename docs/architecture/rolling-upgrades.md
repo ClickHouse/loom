@@ -17153,6 +17153,26 @@ in ClickHouse as before.
      `tests/integration/test_org_directory_pg.py` check N's side; the mixed-version gate
      does not check this rule.
 
+739. **`platform_admin` is an operations role** (`411_org_owner_claim_opens_at.sql` adds
+     `owner_claim_opens_at` to `loom.org_directory`; wire change: the op
+     `audit.mirror_purges` and the routes `/v1/admin/credentials.list` and
+     `/v1/admin/model_calls.set` are new, `audit.list` no longer takes `mirror_purges` and
+     `org.set_model_calls` no longer takes `locked`, both named in `ignored_args`, and
+     `credentials.list` refuses `scope: deployment`; authorization answers change). On N the
+     role counts only where a check asks for it, so it reaches no namespace, collection,
+     repository or org-level role; another org's namespace opens only through a platform
+     grant, and a check there that names no namespace admits only the platform ops and
+     `gates.OTHER_ORG_OPS`; a platform admin adds an org admin only in an open org, and a
+     claim redeems only in an org open to the redeeming account unless the host issued it.
+     N-1 admits a platform admin in every namespace, so beside N an operator's request would
+     pass or fail by the replica that served it. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves on migration 411. A rollback is the
+     full stop's restore: N-1 reads no `owner_claim_opens_at`, and a claim the host issued
+     on N redeems there as any claim does. No gate holds the rollout.
+     `tests/unit/test_platform_operations_role.py`, `tests/unit/test_other_org_ops.py`,
+     `tests/unit/test_platform_grants.py` and `tests/unit/test_org_owner_claims.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

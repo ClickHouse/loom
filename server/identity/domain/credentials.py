@@ -2,12 +2,12 @@
 each reader sees, its rotation age, and the cursor of a page.
 
 A credential is listed to the admins of the scope that owns it and to the admins of each
-namespace one of its uses names. Deployment-owned values go to platform admins; org-owned
-ones to the org's admins and platform admins; a namespace-owned one to the admins whose
-view holds its namespace. A bot key goes to org and platform admins alone, and a delegation
-to each admin whose view holds one of its namespaces. Each reader sees only the uses, the
-verified scope and the verifications inside its view, with no count of the rest, and a view
-that cannot be told holds no namespace (docs/features/credentials.md).
+namespace one of its uses names. Deployment-owned values go to platform admins, through
+`/v1/admin/credentials.list`; org-owned ones to the org's admins; a namespace-owned one to
+the admins whose view holds its namespace. A bot key goes to org admins alone, and a
+delegation to each admin whose view holds one of its namespaces. Each reader sees only the
+uses, the verified scope and the verifications inside its view, with no count of the rest,
+and a view that cannot be told holds no namespace (docs/features/credentials.md).
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ class View:
     """What a reader sees of one org. `admits` answers for a namespace already decided;
     None when the view cannot be told, which holds no namespace."""
 
-    org_wide: bool  # an org admin of the org, or a platform admin
+    org_wide: bool  # an org admin of the org; a platform admin for the deployment's rows
     platform: bool
     admits: Callable[[str], bool] | None
 

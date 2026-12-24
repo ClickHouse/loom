@@ -187,12 +187,14 @@ async def test_other_org_is_refused(restricted) -> None:
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_needs_two_factors_outside_registered_repositories(restricted) -> None:
-    # A directory-only namespace is not a registered repository, despite its code prefix.
-    await _denied(_flat(namespaces=("*",), roles=(Role.PLATFORM_ADMIN,)))
+async def test_a_platform_admin_meets_the_two_factors_with_its_member_role(restricted) -> None:
+    """Fails when the platform role stands in for the token's role on a restricted
+    namespace, or a platform admin's sign-in with the two factors is refused."""
+    await _denied(_flat(namespaces=("*",), roles=(Role.WRITER, Role.PLATFORM_ADMIN)))
     restricted["grants"][(ORG, NS, "alice@x")] = Role.VIEWER
+    await _denied(_flat(roles=(Role.PLATFORM_ADMIN,)))  # no tenant role on the token
     await authz.check_authorized(
-        _flat(roles=(Role.PLATFORM_ADMIN,)), Role.VIEWER, org=ORG, namespace=NS
+        _flat(roles=(Role.WRITER, Role.PLATFORM_ADMIN)), Role.VIEWER, org=ORG, namespace=NS
     )
 
 

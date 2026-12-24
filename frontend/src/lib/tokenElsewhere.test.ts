@@ -34,10 +34,10 @@ const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntr
 });
 
 describe("tokenChangedElsewhere", () => {
-  it("drops what the platform admin role reached or was refused once the same person's whoami lacks it", async () => {
+  it("drops what the org admin role reached or was refused once the same person's whoami lacks it", async () => {
     const own = row("team", "admin");
     useStore.setState({
-      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
       myNamespaces: [own],
       reachedNamespaces: [],
       reachRefused: "nowhere",

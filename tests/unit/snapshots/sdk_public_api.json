@@ -221,8 +221,7 @@
           "document_source",
           "document_day",
           "term_kind",
-          "term_name",
-          "mirror_purges"
+          "term_name"
         ],
         "reads": [
           "since",
@@ -354,6 +353,10 @@
           "class": "AuditOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ],
+            "mirror_purges": [
               "body",
               "options"
             ],
@@ -3668,6 +3671,9 @@
             "consumers": [
               "body"
             ],
+            "credentials_list": [
+              "body"
+            ],
             "discard_model_configuration": [
               "body"
             ],
@@ -3675,6 +3681,9 @@
               "body"
             ],
             "fleet_cost": [
+              "body"
+            ],
+            "model_calls_set": [
               "body"
             ],
             "model_configuration_status": [

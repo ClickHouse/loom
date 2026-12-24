@@ -79,7 +79,8 @@ async def test_the_live_consents_of_the_persons_spellings_in_key_order(local: Ke
 
 
 async def test_the_view_is_cut_in_the_statement(local: KeptCH) -> None:
-    hidden = OrgWideView(hidden=frozenset({"secret"}), readable=None)
+    every_collection = frozenset({"col-handbook", "col-other"})
+    hidden = OrgWideView(hidden=frozenset({"secret"}), readable=every_collection)
     # c6 names only a hidden namespace; c2 still names one the caller sees.
     assert sorted(await _ids(view=hidden)) == ["c1", "c2", "c3", "c7", "c8"]
     collections = OrgWideView(hidden=frozenset(), readable=frozenset({"col-handbook"}))

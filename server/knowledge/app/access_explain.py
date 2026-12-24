@@ -1,20 +1,20 @@
 """`knowledge.access.explain`: why a person can or cannot read one item of a namespace, as
 reason codes only (docs/architecture/access-lists.md, Explaining access).
 
-The item is the namespace's own document at the address, and each copy its mirrored
-sources keep of it in the namespace's mirror. Which copies the caller may explain is
-decided from the registry before any document row is read: a namespace admin's are those
-of the sources no person owns, a platform admin's every source's, so a personal copy costs
-the same reads, and gets the same answer, as a missing item. The person reads the
-namespace through a grant, their personal namespace, or the org admin or platform admin
-role a sign-in of theirs carries. Each copy is judged with the rule a read admits it by
-(`access_list.allows`): the person's verified identity, the list's canonical owner, the
-source's freshness bound and its group evidence; an admitted copy that search and listing
-leave out for the person (`access_list.discoverable`) is named so. A copy every read leaves
-out (`copy_freshness.withheld`) admits nobody and is named so: its source went unverified
-past the bound, or a switch to mirrored access left it in the namespace to be retired. The
-answer never holds a title, a text, a name or a count, and nothing is written. A read that
-fails refuses 503, never a code it did not establish."""
+The item is the namespace's own document at the address, and each copy its mirrored sources
+keep of it in the namespace's mirror. Which copies the caller may explain is decided from
+the registry before any document row is read: a namespace admin's are those of the sources
+no person owns, so a personal copy costs the same reads, and gets the same answer, as a
+missing item. The person reads the namespace through a grant, their personal namespace, or
+the org admin role a sign-in of theirs carries. An operator's platform grants are the org's
+to list (`org.platform_grants`), not explained here. Each copy is judged with the rule a
+read admits it by (`access_list.allows`): the person's verified identity, the list's
+canonical owner, the source's freshness bound and its group evidence; an admitted copy that
+search and listing leave out for the person (`access_list.discoverable`) is named so. A copy
+every read leaves out (`copy_freshness.withheld`) admits nobody and is named so: its source
+went unverified past the bound, or a switch to mirrored access left it in the namespace to
+be retired. The answer never holds a title, a text, a name or a count, and nothing is
+written. A read that fails refuses 503, never a code it did not establish."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from server.auth import authz, fail_closed, sharing
 from server.auth.aliases import canonical_subject
 from server.auth.context import current_auth
 from server.auth.directory import directory
-from server.auth.login import platform_roles
 from server.auth.reader_identity import ReaderIdentity, resolve_reader
 from server.core import org_admins, pg
 from server.core.cell import ORG_FREE
@@ -122,7 +121,7 @@ async def handle_knowledge_access_explain(
 ) -> KnowledgeAccessExplainOutput:
     auth = current_auth()
     # With sign-in off the gate admits every caller as an admin of every namespace.
-    every_source = auth is None or authz.is_platform_admin(auth)
+    every_source = auth is None
     fail_closed.reset()
     try:
         # Decision statements: a read served from a stale cache would answer a code the
@@ -155,7 +154,7 @@ async def _explain(
     person = await _person(org, principal)
     if person is None:
         return KnowledgeAccessExplainOutput(reads=False, codes=["identity_ambiguous"])
-    admitted = await _admitted(org, namespace, person, every_source=every_source)
+    admitted = await _admitted(org, namespace, person)
     codes: set[AccessCode] = {admitted or "no_namespace_grant"}
     if withheld:
         codes.add("copy_withheld")
@@ -173,9 +172,9 @@ async def _explain(
 
 
 async def _copies(org: str, namespace: str, item: str, *, every_source: bool) -> list[_Copy]:
-    """Where the namespace's active mirrored sources would keep a copy of `item`, from
-    the registry alone: every source's for a platform admin, else only those no person
-    owns. No copy while the namespace has no single live mirror, which no read binds."""
+    """Where the namespace's active mirrored sources would keep a copy of `item`, from the
+    registry alone: every source's with sign-in off, else only those no person owns. No copy
+    while the namespace has no single live mirror, which no read binds."""
     sources = [
         row
         for row in await store.active_sources(
@@ -232,18 +231,15 @@ async def _person(org: str, principal: str) -> _Person | None:
     return None if reader is None else _Person(reader.subject, reader)
 
 
-async def _admitted(
-    org: str, namespace: str, person: _Person, *, every_source: bool
-) -> AccessCode | None:
+async def _admitted(org: str, namespace: str, person: _Person) -> AccessCode | None:
     """What gives the person viewer on `namespace`, as the gate (`authz.check_authorized`)
     admits a sign-in of theirs; None when nothing does. A shared collection opens to its
-    grants and to a platform admin (`sharing.check`). A restricted namespace, while
-    restricted reads are served, opens to a direct grant, never a service account's
-    creator's, and to a platform admin where it is a configured repository
-    (`authz._check_restricted`). Any other opens to a grant, a platform admin, and an org
-    admin unless it is a repository (`authz._platform_covers`). Not counted: a configured
-    repository the deployment opens to the whole org, and a role an identity provider's
-    group gives at sign-in, which is stored nowhere. A read that fails raises, or is noted
+    grants (`sharing.check`). A restricted namespace, while restricted reads are served,
+    opens to a direct grant, never a service account's creator's
+    (`authz._check_restricted`). Any other opens to a grant and to an org admin unless it is
+    a repository (`authz._reach_covers_registry`). Not counted: a configured repository the
+    deployment opens to the whole org, and a role an identity provider's group gives at
+    sign-in, which is stored nowhere. A read that fails raises, or is noted
     (`fail_closed`)."""
     collection = sharing.is_collection(namespace)
     restricted = not collection and await directory().is_restricted(org, namespace)
@@ -253,10 +249,6 @@ async def _admitted(
         return "namespace_grant"
     if not person.named or org in ORG_FREE:
         return None
-    if _platform_admin(person.reader, every_source=every_source):
-        if restricted and directory().code_entry(org, namespace) is None:
-            return None
-        return "platform_admin"
     if collection or restricted or not await _org_admin(org, person.subject):
         return None
     repository = await directory().is_repository(org, namespace, self_service_off_too=True)
@@ -280,19 +272,6 @@ async def _org_admin(org: str, subject: str) -> bool:
     case, as grants are."""
     lowered = subject.lower()
     return any(admin.lower() == lowered for admin in await org_admins.admins(org))
-
-
-def _platform_admin(reader: ReaderIdentity, *, every_source: bool) -> bool:
-    """Whether a sign-in of the person carries platform_admin (`login.platform_roles`): the
-    deployment's list names one of their verified emails, or their login handle. The list
-    is the deployment's, so a caller who is no platform admin is told of a handle entry
-    only for a person with a verified email in the org: an address with no account there
-    is answered as one with no admin role."""
-    handle = reader.subject if every_source or reader.emails else ""
-    return any(
-        platform_roles(handle, verified_email=email) == ["platform_admin"]
-        for email in reader.emails or ("",)
-    )
 
 
 async def _judged(

@@ -729,7 +729,7 @@ def test_the_index_refusal_writes_the_subject_quoted(env: _Env, name_id: str) ->
     token = AuthInfo(
         subject=subject, org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
-    body = access_refusal.refusal(token, ORG, "other", noted=False)
+    body = access_refusal.refusal(token, ORG, "other")
     assert body["error"].startswith(
         f"No access: {quoted_name(subject)} cannot read the index 'o/other'. "
     )
@@ -767,7 +767,7 @@ def test_the_index_refusal_names_a_token_without_a_subject_in_fixed_words() -> N
         subject="", org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
     for auth in (None, nameless):
-        body = access_refusal.refusal(auth, ORG, "other", noted=False)
+        body = access_refusal.refusal(auth, ORG, "other")
         assert body["error"].startswith("No access: this token cannot read the index 'o/other'. ")
 
 
@@ -1400,7 +1400,9 @@ def test_an_admin_route_names_the_org_it_refuses_through_the_rule(
     caller = AuthInfo(
         subject="alice", org=org, namespaces=("*",), roles=(), is_service_account=False
     )
-    message = _raised(admin_routes.admit_org(caller, org, "mint a token for"), HTTPException)
+    message = _raised(
+        admin_routes.admit_org(caller, org, "mint a token for", platform=False), HTTPException
+    )
     expected = (
         f"cannot mint a token for org {quoted_name(org)}: the subject this token acts for "
         "is refused there"

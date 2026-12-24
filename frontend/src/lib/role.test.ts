@@ -25,9 +25,9 @@ const viewerJwt: WhoAmI = {
 const writerJwt: WhoAmI = { ...viewerJwt, roles: ["WRITER"] };
 const adminJwt: WhoAmI = { ...viewerJwt, roles: ["ADMIN"] };
 const platform: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"] };
-// A scoped or delegated token, or a third-party client's session: it holds the role, and the
-// server counts it as writer (`wielded_roles`).
-const heldOnly: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"], wielded_roles: ["WRITER"] };
+// A scoped or delegated token, or a third-party client's session: it holds the role beside
+// a sign-in's member role, and the server counts the member role alone (`wielded_roles`).
+const heldOnly: WhoAmI = { ...viewerJwt, roles: ["WRITER", "PLATFORM_ADMIN"], wielded_roles: ["WRITER"] };
 const authOff: WhoAmI = { authenticated: false };
 
 const row = (namespace: string, role: MyNamespaceEntry["role"], status?: "active" | "pending"): MyNamespaceEntry => ({
@@ -43,11 +43,14 @@ const row = (namespace: string, role: MyNamespaceEntry["role"], status?: "active
 describe("hasAdminClaim (a flat ADMIN reaching registry ops on every namespace)", () => {
   it("is the JWT roles claim reaching ADMIN, case-insensitively", () => {
     expect(hasAdminClaim(adminJwt)).toBe(true);
-    expect(hasAdminClaim(platform)).toBe(true);
     expect(hasAdminClaim({ ...viewerJwt, roles: ["org_admin"] })).toBe(true);
     expect(hasAdminClaim(writerJwt)).toBe(false);
     expect(hasAdminClaim(viewerJwt)).toBe(false);
     expect(hasAdminClaim(null)).toBe(false);
+  });
+
+  it("is never the platform admin role, an operations role that is no tenant role", () => {
+    expect(hasAdminClaim(platform)).toBe(false);
   });
 
   it("treats LOOM_AUTH_REQUIRED=false as the operator", () => {
@@ -59,11 +62,11 @@ describe("hasOrgAdminClaim (admin.users, ops.health, claim_release, org-wide aud
   it("is the JWT roles claim reaching ORG_ADMIN, case-insensitively", () => {
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(true);
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["org_admin"] })).toBe(true);
-    expect(hasOrgAdminClaim(platform)).toBe(true);
-    expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["platform_admin"] })).toBe(true);
   });
 
-  it("an ADMIN claim, a lower claim or an unknown whoami does not reach it", () => {
+  it("an ADMIN claim, a lower claim, the platform role or an unknown whoami does not reach it", () => {
+    expect(hasOrgAdminClaim(platform)).toBe(false);
+    expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["platform_admin"] })).toBe(false);
     expect(hasOrgAdminClaim(adminJwt)).toBe(false);
     expect(hasOrgAdminClaim(writerJwt)).toBe(false);
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["tenant_admin_viewer"] })).toBe(false);
@@ -93,7 +96,7 @@ describe("hasPlatformAdminClaim (/v1/admin/workers.status, /v1/admin/settings.*,
 });
 
 describe("a platform_admin the token does not wield (whoami's wielded_roles)", () => {
-  it("counts as writer in every claim check, as the server counts it", () => {
+  it("counts for nothing in every claim check, as the server counts it", () => {
     expect(wieldedRoles(heldOnly)).toEqual(["WRITER"]);
     expect(hasPlatformAdminClaim(heldOnly)).toBe(false);
     expect(hasOrgAdminClaim(heldOnly)).toBe(false);
@@ -113,7 +116,7 @@ describe("a platform_admin the token does not wield (whoami's wielded_roles)", (
     expect(wieldedRoles({ ...viewerJwt, roles: ["ORG_ADMIN", "VIEWER"] })).toEqual(["ORG_ADMIN", "VIEWER"]);
     expect(wieldedRoles({})).toEqual([]);
     expect(hasPlatformAdminClaim(platform)).toBe(true);
-    expect(hasOrgAdminClaim(platform)).toBe(true);
+    expect(hasOrgAdminClaim(platform)).toBe(false);
   });
 });
 
@@ -127,8 +130,8 @@ describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim
     expect(readsOrg({ ...orgAdmin, org: "*", reads_org: false })).toBe(false);
     expect(readsOrg({ ...platform, reads_org: false })).toBe(false);
   });
-  it("falls back to the platform admin role when an older replica sends no field", () => {
-    expect(readsOrg(platform)).toBe(true);
+  it("is false when the server sends no field, whatever the roles say", () => {
+    expect(readsOrg(platform)).toBe(false);
     expect(readsOrg({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(false);
     expect(readsOrg(heldOnly)).toBe(false);
   });
@@ -136,9 +139,9 @@ describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim
     expect(readsOrg(authOff)).toBe(false);
     expect(hasOwnReach(authOff)).toBe(false);
   });
-  it("hasOwnReach: an org or platform admin's reach, not a `*` claim's", () => {
+  it("hasOwnReach: an org admin's reach, not a `*` claim's or a platform admin's", () => {
     expect(hasOwnReach(orgAdmin)).toBe(true);
-    expect(hasOwnReach(platform)).toBe(true);
+    expect(hasOwnReach({ ...platform, reads_org: true })).toBe(false);
     expect(hasOwnReach(star)).toBe(false);
     expect(hasOwnReach({ ...orgAdmin, reads_org: false })).toBe(false);
   });
@@ -154,7 +157,7 @@ describe("canSeeReads (the Audit log's Reads tab)", () => {
   it("is an org admin claim or auth off, and unknown grants leave it to the server", () => {
     const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"] };
     expect(canSeeReads(orgAdmin, [])).toBe(true);
-    expect(canSeeReads(platform, [])).toBe(true);
+    expect(canSeeReads(platform, [])).toBe(false);
     expect(canSeeReads(authOff, [])).toBe(true);
     expect(canSeeReads(viewerJwt, null)).toBe(true);
     expect(canSeeReads(null, null)).toBe(false);
@@ -215,7 +218,7 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
 
   it("is true on an admin claim regardless of grants", () => {
     expect(isNamespaceAdmin(adminJwt, [row("team-a", "viewer")], "team-a")).toBe(true);
-    expect(isNamespaceAdmin(platform, [], "anything")).toBe(true);
+    expect(isNamespaceAdmin(platform, [], "anything")).toBe(false);
     expect(isNamespaceAdmin(authOff, null, "local")).toBe(true);
   });
 

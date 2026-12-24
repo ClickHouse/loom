@@ -81,7 +81,7 @@ def _claimable(value: str) -> str:
 
 async def handle_add(input: OrgDomainAddInput) -> OrgDomainAddOutput:
     one_org(input.org)
-    own_authority(input.org)
+    await own_authority(input.org)
     _require_router()
     domain = _claimable(input.domain)
     return OrgDomainAddOutput(
@@ -94,7 +94,7 @@ async def handle_add(input: OrgDomainAddInput) -> OrgDomainAddOutput:
 
 async def handle_verify(input: OrgDomainVerifyInput) -> OrgDomainVerifyOutput:
     one_org(input.org)
-    own_authority(input.org)
+    await own_authority(input.org)
     _require_router()
     domain = _claimable(input.domain)
     try:
@@ -125,7 +125,7 @@ async def handle_list(input: OrgDomainListInput) -> OrgDomainListOutput:
 
 async def handle_remove(input: OrgDomainRemoveInput) -> OrgDomainRemoveOutput:
     one_org(input.org)
-    own_authority(input.org)
+    await own_authority(input.org)
     _require_router()
     domain = _domain(input.domain)
     removed = await identity_index.domain_release(input.org, domain)

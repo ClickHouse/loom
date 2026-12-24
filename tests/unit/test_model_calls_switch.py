@@ -843,32 +843,50 @@ def _set(**body: Any) -> Any:
     return asyncio.run(model_calls.handle_org_set_model_calls(OrgSetModelCallsInput(**body)))
 
 
+def _lock(**body: Any) -> Any:
+    """The change `/v1/admin/model_calls.set` makes for the platform admin it admitted."""
+    from server.identity.api.models_model_calls import ModelCallsLockInput
+    from server.identity.app import model_calls
+
+    return asyncio.run(model_calls.set_locked(ModelCallsLockInput(**body), "root@platform"))
+
+
 def test_a_platform_lock_holds_against_the_orgs_own_admin(store: _Store) -> None:
     from server.auth.context import set_current_auth
     from server.core.errors import AuthInsufficientError
-    from server.identity.api.models_model_calls import OrgModelCallsInput
+    from server.identity.api.models_model_calls import OrgModelCallsInput, OrgSetModelCallsInput
     from server.identity.app import model_calls
     from server.operations.base import Role
 
+    # The op takes no lock: only the platform admin's route sends one.
+    assert "locked" not in OrgSetModelCallsInput.model_fields
     try:
-        _as("ops@acme.com", Role.ORG_ADMIN)
-        with pytest.raises(AuthInsufficientError, match="platform admin"):
-            _set(org="acme", enabled=False, locked=True)  # an org admin cannot lock
-        _as("root@platform", Role.PLATFORM_ADMIN)
-        out = _set(org="acme", enabled=False, reason="offboarded", locked=True)
+        out = _lock(org="acme", enabled=False, reason="offboarded", locked=True)
         assert (out.enabled, out.locked, out.locked_by) == (False, True, "root@platform")
         _as("ops@acme.com", Role.ORG_ADMIN)
         with pytest.raises(AuthInsufficientError, match="locked off by 'root@platform'"):
             _set(org="acme", enabled=True)  # nor switch it back on
-        with pytest.raises(AuthInsufficientError):
-            _set(org="acme", enabled=True, locked=False)  # nor unlock it
         read = asyncio.run(model_calls.handle_org_model_calls(OrgModelCallsInput(org="acme")))
         assert (read.enabled, read.locked, read.locked_by) == (False, True, "root@platform")
-        _as("root@platform", Role.PLATFORM_ADMIN)
-        out = _set(org="acme", enabled=True, locked=False)
+        out = _lock(org="acme", enabled=True, locked=False)
         assert (out.enabled, out.locked, out.locked_by) == (True, False, "")
-        _as("ops@acme.com", Role.ORG_ADMIN)
         assert _set(org="acme", enabled=False).enabled is False  # unlocked: its admin may again
+    finally:
+        set_current_auth(None)
+
+
+def test_the_op_never_switches_a_locked_org_on_for_a_platform_admin(store: _Store) -> None:
+    """Fails when the op still counts platform_admin: its ORG_ADMIN step is the org's, and
+    the operator's switch is the admin route."""
+    from server.auth.context import set_current_auth
+    from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
+
+    try:
+        _lock(org="acme", enabled=False, locked=True)
+        _as("root@acme.com", Role.ORG_ADMIN, Role.PLATFORM_ADMIN)
+        with pytest.raises(AuthInsufficientError, match="locked off"):
+            _set(org="acme", enabled=True)
     finally:
         set_current_auth(None)
 
@@ -878,8 +896,7 @@ def test_a_lock_never_stops_the_orgs_admin_switching_off(store: _Store) -> None:
     from server.operations.base import Role
 
     try:
-        _as("root@platform", Role.PLATFORM_ADMIN)
-        _set(org="acme", enabled=True, locked=True)  # locked on, say for a contract
+        _lock(org="acme", enabled=True, locked=True)  # locked on, say for a contract
         _as("ops@acme.com", Role.ORG_ADMIN)
         out = _set(org="acme", enabled=False, reason="our call")
         assert (out.enabled, out.locked, out.locked_by) == (False, True, "root@platform")
@@ -888,20 +905,13 @@ def test_a_lock_never_stops_the_orgs_admin_switching_off(store: _Store) -> None:
 
 
 def test_a_platform_admins_change_keeps_a_lock_it_does_not_name(store: _Store) -> None:
-    from server.auth.context import set_current_auth
-    from server.operations.base import Role
-
-    try:
-        _as("root@platform", Role.PLATFORM_ADMIN)
-        _set(org="acme", enabled=False, locked=True)
-        out = _set(org="acme", enabled=False, reason="still off")
-        assert (out.locked, out.locked_by) == (True, "root@platform")
-        out = _set(org="acme", enabled=True, reason="back on")
-        assert (out.enabled, out.locked, out.locked_by) == (True, True, "root@platform")
-        out = _set(org="acme", enabled=True, locked=False)
-        assert (out.enabled, out.locked) == (True, False)
-    finally:
-        set_current_auth(None)
+    _lock(org="acme", enabled=False, locked=True)
+    out = _lock(org="acme", enabled=False, reason="still off")
+    assert (out.locked, out.locked_by) == (True, "root@platform")
+    out = _lock(org="acme", enabled=True, reason="back on")
+    assert (out.enabled, out.locked, out.locked_by) == (True, True, "root@platform")
+    out = _lock(org="acme", enabled=True, locked=False)
+    assert (out.enabled, out.locked) == (True, False)
 
 
 def test_an_org_still_off_keeps_the_time_it_was_switched_off(store: _Store) -> None:
@@ -916,11 +926,10 @@ def test_an_org_still_off_keeps_the_time_it_was_switched_off(store: _Store) -> N
         _as("ops@acme.com", Role.ORG_ADMIN)
         _set(org="acme", enabled=False)
         store.rows[-1]["updated_at"] = then
-        _as("root@platform", Role.PLATFORM_ADMIN)
-        assert _set(org="acme", enabled=False, locked=True).updated_at == then
-        assert _set(org="acme", enabled=False, reason="offboarded").updated_at == then
-        assert _set(org="acme", enabled=True).updated_at != then
-        assert _set(org="acme", enabled=False).updated_at != then  # off again: a new wait
+        assert _lock(org="acme", enabled=False, locked=True).updated_at == then
+        assert _lock(org="acme", enabled=False, reason="offboarded").updated_at == then
+        assert _lock(org="acme", enabled=True).updated_at != then
+        assert _lock(org="acme", enabled=False).updated_at != then  # off again: a new wait
     finally:
         set_current_auth(None)
 
@@ -946,7 +955,7 @@ def test_a_change_read_before_a_lock_cannot_write_the_lock_away(monkeypatch) -> 
     lock lands after it; unheld, the admin's row would write `locked = 0`."""
     from server.auth import grant_claims
     from server.auth.context import set_current_auth
-    from server.identity.api.models_model_calls import OrgSetModelCallsInput
+    from server.identity.api.models_model_calls import ModelCallsLockInput, OrgSetModelCallsInput
     from server.identity.app import model_calls
     from server.operations.base import Role
     from tests.unit.claims_fake import MemoryClaims
@@ -966,14 +975,15 @@ def test_a_change_read_before_a_lock_cannot_write_the_lock_away(monkeypatch) -> 
     monkeypatch.setattr(model_calls.repo, "get", slow_get)
     monkeypatch.setattr(grant_claims, "take", MemoryClaims().take)
 
-    async def change(subject: str, role: Any, **body: Any) -> None:
-        _as(subject, role)
+    async def change(**body: Any) -> None:
+        _as("ops@acme.com", Role.ORG_ADMIN)
         await model_calls.handle_org_set_model_calls(OrgSetModelCallsInput(org="acme", **body))
 
     async def both() -> None:
-        admin = asyncio.create_task(change("ops@acme.com", Role.ORG_ADMIN, enabled=True))
+        admin = asyncio.create_task(change(enabled=True))
         await asyncio.sleep(0.01)
-        await change("root@platform", Role.PLATFORM_ADMIN, enabled=False, locked=True)
+        lock = ModelCallsLockInput(org="acme", enabled=False, locked=True)
+        await model_calls.set_locked(lock, "root@platform")
         await admin
 
     try:

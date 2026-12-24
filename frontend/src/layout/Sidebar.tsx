@@ -265,9 +265,10 @@ export function isDrawerView(v: View): boolean {
   return v.startsWith("admin:") && v !== "admin:review_queue";
 }
 
-// Operator-only items — shown only when the caller's JWT carries
-// PLATFORM_ADMIN / ORG_ADMIN. The Users view is the most-load-bearing
-// of these (you can't manage who has access without seeing the list).
+// Operator-only items — shown only when the caller's JWT carries ORG_ADMIN in its own
+// org, or PLATFORM_ADMIN, which opens the Credentials and Bots tabs alone. The Users view
+// is the most-load-bearing of these (you can't manage who has access without seeing the
+// list).
 export const ADMIN_OPERATOR_ONLY: NavItem[] = [{ id: "admin:users", label: "Users", icon: "users", scope: "org" }];
 // The deployment's orgs: the org ops serve a platform admin with auth on alone.
 const ORGS_ITEM: NavItem = { id: "admin:orgs", label: "Orgs", icon: "building", scope: "deployment" };
@@ -279,19 +280,21 @@ export const ADMIN_PLATFORM_ONLY: NavItem[] = [
   { id: "admin:settings", label: "Deployment settings", icon: "settings", scope: "deployment" },
   { id: "admin:transfers", label: "Instance transfers", icon: "share-network", scope: "deployment" },
 ];
-/** The drawer's Access group: the operator entries shown to platform / org admins. */
+/** The drawer's Access group: the operator entries shown to org and platform admins. */
 const ACCESS_GROUP: NavGroup = { label: "Access", items: ADMIN_OPERATOR_ONLY };
 const DEPLOYMENT_GROUP: NavGroup = { label: "Deployment", items: ADMIN_PLATFORM_ONLY };
 
-/** The operator entries the caller's claims open: Users for an org or platform admin,
- *  the Deployment pages for a platform admin, Orgs only with auth on. */
+/** The operator entries the caller's claims open: Users for an org admin, and for a
+ *  platform admin its deployment tabs; the Deployment pages for a platform admin, Orgs only
+ *  with auth on. */
 export function operatorItems(whoami: WhoAmI | null): NavItem[] {
+  const platformAdmin = hasPlatformAdminClaim(whoami);
   const platform = ADMIN_PLATFORM_ONLY.filter((i) => i !== ORGS_ITEM || canAdministerOrgs(whoami));
-  return [...(administersOrg(whoami) ? ADMIN_OPERATOR_ONLY : []), ...(hasPlatformAdminClaim(whoami) ? platform : [])];
+  return [...(administersOrg(whoami) || platformAdmin ? ADMIN_OPERATOR_ONLY : []), ...(platformAdmin ? platform : [])];
 }
 
 /** The drawer items a caller may see, in their groups — Users in the Access group only for
- *  platform / org admins, the Deployment group only for platform admins. */
+ *  org and platform admins, the Deployment group only for platform admins. */
 export function groupAdminItems(visible: NavItem[]): NavGroup[] {
   const byId = new Map(visible.map((i) => [i.id, i] as const));
   const out: NavGroup[] = [];
@@ -307,13 +310,15 @@ export function newClientsLabel(n: number): string {
   return `${n} ${n === 1 ? "client" : "clients"} new in the last 24 hours`;
 }
 
-/** The Admin entries a caller sees, in the drawer's order, with their badges. None unless
- *  the caller admins the namespace (an admin grant from list_mine, or an admin claim), so a
- *  viewer never sees an entry with a 403 behind it, except while the caller's roles cannot
- *  be read (`isNamespaceAdmin`): the drawer then stays and the server decides each call.
- *  Guardrails holds the org's rules and is listed for an org admin; Policies is listed while
- *  the deployment checks rules (`policiesOn`, from `/v1/health`). The operator entries
- *  follow the caller's claims. The sidebar and the phone's More sheet both list these. */
+/** The Admin entries a caller sees, in the drawer's order, with their badges. Only the
+ *  operator entries unless the caller admins the namespace (an admin grant from list_mine,
+ *  or an admin claim), so a viewer never sees an entry with a 403 behind it, except while
+ *  the caller's roles cannot be read (`isNamespaceAdmin`): the drawer then stays and the
+ *  server decides each call. Guardrails holds the org's rules and is listed for an org admin;
+ *  Policies is listed while the deployment checks rules (`policiesOn`, from `/v1/health`).
+ *  The operator entries follow the caller's claims alone: a platform admin, whose role is no
+ *  namespace's, keeps the Deployment pages on any namespace. The sidebar and the phone's
+ *  More sheet both list these. */
 export function adminItems(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
@@ -321,7 +326,7 @@ export function adminItems(
   badges: AdminBadges | null,
   policiesOn = false,
 ): NavItem[] {
-  if (!isNamespaceAdmin(whoami, mine, namespace)) return [];
+  if (!isNamespaceAdmin(whoami, mine, namespace)) return operatorItems(whoami);
   const memory = isMemoryNamespace(namespace, mine);
   const orgAdmin = administersOrg(whoami);
   return (

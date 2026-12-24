@@ -8,7 +8,6 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   item_not_found: "The namespace holds no such item, or it is one you may not explain.",
   namespace_grant: "A grant lets the person read the namespace, or it is their personal namespace.",
   org_admin: "The person holds no grant but is an org admin, who reads this namespace.",
-  platform_admin: "The person holds no grant but is a platform admin, who reads this namespace.",
   no_namespace_grant: "Neither a grant nor an admin role lets the person read the namespace.",
   not_a_person: "This is a bot, an agent or a group: an access list admits one only when it admits anyone.",
   identity_ambiguous: "The address belongs to more than one account, so nothing was judged for it.",

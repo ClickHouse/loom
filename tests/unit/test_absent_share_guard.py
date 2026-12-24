@@ -290,10 +290,10 @@ def test_an_acceptance_is_read_with_its_own_request_alone(
     assert len(library.copies(src.source_id)) == 40
 
 
-def test_only_the_registrant_or_an_operator_may_accept(world: ops._World) -> None:
+def test_only_the_registrant_or_an_org_admin_may_accept(world: ops._World) -> None:
     """Fails when a writer or an administrator of the namespace who did not assign the
-    source records an acceptance, or the subject that assigned it or the deployment's
-    operator is refused."""
+    source, or a platform admin, records an acceptance, or the subject that assigned it or
+    an org admin of the org is refused."""
     world.assign(**ops.LISTED)
     ops._sync_now()  # the sentinel: a writer's plain request is recorded
     waiting = world.detail()
@@ -301,6 +301,7 @@ def test_only_the_registrant_or_an_operator_may_accept(world: ops._World) -> Non
     for refused in (
         principal("writer", subject="wes", namespaces=(ops.HOME,)),
         principal("admin", subject="ada", namespaces=(ops.HOME,)),
+        principal("writer", "platform_admin", subject="sa:operator", namespaces=(ops.HOME,)),
     ):
         with pytest.raises(LoomServerError) as error:
             _sync_now(refused, accept_absent=True)
@@ -309,8 +310,8 @@ def test_only_the_registrant_or_an_operator_may_accept(world: ops._World) -> Non
             "SOURCE_MANAGED_BY_REGISTRANT",
         )
     assert world.detail() == waiting and world.state_writes == 1
-    operator = principal("platform_admin", subject="sa:operator", namespaces=())
-    for accepted in (_registrant(), operator):
+    org_admin = principal("admin", "org_admin", subject="sa:org-admin", namespaces=(ops.HOME,))
+    for accepted in (_registrant(), org_admin):
         world.tick(1)
         _sync_now(accepted, accept_absent=True)
         asked = world.detail()

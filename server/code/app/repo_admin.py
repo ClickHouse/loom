@@ -162,7 +162,7 @@ def _require_platform_admin() -> None:
             "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
         raise AuthInsufficientError(
-            authz.unwielded_note(message, authz.wielding_admits(auth), auth)
+            authz.unwielded_note(message, authz.holds_unwielded(auth), auth)
         )
 
 
@@ -398,7 +398,7 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     auth = current_auth()
     if identity and not _is_platform_admin(auth):
         raise AuthInsufficientError(
-            authz.unwielded_note(refusal, authz.wielding_admits(auth), auth)
+            authz.unwielded_note(refusal, authz.holds_unwielded(auth), auth)
         )
 
 
@@ -2958,7 +2958,7 @@ async def _inheritance_widening_refusal(
             "of your own there (a copy that does not come from one of the repository's "
             "operator entries does not count)"
         )
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         return AuthInsufficientError(
             f"{quoted_name(namespace)} is restricted: an org admin who holds a direct admin "
             "grant on it turns on its trunk's readers"
@@ -2972,7 +2972,7 @@ async def may_turn_on_inheritance(auth: AuthInfo | None, org: str, namespace: st
     which the rule makes too, comes first: it reads nothing."""
     if auth is None:
         return True  # auth off: no principal to hold a grant
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         return False
     try:
         refused = await _inheritance_widening_refusal(auth, org, namespace, hides_answer=False)

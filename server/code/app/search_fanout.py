@@ -297,12 +297,7 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             named = f"namespace(s) [{listed}]"
         else:
             named = f"{len(refused)} of the namespaces named"
-        raise await scope_refusal(
-            f"{op}: not authorized to read {named} in org {quoted_name(org)}",
-            Role.VIEWER,
-            org,
-            *refused,
-        )
+        raise scope_refusal(f"{op}: not authorized to read {named} in org {quoted_name(org)}")
     for ns in namespaces:
         request_work.note_served(ns)
 

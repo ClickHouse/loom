@@ -479,21 +479,23 @@ def test_a_users_erasure_leaves_no_trace_and_keeps_others_documents(
     )
     root = mint_test_token(org=gw.org, namespaces=["*"], roles=["platform_admin"], subject="root")
 
-    def _exported(token: str) -> set[tuple[str, str]]:
-        r = httpx.post(
+    def _export(token: str) -> httpx.Response:
+        return httpx.post(
             f"{control_plane_url}/v1/erasure.export",
             json={"org": gw.org, "scope_type": "user_id", "scope_value": "bob", "requester": "ops"},
             headers={"Authorization": f"Bearer {token}"},
             timeout=60,
         )
-        assert r.status_code == 200, r.text
-        return {(row["namespace"], row["source_uri"]) for row in r.json()["knowledge"]["rows"]}
 
-    # The org admin may erase bob's rows in collections it cannot read, not read
-    # them; bob's own personal collection is his to have exported.
-    assert {u for _, u in _exported(admin)} == {"doc/mine"}
-    everything = _exported(root)
-    assert (col, bobs) in everything and {u for _, u in everything} == {bobs, "doc/mine"}
+    # The org admin may erase bob's rows in collections it cannot read, not read them; bob's
+    # own personal collection is his to have exported. A platform admin holds no role in the
+    # org and exports nothing of it.
+    exported = _export(admin)
+    assert exported.status_code == 200, exported.text
+    rows = exported.json()["knowledge"]["rows"]
+    assert {row["source_uri"] for row in rows} == {"doc/mine"}
+    refused = _export(root)
+    assert refused.status_code == 403, refused.text
     r = httpx.post(
         f"{control_plane_url}/v1/erasure.request",
         json={
@@ -1152,7 +1154,7 @@ def test_a_document_says_which_agent_and_session_wrote_it_and_what_it_is(gw: Gat
 
 
 def test_only_collection_admins_change_its_spend_policy_and_keep_other_settings(
-    gw: Gateway, mint_test_token: Any
+    gw: Gateway, ch_client: Any
 ) -> None:
     tag = uuid.uuid4().hex[:8]
     collection = _collection(gw, "alice", f"col-budget-{tag}")
@@ -1190,25 +1192,19 @@ def test_only_collection_admins_change_its_spend_policy_and_keep_other_settings(
     assert gw.ok("alice", "namespace.get", {"namespace": collection}) == before
     changed = gw.ok("alice", "collection.budget_set", {**patch, "budget_alert_inbox": own_inbox})
     assert changed["changed"] and changed["daily_cost_cap_usd"] == 0.25
-    # The policy change is audited under the collection admin who made it. audit.list is
-    # not open to an end user, and an org admin reads no collection it holds no grant on.
-    audit = {"org": gw.org, "namespace": collection, "event_type": "collection.budget_set"}
-    auditor = mint_test_token(
-        org=gw.org, namespaces=["*"], roles=["platform_admin"], subject="auditor"
-    )
 
-    def audited() -> list[dict[str, Any]]:
-        r = httpx.post(
-            f"{gw.base}/v1/audit.list",
-            json=audit,
-            headers={"Authorization": f"Bearer {auditor}"},
-            timeout=60,
-        )
-        assert r.status_code == 200, r.text
-        return list(r.json()["rows"])
+    # The policy change is audited under the collection admin who made it. No API caller
+    # here reads the row: audit.list is not open to an end user, an org admin reads no
+    # collection it holds no grant on, and a platform admin holds no role in the org.
+    def audited() -> list[tuple[str, str]]:
+        return ch_client.query(
+            "SELECT actor, namespace FROM loom.audit_log WHERE org = {o:String}"
+            " AND namespace = {n:String} AND event_type = 'collection.budget_set'",
+            parameters={"o": gw.org, "n": collection},
+        ).result_rows
 
     (row,) = wait_until(audited, max_wait=30, description="the budget write's audit row")
-    assert (row["actor"], row["namespace"]) == ("user:alice", collection)
+    assert tuple(row) == ("user:alice", collection)
     after = gw.ok("alice", "namespace.get", {"namespace": collection})
     expected = {
         **before,

@@ -208,8 +208,9 @@ describe("NamespaceSettingsDialog on a restricted namespace, before and beside t
 
   it.each([
     [
+      // The platform role counts as no admin claim on a namespace.
       { org: "*", roles: ["PLATFORM_ADMIN"], namespaces: ["*"] },
-      "To change its settings, your token must be of dev and name team, and you need a direct admin grant on team.",
+      "To change its settings, your token must be of dev, name team and carry an admin claim, and you need a direct admin grant on team.",
     ],
     [
       { org: "dev", roles: ["ADMIN"], namespaces: ["*"] },

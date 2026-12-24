@@ -25,7 +25,6 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, TypeVar
 
 from server.auth import authz, machines
-from server.auth.context import current_auth
 from server.core import ch, ch_params
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -716,14 +715,12 @@ async def is_admin(org: str, namespace: str) -> bool:
 
 # How much of a tracker source's private teams a caller is shown; a chat source's
 # channels follow `source_items_view`.
-PrivateView = Literal["full", "names", "none"]
+PrivateView = Literal["names", "none"]
 
 
 async def private_view(src: KnowledgeSource) -> PrivateView:
-    """How much of `src`'s private teams the caller is shown: `full` for a platform
-    admin, `names` for an administrator of its namespace, `none` for anyone else."""
-    if authz.is_platform_admin(current_auth()):
-        return "full"
+    """How much of `src`'s private teams the caller is shown: `names` for an administrator
+    of its namespace, `none` for anyone else."""
     return "names" if await is_admin(src.org, src.namespace) else "none"
 
 

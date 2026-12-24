@@ -1,19 +1,19 @@
 """`audit.reads` against a live server: who reads which receipts, the filters, the pages.
 
 Receipts are written straight into both tables, so each case knows the rows it should get
-back. A namespace's admin reads its ordinary receipts, a viewer is refused, a platform
-admin also reads the org's private receipts but none of a restricted namespace it holds no
-grant on, another org's caller gets what a missing namespace gets, an org admin reads no
-restricted namespace or collection it only views, each filter returns exactly the rows it
-matches and only in the caller's view, a person matches by subject as by address, 120
-receipts page as 50, 50 and 20 through `next` and the SDK's iterator, and a read of
-receipts writes no audit row but the access row a restricted namespace's reads leave. A
-continuation's lifetime is pinned in the unit tests with a fake clock: shortening the live
-setting here would expire the parked search pages of every case running beside it.
+back. A namespace's admin reads its ordinary receipts, a viewer is refused, an org admin
+reads every namespace's ordinary receipts and no private one, a platform admin reads none,
+another org's caller gets what a missing namespace gets, an org admin reads no restricted
+namespace or collection it only views, each filter returns exactly the rows it matches and
+only in the caller's view, a person matches by subject as by address, 120 receipts page as
+50, 50 and 20 through `next` and the SDK's iterator, and a read of receipts writes no audit
+row but the access row a restricted namespace's reads leave. A continuation's lifetime is
+pinned in the unit tests with a fake clock: shortening the live setting here would expire
+the parked search pages of every case running beside it.
 
 Two cases read the receipts real reads write: a bot's listing of three mirrored copies is
-one request of three private receipts in the platform admin's view, and a person's read in
-a run names the persons its ledger row and its run name.
+one request of three private receipts, which a read with sign-in off lists, and a person's
+read in a run names the persons its ledger row and its run name.
 """
 
 from __future__ import annotations
@@ -200,6 +200,7 @@ def tokens(shape: dict[str, str]) -> dict[str, str]:
     return {
         "n1_admin": mint(ORG, [shape["n1"]], ["admin"], "n1-admin"),
         "n1_viewer": mint(ORG, [shape["n1"]], ["viewer"], "n1-viewer"),
+        "org_admin": _person_token(ORG, ["*"], ["org_admin"], "org-admin@example.com"),
         "platform": mint(ORG, ["*"], ["platform_admin"], "platform"),
         "other_org": mint(OTHER_ORG, ["*"], ["org_admin", "admin"], "other-admin"),
     }
@@ -232,9 +233,11 @@ def test_a_viewer_is_refused_and_the_namespaces_admin_served(
     assert all(row["store"] == "ordinary" for row in page.json()["rows"])
 
 
-def test_only_a_platform_admin_reads_the_private_receipts(
+def test_with_sign_in_on_no_caller_reads_the_private_receipts(
     control_plane_url: str, shape: dict[str, str], tokens: dict[str, str]
 ) -> None:
+    """Fails when a caller with sign-in on is shown a private receipt, or when an org
+    admin's org-level view misses an ordinary one, or a platform admin reads any."""
     # The reader filter keeps each page to this case's receipts, whatever other cases
     # write into the org and whenever they run.
     body = {"org": ORG, "actor": [shape["reader"]]}
@@ -243,15 +246,14 @@ def test_only_a_platform_admin_reads_the_private_receipts(
     assert {(row["store"], row["namespace"]) for row in admin["rows"]} == {
         ("ordinary", shape["n1"])
     }
-    platform = _post(control_plane_url, tokens["platform"], body).json()
-    assert platform["private_read"] is True
-    private = [row for row in platform["rows"] if row["store"] == "private"]
-    assert len(private) == 3
-    # A private receipt names no version and no hash, and its namespace as a code.
-    assert {row["namespace"] for row in private} == {"mirror"}
-    assert all(row["version"] is None and row["content_sha256"] is None for row in private)
-    ordinary = {row["namespace"] for row in platform["rows"] if row["store"] == "ordinary"}
-    assert ordinary == {shape["n1"], shape["n2"]}
+    org_admin = _post(control_plane_url, tokens["org_admin"], body)
+    assert org_admin.status_code == 200, org_admin.text
+    assert org_admin.json()["private_read"] is False
+    assert {(row["store"], row["namespace"]) for row in org_admin.json()["rows"]} == {
+        ("ordinary", shape["n1"]),
+        ("ordinary", shape["n2"]),
+    }
+    _refused(_post(control_plane_url, tokens["platform"], body))
 
 
 def test_each_filter_returns_exactly_the_rows_it_matches(
@@ -381,17 +383,16 @@ def test_reading_receipts_writes_no_audit_row(
 
 @dataclass(frozen=True)
 class Restricted:
-    """An org holding a restricted namespace that is no repository, an ordinary one and
-    a mirror's private receipts; its restricted namespace's admin (a direct admin grant
-    and a token naming it), an org admin holding only a direct viewer grant there and a
-    token naming it, and a platform admin holding none."""
+    """An org holding a restricted namespace that is no repository, an ordinary one and a
+    mirror's private receipts; its restricted namespace's admin (a direct admin grant and a
+    token naming it), and an org admin holding only a direct viewer grant there and a token
+    naming it."""
 
     org: str
     restricted: str
     plain: str
     admin: str
     org_admin: str
-    platform: str
     admin_subject: str
 
 
@@ -451,13 +452,6 @@ def restricted(ch_client: Any) -> Restricted:
         plain=plain,
         admin=_person_token(org, [r1], ["admin"], admin),
         org_admin=_person_token(org, ["*", r1], ["org_admin"], org_admin),
-        platform=mint_token(
-            subject="ar-platform",
-            org=org,
-            namespaces=["*"],
-            roles=["platform_admin"],
-            ttl_seconds=600,
-        ),  # fmt: skip
         admin_subject=admin,
     )
 
@@ -500,19 +494,6 @@ def test_an_org_admin_reads_no_restricted_namespace_it_only_views(
     assert restricted.plain in shown and restricted.restricted not in shown
     named = {"org": restricted.org, "namespace": restricted.restricted}
     _refused(_post(control_plane_url, restricted.org_admin, named))
-
-
-def test_a_platform_admin_reads_no_restricted_namespace_it_holds_no_grant_on(
-    control_plane_url: str, restricted: Restricted
-) -> None:
-    """Neither store's receipts of the restricted namespace are in the platform admin's
-    org-level view, while a mirror's private receipt is, as `mirror`."""
-    out = _post(control_plane_url, restricted.platform, {"org": restricted.org}).json()
-    assert out["private_read"] is True
-    ordinary = {row["namespace"] for row in out["rows"] if row["store"] == "ordinary"}
-    assert restricted.plain in ordinary and restricted.restricted not in ordinary
-    private = [row for row in out["rows"] if row["store"] == "private"]
-    assert [row["namespace"] for row in private] == ["mirror"]
 
 
 def test_an_org_admin_viewing_a_collection_reads_none_of_its_receipts(
@@ -640,7 +621,7 @@ def test_loom_call_reads_one_page_and_writes_no_audit_row(
 @pytest.mark.skip(reason="needs labelled reads, which no write path records")
 def test_a_labelled_read_in_a_collection_lists_only_as_a_private_receipt() -> None:
     """A read of a labelled item in a collection leaves its receipt in the private store
-    alone: the platform admin's page lists it as `private`, the collection admin's none."""
+    alone: a read with sign-in off lists it as `private`, the collection admin's none."""
 
 
 async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_receipts(
@@ -648,11 +629,11 @@ async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_r
 ) -> None:
     """Bot b1, acting for a person, lists a namespace whose mirrored source holds three
     copies anyone may read. The one request leaves three receipts in the private store, and
-    the platform admin's `audit.reads` by its request id lists exactly those rows, each
-    naming the bot, the person, no audience (a copy is never read for an audience), the
-    source and the credential mode of an indexed copy, under `mirror` with no version and
-    no hash. The handlers run here as the transport runs them, on a server that requires
-    auth, which is where a copy is served."""
+    `audit.reads` by its request id with sign-in off, the one read of that store, lists
+    exactly those rows, each naming the bot, the person, no audience (a copy is never read
+    for an audience), the source and the credential mode of an indexed copy, under `mirror`
+    with no version and no hash. The listing runs as the transport runs it, on a server that
+    requires auth, which is where a copy is served."""
     from server.auth import machines
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
@@ -686,15 +667,8 @@ async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_r
         is_service_account=True,
         impersonated_by="sa:b1",
     )
-    platform = AuthInfo(
-        subject="ops@example.com",
-        org=ORG,
-        namespaces=("*",),
-        roles=(Role.PLATFORM_ADMIN,),
-        is_service_account=False,
-    )
 
-    async def served(op: str, input: Any, auth: AuthInfo, request_id: str) -> Any:
+    async def served(op: str, input: Any, auth: AuthInfo | None, request_id: str) -> Any:
         """One request in a task of its own, as the transport runs it."""
 
         async def call() -> Any:
@@ -707,7 +681,7 @@ async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_r
 
     async def listed_by_request() -> Any:
         out = await served(
-            "audit.reads", AuditReadsInput(org=ORG, request_id=rid), platform, f"{rid}-audit"
+            "audit.reads", AuditReadsInput(org=ORG, request_id=rid), None, f"{rid}-audit"
         )
         return out if len(out.rows) == 3 else None
 
@@ -724,6 +698,7 @@ async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_r
         listing = await served(
             "knowledge.list", KnowledgeListInput(org=ORG, namespace=ns), bot, rid
         )
+        monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
         out = await eventually(listed_by_request, max_wait=30, description="three receipts")
         stored = await ch.query_all(
             "SELECT toString(receipt_id) AS id FROM loom.read_receipts_private"

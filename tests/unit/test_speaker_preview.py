@@ -495,8 +495,8 @@ async def test_an_org_admin_of_every_org_previews_no_speaker_across_namespaces(
     world: World,
 ) -> None:
     """An org admin administers its own org: a token of `*` that holds org_admin has no
-    org-wide view (`authz.org_wide_admin`), so a preview across its claim's namespaces, or
-    under `["*"]`, is refused, though it administers each of them by its claim."""
+    org-wide view (`authz.org_reach`), so a preview across its claim's namespaces, or under
+    `["*"]`, is refused, though it administers each of them by its claim."""
     world.admin_of = {"eng", "ops"}
     wide = replace(ORG_ADMIN, org="*")
     for named in (["eng", "ops"], ["*"]):
@@ -564,11 +564,15 @@ async def test_an_org_admin_is_refused_a_collection_it_may_not_read(world: World
     assert out.namespaces[0].namespace == collection
 
 
-async def test_a_platform_admin_previews_any_collection(world: World) -> None:
+async def test_a_platform_admin_previews_no_collection_without_an_admin_grant(
+    world: World,
+) -> None:
+    """Fails when a platform admin, which holds no role in the org, previews an erasure of a
+    collection it holds no admin grant on."""
     collection = f"{COLLECTION_PREFIX}team"
     world.admin_of = set()
-    out = await _preview(world, caller=PLATFORM_ADMIN, namespaces=[collection])
-    assert out.namespaces[0].namespace == collection
+    with pytest.raises(AuthInsufficientError, match=f"needs admin on '{collection}'"):
+        await _preview(world, caller=PLATFORM_ADMIN, namespaces=[collection])
 
 
 async def test_unknown_restricted_namespaces_refuse_the_org_wide_view(world: World) -> None:

@@ -145,6 +145,7 @@ UNPROJECTED: dict[str, str] = {
 # too, over tasks it serves as plain objects.
 PROJECTED: dict[str, type[BaseModel]] = {
     "AuditListInput": models_audit.AuditListRow,
+    "AuditMirrorPurgesInput": models_audit.AuditListRow,
     "RunListInput": run.RunRow,
     "ConversationThreadsInput": conversations.ConversationThreadSummary,
     "ConversationListSavedMessagesInput": conversations._SavedMessageHit,

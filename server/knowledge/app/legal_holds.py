@@ -1553,10 +1553,10 @@ async def _org_wide_scope(org: str) -> _ListScope:
     namespaces it holds no grant for, the repositories an org admin's reach does not cover
     and the collections it may not read."""
     auth = auth_context.current_auth()
-    if auth is not None and not authz.org_wide_admin(auth, org):
+    if auth is not None and not authz.org_reach(auth, org):
         raise AuthInsufficientError(
             "Listing legal holds across namespaces needs an org admin of org "
-            f"{quoted_name(org)} signed in itself, or a platform admin"
+            f"{quoted_name(org)} signed in itself"
         )
     scope = await auth_context.every_namespace_scope(org)
     if not scope.accessible:

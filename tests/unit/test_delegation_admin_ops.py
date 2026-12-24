@@ -79,7 +79,7 @@ class World:
         }
         self.roles = [("support", "writer"), ("secret", "viewer")]
         self.groups = frozenset({"group:support-team"})
-        self.view = OrgWideView(hidden=frozenset({"secret"}), readable=None)
+        self.view = OrgWideView(hidden=frozenset({"secret"}), readable=frozenset())
         self.set: list[dict[str, Any]] = []
         self.revoked: list[tuple[str, str, str]] = []
         self.listed: list[dict[str, Any]] = []
@@ -136,7 +136,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(consent, "set_admin", set_admin)
     monkeypatch.setattr(consent, "revoke_admin", revoke_admin)
     monkeypatch.setattr(consent, "admin_listing", admin_listing)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.admin and auth.org == org)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.admin and auth.org == org)
     return w
 
 

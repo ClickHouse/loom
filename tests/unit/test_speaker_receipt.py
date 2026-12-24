@@ -88,8 +88,7 @@ def test_a_mirror_lines_count_is_for_a_platform_admin_only() -> None:
     [
         ("scope", Role.ADMIN, "namespace_admin"),
         ("org", Role.ORG_ADMIN, "org_admin"),
-        ("org", Role.PLATFORM_ADMIN, "platform_admin"),
-        ("org", None, "platform_admin"),  # auth off
+        ("org", None, "platform_admin"),  # auth off: the deployment's own view
     ],
 )
 def test_the_scope_sentence_follows_the_requesters_view_whoever_reads_it(

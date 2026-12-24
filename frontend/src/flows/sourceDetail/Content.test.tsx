@@ -74,11 +74,12 @@ const LIST: KnowledgeSourceList = {
 
 /** The source's standing for each role of the matrix. */
 const CALLERS: Record<TestRole, SourceCaller> = {
-  viewer: { subject: "viewer", admin: false, writer: false, platformAdmin: false, closed: false },
-  writer: { subject: "writer", admin: false, writer: true, platformAdmin: false, closed: false },
-  admin: { subject: "admin", admin: true, writer: true, platformAdmin: false, closed: false },
-  org_admin: { subject: "org", admin: true, writer: true, platformAdmin: false, closed: false },
-  platform_admin: { subject: "platform", admin: true, writer: true, platformAdmin: true, closed: false },
+  viewer: { subject: "viewer", admin: false, writer: false, orgAdmin: false, closed: false },
+  writer: { subject: "writer", admin: false, writer: true, orgAdmin: false, closed: false },
+  admin: { subject: "admin", admin: true, writer: true, orgAdmin: false, closed: false },
+  org_admin: { subject: "org", admin: true, writer: true, orgAdmin: true, closed: false },
+  // A platform admin's sign-in counts as its member role at the place.
+  platform_admin: { subject: "platform", admin: false, writer: true, orgAdmin: false, closed: false },
 };
 
 const dialog = (caller: SourceCaller, detail = DETAIL, listed?: ExtractorListing, onChanged = () => {}) => {

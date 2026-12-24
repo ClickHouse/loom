@@ -1749,11 +1749,11 @@ bucket is empty) and `LOOM_LOAD_SOURCES=5000 LOOM_LOAD_DOCUMENTS=2` on the first
 
 ### The org-wide list
 
-`knowledge.source.list_org` answers an org or platform admin every source of the org, a
-page at a time ([every source's health](../features/knowledge.md#every-sources-health)).
-It skips the per-namespace gate, so its one guard is `authz.org_wide_admin`: a token of org
-`*` or of another org, a token with per-namespace roles and a delegated token are refused
-whatever their flat roles. The rows it may show are those of the caller's org-wide scope
+`knowledge.source.list_org` answers an org or platform admin every source of the org, a page
+at a time ([every source's health](../features/knowledge.md#every-sources-health)). It skips
+the per-namespace gate, so its one guard is `authz.org_reach`: a token of org `*` or of
+another org, a token with per-namespace roles and a delegated token are refused whatever
+their flat roles. The rows it may show are those of the caller's org-wide scope
 (`context.resolve_org_scope`): a restricted namespace only with a grant on it, and never a
 mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
 active rows outside the reserved and inactive namespaces, after the last page's
@@ -2440,32 +2440,31 @@ transport adds and removes nothing.
 
 ### The mirror
 
-A mirrored document is not stored in the source's namespace but in that namespace's
-mirror: a namespace named `acl-<24 random hex>`, made under the namespace's source lease
-with its first mirrored source and recorded in `loom.knowledge_mirrors` (org, namespace,
-mirror). The gate admits no token to a name of that form (`acl-[0-9a-f]{24}`):
-`check_authorized` and `CachedGate` refuse the name before any other rule, the auth-off
-return included, and `namespace.register` and `namespace.restore` refuse the form.
-`erasure.request` refuses an `acl-` name in its scope for every caller but a platform
-admin with auth on, and `erasure.export` for every caller; with auth off both refuse it
-for everyone. So no token searches, reads or exports a mirror, and the threat model's
-rows hold for every token. A platform admin's `audit.list` that names a namespace with
-`mirror_purges` also reaches the `knowledge.document.purged` rows of every mirror the
-namespace has had, a forgotten one included, each answered under the namespace with
-`mirror: true`, never under the mirror's name. A row names its document by the sha256 of its address, its cause and the
-pass that purged it (an erasure's id), so an operator can take the documents an erasure
-purged in a mirror out of backups and snapshots kept outside Loom. Every other caller,
-and every caller with auth off, is refused the field with the same 403 whatever the
-namespace. A mirror has no directory row and appears in no namespace
-listing or usage view; a deleted name keeps its mirror and counts as in use
-(`namespace_census.in_use`, with the same code as any other reason, whatever the mirror
-holds) until a namespace erasure, or the mirror-erase command, writes its
-`loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after the
-mirror's rows (the row holds names only), so an erased name can be registered again and
-gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror
-it had, a new owner's erasure included, since the registry keeps them. The migration
-that enables the refusal first looks for namespaces of the reserved form, registered or
-holding rows, and refuses to run, naming them, if it finds any.
+A mirrored document is not stored in the source's namespace but in that namespace's mirror:
+a namespace named `acl-<24 random hex>`, made under the namespace's source lease with its
+first mirrored source and recorded in `loom.knowledge_mirrors` (org, namespace, mirror). The
+gate admits no token to a name of that form (`acl-[0-9a-f]{24}`): `check_authorized` and
+`CachedGate` refuse the name before any other rule, the auth-off return included, and
+`namespace.register` and `namespace.restore` refuse the form. `erasure.request` and
+`erasure.export` refuse an `acl-` name in their scope for every caller, a platform admin
+included, with auth on or off: a mirror goes with its namespace. So no token searches,
+reads, exports or erases a mirror by name, and the threat model's rows hold for every token.
+A platform admin's `audit.mirror_purges` that names a namespace reaches the
+`knowledge.document.purged` rows of every mirror the namespace has had, a forgotten one
+included, each answered under the namespace with `mirror: true`, never under the mirror's
+name. A row names its document by the sha256 of its address, its cause and the pass that
+purged it (an erasure's id), so an operator can take the documents an erasure purged in a
+mirror out of backups and snapshots kept outside Loom. Every other caller, and every caller
+with auth off, is refused the op with the same 403 whatever the namespace. A mirror has no
+directory row and appears in no namespace listing or usage view; a deleted name keeps its
+mirror and counts as in use (`namespace_census.in_use`, with the same code as any other
+reason, whatever the mirror holds) until a namespace erasure, or the mirror-erase command,
+writes its `loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after
+the mirror's rows (the row holds names only), so an erased name can be registered again and
+gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror it
+had, a new owner's erasure included, since the registry keeps them. The migration that
+enables the refusal first looks for namespaces of the reserved form, registered or holding
+rows, and refuses to run, naming them, if it finds any.
 
 A [permission list](#the-permission-list) is stored only in a mirror: in any other
 namespace every reader of the namespace would read the document. The row builder
@@ -3419,7 +3418,7 @@ against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised 
 | A person leaves the org and their connected sources keep syncing                  | SCIM deactivation and disconnect stop the sources and clear the credential, then revoke it at the store; each turn's owner check skips a source whose owner is revoked, deactivated or no longer a writer.                                                                                                                                                                                                                                                                                                                              | `server/auth/scim.py`; the sync's turn                                                 |
 | A crawl reads more than its registrant meant, or can write                        | An org-wide role to register, update, rotate, check, sync or remove; the probe requires the store to refuse a write scope; subjects and scopes in the audit row.                                                                                                                                                                                                                                                                                                                                                                        | the crawl probe; `loom.audit_log`                                                      |
 | An id-addressed read confirms a mirrored document exists                          | `get`, `outline`, `download` and the inspects answer `found=false` or leave out an address the reader may not see.                                                                                                                                                                                                                                                                                                                                                                                                                      | the mirror legs                                                                        |
-| A viewer or admin learns what a mirror holds from an op that is not a checked leg | A source's probe, status and `remove`, and an erasure's receipt, answer codes for a mirror; its counts, and the purge rows `audit.list` answers under its namespace (`mirror_purges`), go to a platform admin only.                                                                                                                                                                                                                                                                                                                     | the source ops; the erasure handlers; `audit.list`                                     |
+| A viewer or admin learns what a mirror holds from an op that is not a checked leg | A source's probe, status and `remove`, and an erasure's receipt, answer codes for a mirror; its counts, and the purge rows `audit.mirror_purges` answers under its namespace, go to a platform admin only.                                                                                                                                                                                                                                                                                                                              | the source ops; the erasure handlers; `audit.mirror_purges`                            |
 | A new read path shows mirrored documents to everyone                              | Mirrored documents live in a namespace no grant opens and no listing names; a path that does not read the mirror shows none, and no org-wide scope names an `acl-` namespace.                                                                                                                                                                                                                                                                                                                                                           | `check_authorized` (`acl-[0-9a-f]{24}`); the scope helpers ([the mirror](#the-mirror)) |
 | An older build shows mirrored documents                                           | N-1 has no mirror leg, but its org-wide reads return `acl-` rows and so hand out a mirror's name, and its gate admits a wildcard admin token that names it. So no N-1 may serve while a mirror holds rows: the new modes wait for N everywhere, the rollback procedure erases the mirrors with every replica stopped first, and N reports an N-1 heartbeat while a mirror holds rows. An N-1 replica started without that procedure (a bare `helm rollback`) exposes mirror text to an org admin; that residual rests on the procedure. | the rollback procedure; `loom doctor`                                                  |
 | A mirrored document's text reaches every reader through a derived row             | Decision mining and dataset extraction skip mirrored documents; a request that touches a mirror writes nothing derived from it outside the mirror.                                                                                                                                                                                                                                                                                                                                                                                      | the sync; the mark                                                                     |
@@ -5377,13 +5376,11 @@ Each implementing pull request lists its own; these pin the model:
     reader's `get`, `search` and `ask`.
   - An erased namespace's name registered again with a new mirror.
   - N reporting a below-schema heartbeat while a mirror holds rows.
-  - `audit.list` with `mirror_purges` refusing a namespace admin, an org admin and a
-    viewer with one 403 for every namespace before any read, a platform admin with auth
-    off, and a call that names no namespace; answering a platform admin the purge rows
-    of a live and a forgotten mirror under the namespace with `mirror: true`, every
-    field as written and no mirror's name, without the mirror's other rows or another
-    namespace's mirror; keeping `mirror` under a `fields` projection; and answering a
-    namespace the gate refuses as one that holds nothing
+  - `audit.mirror_purges` refusing a namespace admin, an org admin and a viewer with one 403
+    for every namespace before any read, and a platform admin with auth off; answering a
+    platform admin the purge rows of a live and a forgotten mirror under the namespace with
+    `mirror: true`, every field as written and no mirror's name, without the mirror's other
+    rows or another namespace's mirror; and keeping `mirror` under a `fields` projection
     (`tests/unit/test_audit_mirror_purges.py`).
 - Unit: the list and who may read:
   - The access rule of each kind, mode and `access` under both switches, a worker row

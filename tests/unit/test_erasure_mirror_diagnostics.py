@@ -130,7 +130,7 @@ async def test_a_mirrored_request_keeps_no_counts_in_an_idempotent_answer(
     registry: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(context, "current_auth", lambda: _reader(platform=True))
+    monkeypatch.setattr(context, "current_auth", lambda: _reader())
     row = _status_row()
 
     async def begin(value: Any) -> Any:

@@ -17,8 +17,8 @@ async def private_candidates_visible(org: str, namespace: str) -> bool:
 async def private_candidates_visible_in(org: str, namespaces: Sequence[str]) -> list[str]:
     """Those of `namespaces`, in order, whose private candidates (`PRIVATE_CANDIDATE_KINDS`)
     the caller reads: only a namespace admin does. Asked through one gate, it reads the
-    caller's grants once. For a platform admin's checks that no claim or grant covers, it
-    reads the org's repository registry once when it asks about two or more namespaces
+    caller's grants once. For an org admin's checks that no claim or grant covers, it reads
+    the org's repository registry once when it asks about two or more namespaces
     (`repositories_read_once`)."""
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth

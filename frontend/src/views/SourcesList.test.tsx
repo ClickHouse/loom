@@ -2012,7 +2012,7 @@ describe("SourcesList", () => {
     };
     const HELD_LINE =
       "12 of 40 documents are no longer listed at the source. Loom kept them, because a listing that drops this many at once is not trusted. They stay searchable until a full sync lists them again or someone accepts the loss.";
-    const ONLY = "Only sa:host-control, who assigned this source, or a platform administrator can accept the loss.";
+    const ONLY = "Only sa:host-control, who assigned this source, or an org admin can accept the loss.";
     const labels = (menu: HTMLElement) =>
       within(menu)
         .getAllByRole("menuitem")
@@ -2205,7 +2205,7 @@ describe("SourcesList", () => {
       const dialog = await openDialog();
       await userEvent.click(within(dialog).getByRole("button", { name: "Accept and sync" }));
       expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-        "Only alice, who assigned this source, or a platform administrator can accept the loss. Nothing was changed.",
+        "Only alice, who assigned this source, or an org admin can accept the loss. Nothing was changed.",
       );
       expect(screen.getByRole("dialog", { name: "Accept the loss of 12 documents?" })).toBeInTheDocument();
       expect(toast).not.toHaveBeenCalled();

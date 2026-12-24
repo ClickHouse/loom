@@ -243,7 +243,7 @@ def env(monkeypatch):
     async def listing_gates(auth: Any, org: str, namespaces: Any = None) -> dict[str, Any]:
         return {ns: gates[ns] for ns in namespaces or () if ns in gates}
 
-    async def scope_refusal(message: str, *a: Any) -> AuthInsufficientError:
+    def scope_refusal(message: str) -> AuthInsufficientError:
         return AuthInsufficientError(message)
 
     async def contract_edges(org: str, members: list[str], *, limit: int) -> list[ContractEdge]:

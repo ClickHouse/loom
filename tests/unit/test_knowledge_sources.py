@@ -46,7 +46,6 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRotateInput,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
-    SourceRetirements,
 )
 from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
@@ -1041,64 +1040,21 @@ def test_inspect_shows_an_admin_how_the_source_s_documents_were_retired(
 
 
 @pytest.mark.parametrize("platform_admin", [False, True])
-def test_a_mirrored_source_s_retirements_are_a_platform_admin_s_alone(
+def test_a_mirrored_source_s_retirements_are_shown_to_nobody(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, platform_admin: bool
 ) -> None:
-    """Fails when an admin of the namespace who is no platform admin is shown how a
-    mirrored source's copies were retired, or when they are read outside its mirror,
-    which the registry row does not name."""
-    from server.knowledge.app import mirrors
-
+    """Fails when an admin of the namespace, or a platform admin, is shown how a mirrored
+    source's copies were retired: the counts tell of copies the caller may not read."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
-
-    async def live_mirror(org: str, ns: str) -> str:
-        assert (org, ns) == (ORG, NS)
-        return "mirror-of-the-namespace"
-
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     reads, admin_of = _retirement_reads(monkeypatch)
     admin_of[NS] = True  # an admin of the namespace either way
     monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: platform_admin)
-    src = fake.rows[key]
     output = SimpleNamespace(retirements=None)
     viewer = app._WorkerViewer(app._Caller())
-    asyncio.run(app._fill_retirements(src, output, viewer))  # type: ignore[arg-type]
-    if not platform_admin:
-        assert output.retirements is None and reads == []
-        return
-    assert output.retirements is not None
-    assert {r[2] for r in reads} == {"mirror-of-the-namespace"}
-
-
-def test_a_mirrored_source_with_no_mirror_yet_has_retired_nothing(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a mirrored source whose namespace has no mirror yet, so nothing synced
-    or retired, is read anyway or noted as a failed read."""
-    from server.knowledge.app import mirrors
-
-    asyncio.run(app.handle_knowledge_source_add(_add()))
-    key = (ORG, NS, "design-decks")
-    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
-
-    async def live_mirror(org: str, ns: str) -> str:
-        return ""
-
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
-    reads, _ = _retirement_reads(monkeypatch)
-    monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
-    output = SimpleNamespace(retirements=None)
-
-    async def fill() -> list[str]:
-        degradations.begin()
-        viewer = app._WorkerViewer(app._Caller())
-        await app._fill_retirements(fake.rows[key], output, viewer)  # type: ignore[arg-type]
-        return degradations.current()
-
-    assert asyncio.run(fill()) == [] and reads == []
-    assert output.retirements == SourceRetirements(days=app.RETIREMENT_WINDOW_DAYS)
+    asyncio.run(app._fill_retirements(fake.rows[key], output, viewer))  # type: ignore[arg-type]
+    assert output.retirements is None and reads == []
 
 
 def test_inspect_counts_a_meeting_source_s_documents_by_their_turn_maps(fake: _Store) -> None:

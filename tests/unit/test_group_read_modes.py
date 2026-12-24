@@ -100,9 +100,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> None:
             if ns in indexed
         }
 
-    async def scope_refusal(
-        message: str, required_role: Any, org: str, *namespaces: str
-    ) -> AuthInsufficientError:
+    def scope_refusal(message: str) -> AuthInsufficientError:
         return AuthInsufficientError(message)
 
     monkeypatch.setattr(store, "groups_of_org", groups_of_org)

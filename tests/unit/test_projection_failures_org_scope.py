@@ -1,10 +1,10 @@
 """The projection-failure ops read and change only namespaces in the caller's org scope.
 
 `ops.projection_failures.*` skip the transport's namespace gate (an admin lists a whole
-org), so the handlers narrow every statement by `resolve_org_scope`: a restricted
-namespace the caller holds no grant and claim for stays out, for org and platform
-admins too (docs/architecture/security.md, restricted namespaces). CH-free, but for the
-case that runs the resolving mutation on the `clickhouse` binary.
+org), so the handlers narrow every statement by `resolve_org_scope`: a restricted namespace
+the caller holds no grant and claim for stays out, for org admins too
+(docs/architecture/security.md, restricted namespaces), and a platform admin reads none.
+CH-free, but for the case that runs the resolving mutation on the `clickhouse` binary.
 """
 
 from __future__ import annotations
@@ -327,10 +327,11 @@ async def test_the_corpus_scope_is_the_one_the_builder_makes(
 
 
 @pytest.mark.asyncio
-async def test_a_platform_admin_is_held_to_the_restricted_rule_too(
+async def test_a_platform_admin_reads_none_of_an_org_s_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A platform admin reads every collection but no restricted namespace it cannot read."""
+    """Fails when a platform admin, which holds no role in the org, reads a projection
+    failure of it."""
     import server.auth.context as ctx
     from server.insights.api.models_ops import ProjectionFailureListInput
     from server.insights.app.ops import handle_projection_failures_list
@@ -343,20 +344,12 @@ async def test_a_platform_admin_is_held_to_the_restricted_rule_too(
         is_service_account=False,
     )
     monkeypatch.setattr(ctx, "current_auth", lambda: platform)
-
-    async def hidden(org: str) -> list[str]:
-        return ["restricted-ns"]
-
-    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", hidden)
     ch = (
         RecordingCH()
-        # the gate reads the admin's grants for the namespace its claim names
         .on("FROM loom.namespace_grants", [])
         .on("FROM loom.memory_projection_failures", [])
         .install(monkeypatch, "server.memory.app.projection_failures")
     )
-    await handle_projection_failures_list(ProjectionFailureListInput(org="dev"))
-    (call,) = ch.calls
-    assert "namespace NOT IN {ns_hidden:Array(String)}" in call.sql
-    assert call.params["ns_hidden"] == ["restricted-ns"]
-    assert "col_prefix" not in call.params
+    out = await handle_projection_failures_list(ProjectionFailureListInput(org="dev"))
+    assert out.rows == []
+    assert not [c for c in ch.calls if "memory_projection_failures" in c.sql]

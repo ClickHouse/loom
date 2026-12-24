@@ -908,7 +908,7 @@ describe("a navigation leaves a place for Back to restore", () => {
   });
 });
 
-describe("savePick: a pick only platform reach opens stays in the browser", () => {
+describe("savePick: a pick only an org admin's reach opens stays in the browser", () => {
   const row = (namespace: string, status = "active", role = "writer") => ({ namespace, role, status, kind: "memory" });
   const as = (roles: string[]) => ({
     authenticated: true,
@@ -916,6 +916,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     org: "dev",
     namespaces: ["own", "outlived"],
     roles,
+    reads_org: roles.includes("ORG_ADMIN"),
   });
   // list_mine answers `listed` (or fails); each me/set-default-namespace body is recorded.
   const serve = (listed: unknown[] | "failing") => {
@@ -943,7 +944,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("saves an account's pick server-side at once when it holds no platform admin role", async () => {
+  it("saves an account's pick server-side at once when it holds no org admin role", async () => {
     const seen = serve([]);
     useStore.setState({ whoami: as(["ADMIN"]) as never, identity: here });
     savePick("unlisted");
@@ -955,11 +956,11 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     ]);
   });
 
-  it("saves a platform admin's pick server-side only where a fresh list_mine has an active row for it", async () => {
+  it("saves an org admin's pick server-side only where a fresh list_mine has an active row for it", async () => {
     // "own" is a live claim (a token row); "outlived" a claim whose grant went, so list_mine omits it.
     const seen = serve([row("own", "active", "jwt"), row("joined"), row("waiting", "pending")]);
     useStore.setState({
-      whoami: as(["PLATFORM_ADMIN"]) as never,
+      whoami: as(["ORG_ADMIN"]) as never,
       identity: here,
       // Read at boot: the grant on "left" has since been left or revoked.
       myNamespaces: [row("left")] as never,
@@ -993,16 +994,16 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     }
   });
 
-  it("keeps a platform admin's pick in the browser when list_mine fails", async () => {
+  it("keeps an org admin's pick in the browser when list_mine fails", async () => {
     const seen = serve("failing");
-    useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
+    useStore.setState({ whoami: as(["ORG_ADMIN"]) as never, identity: here });
     savePick("own");
     await settle();
     expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual(["own", [], 1]);
   });
 });
 
-describe("losing the platform admin role", () => {
+describe("losing an org admin's reach", () => {
   afterEach(() => useStore.setState({ whoami: null, myNamespaces: null, reachedNamespaces: [] }));
 
   it("drops only the reached rows, keeping a grant list_mine later named on the same namespace", () => {
@@ -1010,7 +1011,11 @@ describe("losing the platform admin role", () => {
     const grant = { namespace: "group-b", role: "writer", status: "active" } as never;
     const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
     const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
-    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: [own], reachedNamespaces: [] });
+    useStore.setState({
+      whoami: { ...who, roles: ["ORG_ADMIN"], reads_org: true },
+      myNamespaces: [own],
+      reachedNamespaces: [],
+    });
     useStore.getState().addReachedNamespace(reached);
     // A grant arrived since: list_mine now names group-b, so its own row stands.
     useStore.getState().setMyNamespaces([own, grant]);
@@ -1026,7 +1031,11 @@ describe("losing the platform admin role", () => {
     ];
     const mine: MineRows = Object.assign([own], { token_roles_read: false, completes_registration: completes });
     const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
-    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: mine, reachedNamespaces: [] });
+    useStore.setState({
+      whoami: { ...who, roles: ["ORG_ADMIN"], reads_org: true },
+      myNamespaces: mine,
+      reachedNamespaces: [],
+    });
     useStore.getState().addReachedNamespace(reached);
     expect(useStore.getState().myNamespaces).toContain(reached);
     useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });

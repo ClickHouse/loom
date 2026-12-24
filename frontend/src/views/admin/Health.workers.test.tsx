@@ -911,21 +911,21 @@ describe("Health tabs", () => {
   });
 
   it("has a tab per question, and Sources for whoever administers a source", () => {
-    as(["PLATFORM_ADMIN"]);
+    as(["ORG_ADMIN", "PLATFORM_ADMIN"]);
     render(<Health />);
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Is it working", "Is it good", "Sources"]);
   });
 
   // Fails when the Sources tab shows to a role that reads no source's health, or hides from
   // one that administers a namespace.
-  it("shows Sources to a namespace, org or platform admin, never to a viewer or writer", async () => {
+  it("shows Sources to a namespace or org admin, never to a viewer, a writer or a platform admin", async () => {
     useStore.setState({ identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
     await renderAsRoles(
       () => <Health />,
       ["viewer", "writer", "admin", "org_admin", "platform_admin"],
       (role, view) => {
         const shown = view.queryByRole("tab", { name: "Sources" }) !== null;
-        expect([role, shown]).toEqual([role, role !== "viewer" && role !== "writer"]);
+        expect([role, shown]).toEqual([role, role === "admin" || role === "org_admin"]);
       },
     );
   });
@@ -993,6 +993,19 @@ describe("Health tabs", () => {
     expect(paths().some((u) => /workers\.status|projection_failures/.test(u))).toBe(false);
   });
 
+  // The platform role counts at no org check: its claim alone opens the workers and no
+  // section of the org.
+  it("a PLATFORM_ADMIN claim alone opens on the workers, without the projection failures or the operation mix", async () => {
+    as(["PLATFORM_ADMIN"]);
+    render(<Health />);
+    expect(heading("Background workers")).toBeInTheDocument();
+    expect(heading("Writes not fully indexed")).toBeNull();
+    fireEvent.mouseDown(tab("Is it good"));
+    expect(heading("How agents use memory")).toBeNull();
+    await settle();
+    expect(paths().some((u) => u.includes("projection_failures"))).toBe(false);
+  });
+
   it("an ORG_ADMIN claim opens on the projection failures, without the workers, and never reads workers.status", async () => {
     as(["ORG_ADMIN"]);
     render(<Health />);
@@ -1013,7 +1026,7 @@ describe("Health tabs", () => {
   });
 
   it("reads the open tab's sections alone: Is it good reads nothing until it opens", async () => {
-    as(["PLATFORM_ADMIN"]);
+    as(["ORG_ADMIN", "PLATFORM_ADMIN"]);
     render(<Health />);
     await settle();
     expect(paths()).toEqual(expect.arrayContaining(["/v1/admin/workers.status", "/v1/ops.projection_failures.list"]));
@@ -1029,7 +1042,7 @@ describe("Health tabs", () => {
   });
 
   it("with every worker healthy and no projection failure, Is it working is two one-line all-clears and folded repairs", async () => {
-    as(["PLATFORM_ADMIN"]);
+    as(["ORG_ADMIN", "PLATFORM_ADMIN"]);
     respond({ rows: [], workers: { embedding_worker: healthy } });
     render(<Health />);
     expect(tab("Is it working")).toHaveAttribute("aria-selected", "true");
@@ -1066,7 +1079,7 @@ describe("Health tabs", () => {
     ["opmix", "Is it good", "How agents use memory"],
     ["namespace", "Is it good", "This namespace's memory"],
   ])("?tab=%s opens %s scrolled to its section", (value, tabName, title) => {
-    as(["PLATFORM_ADMIN"]);
+    as(["ORG_ADMIN", "PLATFORM_ADMIN"]);
     window.history.replaceState(null, "", `/admin/health?tab=${value}`);
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
     render(<Health />);

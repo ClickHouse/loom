@@ -76,15 +76,16 @@ class _World:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
-    """`erasure.request` on MCP with its own handler, called by a platform admin, whose
-    role alone admits every scope. The saga's registration, where the handler writes the
-    ledger row, records the request and stops the call there."""
+    """`erasure.request` on MCP with its own handler, called by an org admin of the org on
+    its own token, whose reach admits every scope (`authz.org_reach`). The saga's
+    registration, where the handler writes the ledger row, records the request and stops the
+    call there."""
     tokens = serve_probe(monkeypatch)["tokens"]
     tokens["root"] = AuthInfo(
         subject="root",
         org=ORG,
         namespaces=("*",),
-        roles=(Role.PLATFORM_ADMIN,),
+        roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
     seen = _World(reached=[], registered=[], tokens=tokens)

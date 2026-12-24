@@ -71,15 +71,15 @@ class ErasureRequestInput(BaseModel):
     scope_type: ScopeType
     # The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or
     # {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ...,
-    # "session_id": ...}, whose session id is never "-"; only a platform admin with auth on
-    # may name a mirror, a code store or a derived shadow (`acl-` or `crs-` and 24 hex digits,
-    # or a name ending in `~derived`), and no session scope does. A list is one saga, one
-    # mutation per table. For `speaker`, the JSON the preview's answer builds
-    # (`loom.erasure.speaker_request_from_preview`): preview_id, namespaces, identifiers,
-    # selection (only the documents left out or narrowed; every other document the preview
-    # listed keeps the names it selected), titles, include_naming_decisions and retitle_later;
-    # the ledger stores it hashed. A preview_turns key is accepted, never read, and named in
-    # `ignored_args`. A later minor release changes the `speaker` JSON further
+    # "session_id": ...}, whose session id is never "-"; no caller names a mirror, a code
+    # store or a derived shadow (`acl-` or `crs-` and 24 hex digits, or a name ending in
+    # `~derived`). A list is one saga, one mutation per table. For `speaker`, the JSON the
+    # preview's answer builds (`loom.erasure.speaker_request_from_preview`): preview_id,
+    # namespaces, identifiers, selection (only the documents left out or narrowed; every
+    # other document the preview listed keeps the names it selected), titles,
+    # include_naming_decisions and retitle_later; the ledger stores it hashed. A
+    # preview_turns key is accepted, never read, and named in `ignored_args`. A later minor
+    # release changes the `speaker` JSON further
     # (docs/operations/upgrades.md#the-speaker-erasure-request).
     scope_value: str
     requester: str = Field(..., description="email or service account that requested the erasure")

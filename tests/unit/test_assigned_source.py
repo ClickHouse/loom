@@ -1124,16 +1124,23 @@ def test_a_removal_that_retires_copies_is_priced_as_its_own_shape(registry: _Reg
     "caller",
     [
         principal("admin", subject="sa:other-admin", namespaces=(HOME,)),
-        principal("admin", "org_admin", subject="sa:org-admin", namespaces=(HOME,)),
         principal("admin", subject=WORKER, namespaces=(HOME,)),
-        # A platform admin's role on a token another subject acts through is not its own.
+        principal("org_admin", subject="sa:other-org-admin", org="other", namespaces=("*",)),
+        # An operations role: the source is the org's content.
+        principal("platform_admin", subject="sa:operator", namespaces=()),
         principal(
             "platform_admin", subject="sa:operator", namespaces=(), impersonated_by="sa:gateway"
         ),
     ],
-    ids=["namespace-admin", "org-admin", "worker-subject", "delegated-platform-admin"],
+    ids=[
+        "namespace-admin",
+        "worker-subject",
+        "another-orgs-admin",
+        "platform-admin",
+        "delegated-platform-admin",
+    ],
 )
-def test_only_the_registrant_or_an_operator_removes_an_assigned_source(
+def test_only_the_registrant_or_an_org_admin_removes_an_assigned_source(
     registry: _Registry, caller: Any
 ) -> None:
     source_id = _assign().source_id
@@ -1144,15 +1151,15 @@ def test_only_the_registrant_or_an_operator_removes_an_assigned_source(
     assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
     # The refusal names the subject that assigned the source and who else removes it.
     assert refused.value.message.startswith(
-        f"source 'notes' is managed by {HOST}; only that subject or a platform "
-        "administrator removes it"
+        f"source 'notes' is managed by {HOST}; only that subject or an org admin of the org "
+        "removes it"
     )
     # Nothing was written: the row is active, nothing is queued and the copy is live.
     assert registry.rows["notes"].active and len(registry.written) == 1
     assert registry.queue == {} and len(registry.documents) == 1
-    # The deployment's operator removes it, as the subject that assigned it does.
-    operator = principal("platform_admin", subject="sa:operator", namespaces=())
-    assert _remove(operator).documents_pending == 0
+    # An org admin of the org removes it, as the subject that assigned it does.
+    org_admin = principal("admin", "org_admin", subject="sa:org-admin", namespaces=(HOME,))
+    assert _remove(org_admin).documents_pending == 0
     assert registry.rows["notes"].active is False and source_id in registry.queue
 
 

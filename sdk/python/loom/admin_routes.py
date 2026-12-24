@@ -44,7 +44,7 @@ class AdminRoutes:
         )
 
     async def bots_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.list` (org_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`)."""
+        """`POST /v1/admin/bots.list` (org_admin or platform_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.list", json=body or {}
         )
@@ -157,6 +157,12 @@ class AdminRoutes:
             "POST", "/v1/admin/consumers", json=body or {}
         )
 
+    async def credentials_list(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/credentials.list` (platform_admin). `credentials.list` of the whole deployment (`scope` deployment), for a platform admin: the deployment's own credentials, and of every org's only those its view holds, as the op lists them."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/credentials.list", json=body or {}
+        )
+
     async def events_tail(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/events.tail` (platform_admin). Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read."""
         return await self._agent.transport.request_json(
@@ -167,6 +173,12 @@ class AdminRoutes:
         """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/fleet.cost", json=body or {}
+        )
+
+    async def model_calls_set(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/model_calls.set` (platform_admin). `org.set_model_calls` as the operator sends it, a cost and abuse switch: a platform admin also locks or unlocks the setting (`locked`), and switches a locked org back on."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/model_calls.set", json=body or {}
         )
 
     async def model_configuration_status(self, params: dict[str, Any] | None = None) -> Any:

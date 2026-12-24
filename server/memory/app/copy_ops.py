@@ -335,12 +335,9 @@ async def handle_memory_cross_promote(
         if not await row_in_scope(
             input.from_org, ns, _Role.ADMIN, files_row=ns == input.to_namespace
         ):
-            raise await scope_refusal(
+            raise scope_refusal(
                 f"{quoted_name(caller)} is not an admin of "
-                f"{quoted_scope(input.from_org, ns)}; cannot cross-promote",
-                _Role.ADMIN,
-                input.from_org,
-                ns,
+                f"{quoted_scope(input.from_org, ns)}; cannot cross-promote"
             )
     # A copy starts its target as a first write does, judged once the caller may write it.
     await refuse_new_name(input.from_org, input.to_namespace)
@@ -455,20 +452,14 @@ async def handle_memory_copy_to(
     # from injecting into a namespace they can't write), by the canonical
     # check: a scoped token's ns_roles entry is its ceiling there.
     if not await row_in_scope(input.from_org, input.from_namespace, _Role.VIEWER):
-        raise await scope_refusal(
+        raise scope_refusal(
             f"{quoted_name(caller)} cannot read "
-            f"{quoted_scope(input.from_org, input.from_namespace)}; cannot copy from it",
-            _Role.VIEWER,
-            input.from_org,
-            input.from_namespace,
+            f"{quoted_scope(input.from_org, input.from_namespace)}; cannot copy from it"
         )
     if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER, files_row=True):
-        raise await scope_refusal(
+        raise scope_refusal(
             f"{quoted_name(caller)} is not a writer of "
-            f"{quoted_scope(input.from_org, input.to_namespace)}; cannot copy into it",
-            _Role.WRITER,
-            input.from_org,
-            input.to_namespace,
+            f"{quoted_scope(input.from_org, input.to_namespace)}; cannot copy into it"
         )
     # A copy starts its target as a first write does, judged once the caller may write it.
     await refuse_new_name(input.from_org, input.to_namespace)

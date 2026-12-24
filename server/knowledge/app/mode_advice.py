@@ -430,9 +430,9 @@ def card_advice(
     admin: bool,
     applicable: bool,
 ) -> ModeAdvice | None:
-    """The newest generation's moves that still apply (`holds`) against each data set's
-    mode now (`at`), with when their figures were read, the figures to a namespace or
-    platform admin (`admin`) alone; None when none does."""
+    """The newest generation's moves that still apply (`holds`) against each data set's mode
+    now (`at`), with when their figures were read, the figures to a namespace admin
+    (`admin`) alone; None when none does."""
     advice = _advice(row)
     if advice is None or advice.read_at is None:
         return None

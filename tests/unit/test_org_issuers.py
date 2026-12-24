@@ -46,11 +46,17 @@ _GLOBEX_PRIVATE, _GLOBEX_PUBLIC = end_user_issuer.new_key()
 
 
 @pytest.fixture(autouse=True)
-def _platform_admin():
-    """These ops change how the org's people sign in: a platform admin calls them here
-    (`org_admin.own_authority`)."""
-    with acting_as(principal("PLATFORM_ADMIN", service_account=False)):
+def _org_admin():
+    """These ops change how the org's people sign in: an org admin of the org, signed in
+    itself, calls them here (`org_admin.own_authority`)."""
+    with acting_as(principal("ORG_ADMIN", service_account=False)):
         yield
+
+
+def _admin_of(org: str) -> Any:
+    """An org admin of `org`, signed in itself, for a call in another org than the one the
+    fixture acts in."""
+    return acting_as(principal("ORG_ADMIN", org=org, service_account=False))
 
 
 def _jwk(public_pem: str) -> dict[str, Any]:
@@ -319,7 +325,8 @@ async def test_an_org_registers_at_most_twenty_issuers(table: _Table) -> None:
     # A change of one it has is no new issuer, and another org has its own count.
     out = await handlers.handle_set(_set(issuer="https://chat-0.acme.example", enabled=False))
     assert len(out.issuers) == org_issuers.MAX_PER_ORG
-    assert (await handlers.handle_set(_set(org="globex"))).issuers[0].issuer == ISSUER
+    with _admin_of("globex"):
+        assert (await handlers.handle_set(_set(org="globex"))).issuers[0].issuer == ISSUER
 
 
 @pytest.mark.parametrize("issuer", ["\u804a" * 1024, "https://chat .example", "x" * 1025])
@@ -391,7 +398,8 @@ async def test_an_orgs_issuer_signs_its_users_tokens_for_that_org_alone(
         await authenticate_token(_token("globex"))
     assert org_issuers._ROWS not in table.statements[sent:]
     # globex registers the same issuer at its own keys: acme's key signs nothing there.
-    await handlers.handle_set(_set(org="globex", jwks_url=GLOBEX_JWKS))
+    with _admin_of("globex"):
+        await handlers.handle_set(_set(org="globex", jwks_url=GLOBEX_JWKS))
     with pytest.raises(TokenError, match="invalid token"):
         await authenticate_token(_token("globex"))
     assert (await authenticate_token(_token("globex", private=_GLOBEX_PRIVATE))).org == "globex"
@@ -586,7 +594,8 @@ async def test_one_orgs_conditions_hold_for_its_issuer_alone(
     table: _Table, keys: list[tuple[str, bool]], fleet: list[bool]
 ) -> None:
     await handlers.handle_set(_set(required_claims={"azp": "app-1"}))
-    await handlers.handle_set(_set(org="globex", jwks_url=GLOBEX_JWKS))
+    with _admin_of("globex"):
+        await handlers.handle_set(_set(org="globex", jwks_url=GLOBEX_JWKS))
     globex = _token("globex", private=_GLOBEX_PRIVATE)
     assert (await authenticate_token(globex)).org == "globex"
     with pytest.raises(TokenError) as e:

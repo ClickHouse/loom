@@ -782,7 +782,7 @@ def issuer(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.auth import org_view
 
     async def view(auth: Any, org: str, **_: Any) -> org_view.OrgWideView | None:
-        return org_view.OrgWideView(hidden=frozenset({"secret"}), readable=None)
+        return org_view.OrgWideView(hidden=frozenset({"secret"}), readable=frozenset())
 
     monkeypatch.setattr(settings, "oauth_issuer", BASE)
     monkeypatch.setattr(org_view, "org_wide_view", view)

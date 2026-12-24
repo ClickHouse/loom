@@ -340,7 +340,7 @@ async def handler(input, caller, auth, row, refused, owner):
     if b:
         raise PermissionError(f"repr {namespaces[0]!r}")
     if c:
-        raise await scope_refusal(f"an attribute {input.from_namespace}", role, org)
+        raise scope_refusal(f"an attribute {input.from_namespace}")
     if d:
         raise ValidationError(f"a join {', '.join(sorted(input.repos))}")
     if e:

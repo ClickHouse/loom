@@ -185,15 +185,15 @@ def test_a_dry_run_of_kind_bench_on_a_registered_namespace_answers_its_preview(
 def test_the_same_call_over_mcp_answers_the_refusal(
     monkeypatch: pytest.MonkeyPatch, directory: _Directory, loom_op: bool
 ) -> None:
-    """Fails when `kind: bench` sent over MCP to a registered memory namespace, by the
-    op's tool name or through `loom_op`, is not the error result `VALIDATION_FAILED`,
-    or writes a row. The caller is a platform admin, whom the handler's own check admits."""
+    """Fails when `kind: bench` sent over MCP to a registered memory namespace, by the op's
+    tool name or through `loom_op`, is not the error result `VALIDATION_FAILED`, or writes a
+    row. The caller is an org admin, whom the handler's own check admits."""
     serve_probe(monkeypatch)
     root = AuthInfo(
         subject="root",
         org=ORG,
         namespaces=("*",),
-        roles=(Role.PLATFORM_ADMIN,),
+        roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
     params: dict[str, Any] = {"name": OP.mcp_tool_name, "arguments": _body("b", kind="bench")}

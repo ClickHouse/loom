@@ -175,6 +175,18 @@ END_USER_ORG_OPS = frozenset(
     }
 )
 
+# The ops a platform admin of another org may call naming no namespace, each with the gate
+# call its handler makes for every namespace it reads or writes: there a platform grant
+# decides each, so the op gate asks the org step alone (`_admits_other_org`). In another org
+# every other check that names no namespace asks for platform_admin or is refused
+# (`authz._check_other_org`): an org-level op acts on the org, which no grant consents to.
+OTHER_ORG_OPS: Final = {
+    "memory.get_by_id": "id_namespace.namespace_for_id: authz.row_reach on the row's namespace",
+    "memory.update_by_id": "id_namespace.namespace_for_id: authz.row_reach at writer",
+    "namespace.list_accessible": "context.resolve_my_namespaces: authz.CachedGate on each",
+    "search.query": "context.resolve_my_namespaces: authz.CachedGate on each",
+}
+
 # The code a role / namespace refusal carries on both transports: the one the
 # SDKs map (`AuthInsufficient`) and docs/reference/errors.md lists.
 ROLE_REFUSAL_CODE: Final = "AUTH_INSUFFICIENT"
@@ -617,6 +629,9 @@ async def authorize(
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
+    if await _admits_other_org(op, auth, target):
+        _note_admitted(target)
+        return
     # A handler that splits the call's namespaces by the audience checks each one itself.
     cut = reach.caller_only(reach.current()) if target.caller_only else nullcontext()
     try:
@@ -646,6 +661,24 @@ async def authorize(
         await _end_with_instead(op, e, auth, target)
         raise
     _note_admitted(target)
+
+
+async def _admits_other_org(op: Operation, auth: AuthInfo, target: Target) -> bool:
+    """Whether the op gate admits a call of an op in `OTHER_ORG_OPS` naming no namespace,
+    from a token of another org that acts for no subject, at the org step alone
+    (`authz.check_org_step`: it may act in the org, and SCIM has not refused it). Its
+    handler asks the gate for every namespace it reads or writes."""
+    from server.auth.authz import check_org_step
+
+    if (
+        op.name not in OTHER_ORG_OPS
+        or target.namespace is not None
+        or target.org in (None, auth.org)
+        or auth.impersonated_by
+    ):
+        return False
+    await check_org_step(auth, target.org)
+    return True
 
 
 def bot_flags_gate(op: Operation, auth: AuthInfo, target: Target, *, transport: str) -> None:

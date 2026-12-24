@@ -272,7 +272,7 @@ async def test_a_thin_id_tokens_person_signs_in_with_the_userinfo_claims(
     if kind == "dashboard":
         token = verify_token(resp.headers["location"].split("#token=")[1])
         signed_in["roles"] = [r.name.lower() for r in token.roles]
-    assert signed_in == {"email": "ada@example.com", "roles": ["platform_admin"]}
+    assert signed_in == {"email": "ada@example.com", "roles": ["writer", "platform_admin"]}
     assert [r.headers["authorization"] for r in seen] == ["Bearer at-1"]  # the exchange's own
 
 
@@ -320,7 +320,7 @@ async def test_a_userinfo_outage_at_refresh_retries_rather_than_ending_the_role(
         return dict(_THIN)
 
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", thin)
-    grant = {"roles": ["platform_admin"], "verified_email": "ada@example.com"}
+    grant = {"roles": ["writer", "platform_admin"], "verified_email": "ada@example.com"}
     with pytest.raises(oidc.PROVIDER_AWAY):
         await oauth._still_in_group(grant, oidc.env(), "t", "at-2")  # type: ignore[arg-type]
 
@@ -337,6 +337,6 @@ async def test_a_refresh_reads_the_group_with_the_access_token_issued_beside_it(
         return dict(_THIN)
 
     monkeypatch.setattr(oidc, "verify_id_token_without_nonce", thin)
-    grant = {"roles": ["platform_admin"], "verified_email": "ada@example.com"}
+    grant = {"roles": ["writer", "platform_admin"], "verified_email": "ada@example.com"}
     assert await oauth._still_in_group(grant, oidc.env(), "t", "at-2")  # type: ignore[arg-type]
     assert [r.headers["authorization"] for r in seen] == ["Bearer at-2"]

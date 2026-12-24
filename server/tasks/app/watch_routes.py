@@ -41,7 +41,6 @@ from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
 from server.core.principals import subject_in
 from server.observability import budget
-from server.operations.base import Role
 from server.settings import settings
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import _err, _role_refused, _warning_read_filters
@@ -190,7 +189,7 @@ async def _resolve_key(
             raise _err(404, "RESOURCE_NOT_FOUND", "inbox not found")
         if not await _in_scope(org, row["owner_namespace"], write=True):
             message = "not a writer on the inbox's owner namespace"
-            raise await _role_refused(message, Role.WRITER, org, row["owner_namespace"])
+            raise _role_refused(message)
         ratelimit.admit_route(
             "task.updates",
             row["owner_namespace"],

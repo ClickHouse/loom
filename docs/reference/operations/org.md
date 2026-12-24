@@ -393,7 +393,7 @@ The org's default retention; 0 when it was never set.
 
 ## `org.set_model_calls`
 
-Switch the org's model calls off or on.
+An org admin switches the org's model calls off or on; while a platform admin's lock holds, off but not back on.
 
 `POST /v1/org.set_model_calls` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
@@ -403,7 +403,6 @@ Switch the org's model calls off or on.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `enabled` | `bool` | required | False switches the org's model calls off; true switches them back on. |
 | `reason` | `str` | `''` | A note on why, kept with the setting; at most 500 characters. |
-| `locked` | `bool \| None` | `None` | Platform admins only: true locks the setting (the org's own admins may switch it off, not back on), false unlocks it; unset leaves the lock as it is. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

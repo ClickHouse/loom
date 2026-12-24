@@ -168,11 +168,11 @@ async def _authorized_namespaces(
     view_needed = False
     if caller is not None:
         if star or len(named) > 1:
-            if not authz.org_wide_admin(caller, org):
+            if not authz.org_reach(caller, org):
                 raise AuthInsufficientError(across_namespaces(org))
             view_needed = True
         elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
-            if not authz.org_wide_admin(caller, org):
+            if not authz.org_reach(caller, org):
                 raise _needs_admin(named[0])
             view_needed = True
     view, cut = (

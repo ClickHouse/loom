@@ -231,10 +231,11 @@ def test_a_platform_admin_is_shown_a_restricted_namespaces_rows_only_with_a_dire
     assert acme_ci["namespace_roles"] == ["triage=writer", "vault=writer"]
     assert _names(_read(ledger, "acme"), "namespaces") == ["triage"]
 
-    # The restricted gate's two factors: a token that names `vault`, and a live direct
-    # grant there on its own subject.
+    # The restricted gate's two factors: a token that names `vault`, and a live direct grant
+    # there on its own subject. The member role a sign-in carries is the token's role there;
+    # the platform role counts for none.
     naming = mint_token(
-        subject="ops", org="acme", namespaces=["*", "vault"], roles=["platform_admin"]
+        subject="ops", org="acme", namespaces=["*", "vault"], roles=["writer", "platform_admin"]
     )
     ledger.calls.clear()
     assert _labels(_listing(naming))["acme-ci"] is False

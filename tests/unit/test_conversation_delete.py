@@ -47,7 +47,7 @@ def _world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def row_reach(org: str, namespace: str, role: Any) -> bool | None:
         return world["admin"]
 
-    async def scope_refusal(message: str, *_: Any) -> AuthInsufficientError:
+    def scope_refusal(message: str) -> AuthInsufficientError:
         return AuthInsufficientError(message)
 
     async def tokens_of(org: str, person: str, **_: Any) -> frozenset[str]:

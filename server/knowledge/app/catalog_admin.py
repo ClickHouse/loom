@@ -328,9 +328,7 @@ async def require_cards_fleet() -> None:
 
 async def _require_card_admin(org: str, namespace: str) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
-        raise await authz.scope_refusal(
-            "a namespace administrator sets a source's card", Role.ADMIN, org, namespace
-        )
+        raise authz.scope_refusal("a namespace administrator sets a source's card")
 
 
 @functools.cache

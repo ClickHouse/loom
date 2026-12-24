@@ -34,7 +34,7 @@ from tests.integration._authority_reports import (
     sets_ledgered,
     timeless,
 )
-from tests.integration._eventually import eventually
+from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import past_rate_limit, unique_org
@@ -8573,11 +8573,11 @@ async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
     call: Any, pg_conn: Any, org: str, control_plane_url: str, mint_test_token: Any
 ) -> None:
     """Fails when the `done` row of a keyed `memory.set` a platform admin of another org
-    made in `org` is filed under another org than `org`, or its repeat is not answered
-    from that row; when the same key sent by that caller in a second org is refused as
-    a conflict or answered from the first org's row, where it runs and stores a row of
-    its own; or when an erasure in `org` leaves the row filed under `org` or removes the
-    second org's."""
+    made in `org`, through the platform grant the org gave it, is filed under another org
+    than `org`, or its repeat is not answered from that row; when the same key sent by that
+    caller in a second org is refused as a conflict or answered from the first org's row,
+    where it runs and stores a row of its own; or when an erasure in `org` leaves the row
+    filed under `org` or removes the second org's."""
     second = unique_org("pgauth-second")
     subject = f"operator-{uuid.uuid4().hex[:8]}"
     token = mint_test_token(
@@ -8585,6 +8585,25 @@ async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
     )
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": uuid.uuid4().hex}
+    # A platform grant on `ns` in each org, the only way the caller acts in another org.
+    grant = {
+        "namespace": ns,
+        "subject": f"platform:{subject}",
+        "role": "writer",
+        "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "reason": "support ticket 42",
+    }
+    made = await call("grants.create", grant)
+    assert made.status_code == 200, made.text
+    boss = mint_test_token(org=second, namespaces=["*"], roles=["org_admin"], subject="boss")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        made = await c.post(
+            "/v1/grants.create",
+            json={"org": second, **grant},
+            headers={"Authorization": f"Bearer {boss}"},
+        )
+    assert made.status_code == 200, made.text
+    await acl_change_adopted_async()
 
     async def _set_in(acted_in: str) -> httpx.Response:
         body = {"org": acted_in, **_set(ns, "k", "a fact an operator wrote")}

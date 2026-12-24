@@ -25,9 +25,10 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import governance_journal, leases, pg
+from server.core import governance_journal, leases, pg, pg_grants, pg_registry
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.grant_sql import LIVE_GRANT
 from server.core.listed_names import quoted_name
 from server.settings import settings
 
@@ -135,6 +136,9 @@ class Claimable:
     claim_version: int
     claimed_at: datetime | None
     now: datetime
+    # Set on the host's claim: it opens the org whatever the org holds. None for any other
+    # claim, which redeems only in an org open to the redeeming account.
+    opens_at: datetime | None = None
 
     def bound_email(self, claim: str, email: str = "") -> str | None:
         """The email `claim` is bound to when it is this org's live claim: `email` when the
@@ -301,3 +305,35 @@ async def is_admin(org: str, subject: str) -> bool:
         return False
     row = await get_client().query_one(_CH_ADMIN, params={"org": org, "subject": subject})
     return row is not None and row["revoked_at"] is None
+
+
+async def holds_others(org: str, subject: str, *, ch: Any = None) -> bool:
+    """Whether `org` holds a namespace row, in any state and of any owner ('' included),
+    that `subject` does not own, or a live grant on a subject other than `subject`: what
+    keeps the org from being open to it (docs/architecture/security.md, "An org's
+    identity"). An owner does not tell who holds content: a platform admin's, a bot's or a
+    minted service account's first write registers its name with owner ''. Two bounded
+    reads; a name Postgres cannot store answers True, as an org it cannot read."""
+    if pg.enabled():
+        if pg.unstorable((org, subject)):
+            return True
+        owned = f"org = $1 AND NOT {pg_registry.exactly('owner_email', '$2')}"
+        if await pg_registry.matches(owned, org, subject):
+            return True
+        return await pg_grants.exists(f"org = $1 AND subject <> $2 AND {LIVE_GRANT}", org, subject)
+    ch = ch or get_client()
+    params = {"org": org, "sub": subject}
+    with sequential_reads():
+        row = await ch.query_one(
+            "SELECT 1 AS held FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND owner_email != {sub:String} LIMIT 1",
+            params=params,
+        )
+        if row:
+            return True
+        row = await ch.query_one(
+            "SELECT 1 AS held FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+            "AND subject != {sub:String} AND {live} LIMIT 1".replace("{live}", LIVE_GRANT),
+            params=params,
+        )
+    return bool(row)

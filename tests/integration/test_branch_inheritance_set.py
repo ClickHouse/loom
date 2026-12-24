@@ -448,6 +448,7 @@ async def test_only_an_org_admin_with_a_direct_grant_turns_it_on_when_restricted
             assert hidden.status_code == unknown.status_code, (hidden.text, unknown.text)
             assert hidden.text.replace(repo.b1, ghost) == unknown.text
 
+    # A platform admin's `*` claim names the branch, and its role counts as none there.
     root = suite.token("root", ["*"], ["platform_admin"])
     refused = await suite.call(root, repo.b1, **asked)
     detail = refused.json()["detail"]

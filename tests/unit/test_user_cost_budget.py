@@ -95,10 +95,10 @@ async def test_user_budget_status_uses_the_named_users_spend(
     from server.operations.base import Role
 
     auth = AuthInfo(
-        subject="operator",
+        subject="admin",
         org="o",
         namespaces=("*",),
-        roles=(Role.PLATFORM_ADMIN,),
+        roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
@@ -111,10 +111,10 @@ async def test_user_budget_status_uses_the_named_users_spend(
 
 
 @pytest.mark.parametrize(
-    "principal", ["none", "viewer", "org_admin", "narrow_operator", "operator"]
+    "principal", ["none", "viewer", "platform_admin", "other_org_admin", "org_admin"]
 )
 @pytest.mark.parametrize("marked_spent", [0.0, 2.0])
-async def test_user_spend_is_operator_only_even_when_every_event_is_ordinary(
+async def test_user_spend_is_org_admin_only_even_when_every_event_is_ordinary(
     ch: BudgetCH, monkeypatch: pytest.MonkeyPatch, principal: str, marked_spent: float
 ) -> None:
     from server.auth.jwt import AuthInfo
@@ -122,17 +122,18 @@ async def test_user_spend_is_operator_only_even_when_every_event_is_ordinary(
     from server.operations.base import Role
     from server.settings import settings
 
-    role = {"viewer": Role.VIEWER, "org_admin": Role.ORG_ADMIN}.get(principal, Role.PLATFORM_ADMIN)
+    role = {"viewer": Role.VIEWER, "platform_admin": Role.PLATFORM_ADMIN}.get(
+        principal, Role.ORG_ADMIN
+    )
     auth = (
         None
         if principal == "none"
         else AuthInfo(
             subject="reader",
-            org="o",
+            org="other" if principal == "other_org_admin" else "o",
             namespaces=("n",),
             roles=(role,),
             is_service_account=False,
-            ns_roles=(("n", "admin"),) if principal == "narrow_operator" else (),
         )
     )
     assert auth is None or not auth.read_user_id
@@ -146,8 +147,8 @@ async def test_user_spend_is_operator_only_even_when_every_event_is_ordinary(
         BudgetStatusInput(org="o", namespace="n", user_id="alice")
     )
     real_spent = 1.0 + marked_spent
-    assert out.spent_24h_usd == (real_spent if principal == "operator" else None)
-    assert out.pct_of_cap == (min(1.0, real_spent / 2) if principal == "operator" else None)
+    assert out.spent_24h_usd == (real_spent if principal == "org_admin" else None)
+    assert out.pct_of_cap == (min(1.0, real_spent / 2) if principal == "org_admin" else None)
     assert out.cap_usd == 2 and out.cap_source == "namespace_user"
     assert out.over_cap is (real_spent >= 2) and out.namespace_over_cap is False
     assert len(warnings) == (1 if marked_spent else 0)

@@ -2,8 +2,8 @@
 ones a revoke takes away once the change has reached every server process
 (`acl_change_adopted`), whichever store holds the authority. Each token here is one whose
 fan-out the grant list decides: a `*` claim, a flat token whose grant alone admits the
-namespace (on a revoke), and a platform admin, whose gate admits the namespace without
-the grant (on a new grant).
+namespace (on a revoke), and a platform admin signed in with a member role, whom the new
+grant admits as it would any member (on a new grant): the platform role adds no reach.
 
 Skips without LOOM_BASE_URL."""
 
@@ -26,12 +26,12 @@ class Org:
         self.base, self.mint, self.org = base, mint, unique_org("fanout-grants")
         self.owner = self.token("owner", ["*"], "org_admin")
 
-    def token(self, subject: str, namespaces: list[str], role: str = "viewer") -> str:
+    def token(self, subject: str, namespaces: list[str], *roles: str) -> str:
         return str(
             self.mint(
                 org=self.org,
                 namespaces=namespaces,
-                roles=[role],
+                roles=list(roles or ["viewer"]),
                 subject=subject,
                 is_service_account=False,
             )
@@ -81,7 +81,7 @@ def test_a_search_follows_grant_changes_once_every_process_adopts_them(
         o.ok(o.owner, "knowledge.add", namespace=ns, source_uri="doc/1", content=f"{nonce} in {ns}")
     star = o.token("member", ["*"])
     flat = o.token("reader", [home])
-    admin = o.token("operator", [home], "platform_admin")
+    admin = o.token("operator", [home], "viewer", "platform_admin")
     o.grant(a, "member")
     o.grant(b, "member")
     o.grant(b, "reader")

@@ -785,7 +785,8 @@ async def test_a_revoke_takes_the_rows_its_spellings_reach(
     ("subject", "roles"),
     [
         # Its personal namespace's row names no email; the account's verified one counts.
-        ("u-carol", ["platform_admin"]),
+        # The member role a sign-in carries stays beside it.
+        ("u-carol", ["writer", "platform_admin"]),
         # An unverified email keeps no role, whoever's address it is.
         ("mallory", ["writer"]),
         ("nobody", None),  # no account left: the refresh chain ends

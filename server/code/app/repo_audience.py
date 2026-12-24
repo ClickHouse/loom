@@ -192,7 +192,7 @@ async def validate_change(
     change = Change(held, store.stored(held).grants if held else (), new)
     if auth is None or not change.added:
         return change
-    admin = authz.org_wide_admin(auth, cfg.org)
+    admin = authz.org_reach(auth, cfg.org)
     if restricted and not (admin and await holds_own_admin(auth.subject)):
         raise AuthInsufficientError(
             f"{quoted_name(cfg.namespace)} is restricted: only an org admin who holds a "

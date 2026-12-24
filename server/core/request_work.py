@@ -492,9 +492,9 @@ def row_namespace() -> tuple[str, str] | None:
 
 def note_platform_access(org: str, namespace: str) -> None:
     """Keep that a platform grant admitted the caller on (org, namespace)
-    (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
-    row per pair, however many checks admitted it. Kept also while diagnostics hide the
-    bag; nothing outside a request."""
+    (`authz._check_other_org`): the call leaves one `namespace.platform_access` audit row
+    per pair, however many checks admitted it. Kept also while diagnostics hide the bag;
+    nothing outside a request."""
     bag = _current.get()
     if bag is not None:
         bag.platform_access.add((org, namespace))

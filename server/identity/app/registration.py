@@ -102,14 +102,11 @@ async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = 
 async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsufficientError:
     """The refusal of a non-admin who would rewrite a registered name or register an
     in-use one as new: one answer, so the two cannot be told apart."""
-    from server.auth.authz import Role, scope_refusal
+    from server.auth.authz import scope_refusal
 
-    return await scope_refusal(
+    return scope_refusal(
         f"{quoted_name(caller)} is not an admin of {quoted_scope(org, namespace)}; "
-        "cannot update an existing namespace",
-        Role.ADMIN,
-        org,
-        namespace,
+        "cannot update an existing namespace"
     )
 
 

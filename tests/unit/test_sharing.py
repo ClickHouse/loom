@@ -481,6 +481,21 @@ def test_a_personal_collection_is_its_users_alone_and_takes_no_grant(
     assert personal_name(ORG, "user:alice") != personal_name("globex", "user:alice")
 
 
+def test_an_operator_in_another_org_reads_no_collection(org_state: dict[str, Any]) -> None:
+    """Fails when a platform admin's subject opens a collection of another org: the personal
+    one of the member who shares its name, or one granted to that name."""
+    org_state["grants"] = {"user:alice": {"col-hr": 3}}
+    operator = AuthInfo(
+        subject="user:alice",
+        org="*",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    assert "col-hr" in _shared(_user("alice"))
+    assert asyncio.run(sharing.readable(operator, ORG)) == []
+
+
 def _person(**kw: Any) -> AuthInfo:
     base: dict[str, Any] = {
         "subject": "sa:ci",
@@ -827,29 +842,25 @@ def test_a_grant_to_a_principal_in_another_case_is_refused(subject: str) -> None
         enforce_principal_target("col-hr", subject)
 
 
-@pytest.mark.parametrize(
-    "auth",
-    [
-        None,
-        AuthInfo(
-            subject="root",
-            org="*",
-            namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
-            is_service_account=False,
-        ),
-    ],
-)
-def test_no_collection_is_hidden_with_auth_off_or_from_a_platform_admin(
-    auth: AuthInfo | None,
-) -> None:
+def test_no_collection_is_hidden_with_auth_off_and_every_one_from_a_platform_admin() -> None:
+    """Fails when a platform admin, which holds no role in the org, reads a collection of it
+    it holds no grant on, or when a read with auth off leaves one out."""
     from server.auth import context
 
-    async def _clause() -> tuple[str, dict[str, Any]]:
+    operator = AuthInfo(
+        subject="root",
+        org="*",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+
+    async def _clause(auth: AuthInfo | None) -> tuple[str, dict[str, Any]]:
         context.set_current_auth(auth)
         return await context.collection_clause(ORG)
 
-    assert asyncio.run(_clause()) == ("", {})
+    assert asyncio.run(_clause(None)) == ("", {})
+    assert asyncio.run(_clause(operator)) == context.collections_where([])
 
 
 def test_a_document_rewrite_keeps_who_wrote_it(monkeypatch: pytest.MonkeyPatch) -> None:

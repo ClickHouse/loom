@@ -1312,12 +1312,9 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
     if admin is None:  # the admin check could not be read: the refusal is the server's
         note_answered_unverified()
     if verdict == "part":
-        raise await authz.scope_refusal(
+        raise authz.scope_refusal(
             f"part of session {quoted_name(session_id)} was written by another writer or "
-            f"before Loom recorded writers; an admin of {quoted_name(namespace)} can delete it",
-            Role.ADMIN,
-            org,
-            namespace,
+            f"before Loom recorded writers; an admin of {quoted_name(namespace)} can delete it"
         )
     raise NotFoundError(f"no session {session_id} of yours in {namespace}")
 

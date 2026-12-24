@@ -643,6 +643,7 @@ class _Table:
             "deleting_at": None,
             "deleted_at": None,
             "owner_email": "",
+            "owner_claim_opens_at": None,
         }
         self.audited: list[dict[str, Any]] = []
 
