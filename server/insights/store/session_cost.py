@@ -19,13 +19,19 @@ from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 
 # The namespaces one session is looked for in; past it the read says it is cut.
 NAMESPACES_MAX = 512  # not a setting: what one parameter of names carries
-# A call about a session or one of its runs, to look at it or to judge it later, names it too
-# and is no part of it: counted, a look at an id that does not exist would make the next one
-# find it, and a call about another person's run would make its session the caller's own.
+# A call about a session or one of its runs, to look at it, to list by it or to judge it later,
+# names it too and is no part of it: counted, a look at an id that does not exist would make
+# the next one find it, and a call about another person's run would make its session the
+# caller's own. A search filtered by one stays: its embedding is a cost of the session it names.
 _LOOKS = (
     "session.receipt",
     "code.session_timeline",
+    "conversation.list",
+    "memory.changes",
+    "memory.digests",
+    "memory.export_evidence",
     "memory.search_trace_log",
+    "namespace.inventory",
     "run.grade",
     "run.list",
     "run.reliance",

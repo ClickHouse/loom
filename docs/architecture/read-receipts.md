@@ -1641,13 +1641,17 @@ The handler is `server/insights/app/session_receipt.py`.
 - **Reading a session leaves no receipt and no usage event.** `session.receipt` is in
   `NO_RECEIPT` as an inspection.
 - **A call about a session is no part of it.** The ledger rows of `session.receipt`,
-  `code.session_timeline` and `run.list` name the session looked at, those of `run.get`,
-  `run.reliance`, `decision.pr_block` and `memory.search_trace_log` the run, and those of
-  `run.grade` and `run.retract_credit` what a later verdict is on. The statements leave
-  these ops out (`_LOOKS` in `server/insights/store/session_cost.py`): a look at an unknown
-  id never makes the session exist, and a call about another person's run never makes its
-  session the caller's. `run.progress` stays in, since the session's own client sends it, so
-  a CI job that posts its checks on a run has a row of its own in the session.
+  `code.session_timeline`, `run.list`, `memory.changes`, `memory.digests`,
+  `memory.export_evidence` and `namespace.inventory` name the session looked at or listed by,
+  those of `run.get`, `run.reliance`, `decision.pr_block`, `memory.search_trace_log` and
+  `conversation.list` the run, and those of `run.grade` and `run.retract_credit` what a later
+  verdict is on. The statements leave these ops out (`_LOOKS` in
+  `server/insights/store/session_cost.py`): none of them makes an unknown session exist, or
+  the session of another person's run the caller's. Every other call that names a session or a
+  run is in the session as a call of the caller's own. A search filtered by one is, since its
+  embedding is a cost of that session, and so is a memory op that names one in its identity
+  tuple. `run.progress` is too, since the session's own client sends it, so a CI job that posts
+  its checks on a run has a row of its own in the session.
 - **The two halves are read side by side** inside what is left of the op's latency budget, 800 ms
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the

@@ -268,8 +268,19 @@ async def test_session_receipt_out_of_reach_answers_as_missing(desk: Desk) -> No
     # names it.
     for look in ("run.get", "run.reliance", "memory.search_trace_log"):
         await desk.post(look, {"namespace": TEAM, "run_id": "R"}, token=carl)
+    thread = {"namespace": TEAM, "agent": "*", "thread_id": "t", "run_id": "R"}
+    await desk.post("conversation.list", thread, token=carl)
+    hour_ago = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    filtered: dict[str, dict[str, Any]] = {
+        "memory.changes": {"since": hour_ago},
+        "memory.digests": {"agent": "*"},
+        "memory.export_evidence": {},
+        "namespace.inventory": {},
+        "run.list": {},
+    }
     for session in (S, "none"):
-        await desk.post("run.list", {"namespace": TEAM, "session_id": session}, token=carl)
+        for look, body in filtered.items():
+            await desk.post(look, {"namespace": TEAM, "session_id": session, **body}, token=carl)
     grade = {"namespace": TEAM, "session_id": S, "grade": "pass"}
     await desk.post("run.grade", grade, token=grader)
     await desk.post("run.retract_credit", {"namespace": TEAM, "run_id": "R"}, token=grader)
