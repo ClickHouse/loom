@@ -391,6 +391,12 @@ def _transcript_files(found: Mapping[str, Any] | None) -> list[Mapping[str, Any]
     ]
 
 
+def has_transcript(found: Mapping[str, Any] | None) -> bool:
+    """Whether a recording (a dated listing's entry, or the store's answer for one
+    instance) holds a completed transcript file, so none of its media is transcribed."""
+    return bool(_transcript_files(found))
+
+
 def media_files(found: Mapping[str, Any] | None) -> tuple[MediaFile, ...]:
     """A recording's completed files a transcriber can take, audio before video, each type
     in listing order."""
@@ -1569,6 +1575,7 @@ __all__ = [
     "ZoomDiscussionSource",
     "ZoomRecording",
     "fetch_and_write",
+    "has_transcript",
     "links_stored",
     "list_recordings",
     "listing_item",

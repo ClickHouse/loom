@@ -136,9 +136,11 @@ EDGES_RESTORE = "entity_edges_restore"
 # (`facts_owed_payload`). Closed once ClickHouse, which the graph is judged from, holds
 # the relabel; nothing is owed when it settled without it.
 SENSITIVITY_FACTS = "sensitivity_facts_owed"
-# An expiry sweep's search mirror that failed after its memory rows landed: payload
-# items, each [identity key, the memory row's version, the `on_expire` action]
-# (`replay_mirror`).
+# A search mirror that failed after its memory rows landed: the expiry sweep's,
+# memory.touch's, or one of `apply.mirror` (the clean-up's expiry, a run's retention,
+# memory.apply's label and demote). Payload items, each [identity key, the memory row's
+# version, the `on_expire` action] (`replay_mirror`). A touch's or an `apply.mirror`
+# item is a demote, whose replay copies the live head's expiry, confidence and tags.
 EXPIRY_MIRROR = "memory_expiry_mirror"
 # Intents written (a waited async insert) right before the commit their writer then
 # settles itself: the repair leaves one this long, so the two never settle it side by side.
@@ -1229,7 +1231,8 @@ async def _retry_edges_restore(failure: ProjectionFailureRow, *, ch: Any) -> str
 
 
 async def _retry_expiry_mirror(failure: ProjectionFailureRow, *, ch: Any) -> str:
-    """Apply the sweep's mirror again (`replay_mirror`)."""
+    """Replay a recorded search mirror, the expiry sweep's, a touch's or an `apply.mirror`
+    caller's (`replay_mirror`)."""
     from server.memory.app.expiry import ACTIONS, replay_mirror
 
     items = failure.payload.get("items")

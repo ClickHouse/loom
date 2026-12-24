@@ -46,13 +46,13 @@ ROOT = Path(__file__).resolve().parents[2]
 _USER, _PASSWORD = "loom", "loomdev"
 # `replicas` is the stacks' login of the cluster the database makes under its own name
 # (dev/clickhouse-replicas/replica.xml).
-_CREATE = (
+CREATE_DATABASE = (
     "CREATE DATABASE IF NOT EXISTS {db} ENGINE = Replicated('/loom/databases/{db}',"
     " '{{shard}}', '{{replica}}') SETTINGS collection_name = 'replicas'"
 )
 _DROP = "DROP DATABASE IF EXISTS {db} SYNC"
 # A migrating boot of a replicated deployment runs every migration through Keeper.
-_BOOT_S = 900.0
+BOOT_S = 900.0
 _COMPOSE_S = 120
 # Every doctor line is bounded; together they take well under this.
 _DOCTOR_S = 300
@@ -100,7 +100,7 @@ class ReplicaStack:
 
     def server(self, name: str) -> AbstractContextManager[str]:
         """Another Loom server on the first replica, configured as the fixture's; its URL."""
-        return loom_server(name, self.env, ready_timeout=_BOOT_S)
+        return loom_server(name, self.env, ready_timeout=BOOT_S)
 
     def doctor(self) -> dict[str, tuple[str, str]]:
         """`loom doctor --json` run against the stack, configured as the server is: each
@@ -120,7 +120,7 @@ class ReplicaStack:
     def create_databases(self, i: int) -> None:
         """Loom's two databases as Replicated on replica `i`, as a replicated deployment
         creates them before its first migration."""
-        self.on_databases(i, _CREATE)
+        self.on_databases(i, CREATE_DATABASE)
 
     def on_databases(self, i: int, statement: str) -> None:
         """`statement` run on replica `i` for each of Loom's two databases (`{db}`)."""
@@ -236,7 +236,7 @@ def replica_stack(
         admin = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     # Every replica drops its copy before any creates one: a copy created while another
     # replica keeps one joins it and reads its tables back.
-    for statement in (_DROP, _CREATE) if postgres else (_CREATE,):
+    for statement in (_DROP, CREATE_DATABASE) if postgres else (CREATE_DATABASE,):
         for i in range(len(ports)):
             stack.on_databases(i, statement)
     server_env = {
@@ -259,7 +259,7 @@ def replica_stack(
             server_env |= {"LOOM_STORAGE_AUTHORITY": "postgres", "LOOM_PG_DSN": dsn}
         label = f"replicas-{len(ports)}-{server_env['LOOM_STORAGE_AUTHORITY']}"
         url = cleanup.enter_context(
-            loom_server(label, server_env, ready_timeout=_BOOT_S, processes=processes)
+            loom_server(label, server_env, ready_timeout=BOOT_S, processes=processes)
         )
         yield dataclasses.replace(stack, url=url, env=server_env)
 
