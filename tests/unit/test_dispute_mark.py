@@ -1162,6 +1162,54 @@ async def searched(namespace: dict[str, Any], key: str) -> UseGuidance:
     return hit.use_guidance
 
 
+# The states under which a text that lists rows prints a definition with no word of a
+# dispute: no other definition holds its name, or another does and both stand.
+QUIET = ("none", "allowed", "alternatives")
+# What the item of another claim of the definition under `A` starts with.
+LEAD_A = (
+    'DISPUTED with definition/a (name "active%20user"): none is preferred, so show both '
+    "or ask which applies."
+)
+LEAD_B = LEAD_A.replace(A, B)
+
+
+def put_quiet(namespace: dict[str, Any], state: str) -> None:
+    """The definition under `A` in one of the `QUIET` states, with the other definition
+    of its name under `B` in the two where both stand."""
+    scoped = state == "alternatives"
+    _put(namespace, (A, {**THIRTY, "applies_to": {"team": "Growth"}} if scoped else THIRTY))
+    if state != "none":
+        _put(namespace, (B, {**NINETY, "applies_to": {"team": "Finance"}} if scoped else NINETY))
+    if state == "allowed":
+        _allow(namespace, THIRTY, NINETY)
+
+
+def narrow_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's token is narrowed to one user: a read that lists rows compares no
+    definition under it, so each reads `unknown` and carries no other claim."""
+    one_user = ReadFilters(scope="user", user_id="u", session_id=None)
+    monkeypatch.setattr(dispute_mark, "request_scope", lambda: one_user)
+
+
+async def search_text_disputes(namespace: dict[str, Any], *keys: str) -> list[list[str]]:
+    """What the `loom_search` text prints of the disputes of the definitions under `keys`,
+    served as its hits in that order. By hit: the lead its line starts with ("" for
+    none), then each line printed under it, without its indent. A text that lists the
+    same revisions prints the same."""
+    from server.transport.mcp_tools import _memory_section_lines
+
+    hits = await _attach(*(_hit(key, version=namespace["heads"][key].version) for key in keys))
+    lines = _memory_section_lines({}, [h.model_dump() for h in hits], len(hits), namespace="n")
+    said: list[list[str]] = []
+    for line in lines[1:]:
+        if line.startswith("      "):
+            said[-1].append(line.strip())
+        else:
+            # A hit's line: `- [<key>] (ns=-) <lead> <excerpt> …`.
+            said.append([line.split("(ns=-) ", 1)[1].split("served text", 1)[0].strip()])
+    return said
+
+
 def dispute_fields(guidance: UseGuidance | None) -> tuple[Any, ...]:
     """What a guidance says of its definition's dispute: the fields every read path
     serves alike for one revision."""

@@ -83,6 +83,11 @@ class EvidenceItem:
     # that item in the list, and is printed only when that item is. "" for an item
     # that is ordered by its own score.
     follows: str = ""
+    # For an item that follows another: `text` is its whole line, which its caller
+    # fitted and rendered (another claim of a list of rows, `listed_disputes`). The
+    # line is printed as given, an item of its own with each continuation line
+    # indented, and the list ends it with no `DISPUTE_READ`.
+    as_given: bool = False
     # For a disputed definition, the other claims of its own dispute object: of the
     # items that share a citation, the one printed speaks for its own. None otherwise.
     others: OtherDefinitions | None = None
@@ -149,7 +154,9 @@ def _line(item: EvidenceItem) -> str:
     `after` lines. A label is printed only where it tells the reader something to act on: the
     source unless it is a plain fact, a meeting's or chat's speakers, time, offset and
     link where it has them, and the code state with its commit and day unless the link
-    is fresh (`_state`)."""
+    is fresh (`_state`). An item given as its whole line (`as_given`) is that line."""
+    if item.as_given:
+        return one_item(item.text)
     marker = " conflict=true" if item.conflict else ""
     date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
     code = ""
@@ -333,8 +340,9 @@ class _Lines:
         it (`_stored`): with the sentences it opens with, the room of each
         `DISPUTE_UNSHOWN` it would owe, and the room of `DISPUTE_READ` while it owes
         one and no line names that read, but without what the lines say of a replaced
-        decision (`names_room`). The first following item kept names the read."""
-        names_read = bool(item.follows) and not self.read_named
+        decision (`names_room`). The first following item kept names the read, unless
+        its caller rendered its line (`as_given`)."""
+        names_read = bool(item.follows) and not item.as_given and not self.read_named
         line = _line(item) + (DISPUTE_READ if names_read else "")
         said = _opening(
             [*self.served, _state(item)],
@@ -390,12 +398,13 @@ def pack_evidence(
     An item that `follows` another is outside the sort and the group cap: it is printed
     directly after that item's line when that line was kept, inside the budget, and one
     that does not fit is skipped without ending the list. The first one printed ends
-    with `DISPUTE_READ`. An ordered item marked `skip_if_unfit` that does not fit is
-    skipped too; any other ends the list. A kept definition that carries its other claims
-    (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is not printed
-    or its dispute object is incomplete, and the first such line names the read before
-    the note when no following item was printed. The room of the note and of that read
-    is counted from when the line is fitted.
+    with `DISPUTE_READ`, unless its caller rendered its line (`EvidenceItem.as_given`)
+    and so named that read itself. An ordered item marked `skip_if_unfit` that does not
+    fit is skipped too; any other ends the list. A kept definition that carries its
+    other claims (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is
+    not printed or its dispute object is incomplete, and the first such line names the
+    read before the note when no following item was printed. The room of the note and
+    of that read is counted from when the line is fitted.
     """
 
     if char_budget <= 0 or not items:

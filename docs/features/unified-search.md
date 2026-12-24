@@ -1235,8 +1235,17 @@ working memory, profile, pins or a guide change.
   entry for it. Under a memory search that keeps reviewed rows only, a definition whose current text no person other
   than its writer attested is listed without its text and the object reads `incomplete`
   ([reviewed rows only](./memory/search-and-ask.md#reviewed-rows-only)). The startup pack with no `query` runs no
-  search and prints no such line; the `memory_stack`, `procedures`, `decisions` and `knowledge` sections print none
-  either.
+  search: its `memories` section, and the `memory_stack` section of every pack, list rows. Each prints the other
+  definitions of a `suspected` or `confirmed` definition as items of their own after that definition's item,
+  `- [<other key> by=<writer>] <lead> <text>`, with the later lines of the text indented under the item. Such an item
+  is no row of the listing: the section's citations name it as `memory:<namespace>/<other key>`, its served rows and
+  `use_guidance` entries stay one for each listed row, and the pack's receipts name the other definition through the
+  definition's guidance, printed or not. The rows are chosen first: these items are printed in the room the rows left
+  of the section's budget, and one that does not fit is left out with the same closing note. The lead and the note
+  are part of a line the section prints anyway; when the rows left less room than they need, the section holds the
+  rest past its budget, and the pack's budget grows by as much
+  ([what a listing prints](./memory/history-and-provenance.md#using-retrieved-guidance)). The `procedures`,
+  `decisions` and `knowledge` sections print no such line.
 - A section that fails is empty; the pack still answers.
 - With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
   the token check and the request's admission come out of their share. A section still running then is left out,

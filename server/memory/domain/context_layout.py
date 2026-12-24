@@ -5,7 +5,7 @@ rendered pack."""
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -99,12 +99,13 @@ def author_label(actors: Any) -> str:
     return f" by={','.join(names[:3]) or 'unknown'}"
 
 
-# What the first other claim printed in one pack or one search text ends with: the read
-# that lists every claim of a name.
+# What the first other claim printed in one text ends with: the read that lists every
+# claim of a name. A search text, a section of a pack and a block of file rows are each
+# one text.
 DISPUTE_READ = " (every claim: memory.definitions.disputes)"
 # What a text ends a disputed definition with when its dispute object is `incomplete`
-# (`DefinitionDisputeDetail.incomplete`), and what the pack ends one with when it
-# printed not all of the claims the object lists.
+# (`DefinitionDisputeDetail.incomplete`), and what a text with a budget ends one with
+# when it printed not all of the claims the object lists.
 DISPUTE_UNSHOWN = " (disputed: the definitions of this name may not all be shown in full)"
 _NO_TEXT = "(text not shown)"
 
@@ -125,6 +126,12 @@ class DisputeItem:
 
 def _of(obj: Any, name: str) -> Any:
     return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def dispute_of(guidance: Any) -> Any:
+    """The dispute object a use guidance carries (a model or its wire form); None for a
+    guidance with none, and for no guidance."""
+    return _of(guidance, "definition_dispute") if guidance else None
 
 
 def _scope(applies_to: Any) -> str:
@@ -279,6 +286,101 @@ def dispute_item_line(
         body = body if body_chars is None else body.replace("\n", " ")
     label = f"{label_part(item.memory_key)}{author_label([item.actor])}"
     return f"- [{label}] {item.lead} {body}{DISPUTE_READ if read else ''}"
+
+
+@dataclass(frozen=True)
+class ListedDispute:
+    """What a listing prints of the dispute of one row it prints (`listed_disputes`)."""
+
+    # What the row's own text starts with, as `place_dispute_items` decides; "" for none.
+    lead: str = ""
+    # What the row's own line ends with when no item is printed after it
+    # (`unshown_note`); "" for none.
+    note: str = ""
+    # The lines printed after the row's: its other claims that fit, the last one ending
+    # with `DISPUTE_UNSHOWN` when the row owes the note.
+    items: tuple[str, ...] = ()
+    # Beside `items`: the key of the claim each line prints.
+    keys: tuple[str, ...] = ()
+    # An item printed holds a body copied from outside Loom (`DisputeItem.copied`).
+    copied: bool = False
+
+
+def _listed_notes(
+    incomplete: Sequence[bool], under: Sequence[Sequence[DisputeItem]], kept: Collection[str]
+) -> list[bool]:
+    """Where a listing that prints the claims under the keys `kept` prints
+    `DISPUTE_UNSHOWN`, by row: where a search text does (`incomplete`, as `unshown_notes`
+    answers), and on each row that has a claim placed under it (`under`) left out. The
+    text prints that claim nowhere, so no other line would say that the row is disputed."""
+    return [
+        owed or any(claim.memory_key not in kept for claim in claims)
+        for owed, claims in zip(incomplete, under, strict=True)
+    ]
+
+
+def listed_disputes(
+    hits: Sequence[tuple[str, Any]],
+    *,
+    room: int,
+    line: Callable[[DisputeItem, bool], str],
+    size: Callable[[str], int] = len,
+    fence: int = 0,
+) -> list[ListedDispute]:
+    """What a listing prints of its rows' disputes, by row, as a search text prints them
+    (`place_dispute_items`, `unshown_notes`), for a text that lays its rows out before
+    their disputes. `hits` are the rows the listing prints, as `place_dispute_items`
+    takes them. A listing prints the dispute of a definition left in disagreement
+    alone (`disputed`): one whose definitions both stand prints as a row with no
+    dispute object. `line` is another claim's line as the listing prints it after its
+    row (`dispute_item_line`), ending with the read that lists every claim when told
+    to, and `size` measures a text as the listing stores it.
+
+    A lead and a note are part of a row's own line and are printed whatever `room` is.
+    `room` is what the rows left of the listing's budget: the leads take theirs first,
+    and each other claim's line is printed when it then fits, with its newline and the
+    notes the text would owe beside it. The first line kept that holds copied text
+    takes `fence` too, what the listing adds once to mark such text. A line that does
+    not fit is left out, a later one may still fit, and the row it was placed under
+    says that the definitions may not all be shown (`_listed_notes`), as the text does
+    for a dispute object that is incomplete."""
+    hits = [(key, detail if disputed(detail) else None) for key, detail in hits]
+    leads, under = place_dispute_items(hits)
+    incomplete = unshown_notes(hits)
+    room -= sum(size(lead) + 1 for lead in leads if lead)
+    kept: set[str] = set()  # the keys of the claims printed: a claim is placed once
+    read_named = fenced = False
+    for claim in (claim for claims in under for claim in claims):
+        # The first line kept is measured with the read: the text names it once, on
+        # that line or on a note before it.
+        cost = size(line(claim, not read_named)) + 1
+        cost += fence if claim.copied and not fenced else 0
+        notes = sum(_listed_notes(incomplete, under, kept | {claim.memory_key}))
+        if cost + notes * len(DISPUTE_UNSHOWN) <= room:
+            kept.add(claim.memory_key)
+            room -= cost
+            read_named, fenced = True, fenced or claim.copied
+    listed: list[ListedDispute] = []
+    read_named = False
+    for lead, placed, noted in zip(
+        leads, under, _listed_notes(incomplete, under, kept), strict=True
+    ):
+        claims = [claim for claim in placed if claim.memory_key in kept]
+        note = ""
+        if noted and not claims:
+            # No item is printed after the row: the note ends its own line.
+            note, read_named = unshown_note(read=not read_named), True
+        items: list[str] = []
+        for claim in claims:
+            items.append(line(claim, not read_named))
+            read_named = True
+        if noted and claims:
+            items[-1] += DISPUTE_UNSHOWN
+        keys = tuple(claim.memory_key for claim in claims)
+        listed.append(
+            ListedDispute(lead, note, tuple(items), keys, any(claim.copied for claim in claims))
+        )
+    return listed
 
 
 def guide_item(revision: int, writer: str, summary: str, content: str, *, cut: bool = False) -> str:

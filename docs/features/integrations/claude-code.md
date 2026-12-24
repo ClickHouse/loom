@@ -1318,7 +1318,9 @@ prompt gave whole, or one printed with the same line in another file's block, is
 of a later block, and a block with nothing else to print is not added. A record's line
 says the state of its code in that file, so a record whose code changed in a second file
 is printed there. A team rule, a decision and a constraint are printed under every file
-they name: the block's first line is what says the rule holds for that file. A compaction
+they name: the block's first line is what says the rule holds for that file. So is a
+record the server prints with lines under it, its check lines or the other definitions
+of a disputed definition: the hook leaves out a line of one text line only. A compaction
 clears what was printed, and before an edit a record printed more than
 `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
 server that names the rows a block prints (`printed` on `memory.for_file`); a block from
