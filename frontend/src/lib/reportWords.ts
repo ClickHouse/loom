@@ -143,12 +143,16 @@ export function removalAsk(
   return report.remove_what === "my_words" ? "remove my words" : `remove this ${removalNoun(report)}`;
 }
 
+/** Ends the requester's line once an erasure of their words resolved the request, whether
+ *  or not a legal hold kept anything: the one line that names a hold. */
+export const HOLD_COPIES_CLAUSE =
+  "Copies a legal hold keeps in the namespaces this erasure covered are removed when the hold is released.";
+
 /** What the requester reads of a removal request: what was done and when, or why it was
  *  declined; null while nothing was, and for a request whose removal was cancelled. A
  *  being-removed line is dated by the version that took it, a done line by the one that
  *  resolved it. "Removed" is said only once Loom removed the item, which is when the
- *  server resolves the request; an exclusion is out of search and agents, not removed. No
- *  line names a legal hold. */
+ *  server resolves the request; an exclusion is out of search and agents, not removed. */
 export function requesterOutcome(
   report: Pick<
     ReportDetail,
@@ -167,7 +171,7 @@ export function requesterOutcome(
     return null;
   }
   if (report.state !== "resolved") return null;
-  if (action.kind === "speaker_erasure") return "Your words were removed from Loom.";
+  if (action.kind === "speaker_erasure") return `Your words were removed from Loom. ${HOLD_COPIES_CLAUSE}`;
   if (action.kind === "deleted_for_good") return `Done: this ${noun} was removed from Loom on ${date}.`;
   if (action.kind === "rule_added")
     return `Done: this ${noun} was removed from Loom and won't be read again (${date}).`;
@@ -186,17 +190,18 @@ export const SEND_REQUEST = "Send request";
 export const REQUEST_SENT = "Request sent. You'll see what happens under Reports you filed.";
 export const OPEN_REPORTS_FILED = "Open Reports you filed";
 
-// What an admin does about a removal request on the opened report.
-export const START_SPEAKER_PREVIEW = "Start a speaker preview";
+// What an admin does about a removal request on the opened report, naming the erasure of a
+// person's words and items by its label and the namespace it covers.
+export const startPersonPreview = (namespace: string) => `Preview their words and items in ${namespace}`;
 export const NO_VERIFIED_EMAIL =
   "This person has no verified email in Loom. Add their email or Slack member ID in the preview.";
 export const DECLINE = "Decline…";
 export const DECLINE_REASON = "Why is this declined?";
 export const DECLINE_HINT = "Shown to the person who asked.";
 export const SEND_DECLINE = "Decline request";
-export const DONE_BY_ERASURE = "Done by a speaker erasure…";
-export const PICK_ERASURE = "Speaker erasure";
-export const NO_SPEAKER_ERASURE = "No speaker erasure covers this namespace.";
+export const doneByErasure = (namespace: string) => `Done by an erasure of their words and items in ${namespace}…`;
+export const PICK_ERASURE = "Erasure of a person's words and items";
+export const NO_SPEAKER_ERASURE = "No erasure of a person's words and items covers this namespace.";
 /** The search for the namespace's speaker erasures stopped after the org's `read` newest. */
 export const olderErasuresUnread = (read: number) =>
   `Only the organization's ${read.toLocaleString("en-US")} newest erasures were read; an older one is not listed.`;

@@ -587,9 +587,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "it outside the chat."
     ),
     "erasure.export": (
-        "Export the rows about a user, a namespace, a list of namespaces or a person from a "
-        "preview, at most `section_limit` rows a section a page; a section's `next` reads "
-        "its next page."
+        "Export the rows about a user, a namespace or a list of namespaces, at most "
+        "`section_limit` rows a section a page; a section's `next` reads its next page. "
+        "The `speaker` scope, a person from a preview, is refused here: a person exports it "
+        "on the dashboard's Erasures tab or with `loom erasure speaker export`."
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (

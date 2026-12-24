@@ -538,6 +538,11 @@ _INSTEAD: dict[str, str] = {
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
         "remove`: tell the user"
     ),
+    "erasure.speaker_preview": person_decision(
+        "on the Erasures tab of Holds and erasures in the dashboard, where a person previews "
+        "and erases a person's words and items across sources",
+        "`loom erasure speaker preview`, then `loom erasure speaker erase`",
+    ),
     # Where the user sets each credential: no row names an op an agent could try instead.
     "knowledge.source.add": _credential_instead(
         "the user adds the source with Add a source under Sources on the dashboard's "
@@ -853,16 +858,29 @@ _PERSON_FIELD_INSTEAD = {
         f"{_NO_WORKAROUND}"
     ),
 }
+# The texts of a field whose refusal says something else on one op, by (op, field): an
+# export's `scope_type` is refused only for a person's words and items.
+_OP_FIELD_INSTEAD = {
+    ("erasure.export", "scope_type"): (
+        "Only the speaker scope is refused here: a person previews a person's words and "
+        "items and exports them on the Erasures tab of Holds and erasures in the dashboard "
+        "(Export person data on the preview), or with `loom erasure speaker export "
+        "--preview-file <file>`, the file saved by `loom erasure speaker preview --save "
+        "<file>`. The user_id, namespace and namespace_list scopes stay callable through "
+        f"loom_op. {_NO_WORKAROUND}"
+    ),
+}
 
 
 def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
     """The refusal of a call to `name` that gives `fields`, which only a person may give:
     the op stays on MCP without them."""
+    instead = _OP_FIELD_INSTEAD.get((name, fields[0])) or _PERSON_FIELD_INSTEAD[fields[0]]
     return {
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": _PERSON_FIELD_INSTEAD[fields[0]],
+        "instead": instead,
     }
 
 

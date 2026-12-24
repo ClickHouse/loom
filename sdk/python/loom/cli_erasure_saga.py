@@ -296,7 +296,8 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
             lines.append(_line(s.get(key)))
     if reached := s.get("reached_namespaces") or []:
         lines.append(f"Namespaces reached: {', '.join(_line(ns) for ns in reached)}")
-    return lines + _derived_lines(s) + _added_lines(s) + _outside_lines(s)
+    user = [str(s["user_erasure_sentence"])] if s.get("user_erasure_sentence") else []
+    return lines + _derived_lines(s) + _added_lines(s) + _outside_lines(s) + user
 
 
 def _added_lines(s: Mapping[str, Any]) -> list[str]:

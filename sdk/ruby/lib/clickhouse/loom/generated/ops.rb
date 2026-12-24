@@ -2784,7 +2784,7 @@ module ClickHouse
         end
 
         # `knowledge.reports.request_removal` (viewer, Idempotency-Key, experimental).
-        # Ask this namespace's admins to remove a meeting or thread, or your words in it. Your
+        # Ask this namespace's admins to remove a meeting, a chat thread or an issue, or your
         # Required: org, namespace, target, remove_what.
         def reports_request_removal(body = nil, request_options: nil, **fields)
           call_op("knowledge.reports.request_removal", body, fields, request_options)

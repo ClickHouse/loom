@@ -1303,12 +1303,6 @@ are. In that release:
   `preview_stale`.
 - No request is refused, and no erasure stops, for the number of the person's items.
 
-Two changes to the same flow in that release need no notice, and are listed here for its readers:
-
-- MCP stops serving `erasure.speaker_preview`, an experimental op: a person previews on the
-  dashboard's Erasures tab or with `loom erasure speaker preview`.
-- `erasure.export` takes a `speaker` scope, which MCP refuses from its first release.
-
 A client that builds the `speaker` request itself, and the SDK and CLI of an earlier release, send
 the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
 dashboard of that release send the new one.

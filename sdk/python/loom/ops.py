@@ -9522,7 +9522,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_erasure_export": "erasure.export",
     "loom_erasure_list": "erasure.list",
     "loom_erasure_request": "erasure.request",
-    "loom_erasure_speaker_preview": "erasure.speaker_preview",
     "loom_erasure_suppressions_list": "erasure.suppressions_list",
     "loom_experiment_record": "experiment.record",
     "loom_extraction_policy_get": "extraction_policy.get",
@@ -19879,6 +19878,7 @@ class ErasureListOutput(TypedDict, total=False):
     rows: Required[list["ErasureListRow"]]
     next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
+    user_erasure_sentence: NotRequired[str]
 
 
 class ErasureListRow(TypedDict, total=False):
@@ -20351,6 +20351,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     reached_namespaces: NotRequired[Optional[list[str]]]
     outside_left: NotRequired[Optional[int]]
     outside_line: NotRequired[Optional[str]]
+    user_erasure_sentence: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -26508,7 +26509,7 @@ class KnowledgeReportTarget(TypedDict, total=False):
 
 
 class KnowledgeReportsRequestRemovalInput(TypedDict, total=False):
-    "Ask this namespace's admins to remove a meeting or thread, or your words in it. Your"
+    "Ask this namespace's admins to remove a meeting, a chat thread or an issue, or your"
 
     org: Required[str]
     namespace: Required[str]
@@ -26518,14 +26519,14 @@ class KnowledgeReportsRequestRemovalInput(TypedDict, total=False):
 
 
 class RemovalTarget(TypedDict, total=False):
-    "The meeting transcript, chat thread or discussion decision a removal request is"
+    "The meeting transcript, chat thread, issue or discussion decision a removal request"
 
     source_uri: NotRequired[str]
     memory_id: NotRequired[str]
 
 
 class KnowledgeReportsRequestRemovalBody(TypedDict, total=False):
-    "Ask this namespace's admins to remove a meeting or thread, or your words in it. Your"
+    "Ask this namespace's admins to remove a meeting, a chat thread or an issue, or your"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

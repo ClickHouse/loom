@@ -10582,11 +10582,12 @@ The reporter, the read checks, the states and their erasure are in
 reports, facts or documents records the investigation as a
 [correction](../architecture/corrections.md) with `knowledge.corrections.open`.
 
-### Asking to remove a meeting, a thread or your words
+### Asking to remove a meeting, a thread, an issue or your words
 
-A person who reads a meeting transcript, a chat thread or a decision mined from one asks
-the namespace's admins to remove it with `knowledge.reports.request_removal`, which takes
-the viewer role: `remove_what` `item` keeps the meeting or thread out of Loom, and
+A person who reads a meeting transcript, a chat thread, an issue or a decision mined from
+one asks the namespace's admins to remove it with `knowledge.reports.request_removal`,
+which takes the viewer role: `remove_what` `item` keeps the meeting, thread or issue out
+of Loom, and
 `my_words` removes the requester's words from it. The target is the item's address, a
 Slack or Drive link to it, or a decision's memory id, read as the caller reads it; one
 they cannot read answers as not found. The request is a report of kind `remove`, and it

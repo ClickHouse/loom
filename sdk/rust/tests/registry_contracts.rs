@@ -11276,6 +11276,11 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:outside_line"
     );
+    assert_eq!(
+        encoded["user_erasure_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:user_erasure_sentence"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -11390,6 +11395,7 @@ fn erasure_list() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "erasure.list:truncated"
     );
+    assert_eq!(encoded["user_erasure_sentence"], serde_json::from_str::<serde_json::Value>("\"A user erasure (an org-wide admin's `erasure.request` with the `user_id` scope) erases everything Loom files under the user's id, the memories, documents and agent conversations they wrote in every namespace, their personal collection, the requests they filed and the read receipts and ledger rows naming them included, and revokes their grants and group memberships, removing the access those gave (a person the identity provider still provisions, or a grant to everyone, is admitted again).\"").unwrap(), "erasure.list:user_erasure_sentence");
 }
 #[test]
 fn erasure_speaker_preview() {

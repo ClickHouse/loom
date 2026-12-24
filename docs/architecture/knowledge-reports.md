@@ -549,23 +549,23 @@ evidence goes back to `taken` when a maintainer holds it, else to `open`.
 
 ## Removal requests
 
-A person who reads a meeting transcript, a chat thread or a decision mined from one asks
-the namespace's admins to take it out of Loom with `knowledge.reports.request_removal`
+A person who reads a meeting transcript, a chat thread, an issue or a decision mined from
+one asks the namespace's admins to take it out of Loom with `knowledge.reports.request_removal`
 (viewer, audited, experimental). The request is a report of kind `remove`;
 `knowledge.reports.submit` never files one. It names its target in one of two ways:
 
-| `target`     | What the server reads                                                                                                                                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `source_uri` | A transcript's or thread's address, or a Slack or Drive link to it, resolved to the stored address. The namespace's own copy is read as `knowledge.get` reads it, and the report stores the address, never the link.     |
-| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting` or `chat`. The report stores the row's identity tuple and key, as a report about a memory does. |
+| `target`     | What the server reads                                                                                                                                                                                                              |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source_uri` | A transcript's, chat thread's or issue's address, or a Slack or Drive link to it, resolved to the stored address. The namespace's own copy is read as `knowledge.get` reads it, and the report stores the address, never the link. |
+| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting` or `chat`. The report stores the row's identity tuple and key, as a report about a memory does.           |
 
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot
 read. A mirrored copy answers so too: it is removed where its source is held, and no
 admin of the namespace removes it, so the dashboard offers no request on one. A document
-that is no meeting or chat, and a memory that is not a decision from one, are refused
-422 with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting or thread
-out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up
+that is no meeting, chat or issue, and a memory that is not a decision from one, are
+refused 422 with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting,
+thread or issue out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up
 to 2,000 characters for the admins. A token that names no person cannot file one while
 auth is required.
 
@@ -658,7 +658,8 @@ the next, since the erasure's hooks do not run again:
   back to its assignee with no action, after the abandonment's checkpoint, as a cancelled
   rule change does: the requester reads no outcome, and the admin acts on the request
   again. A saga run again after its abandonment (`loom erasure-re-verify --resume`) finds
-  no request taken; the admin records it with **Done by a speaker erasure…** once it
+  no request taken; the admin records it with **Done by an erasure of their words and items
+  in NAMESPACE…** once it
   completes. A failure of the hand-back is noted on the recovery pass, and the
   abandonment stands.
 - An update that stored `taken` reads again what it waits on once its version is written,
@@ -964,7 +965,8 @@ serves beside a stored request. A replica one release behind has no such op, ref
 `resolution_action` on `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes
 nothing, and ignores `report_id` on `erasure.request` and names it in `ignored_args`:
 the erasure runs and the request stays as it was, and an admin resolves it with
-**Done by a speaker erasure…** or `loom reports resolve --removal speaker_erasure`. After
+**Done by an erasure of their words and items in NAMESPACE…** or
+`loom reports resolve --removal speaker_erasure`. After
 a rollback an older build answers 500 on a list that holds a removal request; the
 operator deletes the rows of kind `remove` first, as rule 3 says
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 394).
@@ -1281,18 +1283,20 @@ and the address (`remove my words · <address>`). The requester's rows and dialo
 what was done, dated by the version that wrote it: being removed while the request is
 taken by a document action or an erasure, then done; for an exclusion, out of Loom's
 search and agents, never removed; or the decliner's reason. A request whose change was
-cancelled shows nothing, and no line names a legal hold.
+cancelled shows nothing. No line says that a request waits on a legal hold; the line of
+a request an erasure of the requester's words resolved ends: "Copies a legal hold keeps in
+the namespaces this erasure covered are removed when the hold is released."
 
 For an admin the dialog shows the requester's email, the document a decision cites
 (which opens it), the note in place of the problem, and, while the request is open, these
 in place of Resolve and Dismiss:
 
-| Control                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Start a speaker preview    | opens the Erasures tab of Holds and erasures on a speaker preview of the requester's email, and the erasure it starts names the request as `report_id`. A requester with no verified email gets a line that says to add their email or Slack member ID in the preview.                                                                                                                                                                                       |
-| Exclude from its source…   | for a document of a source: the Documents page's exclusion of the item. The `document` rule's dry run opens the exclusion dialog on deleting for good; a rule the admin adds records `rule_added`, deleting for good `deleted_for_good`, and a source that takes no rules the restorable exclusion, recorded as `excluded`. On a Slack thread, deleting for good adds the `document` rule, which matches the thread at its address as a `thread` rule would. |
-| Done by a speaker erasure… | lists the namespace's ten newest speaker erasures among the org's 1,000 newest erasures, read 100 at a time, and records the one chosen as `speaker_erasure`; when the search stops at 1,000 it says that older erasures are not listed.                                                                                                                                                                                                                     |
-| Decline…                   | a reason of 1 to 500 characters, sent as `declined` with `action: "dismiss"`.                                                                                                                                                                                                                                                                                                                                                                                |
+| Control                                                   | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Preview their words and items in NAMESPACE                | opens the Erasures tab of Holds and erasures on a speaker preview of the requester's email, and the erasure it starts names the request as `report_id`. A requester with no verified email gets a line that says to add their email or Slack member ID in the preview.                                                                                                                                                                                       |
+| Exclude from its source…                                  | for a document of a source: the Documents page's exclusion of the item. The `document` rule's dry run opens the exclusion dialog on deleting for good; a rule the admin adds records `rule_added`, deleting for good `deleted_for_good`, and a source that takes no rules the restorable exclusion, recorded as `excluded`. On a Slack thread, deleting for good adds the `document` rule, which matches the thread at its address as a `thread` rule would. |
+| Done by an erasure of their words and items in NAMESPACE… | lists the namespace's ten newest speaker erasures among the org's 1,000 newest erasures, read 100 at a time, and records the one chosen as `speaker_erasure`; when the search stops at 1,000 it says that older erasures are not listed.                                                                                                                                                                                                                     |
+| Decline…                                                  | a reason of 1 to 500 characters, sent as `declined` with `action: "dismiss"`.                                                                                                                                                                                                                                                                                                                                                                                |
 
 A request stored `taken` says what it waits on: the erasure, or Loom's removal of the
 item. A refusal shows the server's words, and a stale read reads the report again as the

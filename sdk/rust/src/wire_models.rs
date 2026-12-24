@@ -48739,6 +48739,8 @@ pub struct ErasureListOutput {
     pub next_cursor: Option<String>,
     #[serde(default = "default_erasure_list_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_erasure_list_output_user_erasure_sentence")]
+    pub user_erasure_sentence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50110,6 +50112,8 @@ pub struct ErasureStatusOutput {
     pub outside_left: Option<Integer>,
     #[serde(default = "default_erasure_status_output_outside_line")]
     pub outside_line: Option<String>,
+    #[serde(default = "default_erasure_status_output_user_erasure_sentence")]
+    pub user_erasure_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161586,6 +161590,9 @@ fn default_erasure_list_output_next_cursor() -> Option<String> {
 fn default_erasure_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_erasure_list_output_user_erasure_sentence() -> String {
+    serde_json::from_str("\"A user erasure (an org-wide admin's `erasure.request` with the `user_id` scope) erases everything Loom files under the user's id, the memories, documents and agent conversations they wrote in every namespace, their personal collection, the requests they filed and the read receipts and ledger rows naming them included, and revokes their grants and group memberships, removing the access those gave (a person the identity provider still provisions, or a grant to everyone, is admitted again).\"").expect("schema default")
+}
 fn default_erasure_step_result_notes() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -162020,6 +162027,9 @@ fn default_erasure_status_output_outside_left() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_outside_line() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_user_erasure_sentence() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {

@@ -7200,6 +7200,7 @@ export interface ErasureListOutput {
   rows: ErasureListRow[];
   next_cursor?: string | null;
   truncated?: boolean;
+  user_erasure_sentence?: string;
 }
 
 export interface ErasureRequestInput {
@@ -7614,6 +7615,7 @@ export interface ErasureStatusOutput {
   reached_namespaces?: string[] | null;
   outside_left?: number | null;
   outside_line?: string | null;
+  user_erasure_sentence?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -12218,7 +12220,7 @@ export interface KnowledgeReportsListOutput {
 }
 
 export interface RemovalTarget {
-  /** A transcript's or thread's address, or a Slack or Drive link to it. */
+  /** A transcript's, chat thread's or issue's address, or a Slack or Drive link to it. */
   source_uri?: string;
   /** A discussion decision's memory id. */
   memory_id?: string;
@@ -12228,7 +12230,7 @@ export interface KnowledgeReportsRequestRemovalInput {
   org: string;
   namespace: string;
   target: RemovalTarget;
-  /** item keeps the meeting or thread out of Loom; my_words removes your words from it. */
+  /** item keeps the meeting, thread or issue out of Loom; my_words removes your words from it. */
   remove_what: "item" | "my_words";
   /** An optional note for the admins. */
   note?: string;
@@ -30777,7 +30779,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_erasure_export": "erasure.export",
   "loom_erasure_list": "erasure.list",
   "loom_erasure_request": "erasure.request",
-  "loom_erasure_speaker_preview": "erasure.speaker_preview",
   "loom_erasure_suppressions_list": "erasure.suppressions_list",
   "loom_experiment_record": "experiment.record",
   "loom_extraction_policy_get": "extraction_policy.get",

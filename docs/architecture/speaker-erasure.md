@@ -17,8 +17,11 @@ changes nothing in the sources and writes its record, hashes only
 decisions that quote the person in an older version of a document too, the code plane's
 rows by the person's code-host logins and the person's words in each mirror
 the request includes ([the erasure](#the-erasure)), and keeps the person's turns out of
-every later write of those namespaces ([suppression](#suppression)). The caller's side
-is in
+every later write of those namespaces ([suppression](#suppression)). The preview names a
+person and every item matched in front of the one who reads it, so a person takes it, on
+the dashboard or with `loom erasure speaker preview`: MCP neither lists nor calls
+`erasure.speaker_preview`, and it refuses the `speaker` scope of `erasure.export`. The
+caller's side is in
 [retention and erasure](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources).
 
 ## Who may preview
@@ -574,6 +577,10 @@ names, and each other one where it erased or scrubbed a decision or derived row
 (`detail.reached`), the second kind only as the reader's view shows it and never a
 mirror's name. A status read reads that view once, after the admin test passed
 (`speaker_authz.saga_view`), for who reads the saga and for these namespaces.
+Every person receipt also carries `user_erasure_sentence`
+(`scope_sentences.USER_ERASURE_SENTENCE`), what a user erasure erases, which no person
+erasure does; `erasure.list` answers the same bytes, which the dashboard's user erasure
+shows before it asks for confirmation.
 
 While the view cannot be told, or a read it needs failed and cut it (a restricted
 namespace's grant, the service-account registry, a repository's check or the caller's

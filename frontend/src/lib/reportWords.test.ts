@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { generatedOpsText } from "../test/opNames";
 import type { ReportDetail } from "../api/reports";
 import {
+  HOLD_COPIES_CLAUSE,
   KIND_LABEL,
   kindLabel,
   OPEN_STATES,
@@ -72,7 +73,8 @@ describe("what a removal request's requester reads", () => {
   const thread = { target_key: "slack://T1/C1/1700000000.000100" };
 
   // Fails when a line says "removed" before Loom removed the item, says it of an exclusion,
-  // names a hold, or calls a Slack thread a meeting.
+  // names a hold where no erasure resolved the request, calls a Slack thread a meeting, or
+  // an erasure's resolved line does not end with the hold copies clause.
   it("says what was done and when, by the version that did it", () => {
     const lines = [
       request({ resolution_action: { kind: "rule_added", ref: "r_3" } }),
@@ -91,11 +93,12 @@ describe("what a removal request's requester reads", () => {
       "Done: this meeting was removed from Loom and won't be read again (Dec 3, 2026).",
       "Done: this meeting is out of Loom's search and agents (Dec 3, 2026).",
       "Your words are being removed (started Dec 3, 2026).",
-      "Your words were removed from Loom.",
+      "Your words were removed from Loom. Copies a legal hold keeps in the namespaces this erasure covered are removed when the hold is released.",
       "Declined: kept for the audit",
     ]);
     expect(lines[4]).not.toMatch(/removed/);
-    expect(lines.join(" ")).not.toMatch(/hold/i);
+    expect(lines[6]?.endsWith(` ${HOLD_COPIES_CLAUSE}`)).toBe(true);
+    expect(lines.filter((l) => l !== lines[6]).join(" ")).not.toMatch(/hold/i);
     expect(requesterOutcome(request({ ...thread, resolution_action: { kind: "excluded" }, state: "resolved" }))).toBe(
       "Done: this thread is out of Loom's search and agents (Dec 3, 2026).",
     );

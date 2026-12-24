@@ -507,13 +507,14 @@ class KnowledgeReportsUpdateOutput(BaseModel):
 
 
 class RemovalTarget(ClosedModel):
-    """The meeting transcript, chat thread or discussion decision a removal request is
-    about: exactly one of the two fields."""
+    """The meeting transcript, chat thread, issue or discussion decision a removal request
+    is about: exactly one of the two fields."""
 
     source_uri: str = Field(
         default="",
         max_length=512,
-        description="A transcript's or thread's address, or a Slack or Drive link to it.",
+        description="A transcript's, chat thread's or issue's address, or a Slack or Drive "
+        "link to it.",
     )
     memory_id: str = Field(
         default="", max_length=64, description="A discussion decision's memory id."
@@ -527,16 +528,17 @@ class RemovalTarget(ClosedModel):
 
 
 class KnowledgeReportsRequestRemovalInput(BaseModel):
-    """Ask this namespace's admins to remove a meeting or thread, or your words in it. Your
-    request reaches them with your name and email; you see what they did under Reports
-    you filed. Asking again returns the same request; a declined one opens again."""
+    """Ask this namespace's admins to remove a meeting, a chat thread or an issue, or your
+    words in it. Your request reaches them with your name and email; you see what they did
+    under Reports you filed. Asking again returns the same request; a declined one opens
+    again."""
 
     org: str
     namespace: str
     target: RemovalTarget
     remove_what: RemoveWhatWire = Field(
-        description="item keeps the meeting or thread out of Loom; my_words removes your"
-        " words from it."
+        description="item keeps the meeting, thread or issue out of Loom; my_words removes"
+        " your words from it."
     )
     note: str = Field(default="", max_length=2000, description="An optional note for the admins.")
 

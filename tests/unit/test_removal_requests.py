@@ -416,6 +416,22 @@ async def test_a_document_that_is_no_discussion_is_refused(world: _World) -> Non
     assert _refused(refused) == "not_discussion"
 
 
+async def test_an_issue_is_asked_about_like_a_chat_thread(world: _World) -> None:
+    """An issue's body and comments are turns a person erasure reaches: its address files
+    a request about the person's words in it, which a speaker erasure then answers."""
+    issue = "https://tracker.example.com/acme/billing/issues/12"
+    world.addresses[issue] = issue
+    world.documents[issue] = {"source_item_type": "issue_thread"}
+    out = await _ask(target={"source_uri": issue})
+    [row] = world.inserts
+    assert (row["report_id"], row["target_kind"], row["target_key"]) == (
+        out.report_id,
+        "document",
+        issue,
+    )
+    assert row["remove_what"] == "my_words"
+
+
 async def test_a_thread_asked_by_its_link_and_by_its_address_is_one_request(
     world: _World,
 ) -> None:
