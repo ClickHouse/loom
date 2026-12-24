@@ -64,6 +64,7 @@ def _scope(spec: store_loom.StoreSpec) -> ReadScope:
             "lg_org": tsl.ORG,
             "lg_ns_all": list(tsl.NAMESPACES),
             "lg_restricted": [],
+            "lg_strong_extractors": [],
             "lgs_g0": list(tsl.NAMESPACES),
             **store_loom.read_params(spec, prefixes),
         },

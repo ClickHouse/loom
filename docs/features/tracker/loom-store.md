@@ -22,10 +22,13 @@ credential and no feed job.
   The title drops the `#<number> ` prefix a code-host document carries.
 - **Edges.** The strong links between two items the caller reads, of the relations
   `relations` maps to edge types, each end followed through a `moved` alias. A lead link,
-  a removed link and a link whose validity ended are not edges. The reads that follow one
-  item's links, such as `tracker.item`'s record, take no link of an item stored in a
-  derived shadow, because Loom's link reads admit no shadow row; a list read that joins
-  the whole `edges` table does.
+  a removed link and a link whose validity ended are not edges, nor is a link of an
+  extractor version that the
+  [links audit](../../architecture/links.md#extractor-audits) serves as a lead. The reads
+  that follow one item's links, such as `tracker.item`'s record, take no link of an item
+  stored in a derived shadow, because Loom's link reads admit no shadow row, and no link
+  stored under the name of a derived rule that a read namespace registers, since a rule's
+  links are computed at read. A list read that joins the whole `edges` table takes both.
 - **Derived tables.** A table of `tables` is built from one family's items: one row per
   item, or one per value of its `explode` facet. Its columns read facets (`facet:<field>`),
   item columns (`item:<column>`, `item:container`) or the exploded value (`explode`),

@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain import relations
+from server.identity.domain.relations import RelationDef
 from server.tracker.app import loom_reads
 from server.tracker.domain import store_loom
 from server.tracker.store.source import TrackerSource
@@ -101,6 +103,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     w.link(issue(20), issue(20), issue(5), ns="other", relation="duplicate_of")
     w.link(issue(30), issue(30), issue(5), ns="vault", relation="duplicate_of")
     w.install(monkeypatch)
+    monkeypatch.setattr(loom_reads, "load_relations", w.load_relations)
     tl.bind(monkeypatch, tl.loom_row(spec=SPEC))
     tl.reach(monkeypatch, {"team": True, "vault": True}, restricted=("vault",))
     tl.install(monkeypatch, Gate(respond=items))
@@ -134,6 +137,19 @@ async def test_an_item_s_edges_are_its_strong_links_to_items_the_caller_reads(wo
 async def test_the_edge_types_asked_for_are_read(world) -> None:
     edges = await _source().edges_from(tl.ORG, tl.NAMESPACE, [ref(5)], ["duplicate_of"])
     assert _view(edges) == {("duplicate_of", ref(5), "in", "github_issue", ref(6))}
+
+
+async def test_rows_under_a_derived_rules_name_are_no_edges(world) -> None:
+    # `resolves` registered again as a rule in one read namespace: the rows stored under
+    # it before are no links in any of them, since a rule's links are computed at read
+    world.registries["vault"] = relations.index(
+        [RelationDef("resolves", derived='{"path":[],"project":""}')]
+    )
+    edges = await _source().edges_from(tl.ORG, tl.NAMESPACE, [ref(5)])
+    assert _view(edges) == {
+        ("duplicate_of", ref(5), "in", "github_issue", ref(6)),
+        ("references", ref(5), "out", "github_issue", ref(7)),
+    }
 
 
 async def test_a_ref_outside_the_binding_reads_nothing(world) -> None:

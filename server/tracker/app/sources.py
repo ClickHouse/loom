@@ -1153,7 +1153,7 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
     for ns in names:
         if naming.is_mirror_name(ns) or naming.is_shadow(ns):
             raise ValidationError(
-                f"{ns!r} is a mirror or derived namespace; name its target namespace",
+                f"{quoted_name(ns)} is a mirror or derived namespace; name its target namespace",
                 code="BAD_STORE_SPEC",
             )
     verdicts = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
@@ -1163,7 +1163,8 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
                 note_answered_unverified()
             subject, _ = current_caller()
             raise AuthInsufficientError(
-                f"principal {subject!r} does not administer read namespace {ns!r}"
+                f"principal {quoted_name(subject)} does not administer read namespace"
+                f" {quoted_name(ns)}"
             )
     for family, fs in (spec.kinds or {}).items():
         found = kinds.spec(fs.kind)

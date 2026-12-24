@@ -642,7 +642,9 @@ class SourceBase:
             try:
                 sql, extra = store_loom.rewrite(sql, spec, scope, bound)
             except MappingError as e:
-                raise TrackerUnavailable(f"{tag}: {e}") from e
+                # The reason reaches the caller: the error's kind; the text is logged.
+                log.warning("tracker %s: the store-loom rewrite refused: %s", tag, e)
+                raise TrackerUnavailable(f"{tag}: {caller_text(e)}") from e
             params = {**params, **extra}
             # a deleted or erased document leaves the answers within this bound
             ttl_cap: float | None = float(settings.tracker_loom_store_cache_ttl_s)

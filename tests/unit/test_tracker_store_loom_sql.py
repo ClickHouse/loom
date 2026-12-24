@@ -171,8 +171,9 @@ def _link(
     *,
     authority: Authority = Authority.STRONG,
     removed: bool = False,
+    asserter: str = "declared:host",
 ) -> dict[str, Any]:
-    a = Assertion(relation, src, dst, Basis.DECLARED, authority, "declared:host")
+    a = Assertion(relation, src, dst, Basis.DECLARED, authority, asserter)
     return link_row(
         ItemRef(tl.ORG, ns, owner, 1),
         a,
@@ -183,6 +184,7 @@ def _link(
     )
 
 
+EXTRACTOR_LEAD, EXTRACTOR_STRONG = "extractor:fix-refs@1", "extractor:fix-refs@2"
 LINKS = [
     _link(TEAM, pull(9), "fixes", pull(9), issue(5)),
     # a lead is no edge, nor a retracted link
@@ -198,6 +200,9 @@ LINKS = [
     _link(SHADOW, issue(51), "duplicate_of", issue(6), issue(7)),
     # a relation the spec does not map
     _link(TEAM, issue(6), "mentions", issue(6), issue(7)),
+    # an extractor version the links audit serves as a lead, and one it serves strong
+    _link(TEAM, pull(9), "fixes", pull(9), issue(6), asserter=EXTRACTOR_LEAD),
+    _link(TEAM, pull(10), "fixes", pull(10), issue(5), asserter=EXTRACTOR_STRONG),
 ]
 ALIASES = [
     alias_row(
@@ -251,7 +256,12 @@ def binding(monkeypatch: pytest.MonkeyPatch, store: Path) -> Iterator[tl.LoomGat
     """The standard tracker namespace bound to the store, its caller reading `team` and
     `vault` (restricted), and label set 3 of `team`'s shadow."""
     tl.bind(monkeypatch, tl.loom_row(spec=SPEC))
-    tl.reach(monkeypatch, {TEAM: True, VAULT: True}, restricted=(VAULT,))
+    tl.reach(
+        monkeypatch,
+        {TEAM: True, VAULT: True},
+        restricted=(VAULT,),
+        strong=[(TEAM, EXTRACTOR_STRONG)],
+    )
     monkeypatch.setattr(label_scope, "_loader", _shadow_loader((3,)))
     # a local process per statement takes a moment
     monkeypatch.setattr(settings, "tracker_live_budget_ms", 120_000)
@@ -341,6 +351,8 @@ async def test_the_edges_are_the_strong_links_between_items_the_caller_reads(
     pr9, pr10 = str(item_id("change", "PR_9")), str(item_id("change", "PR_10"))
     assert got == {
         (pr9, "github_pr", str(item_id("issue", "I_5")), "github_issue", "fixes"),
+        # asserted by an extractor version the links audit serves strong
+        (pr10, "github_pr", str(item_id("issue", "I_5")), "github_issue", "fixes"),
         # the moved item's earlier address names it
         (pr10, "github_pr", str(item_id("issue", "I_7")), "github_issue", "fixes"),
         # a private item is an end: the readers' item scope decides who sees it

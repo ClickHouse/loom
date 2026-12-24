@@ -3,12 +3,13 @@ through Loom's own ClickHouse client.
 
 A binding reads only its own org's namespaces, intersected with the caller's reach: each
 read namespace the caller may view (`authz.row_reach`, which also applies a narrowed
-audience), their derived shadows the caller's label scope admits, and no document row the
-label condition leaves out (`label_scope.namespaces_sql`). A verdict that could not be
-verified refuses the read rather than narrowing it in silence. `ReadScope.digest` hashes
-all of it, so the rows cache never serves one caller's rows to another. Every namespace the
-scope reads counts as one the reply serves from (`request_work.note_served`), cache hits
-included.
+audience), their derived shadows the caller's label scope admits, no document row the
+label condition leaves out (`label_scope.namespaces_sql`), and no link of an extractor
+version the links audit serves as a lead (`link_audits.downgrade_for`). A verdict that
+could not be verified refuses the read rather than narrowing it in silence.
+`ReadScope.digest` hashes all of it, so the rows cache never serves one caller's rows to
+another. Every namespace the scope reads counts as one the reply serves from
+(`request_work.note_served`), cache hits included.
 """
 
 from __future__ import annotations
@@ -75,6 +76,7 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
         *(namespace_classification.is_restricted(cfg.org, ns) for ns in readable)
     )
     restricted = [ns for ns, flag in zip(readable, flags, strict=True) if flag]
+    strong = await _strong_extractors(cfg.org, [*readable, *shadows]) if readable else []
     # a restricted namespace's shadow holds its private items too
     private = sorted({*restricted, *(s for s in shadows if naming.target_of(s) in restricted)})
     prefixes: dict[str, tuple[str, ...]] = {
@@ -85,6 +87,7 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
         "lg_org": cfg.org,
         "lg_ns_all": [*readable, *shadows],
         "lg_restricted": private,
+        "lg_strong_extractors": strong,
         **label_params,
         **store_loom.read_params(spec, prefixes),
     }
@@ -95,6 +98,7 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
         label_sql,
         sorted(label_params.items()),
         restricted,
+        strong,
         list(cfg.repos),
     ]
     digest = hashlib.sha256(json.dumps(material, default=str).encode()).hexdigest()[:16]
@@ -111,6 +115,17 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
         prefixes,
         params,
     )
+
+
+async def _strong_extractors(org: str, namespaces: list[str]) -> list[tuple[str, str]]:
+    """The `(namespace, asserter)` extractor versions whose links serve strong in
+    `namespaces`, as a links read over them serves them: every other extractor's link is
+    a lead, so no edge. None when every one is (`item_links_read.EVERY_EXTRACTOR`)."""
+    from server.knowledge.app import link_audits
+    from server.knowledge.app.item_links_read import StrongOnly
+
+    downgraded = await link_audits.downgrade_for(org, namespaces)
+    return sorted(downgraded.pairs) if isinstance(downgraded, StrongOnly) else []
 
 
 async def query_rows(

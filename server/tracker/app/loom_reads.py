@@ -23,6 +23,7 @@ from typing import Any, Final
 
 from server.core import naming
 from server.core.datetimes import to_naive_utc, utc_now
+from server.identity.app.namespace_ontology import load_relations
 from server.knowledge.app import item_links_read
 from server.knowledge.app.item_links_read import NodeLinks, SeedRef
 from server.tracker.domain import store_loom
@@ -107,7 +108,8 @@ async def edges_for(
     spell it) names on `source`, a binding on Loom's store, of the edge types `rel_types`
     (every type the spec maps for None), in `edges_from`'s shape: one per (edge type, ends,
     direction), the newest kept, at most `EDGES_MAX`. One link read per `REFS_PER_READ`
-    refs, at depth 1, both directions, strong links only, links that hold now."""
+    refs, at depth 1, both directions, strong links only, links that hold now, none stored
+    under a derived rule's name of a read namespace (`_rule_names`)."""
     cfg = source.cfg
     spec: StoreSpec | None = cfg.store_spec if cfg is not None else None
     if spec is None:
@@ -128,10 +130,13 @@ async def edges_for(
         frozenset(scope.restricted),
         frozenset(cfg.aud_containers) if cfg.restricted else frozenset(),
     )
-    link_scope = await item_links_read.scope_over(cfg.org, scope.namespaces)
+    link_scope, skip = await asyncio.gather(
+        item_links_read.scope_over(cfg.org, scope.namespaces),
+        _rule_names(cfg.org, scope.namespaces),
+    )
     chunks = [wanted[i : i + REFS_PER_READ] for i in range(0, len(wanted), REFS_PER_READ)]
     found = await asyncio.gather(
-        *(_edges(link_scope, chunk, spec, relations, reach) for chunk in chunks)
+        *(_edges(link_scope, chunk, spec, relations, reach, skip) for chunk in chunks)
     )
     out: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for edge in (e for part in found for e in part):
@@ -145,12 +150,20 @@ async def edges_for(
     return ordered[:EDGES_MAX]
 
 
+async def _rule_names(org: str, namespaces: Sequence[str]) -> tuple[str, ...]:
+    """The derived rules' names of the read namespaces' registries: a rule's links are
+    computed at read, so no row stored under one is an edge."""
+    registries = await asyncio.gather(*(load_relations(org, ns) for ns in namespaces))
+    return tuple(sorted({name for ix in registries for name in ix.derived_names}))
+
+
 async def _edges(
     link_scope: item_links_read.LinkScope,
     refs: Sequence[str],
     spec: StoreSpec,
     relations: Mapping[str, str],
     reach: ItemReach,
+    skip: Sequence[str],
 ) -> list[dict[str, Any]]:
     """The edges of one chunk of refs: their items found in the read namespaces the
     caller reads (`seed_refs`), then one link read of all of them. A derived shadow's
@@ -176,6 +189,7 @@ async def _edges(
         terms,
         EDGES_MAX,
         hub_degree=limits.hub_degree,
+        skip=skip,
         direction="both",
         valid_at=utc_now(),
     )

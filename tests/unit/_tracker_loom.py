@@ -69,7 +69,9 @@ def loom_row(
 
 def bind(monkeypatch: pytest.MonkeyPatch, *rows: DbSource) -> None:
     """Self-service on, no operator source, and `rows` (a default binding when none) as the
-    registry snapshot."""
+    registry snapshot, which the test's end restores."""
+    monkeypatch.setattr(tracker_sources, "_registered", tracker_sources._registered)
+    monkeypatch.setattr(registry_sources, "_LOADED_AT", registry_sources._LOADED_AT)
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     monkeypatch.setattr(settings, "tracker_sources_json", "")
     monkeypatch.setattr(settings, "tracker_credentials_json", "")
@@ -85,10 +87,14 @@ def reach(
     verdicts: Mapping[str, bool | None],
     *,
     restricted: Sequence[str] = (),
+    strong: Sequence[tuple[str, str]] = (),
 ) -> None:
     """The caller's view verdict of each read namespace (False for any other), which read
-    namespaces the directory classifies restricted, and no label loader: the plain filter."""
+    namespaces the directory classifies restricted, the `(namespace, asserter)` extractor
+    versions whose links serve strong, and no label loader: the plain filter."""
     from server.identity.app import namespace_classification
+    from server.knowledge.app import link_audits
+    from server.knowledge.app.item_links_read import StrongOnly
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         return verdicts.get(namespace, False)
@@ -96,8 +102,12 @@ def reach(
     async def is_restricted(org: str, namespace: str) -> bool:
         return namespace in restricted
 
+    async def downgrade_for(org: str, namespaces: Any) -> StrongOnly:
+        return StrongOnly(frozenset(strong))
+
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(namespace_classification, "is_restricted", is_restricted)
+    monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
     monkeypatch.setattr(label_scope, "_loader", None)
     monkeypatch.setattr(settings, "auth_required", False)
 

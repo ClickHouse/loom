@@ -22,19 +22,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
-from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from threading import Lock
 from typing import Any, Final
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 
 from server.core import naming
 from server.core.input_bounds import ClosedModel
+from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import kinds as source_kinds
 from server.tracker.domain import item_ids
 from server.tracker.domain.columns import COLUMNS_READ
@@ -741,9 +741,9 @@ def _derived_projection(
 
 def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
     """Every strong link between two items the caller reads, asserted by a document the
-    caller reads, in the contract's form, its ends followed through `moved` aliases. Only
-    unbound list statements read it: a bound reader takes an item's links by its own
-    keys."""
+    caller reads and by no extractor version the scope serves as a lead, in the contract's
+    form, its ends followed through `moved` aliases. Only unbound list statements read it:
+    a bound reader takes an item's links by its own keys."""
     owners = (
         "SELECT namespace, source_uri FROM loom.documents FINAL"
         f" WHERE org = {{lg_org:String}} AND {scope.label_sql}"
@@ -766,6 +766,8 @@ def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
         " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
         " AND authority = 'strong' AND removed = 0"
         " AND relation IN {lg_rel_names:Array(String)}"
+        " AND NOT (startsWith(asserter, 'extractor:')"
+        " AND (namespace, asserter) NOT IN {lg_strong_extractors:Array(Tuple(String, String))})"
         " AND (valid_to = toDateTime64(0, 3, 'UTC') OR valid_to > now64(3))"
         f" AND (namespace, owner_uri) IN ({owners})"
     )
@@ -786,9 +788,10 @@ def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
     )
 
 
-_PROJECTIONS: OrderedDict[tuple[Any, ...], str] = OrderedDict()
-_PROJECTIONS_MAX: Final = 512  # not a setting: the process's distinct statement shapes
-_PROJECTIONS_LOCK = Lock()
+# A statement's text by its shape, every value bound: it holds no row, so it never expires.
+_PROJECTIONS: TtlCache[tuple[Any, ...], str] = TtlCache(
+    math.inf, name="tracker.loom_store_projections", maxsize=512
+)
 
 
 def projections(
@@ -804,16 +807,10 @@ def projections(
     shape = bound.shape if bound is not None else ""
     for table, cols in columns.items():
         key = (digest, scope.shape, table, tuple(sorted(cols)), shape)
-        with _PROJECTIONS_LOCK:
-            text = _PROJECTIONS.get(key)
-            if text is not None:
-                _PROJECTIONS.move_to_end(key)
+        text = _PROJECTIONS.get(key)
         if text is None:
             text = _projection(spec, scope, table, cols, bound)
-            with _PROJECTIONS_LOCK:
-                _PROJECTIONS[key] = text
-                while len(_PROJECTIONS) > _PROJECTIONS_MAX:
-                    _PROJECTIONS.popitem(last=False)
+            _PROJECTIONS.put(key, text)
         out[table] = text
     return out
 
@@ -884,8 +881,7 @@ def rewrite(
 
 
 def reset_for_tests() -> None:
-    with _PROJECTIONS_LOCK:
-        _PROJECTIONS.clear()
+    _PROJECTIONS.clear()
     parse_spec.cache_clear()
     _report.cache_clear()
 
