@@ -199,18 +199,29 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     from server.auth.context import set_current_auth
     from server.core import instances
     from server.memory.app import run_reads
+    from server.memory.store import run_reads as run_reads_store
     from server.settings import settings
     from server.transport import http as http_transport
 
     async def at_this_build(*_: Any) -> bool:
         return True
 
+    # The gate opens on that fleet, but its deployment-wide key reads absent and takes no write:
+    # a stored key makes a later process with no heartbeat refuse a bot 503 `fleet_unread`.
+    async def key_absent() -> bool:
+        return False
+
+    async def no_key_write() -> None:
+        return None
+
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(instances, "live_replicas_at", at_this_build)
     monkeypatch.setattr(machines, "fleet_at_cached", at_this_build)
-    monkeypatch.setattr(run_reads._gate_state, "opened", False)
+    monkeypatch.setattr(run_reads, "_gate_state", run_reads.GateState())
+    monkeypatch.setattr(run_reads_store, "gate_opened", key_absent)
+    monkeypatch.setattr(run_reads_store, "note_gate_opened", no_key_write)
     run_reads._seen.clear()
     run_reads._families.clear()
     async with _in_process.stores() as ch:
