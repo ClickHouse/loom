@@ -1123,7 +1123,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
 | `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
-| `all`, `full` | 80 | 520,865 | 520.9 | 130,216 |
+| `all`, `full` | 80 | 520,925 | 520.9 | 130,231 |
 | `coding+tracker`, `standard` | 34 | 53,685 | 53.7 | 13,421 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,359 | 146.4 | 36,589 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,420 | 81.4 | 20,355 |
@@ -1393,8 +1393,8 @@ arguments."` followed by each field error, every unknown key with the field
   ```
 
   `structuredContent` carries the same parts: `errors`, `op`, `required`,
-  `optional`, `unknown` (key → suggestion) and `example`. `errors` lists the
-  first 20 errors as the HTTP `detail.errors` does, none with `input`, and
+  `optional`, `unknown` (key → suggestion) and `example`. `errors` lists up to
+  the first 20 errors as the HTTP `detail.errors` does, none with `input`, and
   `errors_more` counts the errors left out
   ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
   shows the first four errors and then `(+N more errors)`, a count of every

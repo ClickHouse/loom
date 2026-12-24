@@ -344,6 +344,26 @@ async def _published(pg_conn: Any, org: str, ns: str | None = None) -> None:
     await eventually(landed, description="the org's deliveries published")
 
 
+async def _records_sent(pg_conn: Any, org: str, ns: str) -> None:
+    """Wait until no `record.publish` job of `ns` is open: a lane retires a deleted
+    decision's record in the transaction that clears the delivery's `DECISION_RECORD`
+    target, and sends the record's rows to ClickHouse after it
+    (`pg_publish.retire_kind_records`)."""
+    from server.memory.store import pg_records
+
+    async def sent() -> bool:
+        left = await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.jobs WHERE org = $1 AND namespace = $2 AND kind = $3 "
+            "AND state IN ('ready', 'running')",
+            org,
+            ns,
+            pg_records.KIND,
+        )
+        return left == 0
+
+    await eventually(sent, description="the namespace's record jobs sent")
+
+
 async def _projected(pg_conn: Any, org: str, ns: str) -> None:
     """Wait until no entity graph projection a memory.set of `ns` started is in flight: it
     runs on after the write answers (server/memory/app/graph_write_marks.py)."""
@@ -4151,7 +4171,7 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
     lease as once the delivery is parked, and the review check judges the head in
     Postgres: the row is dropped before the cut and the other reviewed row is served."""
     from server.core import pg
-    from server.memory.store import inserts, rows
+    from server.memory.store import pg_memory, pg_publish, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     reviewer = mint_test_token(
@@ -4199,23 +4219,27 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
         verified_at=None,
         verified_sha256="",
     )
+    # Committed under its writer's lease, which no lane takes before the hold below: a
+    # plain commit is due within 50 ms, and a lane could publish it first.
     try:
-        await inserts.insert_memory_versions([revoked], publish_now=False)
+        await pg_publish.commit([revoked], follow_ups=True)
     finally:
         await pg.close_pool()
+    # Only the writer's own lease is extended: a delivery a lane took fails the hold.
     lease = (
         "UPDATE loom.memory_deliveries SET {} WHERE org = $1 AND namespace = $2 "
-        "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_journal "
-        "WHERE org = $1 AND namespace = $2) RETURNING seq"
+        "AND NOT settled AND lease_token = $3 AND seq = (SELECT max(seq) "
+        "FROM loom.memory_journal WHERE org = $1 AND namespace = $2) RETURNING seq"
     )
+    first = pg_memory.FIRST_TOKEN
     held = await pg_conn.fetchval(
-        lease.format("lease_until = now() + interval '60 seconds'"), org, ns
+        lease.format("lease_until = now() + interval '60 seconds'"), org, ns, first
     )
-    assert held is not None, "the revoke's delivery was published before its lease was held"
+    assert held is not None, "a lane took the revoke's delivery before its lease was held"
     for state in ("held by its writer", "parked"):
         if state == "parked":
             parked = await pg_conn.fetchval(
-                lease.format("lease_until = 'infinity', fenced_until = now()"), org, ns
+                lease.format("lease_until = 'infinity', fenced_until = now()"), org, ns, first
             )
             assert parked == held
         projected = ch_client.query(
@@ -9128,7 +9152,10 @@ async def test_a_restore_leaves_out_the_memories_an_erasure_removed_while_eviden
 
 async def test_deleting_a_decision_retires_its_record(call: Any, org: str, ch_client: Any) -> None:
     """A decision's record goes with its writer's row, judged by the heads the authority
-    holds: the deleted writer's record is retired at once."""
+    holds: the deleted writer's record is retired. Under the ClickHouse authority the
+    delete retires it before it answers; under Postgres a publication lane retires it, and
+    the delete does not wait for that (`pg_publish.WAITED` leaves it out), so the read
+    polls."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     made = await call(
         "decision.record",
@@ -9145,13 +9172,23 @@ async def test_deleting_a_decision_retires_its_record(call: Any, org: str, ch_cl
     key = made.json()["memory_key"]
     gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": key})
     assert gone.status_code == 200 and gone.json()["tombstoned"] is True, gone.text
-    status = ch_client.query(
-        "SELECT status FROM loom.memory_records FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String}",
-        settings=_SEQUENTIAL,
-        parameters={"o": org, "n": ns, "k": key},
-    ).result_rows
-    assert [r[0] for r in status] == ["tombstoned"]
+
+    def statuses() -> list[str]:
+        status = ch_client.query(
+            "SELECT status FROM loom.memory_records FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String}",
+            settings=_SEQUENTIAL,
+            parameters={"o": org, "n": ns, "k": key},
+        ).result_rows
+        return [r[0] for r in status]
+
+    async def retired() -> bool:
+        return statuses() == ["tombstoned"]
+
+    # A record never retired fails on the read below, which names what it holds.
+    with contextlib.suppress(AssertionError):
+        await eventually(retired, description="the deleted decision's record retired")
+    assert statuses() == ["tombstoned"]
 
 
 async def test_a_decision_deleted_without_its_publish_loses_its_record_when_delivered(
@@ -9161,7 +9198,7 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
     owes its record's retirement, which the publication lanes do once they publish it; a
     decision recorded again before an old tombstone is delivered keeps its new record."""
     from server.core import pg
-    from server.memory.store import inserts, pg_memory, rows
+    from server.memory.store import pg_memory, pg_publish, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     decision = {
@@ -9177,16 +9214,38 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
         assert made.status_code == 200, made.text
         return str(made.json()["memory_key"]), str(made.json()["record_id"])
 
-    async def delete_unpublished(key: str) -> None:
+    async def delete_unpublished(key: str) -> pg_memory.Committed:
+        """The tombstone, committed under its writer's lease and held for 60 s until
+        `deliver` hands it over: a plain commit is due within 50 ms, and a lane could
+        publish it first."""
         head = rows._hydrate(await _head_row(pg_conn, org, ns, key))
         now = datetime.now(UTC).replace(tzinfo=None)
         tombstone = rows.build_memory_version_row(
             head, version=rows.next_version(), tombstoned_at=now
         )
         try:
-            await inserts.insert_memory_versions([tombstone], publish_now=False)
+            committed = await pg_publish.commit([tombstone], follow_ups=True)
         finally:
             await pg.close_pool()
+        held = await pg_conn.fetchval(
+            "UPDATE loom.memory_deliveries SET lease_until = now() + interval '60 seconds' "
+            "WHERE (org, namespace, seq) = ($1, $2, $3) AND NOT settled AND lease_token = $4 "
+            "RETURNING seq",
+            *committed.seqs[0],
+            pg_memory.FIRST_TOKEN,
+        )
+        assert held is not None, "a lane took the tombstone's delivery before its lease was held"
+        return committed
+
+    async def deliver(committed: pg_memory.Committed) -> None:
+        """Hand the tombstone's lease over, so the lanes publish it now rather than once
+        the lease ends, and wait for them and for the record rows they send after."""
+        try:
+            await pg_publish.hand_over(committed, returned=True)
+        finally:
+            await pg.close_pool()
+        await _published(pg_conn, org, ns)
+        await _records_sent(pg_conn, org, ns)
 
     def statuses(key: str) -> dict[str, str]:
         """Each record of the key by its id, with its status."""
@@ -9201,7 +9260,7 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
         }
 
     key, first = await record("postgres")
-    await delete_unpublished(key)
+    deleted = await delete_unpublished(key)
     assert statuses(key) == {first: "active"}  # nothing retired it before its publication
     owed = await pg_conn.fetchval(
         "SELECT targets FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
@@ -9210,7 +9269,7 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
         ns,
     )
     assert owed & pg_memory.DECISION_RECORD, owed
-    await _published(pg_conn, org, ns)
+    await deliver(deleted)
     assert statuses(key) == {first: "tombstoned"}
     # The deleted key holds no live row: the chain answers it as missing.
     chain = await call("memory.chain", {"namespace": ns, "agent": "a", "memory_key": key})
@@ -9218,9 +9277,15 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
 
     # Deleted again unpublished, then recorded anew before the old tombstone is delivered.
     again, _ = await record("still postgres")
-    await delete_unpublished(again)
+    deleted = await delete_unpublished(again)
     _, newest = await record("postgres, again")
-    await _published(pg_conn, org, ns)
+    still = await pg_conn.fetchval(
+        "SELECT lease_token FROM loom.memory_deliveries "
+        "WHERE (org, namespace, seq) = ($1, $2, $3) AND NOT settled",
+        *deleted.seqs[0],
+    )
+    assert still == pg_memory.FIRST_TOKEN, "the old tombstone was delivered before the new record"
+    await deliver(deleted)
     # The new record survives the old tombstone, and is the key's only active one.
     assert [rid for rid, status in statuses(key).items() if status == "active"] == [newest]
 

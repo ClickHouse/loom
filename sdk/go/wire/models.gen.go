@@ -21834,6 +21834,8 @@ type OntologyEntry struct {
 	Entity           Optional[EntitySpec]          `json:"entity,omitempty"`
 	Derived          Optional[OntologyDerivedRule] `json:"derived,omitempty"`
 	SHA256           *string                       `json:"sha256,omitempty"`
+	Reserved         *bool                         `json:"reserved,omitempty"`
+	Shadowed         *bool                         `json:"shadowed,omitempty"`
 }
 
 // OntologyNote is a model used by Loom operations.
