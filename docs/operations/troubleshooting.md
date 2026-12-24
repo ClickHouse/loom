@@ -221,6 +221,24 @@ lists the checks that prove a call reached the intended provider.
   ([models and keys](../getting-started/models-and-keys.md)) to turn extraction and
   answers on.
 
+### Conflicts are never settled, or session noise is saved
+
+- **Symptom:** a memory that a later one replaces stays in search beside it and flagged
+  conflicts wait for a person, or a coding session's status reports and plans are saved
+  as memories.
+- **Cause:** the job that would act does not run: its own model's provider has no key, or
+  an LLM saved in Settings → Models & keys left the conflict resolver off, as the
+  environment names no real one.
+- **Check:** `curl -s localhost:7777/v1/health | jq '.problems[] | {code, fix}'` shows
+  `job_model_key_missing:conflict_resolver_model`,
+  `job_model_key_missing:memory_extract_verify_models` or `conflict_resolver_off`.
+- **Fix:** for a missing key, set the key, name another model in the setting, or turn the
+  job off: the problem's `fix` gives each. Both jobs remove memories, so
+  [check another model](../getting-started/models-and-keys.md#keep-every-llm-job-on-your-chosen-provider)
+  on your own first. For `conflict_resolver_off`, set
+  `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true` for every server and workers process and
+  restart them (under Docker, recreate the container), or `false` to keep it off.
+
 ### The server refuses to start: the embedder needs a key
 
 - **Symptom:** the server or workers stop at boot with

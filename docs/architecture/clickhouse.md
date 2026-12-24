@@ -2724,8 +2724,8 @@ Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
 chunk versions of imported documents, an instance transfer's stored bundle and older
-versions, and the audit chain's markers of removed receipts once expiry covers their
-windows.
+versions, the audit chain's markers of removed receipts once expiry covers their windows,
+and the lineage links `assert_lineage_links` erases.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -3012,6 +3012,15 @@ windows.
   (`lightweight_deletes_sync = 0`). The markers' TTL, two days past the longest receipt
   retention the setting accepts, removes them when the verifier does not
   ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
+
+- **A decision's lineage erase** (`item_links.delete_owned_keys`) deletes every version of
+  each lineage key the decision holds outside its new set: the end rows of
+  `loom.item_link_ends` in both orientations, then the rows of `loom.item_links`, so a run
+  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a form
+  field's worth of keys at a time, waited for on every replica
+  (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
+  `assert_lineage_links` with `erase` runs it
+  ([links](links.md#decision-addresses-and-lineage-links)).
 
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the

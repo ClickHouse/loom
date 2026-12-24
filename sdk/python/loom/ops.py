@@ -40065,6 +40065,8 @@ class OntologyEntry(TypedDict, total=False):
     entity: NotRequired[Optional["EntitySpec"]]
     derived: NotRequired[Optional["OntologyDerivedRule"]]
     sha256: NotRequired[str]
+    reserved: NotRequired[bool]
+    shadowed: NotRequired[bool]
 
 
 class RelationAttribute(TypedDict, total=False):

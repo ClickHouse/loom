@@ -480,7 +480,8 @@ def test_the_journal_files() -> None:
         "389_memory_schema_link.sql",
         "390_namespace_facet_person_grouping.sql",
         "391_entity_person_erasure.sql",
-        "392_deployment_moves.sql",
+        "392_speaker_unnamed_label_gate.sql",
+        "393_deployment_moves.sql",
     ]
 
 
