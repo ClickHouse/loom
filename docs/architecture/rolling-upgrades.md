@@ -18157,9 +18157,9 @@ in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-765. **A namespace can deny grouping by person facets**
-     (`388_namespace_facet_person_grouping.sql`, and the namespace registry's
-     `157_namespace_facet_person_grouping.sql` under the Postgres authority;
+769. **A namespace can deny grouping by person facets**
+     (`390_namespace_facet_person_grouping.sql`, and the namespace registry's
+     `158_namespace_facet_person_grouping.sql` under the Postgres authority;
      `facet_grouping.FACET_GROUPING_MIGRATION`): a namespace gains
      `facet_person_grouping`, `allow` by default. Under the ClickHouse authority N-1's
      `namespace.register` writes the row without the column, which reads `allow` again,
@@ -18362,7 +18362,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `ignored_args` of `namespace.register` and stores nothing; while it serves, this build
   refuses a change of the field with a 503 `rollout_incomplete` and a 30-second retry and
   stores nothing, and once it stops, this build stores the change
-  (`person_grouping_waits_for_the_fleet`, rule 765; skipped where the base build has the
+  (`person_grouping_waits_for_the_fleet`, rule 769; skipped where the base build has the
   column);
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with

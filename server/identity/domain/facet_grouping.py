@@ -13,7 +13,7 @@ from typing import Final, Literal
 # The migration that adds `loom.namespaces.facet_person_grouping`. An older build's
 # `namespace.register` writes the row without the column, which reads `allow` again, so a
 # change is written only once every live replica runs it.
-FACET_GROUPING_MIGRATION: Final = 388
+FACET_GROUPING_MIGRATION: Final = 390
 ALLOW: Final = "allow"
 
 GroupingPolicy = Literal["allow", "deny"]
