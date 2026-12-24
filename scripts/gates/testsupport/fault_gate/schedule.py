@@ -312,7 +312,10 @@ def ops(seed: int, org: str, kind: str) -> Iterator[Op]:
         namespace = rng.choice(written)
         user = rng.choice(users)
         session = rng.choice(sessions)
-        key = f"k-{rng.randrange(KEYS_PER_SCOPE)}"
+        # Each session writes keys of its own: memory.delete tombstones a key under any
+        # session of its user when the caller's holds none, and the oracle judges a key per
+        # session.
+        key = f"{session}:k-{rng.randrange(KEYS_PER_SCOPE)}"
         yield Op(rng.choices(names, weights)[0], org, namespace, user, session, key)
 
 

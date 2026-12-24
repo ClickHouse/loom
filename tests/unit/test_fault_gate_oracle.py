@@ -124,14 +124,12 @@ def test_an_acknowledged_write_missing_fails() -> None:
     _fails(world, "I1", "request 1")
 
 
-def test_an_acknowledged_delete_reads_back_gone_or_tombstoned_and_live_fails() -> None:
+def test_an_acknowledged_delete_reads_back_gone_and_live_fails() -> None:
     """A delete answers its tombstone's version, the key's last."""
     world = _world()
     world.writes.append(_set(3, "k-1", at=20.0, op="memory.delete", sentinel=""))
     world.readback[_ident("k-1")] = ReadBack(False)
     world.head(_ident("k-1"), ("m-1", 300, True))
-    _passes(world)
-    world.readback[_ident("k-1")] = ReadBack(True, 300, "m-1", "tombstoned")
     _passes(world)
     world.readback[_ident("k-1")] = ReadBack(True, 300, "m-1", "active", ("fg:fg-a:1",))
     _fails(world, "I1", "request 3")
@@ -204,14 +202,14 @@ def test_an_open_write_read_back_below_the_last_answered_version_landed_first(
     _fails(world, "I1", "request 4")
 
 
-def test_an_open_delete_explains_a_key_gone_or_tombstoned_after_the_last_version() -> None:
+def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> None:
     """memory.bulk_get reports a deleted key as missing: its Postgres head gives the
-    tombstone's version."""
+    tombstone's version, and a key with no head lost its last write."""
     world = _world()
     last = _set(3, "k-3", at=50.0, version=50_050_000_000)
     world.writes.append(last)
     world.stored(last)
-    world.readback[_ident("k-3")] = ReadBack(True, 60_000_000_000, "m-3", "tombstoned")
+    world.readback[_ident("k-3")] = ReadBack(False)
     world.head(_ident("k-3"), ("m-3", 60_000_000_000, True))
     _fails(world, "I1", "request 3")
     timed_out = _set(
@@ -219,13 +217,9 @@ def test_an_open_delete_explains_a_key_gone_or_tombstoned_after_the_last_version
     )
     world.writes.append(timed_out)
     _passes(world)
-    world.readback[_ident("k-3")] = ReadBack(False)
-    _passes(world)
     world.head(_ident("k-3"), None)
-    _passes(world)
-    world.head(_ident("k-3"), ("m-3", 10_000_000_000, True))
     _fails(world, "I1", "request 3")
-    world.readback[_ident("k-3")] = ReadBack(True, 10_000_000_000, "m-3", "tombstoned")
+    world.head(_ident("k-3"), ("m-3", 10_000_000_000, True))
     _fails(world, "I1", "request 3")
 
 

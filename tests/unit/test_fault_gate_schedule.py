@@ -103,6 +103,19 @@ def test_each_during_fault_erasure_scope_is_its_own_and_written_before() -> None
             assert org != "fg-d" and value in written[org]
 
 
+def test_a_key_belongs_to_one_session_and_orgs_share_keys() -> None:
+    """memory.delete tombstones a key under any session of its user when the caller's holds
+    none, so a key written in two sessions would lose one session's row to the other's
+    delete."""
+    keys: dict[str, set[str]] = {}
+    for org in schedule.ORGS:
+        session_of: dict[str, str] = {}
+        for op in itertools.islice(schedule.ops(3, org, "write"), 5000):
+            assert session_of.setdefault(op.key, op.session_id) == op.session_id
+        keys[org] = set(session_of)
+    assert keys["fg-a"] & keys["fg-b"] & keys["fg-c"] & keys["fg-d"]
+
+
 @pytest.fixture
 def gate_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """The process's settings as the gate configures its servers."""

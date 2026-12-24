@@ -396,24 +396,21 @@ def _memory_key(
     if _shielded(last, erasures, deleted):
         return
     rb = readback.get(ident, ReadBack(found=False))
-    # A write whose outcome or version is not known, still open when `last` was sent, may
-    # have landed after it, above `since`: the version `last` answered, or for a pending
-    # `last` its send less open_after's second, which its version follows. It holds its
-    # text, or for a delete a tombstone; memory.bulk_get reports a deleted key as missing,
-    # so the Postgres head gives the tombstone's version, and no head means no row. Below
-    # `since` the open write landed first, and `last` is lost.
+    # A write still open when `last` was sent may have landed after it, above `since`;
+    # below it, the open write landed first and `last` is lost.
     opened = open_after(ws, last)
+    # A pending write's version is drawn after its send; open_after allows 1 s of slack.
     since = last.version or (last.sent - 1.0) * 1e9
     later = rb.found and rb.version > since
     if later and set(rb.sentinels) & {u.sentinel for u in opened}:
         return
-    if any(u.op == "memory.delete" for u in opened):
-        if later and rb.status == "tombstoned":
-            return
-        if not rb.found and (head is None or (head[2] and head[1] > since)):
-            return
+    # bulk_get reports a deleted key as missing; the Postgres head shows the tombstone and
+    # its version.
+    tombstoned_later = head is not None and head[2] and head[1] > since
+    if not rb.found and tombstoned_later and any(u.op == "memory.delete" for u in opened):
+        return
     if last.op == "memory.delete":
-        if rb.found and rb.status != "tombstoned":
+        if rb.found:
             report.add("I1", request_ref(last), f"deleted key reads back at version {rb.version}")
         return
     if not rb.found:
