@@ -1,16 +1,18 @@
 """The top-level names a call of an operation may carry.
 
-Two readers need one answer. The transports name a key the op's model has no field for
-(`server.transport.arg_check`), and `skill.check` reports an example call that passes
-one (`server.identity.app.skills`). The definition lives here, below both, because an
-`app` module may not import the transport. `PerItemInput` is the field every content
-read but a rendered block takes (`server.operations.content.CENSUS`).
+Three readers need one answer. The transports name a key the op's model has no field for
+(`server.transport.arg_check`), `skill.check` reports an example call that passes one
+(`server.identity.app.skills`), and `knowledge.composite.set` refuses a part's request
+that holds one (`server.knowledge.app.composites`). The definition lives here, below
+them, because an `app` module may not import the transport. `PerItemInput` is the field
+every content read but a rendered block takes (`server.operations.content.CENSUS`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, GetJsonSchemaHandler
 from pydantic.json_schema import JsonSchemaValue
@@ -51,6 +53,20 @@ def known_fields(
         names.update(alias_keys(info.alias))
         names.update(alias_keys(info.validation_alias))
     return frozenset(names)
+
+
+def unread_keys(model: type[BaseModel], args: Any) -> Iterator[str]:
+    """The top-level keys of `args` that `model` would silently drop, in the call's order:
+    those it has no field or alias for, less the keys every call may carry
+    (`TRANSPORT_KEYS`, `IDENTITY_KEYS`). None when the model keeps or refuses extras
+    itself (`known_fields`)."""
+    if not isinstance(args, dict) or not args:
+        return
+    known = known_fields(model)
+    if known is None:
+        return
+    skip = TRANSPORT_KEYS | IDENTITY_KEYS
+    yield from (k for k in args if isinstance(k, str) and k not in known and k not in skip)
 
 
 class PerItemInput(BaseModel):

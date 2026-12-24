@@ -190,6 +190,80 @@ async def test_a_parts_errors_never_carry_the_value_sent(world: _World) -> None:
     assert "zq-sent-value" not in error.msg
 
 
+async def test_a_request_key_its_op_has_no_field_for_is_refused(world: _World) -> None:
+    """Fails when a part's request keeps a key its op's input would drop at run, such as a
+    misspelled `top_k`, or refuses a key every call may carry, such as `consumer`."""
+    raw = composite_decl()
+    raw["parts"][0]["request"] |= {"top_kk": 5, "consumer": "dashboard"}
+    raw["parts"][2]["bindings"].append({"path": "linx.depth", "param": "topic"})
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(p.id, p.valid, [e.loc for e in p.errors]) for p in out.parts] == [
+        ("blockers", False, ["request.top_kk"]),
+        ("branches", True, []),
+        ("fixes", False, ["request.linx"]),
+        ("lines", True, []),
+    ]
+    assert out.parts[0].errors[0].msg == "search.query has no such field"
+
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert refused.value.extra["reason"] == "invalid_part"
+    assert (refused.value.extra["part"], refused.value.extra["field"]) == (
+        "blockers",
+        "request.top_kk",
+    )
+    assert world.written == []
+
+    # Keys are named together or not at all: a name no answer can show hides the others.
+    raw["parts"][0]["request"]["\ud83d"] = 5
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[0].errors] == [
+        ("request", "search.query has no field for keys it holds, whose names are not shown")
+    ]
+
+
+def test_the_set_input_takes_a_clients_labels_and_refuses_a_parts_unknown_key() -> None:
+    """Fails when the top level of `knowledge.composite.set` refuses the identity every
+    SDK call carries, or when a part stops refusing a key it has no field for."""
+    import pydantic
+
+    body = {**composite_decl(), "org": ORG, "agent": "a", "user_id": "u", "session_id": "s"}
+    CompositeSetInput.model_validate(body)
+    body["parts"][0]["bindngs"] = body["parts"][0].pop("bindings")
+    with pytest.raises(pydantic.ValidationError) as refused:
+        CompositeSetInput.model_validate(body)
+    assert [(e["type"], e["loc"]) for e in refused.value.errors()] == [
+        ("extra_forbidden", ("parts", 0, "bindngs"))
+    ]
+
+
+def test_a_misspelled_digest_is_refused_before_a_remove_retires_the_name(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `knowledge.composite.remove` with `digets` runs as a remove without a
+    digest, which would retire the name and its approved version."""
+    import asyncio
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.transport import http as http_mod
+
+    digest = asyncio.run(_stored(world))
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    op = next(op for op in OPERATIONS if op.name == "knowledge.composite.remove")
+    app = FastAPI()
+    app.add_api_route(op.http_path, http_mod._make_endpoint(op), methods=["POST"])
+    body = {"org": ORG, "namespace": NS, "name": "blocker_fixes", "digets": digest}
+    answer = TestClient(app).post(op.http_path, json=body)
+    assert answer.status_code == 422
+    detail = answer.json()["detail"]
+    assert (detail["code"], detail["did_you_mean"]) == ("UNKNOWN_ARGUMENT", {"digets": "digest"})
+    assert world.state() == {digest: "pending"}
+
+
 async def test_a_set_writes_one_pending_row_under_the_namespaces_identity(world: _World) -> None:
     digest = await _stored(world)
     [row] = world.written

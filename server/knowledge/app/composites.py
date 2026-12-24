@@ -29,6 +29,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.listed_names import names_fit
 from server.core.read_envelope import Applied
 from server.knowledge.api.models_catalog import CatalogCard, CompositeCardView
 from server.knowledge.api.models_composite import (
@@ -53,6 +54,7 @@ from server.knowledge.app.catalog import IndexLine
 from server.knowledge.domain import catalog_card, mark_notes
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
+from server.operations.arguments import unread_keys
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -86,11 +88,28 @@ def _request_loc(kind: dom.PartKind, loc: Sequence[str | int]) -> str:
     return ".".join(["request", *map(str, dom.request_loc(kind, loc))])
 
 
+def _unread(op_name: str, model: type[pydantic.BaseModel], payload: Any) -> list[FieldError]:
+    """An error for each top-level key of a part's op input (`dom.op_payload`) that the
+    op's input model has no field for (`unread_keys`, as the transports read a call): a
+    call would drop it, so a stored request holds none. The keys are named together or,
+    when they cannot all be listed (`names_fit`), not at all, in one error at `request`."""
+    unread = list(unread_keys(model, payload))
+    if not names_fit(unread):
+        return [
+            FieldError(
+                loc="request",
+                msg=f"{op_name} has no field for keys it holds, whose names are not shown",
+            )
+        ]
+    return [FieldError(loc=f"request.{k}", msg=f"{op_name} has no such field") for k in unread]
+
+
 def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Part) -> PartCheck:
     """The part's request, its bindings filled with placeholders, checked against its op's
-    own input model; an error under a path a column fills is left to the run, where the
-    value exists. The op's handler limits apply at run, and the part's namespace is not
-    checked for reach: a part may read a namespace only some callers read."""
+    own input model, a key it has no field for refused; an error under a path a column
+    fills is left to the run, where the value exists. The op's handler limits apply at
+    run, and the part's namespace is not checked for reach: a part may read a namespace
+    only some callers read."""
     from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this module
 
     op_name = dom.PART_OPS[part.kind]
@@ -100,9 +119,10 @@ def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Par
         return PartCheck(id=part.id, kind=part.kind, op=op_name, valid=False, errors=[error])
     body = dom.placeholder_request(decl, part)
     ns = dom.part_namespace(part.kind, body, namespace)
+    payload = dom.op_payload(part.kind, org, ns, part.id, body)
     errors: list[FieldError] = []
     try:
-        op.input_model.model_validate(dom.op_payload(part.kind, org, ns, part.id, body))
+        op.input_model.model_validate(payload)
     except pydantic.ValidationError as e:
         errors = [
             FieldError(loc=_request_loc(part.kind, err["loc"]), msg=str(err["msg"])[:200])
@@ -112,6 +132,7 @@ def validate_part(org: str, namespace: str, decl: dom.Declaration, part: dom.Par
     except LoomServerError as e:  # an input model's own refusal, such as a field pair
         where = str(e.extra.get("field") or "")
         errors = [FieldError(loc=f"request.{where}" if where else "request", msg=e.message[:200])]
+    errors += _unread(op_name, op.input_model, payload)
     return PartCheck(id=part.id, kind=part.kind, op=op_name, valid=not errors, errors=errors)
 
 

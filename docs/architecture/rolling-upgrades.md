@@ -17817,7 +17817,7 @@ in ClickHouse as before.
      `tests/unit/test_notion_unshare.py` checks the gate; the mixed-version gate does not
      check this rule.
 
-759. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
+759. **An alias's proof and the call that starts it leave no hash of its address** (no
      migration, no statement; the stored forms are the `subject` of an
      `auth.alias_verified` row of `loom.audit_log` and the `args` map of a
      `person.alias_confirm` row of `loom.agent_events`, its `_sha256`): N's
