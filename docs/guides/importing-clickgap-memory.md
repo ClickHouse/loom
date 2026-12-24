@@ -34,9 +34,11 @@ Two commands do the work:
 `version`. A re-import supersedes under `ReplacingMergeTree(version)` and the row count stays
 the same.
 
-A run over a lesson already imported keeps its pin, its review status and its character
-limit, so a rejected lesson stays rejected. The stored rejection reason is kept while the
-export holds the text that was rejected; a lesson imported with other text stores none.
+A run over a lesson already imported keeps its pin, its review status, its character limit
+and its [sensitivity label](../architecture/security.md#sensitivity), so a rejected lesson
+stays rejected and one labelled `high` gets no vector. The stored rejection reason is kept
+while the export holds the text that was rejected; a lesson imported with other text stores
+none.
 The run replaces the lesson's text, tags, entities and expiry with the export's and sets its
 confidence to 1.0. A lesson that expired in Loom, as `loom memory prune --apply` expires one,
 is imported again.

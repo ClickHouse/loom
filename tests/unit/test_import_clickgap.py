@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,12 +22,14 @@ import pytest
 from server.cli.import_clickgap import (
     _CLICKGAP_TYPE_REMAP,
     _clickgap_classify_source,
+    _clickgap_map_lesson_window,
     _clickgap_memory_id,
     _clickgap_memory_type,
     _clickgap_session_id,
     _clickgap_source_trace,
     _clickgap_tags,
     _clickgap_value_json,
+    _ClickgapWrite,
 )
 from server.memory.app.consolidate import _consolidation_compatible
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES, is_searchable_type
@@ -228,28 +231,19 @@ _LESSON = {
 }
 
 
-def _map_lesson(
-    monkeypatch: pytest.MonkeyPatch, existing: dict, **exported: object
-) -> tuple[list, list]:
-    """Run one lesson, `_LESSON` with the columns of `exported`, through the window mapper
-    with `existing` as the live rows the carry-forward lookup finds."""
-    import asyncio
-    from datetime import datetime
+class _Embedder:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
 
-    import server.memory.store as memory_repo
-    from server.cli.import_clickgap import _clickgap_map_lesson_window, _ClickgapWrite
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.sent.extend(texts)
+        return [[0.1, 0.2] for _ in texts]
 
-    async def _lookup(keys, *, ch=None):
-        return {k: existing[k] for k in keys if k in existing}
 
-    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", _lookup)
-
-    class _Embedder:
-        async def embed_many(self, texts: list[str]) -> list[list[float]]:
-            return [[0.1, 0.2] for _ in texts]
-
-    w = _ClickgapWrite(
-        ch=None,
+def _run_state(ch: Any = None) -> _ClickgapWrite:
+    """The state one import run shares, with an embedder that records what it was sent."""
+    return _ClickgapWrite(
+        ch=ch,
         org="o",
         ns="n",
         agent="clickgap",
@@ -260,7 +254,29 @@ def _map_lesson(
         run_version=2,
         actor="process:cli:import-clickgap",
     )
-    return asyncio.run(_clickgap_map_lesson_window(w, [{**_LESSON, **exported}], {}, {}))
+
+
+def _map_lesson(
+    monkeypatch: pytest.MonkeyPatch,
+    existing: dict,
+    w: _ClickgapWrite | None = None,
+    **exported: object,
+) -> tuple[list, list]:
+    """Run one lesson, `_LESSON` with the columns of `exported` and one entity, through the
+    window mapper with `existing` as the live rows the carry-forward lookup finds."""
+    import asyncio
+
+    import server.memory.store as memory_repo
+
+    async def _lookup(keys, *, ch=None):
+        return {k: existing[k] for k in keys if k in existing}
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", _lookup)
+    return asyncio.run(
+        _clickgap_map_lesson_window(
+            w or _run_state(), [{**_LESSON, **exported}], {7: [("OPTIMIZE", "keyword")]}, {}
+        )
+    )
 
 
 def test_lesson_rows_carry_the_import_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -285,39 +301,76 @@ def test_lesson_hash_is_the_one_memory_set_stores(monkeypatch: pytest.MonkeyPatc
     assert vector["content_sha256"] == row["content_sha256"]
 
 
+def _rerun(
+    monkeypatch: pytest.MonkeyPatch, w: _ClickgapWrite | None = None, **stored: object
+) -> tuple[list, list]:
+    """The rows a second import writes over the first one's row, changed to `stored` since."""
+    from server.memory.store import MemoryRow, identity_key
+
+    (first,), _ = _map_lesson(monkeypatch, {})
+    prior = MemoryRow.from_snapshot(first, version=1, **stored)
+    return _map_lesson(monkeypatch, {identity_key(first): prior}, w)
+
+
 def test_rerun_keeps_loom_side_columns_of_an_imported_lesson(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A re-run's version row of an already-imported lesson carries the pin,
     the review status and the attestation forward instead of resetting them."""
-    from datetime import datetime
+    from server.core.hashing import sha256_value
 
-    from server.memory.store import MemoryRow
-
-    (fresh,), _ = _map_lesson(monkeypatch, {})
-    prior = MemoryRow.from_snapshot(
-        fresh,
-        version=1,
+    (row,), _ = _rerun(
+        monkeypatch,
         pinned=True,
         status="conflicted",
         conflict_with=["lesson_9"],
         verified_by="human:alice",
         verified_at=datetime(2026, 2, 1),
         verified_sha256="abc",
-        sensitivity="high",
     )
-    key = ("o", "n", "clickgap", "-", fresh["session_id"], "lesson_7")
-    (row,), _ = _map_lesson(monkeypatch, {key: prior})
     assert row["pinned"] == 1 and row["status"] == "conflicted"
     assert row["conflict_with"] == ["lesson_9"]
-    assert (row["verified_by"], row["verified_sha256"], row["sensitivity"]) == (
-        "human:alice",
-        "abc",
-        "high",
-    )
+    assert (row["verified_by"], row["verified_sha256"]) == ("human:alice", "abc")
     # the lesson's own columns still come from the export
-    assert row["version"] == 2 and row["value"] == fresh["value"]
-    assert row["content_sha256"] == fresh["content_sha256"]
+    assert row["version"] == 2 and row["value"] == json.dumps(_LESSON["text"])
+    assert row["content_sha256"] == sha256_value(_LESSON["text"])
+
+
+def test_rerun_gives_a_lesson_labelled_high_no_vector(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a second import puts a lesson the sensitivity sweep took out of search back
+    into it, by its text or by an entity, drops the label, or sends the text to the embedder."""
+    w = _run_state()
+    (row,), vectors = _rerun(monkeypatch, w, sensitivity="high")
+    assert row["sensitivity"] == "high" and "sensitivity:high" in row["tags"]
+    assert (vectors, w.entity_vec_jobs, w.embedder.sent) == ([], [], [])
+
+
+def test_rerun_writes_the_vector_row_of_the_stored_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the vector row differs from the memory row in a column both have: search
+    ranks and filters by the vector row's copy, and a status other than the memory's drops it."""
+    from server.core.hashing import sha256_value
+
+    w = _run_state()
+    (row,), (vector,) = _rerun(
+        monkeypatch,
+        w,
+        status="conflicted",
+        reinforcement_count=7,
+        verified_by="human:alice",
+        verified_sha256=sha256_value(_LESSON["text"]),
+        sensitivity="medium",
+        files=["src/a.sql"],
+        valid_to=datetime(2027, 1, 1),
+        label_set_id=5,
+        reach_removed=["team"],
+    )
+    shared = row.keys() & vector.keys()
+    assert {c: vector[c] for c in shared} == {c: row[c] for c in shared}
+    assert (vector["status"], vector["reinforcement_count"]) == ("conflicted", 1)
+    assert vector["verified"] == 1 and "sensitivity:medium" in vector["tags"]
+    assert (vector["files"], vector["valid_to"]) == (["src/a.sql"], datetime(2027, 1, 1))
+    assert (vector["label_set_id"], vector["reach_removed"]) == (5, ["team"])
+    assert w.entity_vec_jobs == [("OPTIMIZE", "lesson_7")]
 
 
 def test_an_imported_recall_count_is_kept_and_ranks_nothing(
@@ -325,8 +378,6 @@ def test_an_imported_recall_count_is_kept_and_ranks_nothing(
 ) -> None:
     """Fails when a lesson the source system often showed starts above one it never did, on
     its first import or on a re-run over a row stored with the count as its score."""
-    from datetime import datetime
-
     from server.memory.store import MemoryRow
 
     exported = {"recall_count": 7, "last_recalled_at": "2026-03-01T00:00:00"}
@@ -410,9 +461,8 @@ def test_the_imports_categories_take_the_lease_and_a_version_above_the_row_they_
     import asyncio
     from collections.abc import AsyncIterator
     from contextlib import asynccontextmanager
-    from datetime import datetime
 
-    from server.cli.import_clickgap import _clickgap_write_categories, _ClickgapWrite
+    from server.cli.import_clickgap import _clickgap_write_categories
     from server.identity.app import namespace_catalog as catalog
 
     heads = {"billing": 5_000, "ops": 0}
@@ -435,28 +485,12 @@ def test_the_imports_categories_take_the_lease_and_a_version_above_the_row_they_
             assert table == "loom.categories"
             written.extend((",".join(held), r) for r in rows)
 
-    class _Embedder:
-        async def embed_many(self, texts: list[str]) -> list[list[float]]:
-            return [[0.1, 0.2] for _ in texts]
-
     monkeypatch.setattr(catalog.leases, "holding", _holding)
-    w = _ClickgapWrite(
-        ch=_CH(),
-        org="o",
-        ns="n",
-        agent="clickgap",
-        batch_size=10,
-        embedder=_Embedder(),
-        live_model="fake",
-        now=datetime(2026, 1, 1),
-        run_version=2,
-        actor="process:cli:import-clickgap",
-    )
     meta = {
         "c1": {"name": "billing", "description": "invoices", "summary": ""},
         "c2": {"name": "ops", "description": "runbooks", "summary": ""},
     }
-    asyncio.run(_clickgap_write_categories(w, meta))
+    asyncio.run(_clickgap_write_categories(_run_state(_CH()), meta))
     capsys.readouterr()
 
     assert [(lease, r["name"], r["version"]) for lease, r in written] == [

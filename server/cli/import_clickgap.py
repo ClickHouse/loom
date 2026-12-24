@@ -479,29 +479,24 @@ async def _clickgap_map_lesson_window(
     entities_by_lesson: dict[int, list[tuple[str, str]]],
     links_by_lesson: dict[int, list[str]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Embed one window of lessons and map each onto its loom.memory row and
-    (searchable kinds only) its loom.memory_embeddings row.
+    """Map one window of lessons onto their loom.memory rows and those rows'
+    loom.memory_embeddings rows (`_clickgap_search_documents`).
 
     Returns (mem_batch, emb_batch) for _run to insert. Entity-vector jobs,
     category links and the per-row tallies accumulate on `w`.
     """
     from server.core.hashing import sha256_value
     from server.memory.domain.memory_types import is_searchable_type
-    from server.memory.store import build_embedding_row
 
-    org, ns, agent, embedder = w.org, w.ns, w.agent, w.embedder
-    live_model, run_version, now = w.live_model, w.run_version, w.now
-    excerpts = [str(r["text"] or "")[:512] for r in window]
-    vecs = await _clickgap_embed_texts(embedder, excerpts)
+    org, ns, agent = w.org, w.ns, w.agent
+    run_version, now = w.run_version, w.now
     mem_batch: list[dict[str, Any]] = []
-    emb_batch: list[dict[str, Any]] = []
-    for r, excerpt, vec in zip(window, excerpts, vecs, strict=False):
+    for r in window:
         lid = int(r["id"])
         text = str(r["text"] or "")
         kind = str(r["kind"] or "semantic")
         mtype = _clickgap_memory_type(kind)
-        searchable = is_searchable_type(mtype)
-        if not searchable:
+        if not is_searchable_type(mtype):
             w.non_searchable += 1
         typed = entities_by_lesson.get(lid, [])
         bare_entities: list[str] = []
@@ -533,11 +528,6 @@ async def _clickgap_map_lesson_window(
         # The hash memory.set stores for this value (`value` is json.dumps(text)),
         # so an if_match_sha256 read from list/search matches the row.
         sha = sha256_value(text)
-        # Non-searchable rows get no embedding row nor entity-ANN
-        # vectors, or they'd resurface in search and defeat the exclusion.
-        if searchable:
-            for ent in bare_entities:
-                w.entity_vec_jobs.append((ent, memory_key))
         mem_batch.append(
             {
                 "org": org,
@@ -580,38 +570,6 @@ async def _clickgap_map_lesson_window(
                 "last_reinforced_at": created,
             }
         )
-        if vec and searchable:
-            emb_batch.append(
-                build_embedding_row(
-                    org=org,
-                    namespace=ns,
-                    agent=agent,
-                    user_id="-",
-                    session_id=session_id,
-                    scope="private",
-                    memory_key=memory_key,
-                    memory_type=mtype,
-                    content_excerpt=excerpt,
-                    tags=tags,
-                    entities=bare_entities,
-                    embedding_model=live_model,
-                    embedding_dim=len(vec),
-                    embedding=vec,
-                    confidence=1.0,
-                    tombstoned_at=None,
-                    created_at=created,
-                    valid_at=created,
-                    temporal_anchor=created,
-                    expires_at=expires,
-                    reinforcement_count=1,
-                    last_reinforced_at=created,
-                    source_resource_id=src_res,
-                    source_class=w.source_class,
-                    # A row without its memory's hash is dropped (`refusals.publication`).
-                    content_sha256=sha,
-                    version=run_version,
-                )
-            )
         for cid in links_by_lesson.get(lid, []):
             w.link_inserts.append(
                 {
@@ -623,14 +581,50 @@ async def _clickgap_map_lesson_window(
                     "tombstoned_at": None,
                 }
             )
-    return await _clickgap_carry_forward(w, mem_batch), emb_batch
+    rows = await _clickgap_carry_forward(w, mem_batch)
+    return rows, await _clickgap_search_documents(w, rows, window)
+
+
+async def _clickgap_search_documents(
+    w: _ClickgapWrite, rows: list[dict[str, Any]], window: list[Any]
+) -> list[dict[str, Any]]:
+    """The loom.memory_embeddings rows of the memory rows `rows` of `window`'s lessons,
+    built from each stored row, whose status, label and attestation Loom may have changed.
+    Queues the rows' entity-vector jobs on `w`. A row no search serves (a summary, a lesson
+    labelled 'high') gets neither, and its text is not sent to the embedder."""
+    from server.memory.store import pg_memory, search_document_row
+    from server.memory.store.rows import ROW_SIGNALS
+
+    searched = [
+        (row, str(r["text"] or "")[:512])
+        for row, r in zip(rows, window, strict=True)
+        if pg_memory.embedded(row)
+    ]
+    vecs = await _clickgap_embed_texts(w.embedder, [excerpt for _, excerpt in searched])
+    out: list[dict[str, Any]] = []
+    for (row, excerpt), vec in zip(searched, vecs, strict=True):
+        w.entity_vec_jobs += [(ent, row["memory_key"]) for ent in row["entities"]]
+        if not vec:
+            continue
+        document = search_document_row(
+            row,
+            embedding_model=w.live_model,
+            embedding=vec,
+            key_embedding=[],
+            key_text="",
+            excerpt=excerpt,
+        )
+        # The lesson's own dates, not the import's.
+        out.append({**document, **{c: row[c] for c in ("created_at", *ROW_SIGNALS)}})
+    return out
 
 
 # Columns a re-run takes from the existing live row instead of the import's
 # first-version defaults: a pin, a review verdict and a char limit are
 # loom-side decisions the export knows nothing of. Every column the import does
 # not set at all (attestation, locks, conflict links, sensitivity, ...) is
-# carried forward too. A rejection's reason is carried only over the text it
+# carried forward too, the sensitivity with its tag, the only copy of it that
+# search reads. A rejection's reason is carried only over the text it
 # was given for: it can quote that text, and a redaction of the rejected
 # version reaches only the later versions that copy it.
 _CLICKGAP_LOOM_OWNED = frozenset({"pinned", "status", "char_limit"})
@@ -645,6 +639,7 @@ async def _clickgap_carry_forward(
     new lesson gets its first-version row completed to every persisted column
     (build_first_version_row)."""
     from server.core.hashing import hash_text
+    from server.memory.domain.sensitivity import sensitivity_tags
     from server.memory.store import (
         build_first_version_row,
         build_memory_version_row,
@@ -660,6 +655,7 @@ async def _clickgap_carry_forward(
             out.append(build_first_version_row(r, now=w.now))
             continue
         overrides = {k: v for k, v in r.items() if k not in _CLICKGAP_LOOM_OWNED}
+        overrides["tags"] = [*r["tags"], *sensitivity_tags(prior.sensitivity, r["tags"])]
         if hash_text(prior.content_sha256) != r["content_sha256"]:
             overrides["rejection_reason"] = ""
         out.append(build_memory_version_row(prior, **overrides))
