@@ -420,10 +420,10 @@ class _Dependencies:
         missing = own - indexed
         if not missing:
             return places
-        read, reads = self._own.get(path, (frozenset(), ()))
-        if new := missing - read:
+        ids_read, reads = self._own.get(path, (frozenset(), ()))
+        if new := missing - ids_read:
             reads += (await self._calls_of(new, [path]),)
-            self._own[path] = read | new, reads
+            self._own[path] = ids_read | new, reads
         return sorted({*places, *(p for c in reads for p in _callees(a, c))})
 
     async def _changes_of(
@@ -567,8 +567,12 @@ class _Dependencies:
         """The definition that code in `path` calls where the index says `place`. Two C,
         C++ or Go files may each define a function of one name and signature: they share an
         id (`_shares_ids`), whose row names one of the files, and each file calls its own. A
-        Go file that defines it builds only where the other does not."""
+        Go file that defines it builds only where the other does not, and nothing calls
+        `init`. A Go file in another directory is another package, whose names hold that
+        directory (`go_scope`), so no id of the two is the same and neither file is read."""
         if path == place[0] or not _shares_ids(path):
+            return place
+        if language(path) == "go" and path.rpartition("/")[0] != place[0].rpartition("/")[0]:
             return place
         own = (await self._prints(end, path) or {}).get(_local(place))
         named = (await self._prints(end, place[0]) or {}).get(_local(place))

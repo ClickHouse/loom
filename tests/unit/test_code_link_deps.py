@@ -619,6 +619,26 @@ async def test_a_go_function_calls_the_namesake_in_its_own_file(world, computed)
     assert (world.marks(0), world.marks(1)) == ([("check", head)], [("check", head)])
 
 
+async def test_a_range_reads_no_go_callers_file_for_a_callee_in_another_package(world, monkeypatch):
+    """Fails when the range reads a Go caller's file to tell which definition it calls
+    although the callee is in another directory: that is another package, whose names hold
+    its directory, so no id of the two files is the same, and the read spends a version of
+    the pass for nothing."""
+    run, sys = "pkg/app/run.go", "pkg/sys/open.go"
+    caller = 'package app\n\nimport "example.com/m/pkg/sys"\n\n'
+    caller += "func Run(s string) int { return sys.Open(s) }\n"
+    callee = "package sys\n\nfunc Open(s string) int { return 1 }\n"
+    base = world.repo.commit({run: caller, sys: callee})
+    await world.calls(base, (run, "Run"), (sys, "Open"))
+    await world.follow(base)
+    await world.link(base, run, "Run")
+    read = _parses(monkeypatch)
+    head = world.repo.commit({sys: callee.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert world.marks() == [("Open", head)]
+    assert sorted(read) == sorted([(base, sys), (head, sys)])
+
+
 async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(
     world, monkeypatch
 ):
