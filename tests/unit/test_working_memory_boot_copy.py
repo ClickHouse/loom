@@ -210,6 +210,19 @@ def test_a_block_keeps_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
+def test_a_block_whose_label_postgres_cannot_store_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Its label set holds the same entry, which `heads_copied:label_sets` leaves out.
+    rows = [
+        _block(block_key="nul", input_namespaces=["user:a\x00b"]),
+        _block(block_key="surrogate", reach_removed=["e\udc80#0:everyone"]),
+        _block(block_key="kept", input_namespaces=["r1#0", "user:jos\u00e9"]),
+    ]
+    inserted, _ = _page(monkeypatch, rows, [])
+    assert [(r[6], json.loads(r[12])) for r in inserted] == [("kept", ["r1#0", "user:jos\u00e9"])]
+
+
 def test_the_step_keeps_the_clickhouse_rows() -> None:
     step = working_memory_boot.mode_step(object(), unfinished([]))
     assert step.clear is None

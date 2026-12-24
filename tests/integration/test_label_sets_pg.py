@@ -201,6 +201,8 @@ async def test_a_user_erasure_takes_each_form_of_the_persons_entry(
 
 AT = datetime(2026, 1, 2, 3, 4, 5)  # a ClickHouse DateTime reads back naive, in UTC
 PERSON = f"{label_scope.PERSON_ENTRY_PREFIX}alice"
+# A person entry beyond ASCII, with a character outside the BMP: JSON text escapes both.
+WIDE = f"{label_scope.PERSON_ENTRY_PREFIX}jos\u00e9\U00010348"
 
 
 def _ch_set(namespace: str, *entries: str, **fields: Any) -> dict[str, Any]:
@@ -218,13 +220,13 @@ def _ch_set(namespace: str, *entries: str, **fields: Any) -> dict[str, Any]:
 
 
 # A page of one set of one entry, and a page of every shape a set takes: entry counts that
-# differ, no entry, a person entry, removed, an id past the signed range.
+# differ, no entry, person entries, removed, an id past the signed range.
 ONE_ENTRY = [_ch_set("c~derived", "r1#0")]
 MIXED = [
     _ch_set("a~derived", "r1#0", "r2#0"),
     _ch_set("b~derived", "r3#0", removed=1, label_set_id=2**63 + 5),
     _ch_set("c~derived"),
-    _ch_set("d~derived", "r1#0", PERSON),
+    _ch_set("d~derived", "r1#0", PERSON, WIDE),
 ]
 
 

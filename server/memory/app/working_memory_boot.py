@@ -5,9 +5,11 @@ each with its version and its label, and keeps the ClickHouse rows. Why it keeps
 which erasures' blocks it leaves out: docs/architecture/storage-layout.md, "How a table
 moves".
 
-A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
-Postgres cannot store is left out, since no request under the Postgres authority can
-address it; a text it cannot store is copied with U+FFFD in its place.
+A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key or
+label entries Postgres cannot store is left out: no request under the Postgres authority
+can address the first, and the label-state steps (`label_state_boot`) leave out the set or
+removal entry of the second, so its label could not be judged. A text it cannot store is
+copied with U+FFFD in its place.
 """
 
 from __future__ import annotations
@@ -54,10 +56,18 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             live="tombstoned_at IS NULL",
         )
         kept = [r for r in rows if not unfinished.covers(r["org"], r["namespace"], r["user_id"])]
-        storable = [r for r in kept if not pg_working_memory.unstorable_key(r, r["block_key"])]
+        storable = [
+            r
+            for r in kept
+            if not pg_working_memory.unstorable_key(r, r["block_key"])
+            and not pg.unstorable(
+                [*(r.get("input_namespaces") or ()), *(r.get("reach_removed") or ())]
+            )
+        ]
         if len(storable) < len(kept):
             log.warning(
-                "working-memory copy: %d block(s) whose key Postgres cannot store left out",
+                "working-memory copy: %d block(s) whose key or label Postgres cannot store "
+                "left out",
                 len(kept) - len(storable),
             )
         if replaced := sum(1 for r in storable if pg.unstorable(str(r["content"]))):

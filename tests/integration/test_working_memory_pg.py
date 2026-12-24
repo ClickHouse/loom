@@ -48,7 +48,7 @@ KEY = [*IDENTITY.values(), "notes"]
 # A block's label columns as ClickHouse holds them and the copy stores them: lists of
 # different lengths in one page, and a block with none.
 LABELLED = {
-    "input_namespaces": ["r1#0", "user:alice"],
+    "input_namespaces": ["r1#0", "user:alice", "user:jos\u00e9\U00010348"],
     "label_set_id": 7,
     "reach_removed": ["e1#0:everyone"],
     "derived_from_run": "run-1",
