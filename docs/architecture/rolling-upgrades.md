@@ -19216,8 +19216,8 @@ in ClickHouse as before.
      `derived` in both, so a correction N-1 recorded during the upgrade reads as not copied
      on N. Over MCP N fences a copied suggestion's excerpts, reason and quote, a copied
      demonstration's vote, predicted label and examples' text and label, a copied
-     correction's claim, instruction and excerpt, a copied offer's subject, claim and
-     instruction, and a check flag's word on any record; N-1 serves them unfenced. On every
+     correction's claim, instruction and excerpt, a copied offer's claim and instruction,
+     and a check flag's word on any record; N-1 serves them unfenced. On every
      transport N's `few_shot_block` fences a copied example's pair and opens with the
      sentence that says what the markers mean, and N-1's holds no markers, so while both
      builds serve, the same call reads them fenced from N and unfenced from N-1. A rollback

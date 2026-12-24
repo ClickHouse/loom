@@ -1595,7 +1595,7 @@ async def _suggest(job: Job, scope: ReadFilters) -> JobOutcome:
     checked = domain.validate(parsed, new, cands)
     kept, states, filtered = await _filters(job, checked.kept)
     now = naive_utc_now()
-    made = domain.prompt_class((*new, *cands))
+    prompt_class = domain.prompt_class((*new, *cands))
     rows = [
         store.pending_row(
             job,
@@ -1603,7 +1603,7 @@ async def _suggest(job: Job, scope: ReadFilters) -> JobOutcome:
             fingerprint=fp,
             previous=states.get(fp),
             model=reply.model,
-            source_class=made,
+            source_class=prompt_class,
             now=now,
         )
         for p, fp in kept

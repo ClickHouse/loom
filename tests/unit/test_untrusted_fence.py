@@ -1708,6 +1708,10 @@ FENCE_EXEMPT: dict[str, str] = {
     "server.memory.api.models_user_corrections:UserCorrectionSession.goal": (
         "the goal the caller's own session gave `run.begin`; no import writes a run"
     ),
+    "server.memory.api.models_user_corrections:UserCorrectionOffer.subject": (
+        "a snake_case name a capture keeps only when it matches `user_corrections.SUBJECT_RE` "
+        "(`[a-z0-9_]{3,80}`), which `memory.user_corrections.undecline` takes back"
+    ),
     "server.memory.api.models_kinds:SetAside.note": (
         "the note a member gave `memory.set_aside` when setting the row aside, written in Loom"
     ),
@@ -4664,9 +4668,10 @@ def test_a_copied_demonstration_fences_its_examples_vote_and_predicted_label() -
 def test_a_copied_user_correction_and_its_offer_are_fenced() -> None:
     """A user correction, and an offer of its newest one, name the class its capture
     declared, so over MCP a copied correction's claim, instruction and turn, and a copied
-    offer's subject, claim and instruction, are fenced as data; the event's subject (a
-    snake_case name), its keys and a session's goal, which the caller's own run gave, are
-    left as they are, and so is a correction of the capture's own turns."""
+    offer's claim and instruction, are fenced as data; a subject (a snake_case name, which
+    `memory.user_corrections.undecline` takes back), the keys and a session's goal, which
+    the caller's own run gave, are left as they are, and so is a correction of the
+    capture's own turns."""
     from datetime import UTC, date, datetime
 
     from server.memory.api.models_user_corrections import (
@@ -4713,8 +4718,7 @@ def test_a_copied_user_correction_and_its_offer_are_fenced() -> None:
     assert got_ours == ours.model_dump(mode="json")
     (got_offer,) = fenced["offers"]
     assert got_offer == offer.model_dump(mode="json") | {
-        "subject": _fenced("subject", "package_manager"),
         "claim": _fenced("claim", "install with npm"),
         "instruction": _fenced("instruction", _SAID),
     }
-    assert count == 6
+    assert count == 5

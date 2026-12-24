@@ -89,8 +89,8 @@ class UserCorrectionOffer(BaseModel):
     # When the caller last reopened it with `memory.user_corrections.undecline`; null when
     # never.
     reopened_at: datetime | None = None
-    # The newest correction's `source_class`, as on its event: over MCP the subject, claim
-    # and instruction of a copied offer are fenced as data, and an accept writes the
+    # The newest correction's `source_class`, as on its event: over MCP the claim and
+    # instruction of a copied offer are fenced as data, and an accept writes the
     # instruction with that class.
     source_class: str = ""
 

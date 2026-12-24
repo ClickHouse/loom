@@ -337,9 +337,10 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`DemonstrationRow`); its `text` is one of `UNTRUSTED_TEXT_FIELDS`
     "demonstrations": frozenset({"label"}),
     # a user correction's lines and its turn (`UserCorrectionEvent`), and an offer's, read
-    # from its newest correction (`UserCorrectionOffer`), by the class its capture declared
+    # from its newest correction (`UserCorrectionOffer`), by the class its capture declared;
+    # a subject is a snake_case name (`user_corrections.SUBJECT_RE`), left as it is
     "events": frozenset({"claim", "instruction", "excerpt"}),
-    "offers": frozenset({"subject", "claim", "instruction"}),
+    "offers": frozenset({"claim", "instruction"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
