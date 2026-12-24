@@ -2074,7 +2074,9 @@ front of an agent, so it was read. `unused` counts only the days a recall served
 run that reports what it used. A dashboard read does not count as served. A token
 narrowed to one user lists and counts that user's memories alone, those among the first
 1,000 memories of the namespace's group: in a larger group some of that user's memories
-are not listed.
+are not listed. What a memory was written from (`source_ref`) is the text its writer
+sent, so the op is a content read: it takes `audience`, and for an audience it lists only
+the memories of no one user.
 
 Several agents, users or sessions can hold a memory under the same key. A run reports the
 key, so a use of one of these memories keeps all of them out of `unused`, while a day the

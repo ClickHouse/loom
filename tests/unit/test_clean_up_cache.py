@@ -100,3 +100,20 @@ async def test_no_receipts_judge_no_read(store: _Store, monkeypatch: pytest.Monk
     found = await clean_up.report("o", "n", GROUPS)
     assert found.receipts_since == ""
     assert store.read == ["misleading"]
+
+
+def test_a_rows_source_ref_is_content() -> None:
+    """A row's `source_ref` is the `source_trace` its writer sent, so `memory.clean_up` is
+    a content read: it takes the audience and `include_per_item`, echoes the audience,
+    and serves that text alone as content. Fails when the field is classed by its name as
+    an id: the writer's text is then served to an audience that may not read it."""
+    from server.core.per_item_scope import FIELD
+    from server.memory.api.models_clean_up import MemoryCleanUpInput, MemoryCleanUpOutput
+    from server.operations.content import census_class, content_fields
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["memory.clean_up"]
+    assert op.returns_content and census_class(op) is not None
+    assert content_fields(MemoryCleanUpOutput) == ["rows[].source_ref"]
+    assert {"audience", FIELD} <= set(MemoryCleanUpInput.model_fields)
+    assert "audience" in MemoryCleanUpOutput.model_fields

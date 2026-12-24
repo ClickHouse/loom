@@ -18798,7 +18798,7 @@ in ClickHouse as before.
      audience, records no run read for the call, and refuses a grants-only bot by the
      op's name. Each replica answers by its own rule, and neither stores anything N-1
      cannot read, so a rollback needs no step.
-     `tests/unit/test_memory_changes.py`,
+     `tests/unit/test_memory_changes.py`, `tests/unit/test_clean_up_cache.py`,
      `tests/unit/test_returns_content_audience_models.py` and
      `tests/unit/test_applied_fields.py` check N's side; the mixed-version gate does not
      check this rule.
