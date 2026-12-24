@@ -911,6 +911,7 @@ async def test_the_dry_run_counts_the_copies_and_members_the_directory_adds(
     address, count another source's copies, count a member the source's own evidence
     already holds as one the directory adds, or cut the named entries before matching them,
     which drops a match named less often than entries the directory does not hold."""
+    from server.core import request_work
     from server.core.datetimes import utc_now
     from server.core.naming import new_mirror_name
     from server.knowledge.app import identity_stream, org_identity
@@ -961,14 +962,16 @@ async def test_the_dry_run_counts_the_copies_and_members_the_directory_adds(
     monkeypatch.setattr(org_identity.mirrors, "live_mirror", live_mirror)
     by_id = org_identity.EvidenceGroup("g-eng", "g-eng", "id", 2, 2, 1)
     by_address = org_identity.EvidenceGroup("eng@example.com", "g-eng", "email", 1, 2, 2)
-    shown = await org_identity.evidence_preview(src, GroupEvidence("org"), limit=1)
-    assert shown.designated is None
-    assert (shown.groups, shown.matched) == ([by_id], 1)
-    trusted = GroupEvidence("org", True)
-    shown = await org_identity.evidence_preview(src, trusted, limit=10)
-    assert (shown.groups, shown.matched) == ([by_id, by_address], 2)
-    shown = await org_identity.evidence_preview(src, trusted, limit=1)
-    assert (shown.groups, shown.matched) == ([by_id], 2)
+    # The dry run reads the mirror on a request marked as reading one, as an op call is.
+    with request_work.bind(request_work.RequestWork()):
+        shown = await org_identity.evidence_preview(src, GroupEvidence("org"), limit=1)
+        assert shown.designated is None
+        assert (shown.groups, shown.matched) == ([by_id], 1)
+        trusted = GroupEvidence("org", True)
+        shown = await org_identity.evidence_preview(src, trusted, limit=10)
+        assert (shown.groups, shown.matched) == ([by_id, by_address], 2)
+        shown = await org_identity.evidence_preview(src, trusted, limit=1)
+        assert (shown.groups, shown.matched) == ([by_id], 2)
 
 
 async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows(

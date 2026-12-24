@@ -8363,7 +8363,8 @@ settings:
   # never a guess). [restart]
   # tracker_sources_json: ""
 
-  # Seconds tracker.source_check waits for a source's contract check. [live]
+  # Seconds tracker.source_check waits for a source's contract check, and on a binding
+  # over Loom's store for each of its health statements. [live]
   # tracker_source_check_timeout_s: 8.0
 
   # Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's

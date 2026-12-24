@@ -63,6 +63,7 @@ from server.knowledge.api.models_links import Graph
 from server.knowledge.app import discussion_hits, field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+from server.memory.app import person_identity
 from server.memory.domain import prompt_fence
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
@@ -178,6 +179,9 @@ async def handle_items(
     # before its page is measured (`item_labels.label_answer`), from this lookup unless the
     # item is stored in another namespace (a mirror, a shadow).
     await audience_label.look_up(input.org, readable)
+    # The items' person lookups read each key's holders once, whichever item asks first;
+    # each item's answer is still fitted with its own persons.
+    holders = person_identity.HoldersMemo()
 
     async def one(item: FetchItem, *, fresh: bool = False) -> Read:
         """The item's answer, read from its source too with `fresh`, and what keeps the
@@ -188,7 +192,9 @@ async def handle_items(
             namespace = _namespace(input, item)
             if namespace not in readable:
                 return Read(_missing(item.source_uri, namespace, keep), publication.commit)
-            answer = await read_one(item_input(input, item, fresh=fresh))
+            read = item_input(input, item, fresh=fresh)
+            read._person_holders = holders
+            answer = await read_one(read)
             persons_read |= current_budget_shape() == discussion_hits.PERSONS_SHAPE
             return Read(_as_item(answer, namespace), publication.commit)
 
@@ -196,12 +202,15 @@ async def handle_items(
     # call may name more items than it reads: the rest are deferred.
     max_items = settings.knowledge_fetch_max_items
     reading = items[:max_items]
-    if budget.chars is None:  # nothing but the items past the bound is deferred
-        at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
-        served = await _a_few_at_a_time(partial(one, fresh=input.fresh), reading, at_once)
-    else:
-        held = _held(input, items, budget, walk, max_items)
-        served = await _fitted(input, reading, budget, held, one, partial(one, fresh=True))
+    try:
+        if budget.chars is None:  # nothing but the items past the bound is deferred
+            at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
+            served = await _a_few_at_a_time(partial(one, fresh=input.fresh), reading, at_once)
+        else:
+            held = _held(input, items, budget, walk, max_items)
+            served = await _fitted(input, reading, budget, held, one, partial(one, fresh=True))
+    finally:
+        holders.release()
     if persons_read and not input.fresh:  # a deferred item's read made its lookup too
         note_budget_shape(ITEMS_PERSONS_SHAPE)
     for read in served:

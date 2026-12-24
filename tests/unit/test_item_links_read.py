@@ -1182,18 +1182,20 @@ async def test_a_links_read_is_priced_as_its_own_shape(
     shapes = OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]
     walk, links = item_links_read.WALK_SHAPE, item_links_read.LINKS_SHAPE
     assert shapes[walk] > shapes[links]
-    note_budget_shape("")
-    await handled()
-    assert current_budget_shape() == ""
-    await handled(links={})
-    assert current_budget_shape() == links
-    await handled(links={"depth": 2})
-    assert current_budget_shape() == walk
-    await handled(links={"depth": 2}, fields=["source_uri"])  # the graph alone
-    assert current_budget_shape() == walk
+
+    async def priced(**fields: Any) -> str:
+        """The shape a request of `fields` is priced as, from none, as each request
+        starts (`begin_request`)."""
+        note_budget_shape("")
+        await handled(**fields)
+        return current_budget_shape()
+
+    assert await priced() == ""
+    assert await priced(links={}) == links
+    assert await priced(links={"depth": 2}) == walk
+    assert await priced(links={"depth": 2}, fields=["source_uri"]) == walk  # the graph alone
     monkeypatch.setattr(settings, "knowledge_links_traverse_max_hops", 1)
-    await handled(links={"depth": 2})
-    assert current_budget_shape() == links
+    assert await priced(links={"depth": 2}) == links
 
 
 async def test_get_names_the_link_options_it_does_not_serve(
