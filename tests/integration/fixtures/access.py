@@ -232,7 +232,8 @@ def leak_probe(
         _assign_notes(base, mint, ch_client, org, WORKER, HOME, access="mirrored")
         orgs.append(org)
     org, control = orgs
-    word = f"kelp{secrets.token_hex(5)}"
+    # 36 characters: `assert_invisible` takes a model input gap under half its length as noise.
+    word = f"kelp{secrets.token_hex(16)}"
     document_id = f"probe-{word}"
     token = mint(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
     worker = fake_worker(base, token, org)
@@ -387,8 +388,8 @@ def assert_invisible(
             model_input = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
             # The offline provider's model input is a byte count of its prompt, where each
-            # search leg's integer `ms` can differ by a digit between the two asks: noise
-            # under half the word leaves a leaked word detectable.
+            # search leg's integer `ms` can gain digits between the two asks, more on a busy
+            # host: noise under half the word leaves a leaked word detectable.
             gap = abs(model_input[0] - model_input[1])
             assert 2 * gap < len(probe.word), (principal.name, op, model_input)
 
