@@ -26,11 +26,16 @@ from server.operations.base import CREDENTIAL, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.tracker.domain.current import CurrentRule
 from server.tracker.domain.scope import Audience
+from server.tracker.domain.store_loom import StoreSpec
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand
 # characters, and each is parsed or compared on the request path.
 MAX_FRAME_CHARS = 4000  # not a setting: the wire contract's bound
 _BoundedLine = Annotated[str, Field(max_length=MAX_FRAME_CHARS)]
+
+
+# What a tracker binding reads: an external ClickHouse database, or Loom's own store.
+TrackerStore = Literal["external", "loom"]
 
 
 def within_item_bound(lines: Iterable[str]) -> list[str]:
@@ -415,7 +420,8 @@ class TrackerSimilarOutput(AudienceEcho):
     # per leg: served | empty | skipped | restricted_required | zero_embedding
     # | not_computed | tracker_unavailable — a leg that did not run is named,
     # never silent (not_computed: the vector table holds no row for the
-    # namespace — the tracker_embed pass has not run, or it is restricted)
+    # namespace — the tracker_embed pass has not run, or it is restricted —
+    # or, for every leg, the tracker binding reads Loom's store)
     legs: dict[str, str] = Field(default_factory=dict)
     # Always `lower_bound`: a miss does not prove no similar report exists.
     epistemic: str = "lower_bound"
@@ -614,6 +620,8 @@ class TrackerSourceListInput(ReplyResume):
 
 class TrackerSourceListOutput(BaseModel):
     # [{name, origin: config|registry, host, port, database, configured,
+    #   store: external|loom, store_spec (a loom binding's, for an admin of every one of
+    #         its namespaces), mode: views|mapping|loom,
     #   feed: {provider, last_run_at, ok, error}|None (the last feed run; None when none
     #         was reported),
     #   contract: {ok: bool|None, summary, checked_at, optional_present[], features{}},
@@ -662,26 +670,46 @@ class TrackerSourceNamespaceSpec(BaseModel):
 
 
 class TrackerSourceAddInput(BaseModel):
-    """Register a tracker source: a ClickHouse endpoint and database
-    holding the record contract (docs/features/tracker/record-contract.md), a read-only
-    credential, and the tracker namespaces that read it. Any signed-in person of
-    the org may; they become the namespaces' first admin. Before anything is
-    written the host must resolve to a public address, the credential must
-    hold read access only, and the schema must meet the contract — each
-    refusal names what to fix. The password is stored encrypted, never
-    returned."""
+    """Register a tracker source: an external database, or a binding over Loom's store.
+
+    An external source is a ClickHouse endpoint and database holding the record contract
+    (docs/features/tracker/record-contract.md), a read-only credential, and the tracker
+    namespaces that read it. Before anything is written its host must resolve to a public
+    address, the credential must hold read access only, and the schema must meet the
+    contract — each refusal names what to fix. The password is stored encrypted, never
+    returned. A binding with `store: loom` reads Loom's own documents, facets and links
+    (docs/features/tracker/loom-store.md) and needs only `store_spec.read_namespaces`. Any
+    signed-in person of the org may add either; they become the namespaces' first admin."""
 
     org: str = Field(..., description="The org registering the source.")
     name: str = Field(..., description="Source name: 2–32 lower-case letters, digits, - or _.")
     host: str = Field(
-        ..., description="ClickHouse host (a URL is accepted; only the host is kept)."
+        "",
+        description="ClickHouse host (a URL is accepted; only the host is kept). Required for "
+        "store external.",
     )
     port: int = Field(8443, ge=1, le=65535, description="HTTPS port (8443 on ClickHouse Cloud).")
     secure: bool = Field(True, description="TLS.")
-    database: str = Field(..., description="The database holding the contract views.")
-    user: str = Field(..., description="A READ-ONLY user (SELECT on the views and system.columns).")
+    database: str = Field(
+        "", description="The database holding the contract views. Required for store external."
+    )
+    user: str = Field(
+        "",
+        description="A READ-ONLY user (SELECT on the views and system.columns). Required for "
+        "store external.",
+    )
     password: str = Field(
-        ..., description="Stored encrypted at rest; never returned.", json_schema_extra=CREDENTIAL
+        "", description="Stored encrypted at rest; never returned.", json_schema_extra=CREDENTIAL
+    )
+    store: TrackerStore = Field(
+        "external",
+        description="external: a ClickHouse database holding the record contract; loom: "
+        "Loom's own documents, facets and links of the namespaces store_spec names.",
+    )
+    store_spec: StoreSpec | None = Field(
+        None,
+        description="For store loom: the namespaces, kinds, facet columns, relations and "
+        "derived tables the binding reads; only read_namespaces is required.",
     )
     namespaces: list[TrackerSourceNamespaceSpec] = Field(
         ..., min_length=1, max_length=8, description="The tracker namespaces reading this source."
@@ -760,6 +788,11 @@ class TrackerSourceAddOutput(BaseModel):
     # One audience check per restricted namespace the add names; its declared containers
     # are read once the source is stored, so a dry run leaves them unchecked.
     audiences: list[AudienceCheck] = Field(default_factory=list)
+    # What the binding reads.
+    store: TrackerStore = "external"
+    # For store loom: the spec the binding stores (on a dry run, would store), with every
+    # default written out; null for an external source.
+    store_spec: StoreSpec | None = None
 
 
 class TemplateReadiness(BaseModel):
@@ -873,6 +906,16 @@ class TrackerSourceSetMappingInput(BaseModel):
     name: str = Field(..., description="The tracker's name.")
     mapping: dict[str, Any] | None = Field(None, description="As tracker.source.add's `mapping`.")
     dry_run: bool = Field(False, description="Check and write nothing.")
+    store: TrackerStore | None = Field(
+        None,
+        description="The store to switch the tracker to; a build without tracker store "
+        "switching refuses it.",
+    )
+    store_spec: StoreSpec | None = Field(
+        None,
+        description="As tracker.source.add's `store_spec`; a build without tracker store "
+        "switching refuses it.",
+    )
 
 
 class TrackerSourceSetMappingOutput(BaseModel):
@@ -931,6 +974,8 @@ class TrackerSourceCheckOutput(BaseModel):
     # Dangling edges in a sample, for an admin of one of the source's namespaces (any
     # caller with auth off); null for anyone else and when unreachable.
     dangling_edges: DanglingEdges | None = None
+    # What the source reads.
+    store: TrackerStore = "external"
 
 
 class TrackerSourceSetAudienceInput(BaseModel):

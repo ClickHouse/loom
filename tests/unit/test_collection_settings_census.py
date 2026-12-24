@@ -45,6 +45,12 @@ NAMESPACE_ONLY: dict[str, str] = {
     "classification": "restricts a registered namespace to a token that names it and a direct "
     "grant of the caller's own; a collection is admitted by its grants alone, before the "
     "restricted gate (authz.check_authorized), and namespace.register refuses its name",
+    "memory_protection": "memories in a collection, a personal one's chat memories included, "
+    "are not protected: protection is a memory namespace's person rule beside the review rule "
+    "(namespace.PERSON_RULES), which a collection does not take, set only by "
+    "namespace.register on a person's own call (namespace.admit_person_rule)",
+    "clean_up_auto": "the daily clean-up reads only namespaces of kind `memory` "
+    "(clean_up.clean_up_namespaces), so on a collection it would expire nothing",
 }
 # A field set on both that the settings dialogs show no row for, with why.
 NO_ROW: dict[str, str] = {

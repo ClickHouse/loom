@@ -550,6 +550,7 @@ operation.
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
   a namespace admin records a chat source's import of its workspace export as a dry run job,
+  confirms its preview by the source's name and the preview's hash, which starts the import,
   or cancels one, with `loom call knowledge.source.import_archive`; `knowledge.source.inspect`
   shows the source's jobs to its namespace's admins. Not served over MCP: a person decides
   what history a source takes in.
@@ -2893,15 +2894,19 @@ column, `request.group_by.0.column.<key>`. A stored request holds no key its op 
 That includes the keys a transport reads off a call itself, such as `consumer` and
 `traffic_class`: a part runs through no transport, so nothing would read them. When the
 keys cannot all be listed (an empty name, one that is not valid UTF-8, or names past
-2,048 bytes together), one error at `request` names none of them. An error the op's input
-gives under a key inside a request field is the op's own, such as an unknown key of
-`links`, which refuses one itself, or a `live` part's `params` key past 64 characters,
-and it judges that key alone: one that cannot be listed (an empty name, one that is not
-valid UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
-parent, such as `request.links` or `request.params`, and the message says a key's name is
-not shown. A sibling key that can be listed is still named, and each key that cannot gets
-an error of its own. The set's own 422 places its errors by the same rule, such as the
-error for a part's key other than `id`, `kind`, `request` and `bindings`
+2,048 bytes together), one error at `request` names none of them. The op's input gives
+its own error under a key inside a request field, such as for an unknown key of `links`,
+which refuses one, or a `live` part's `params` key past 64 characters. Such an error
+judges that key alone: an empty name, one past 2,046 bytes as an answer lists it, or one
+that holds U+FFFD ends the error's place at its parent, such as `request.links` or
+`request.params`, and the message says a key's name is not shown. A sibling key that can
+be listed is still named, and each key that cannot gets an error of its own. A key of
+`links` that is not valid UTF-8 is refused at `request.links`, and the message, in the
+input's own words, does not say a key's name is not shown: the input refuses the field's
+keys before it reads any. A `params` key that is not valid UTF-8 reads as U+FFFD in the
+input's error, so that error ends at `request.params` and says the name is not shown.
+The set's own 422 places its errors by the same rule, such as the error for a part's key
+other than `id`, `kind`, `request` and `bindings`
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
 checks the keys: a list or an approval reads a stored version as it was stored. From the
 command line, with the declaration in a file:
@@ -4670,9 +4675,9 @@ redirect to another of the store's hosts is read there once, without the token; 
 off the store's hosts, and a second redirect to another address, leaves the transcript
 unread until a later pass.
 
-| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                           |
-| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, downloaded from the store's own hosts only. |
+| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                                                                  |
+| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, or without one its meeting transcript, downloaded from the store's own hosts only. |
 
 The transcript becomes one `# mm:ss–mm:ss: <first words>` section per five minutes of
 the meeting, timed from the recording's start, so a chunk and its citation name the
@@ -4789,6 +4794,76 @@ Without `--participants-notified`, or with `--dry-run`, the command prints the n
 give and the command that adds the source with the flag, and writes nothing.
 `update --config FILE` replaces the config the same way.
 
+**Meeting transcripts and summaries.** Two more `config` options apply to every scope:
+
+- `transcripts`: `all` (the default) or `cloud`. With `all`, a meeting that has no cloud
+  transcript file is read from the store's meeting transcript, made without a cloud
+  recording. Its copy's revision is the meeting's start followed by `#meeting`, so a cloud
+  transcript listed later replaces it at the same address; an `ids` source reads such a
+  copy again only on a full listing. A meeting transcript the store is still making waits
+  like a cloud one, until two days after the meeting, and so does one the store says it
+  will never make while the meeting's cloud recording is still processing; one it will
+  never make for a meeting with no cloud recording, or has deleted, is given up at once;
+  while the source follows the store, one it has deleted also takes the stored copy and
+  its summary ([following Zoom's deletions](#following-zooms-deletions)). With `cloud`, no
+  meeting transcript is asked for. The credential needs
+  `cloud_recording:read:meeting_transcript:admin` (or the scope without `:admin`);
+  without it such a meeting is counted `no_transcript`.
+- `summaries`: `true` copies the store's summary of each meeting whose transcript is
+  stored, at the transcript's address with its last segment `meeting_summary` in place of
+  `recordings`. A summary is machine-authored (`author_kind` `bot`), of class `derived`,
+  and `derived_from` its transcript at the revision it was read after, and it is sent
+  again once the transcript has another revision (a cloud transcript that replaces a
+  meeting transcript, for instance); it is never mined for decisions, and it retires
+  with its transcript: a privacy removal, a rule or retention takes both, and a summary
+  whose transcript is gone, such as one a person deleted, is retired by the next full
+  turn of a source that holds a summary, or within an hour by another turn of a source
+  with summaries on. A new summary takes room under the source's document bound and the
+  org's documents limit as a new transcript does, and waits unread past either.
+  Judging a meeting's summary costs one document of the sync pass's bound: a stored
+  transcript's summary waits for a later turn once the pass is spent. A meeting whose
+  summary the store does not have, or that is withheld (below), is judged once in each
+  full listing, and again when its transcript or the summaries listing's change time
+  for it moves. The credential needs `meeting:read:summary:admin`, and a source read by
+  scope also `meeting:read:list_summaries:admin` (or the scopes without `:admin`);
+  without them no summary is asked for. With them a scope's walk lists each person's
+  summaries beside their recordings, one more request for each person's window, and a
+  meeting only the summaries name is read from its meeting transcript when `transcripts`
+  is `all` and the credential holds its scope; a person's recordings listing that names
+  the same meeting later in the turn reads it again from its cloud transcript. A
+  summaries listing the store refuses leaves the turn incomplete and keeps the person's
+  recordings. Turning summaries on for a source read by scope needs a new notice.
+  `false` (the default) asks the store for no summary.
+
+The namespace's [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out)
+applies to a meeting transcript as to every recording copy: an opted-out person's turns
+read `Participant` and their name and email leave the turn map. A meeting that names an
+opted-out person has no summary copied, counted `summary_withheld`, since a summary is free
+text. A summary written before the person joined the list keeps its text; exclude its
+address with `knowledge.source.exclude` to retire it, and the meeting's summary is withheld
+from then on.
+
+A [speaker erasure](memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)
+keeps the person's turns out of every later transcript of the namespace, and a summary
+retells them, so a meeting whose speakers, participants or topic name the person has no
+summary copied either, counted `summary_withheld`, and its stored summary is retired. A
+stored transcript names the person no more, so its meeting is judged by the turns the
+erasure left as `[A turn was removed]` and by the participants the store gives for it then.
+A summary stored before the erasure rewrote its transcript is retired within an hour, by
+the source's first turn that looks (its next full turn with summaries off), when the
+person spoke in the meeting, and otherwise judged with the store's participants at the
+next full listing. One whose meeting names the person nowhere Loom can read (a person
+who never spoke, and no participant scope) stays; exclude its address to retire it.
+
+Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` entry for
+each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the
+participant scope in `missing_scope`. The sync block counts the last turn's
+`summaries_written`, `summary_gone` (no summary at the store; a stored copy stays),
+`summary_withheld` and `no_transcript`. During an upgrade a config that sends either
+option with a value other than its default is written only once every Loom process reads
+it (`rollout_incomplete`, as above), and no meeting transcript or summary is read while an
+older process runs.
+
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of 200 turns and a
 `next_turns_cursor` to read the next. In the Python SDK it is
@@ -4888,9 +4963,13 @@ source holds, one request per transcript, and changes nothing: `start_store_chec
 sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
 not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
 deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
-gone while the meeting's series is still visible to the source's credential. A refused
-request, a rate limit, a server error or a meeting the credential no longer sees is no
-evidence, and the transcript stays.
+gone while the meeting's series is still visible to the source's credential, or, for a
+source that reads people's meetings, while Zoom still knows the person it was listed for.
+A refused request, a rate limit, a server error, a meeting the credential no longer sees
+or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
+transcript made without a cloud recording is asked about as one: Zoom answering that it
+deleted it or holds it in the trash is enough, and any other answer about it is no
+evidence. A meeting's summary is not asked about: it goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -4908,9 +4987,30 @@ change: the dry run counts the transcripts the check found missing, the confirm 
 source's name and the hash, and the deletion waits the pending hour. With nothing missing
 it is on at once. While it is on, Loom asks Zoom about the transcripts of the last 30 days
 every day and about every stored transcript every week, and the governance pass removes
-those Zoom deleted, with no further confirm. Turning it off is in force at once and stops
-the removals not yet made, except for held transcripts the confirmed check found: those
-are deleted when their hold is released.
+those Zoom deleted, with no further confirm. Its sync counts Zoom's word too: a meeting
+whose meeting transcript Zoom answers deleted or in the trash, and, for a source that
+reads people's meetings, each meeting a full listing finds in a person's trash with a
+transcript file and in none of the turn's listings. Loom removes such a meeting's
+transcript and its summary; `sync.store_deleted` counts the meetings recorded since the
+last full listing began. A meeting missing from a listing is never counted, nor is a
+recording in the trash with no transcript file, which says nothing of the meeting
+transcript its copy may have been read from. A meeting a later full listing shows again
+with its transcript, as after a person restores it from the trash, is kept. Turning it
+off is in force at once and stops the removals not yet made, except for held transcripts
+the confirmed check found: those are deleted when their hold is released.
+
+When Zoom's deletions waiting to be removed are more than
+`LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of a source's copies, Loom
+removes none of them, since so many at once is more likely a fault than a cleanup.
+`sync.store_deleted_held` counts them, and the source's row and **Privacy and retention…**
+say so. A source of fewer than 20 copies is never held. To remove them, turn the switch
+off, run a store check, then turn it on again and confirm what the check found. The check
+finds a meeting transcript Zoom deleted at once, but a recording in a person's Zoom trash
+only once Zoom answers it missing, which it may not do until it deletes the recording for
+good, 30 days after it was trashed
+([a recording in Zoom's trash](../architecture/source-governance.md#a-recording-in-zooms-trash)).
+Until then, once the switch is on again, the next full listing finds the same meetings
+in the trash, and they are held again while they are more than the share.
 
 ```bash
 loom sources retention --namespace legal --name board-calls --check-store
@@ -4931,15 +5031,13 @@ is done (with **Review and turn on…**), and when it failed or went stale (with
 again**). The design is
 [follow-the-store](../architecture/source-governance.md#follow-the-store).
 
-A store check asks Zoom about the meetings a source names by id, so a source that reads
-people's meetings (`config.scope: "users"`) does not follow the store:
-`follow_store: true`, on an add or on `set_retention`, and `start_store_check` answer
-`BAD_CONFIG` reason `store_check_scope`. A source that follows the store keeps its
-meeting ids: an update to a config that reads people answers `BAD_CONFIG` reason
-`follow_store_on` until following is turned off. It answers `PRECONDITION_FAILED` reason
-`change_pending` while a confirmed check's change waits to turn following on,
-`retention_unreadable` while Loom cannot read the source's controls, and
-`change_unreadable` while it cannot read a pending change.
+A source that reads people's meetings (`config.scope: "users"`) follows the store as one
+that lists meeting ids does, and an update may move a source that follows the store from
+one config to the other. Its store check asks Zoom about each person a transcript was
+listed for, once a slice; when Zoom knows none of the first 20 people the source reads,
+the check fails: "Zoom no longer shows this source's meetings to its credential." A copy
+written before the source read people's meetings is judged by its meeting, as a source of
+meeting ids judges it.
 
 ### A Slack source
 
@@ -6723,7 +6821,8 @@ their order:
   `span_start` and `span_end` keep their offsets in the whole passage. A hit that fits is
   not cut. No embedding call is made.
 - **`fields`** keeps only the named hit fields. Every hit also keeps `source_uri`,
-  `namespace`, `ref`, `next` and `source_class`, and under `expand` its `linked` and
+  `namespace`, `ref`, `next`, `source_class` and the rest of its label
+  (`audience_label`, `machine_authored`, `_meta`), and under `expand` its `linked` and
   `linked_cut`; a result of `live_sources` keeps `id`, `url`, `source` and
   `source_class`. An unknown name answers 422 `VALIDATION_FAILED` with reason
   `unknown_field`, `field` naming the first unknown name sent and `known_fields` the
@@ -6879,7 +6978,8 @@ Search finds a passage; three other reads cover the rest of the work with a long
   holding anything else, or naming a source with a blank, comma or semicolon, is prose
   and stays as written (of nested brackets, the innermost is read). An answer that is
   empty (no letter or digit) as written or once those citations are removed abstains
-  with `abstain_reason="empty_answer"`.
+  with `abstain_reason="empty_answer"`. A call sent again with the same idempotency key
+  runs again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas and proposes a `knowledge.query` plan, which the
@@ -7341,7 +7441,9 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   masked. Only the values of each document's live revision are listed. One call reads at
   most five pages of stored rows, so a source whose rows are mostly left out can answer
   fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
-  no document.
+  no document. On a mirrored source the list holds what the admin may read when it is
+  sent, and a list that held a document's values, sent again with the same idempotency
+  key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
   as any other, so a search finds its words, and a later copy of the same value in the
@@ -7363,7 +7465,10 @@ the purge keeps, without the sealed value or the preview.
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
-otherwise prints the command that confirms. When another write took the document since
+otherwise prints the command that confirms. On a mirrored source that refusal names the
+document's title and address, and a purge's `LEGAL_HOLD` refusal names its address, so
+each is checked against the admin's access to the document before it is sent, as the
+list is. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
@@ -8068,10 +8173,10 @@ filters count.
 [person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
 row, whether or not the field's class is hidden from you. A filter on one person still
-works there, unless the field's class is hidden from you (403 `field_class_not_granted`):
-`facets: {"assignee": "<address>"}` keeps that person's items, and the other fields are
-counted. A filter on a hidden field is refused before the person-grouping check, so its
-403 writes no person-grouping audit row.
+works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
+fields are counted. A filter that compares the values of a field whose class is hidden
+from you is refused 403 `field_class_not_granted` before the person-grouping check and
+writes no audit row.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` and `masked: true` when its class is one your

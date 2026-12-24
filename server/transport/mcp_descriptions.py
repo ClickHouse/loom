@@ -2835,6 +2835,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
         "commits you read (admin)."
     ),
+    "namespace.set_inherited_ontology": (
+        "Follow, hide or show a seed term in this namespace, or choose whether memory facts "
+        "use a seed relation; dry_run previews."
+    ),
+    "namespace.ontology_verbs": (
+        "Verbs stored in this namespace's facts that its vocabulary does not hold, with their "
+        "counts."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."

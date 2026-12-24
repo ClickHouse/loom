@@ -55,7 +55,12 @@ from server.core import (
     pg_registry,
 )
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
-from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
+from server.core.datetimes import (
+    as_aware_utc,
+    iso_utc_ms,
+    naive_utc_now_seconds,
+    to_naive_utc,
+)
 from server.core.grant_sql import LIVE_GRANT
 from server.core.hashing import hash_text
 from server.core.logging_config import log_value
@@ -76,6 +81,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_sql,
 )
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
+from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
     MERGED_KIND,
@@ -2880,6 +2886,83 @@ async def revisions_at(
     return found
 
 
+async def summary_orphans(
+    org: str, namespace: str, tag: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The addresses of the live meeting summaries the sync wrote under `tag` whose
+    transcript address (`source_transcript_uri`) holds no live copy the sync wrote under
+    it, in address order, at most `limit`. Both reads filter on the documents' key prefix
+    and the source's tag. Decision statement: the answer is retired."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri FROM loom.documents FINAL {_TAGGED_COPIES} "
+            "AND JSONExtractString(metadata, 'ingested_format') = {summary:String} "
+            "AND JSONExtractString(metadata, 'source_transcript_uri') NOT IN ("
+            f"SELECT source_uri FROM loom.documents FINAL {_TAGGED_COPIES}) "
+            "ORDER BY source_uri LIMIT {limit:UInt32}",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "summary": SUMMARY_FORMAT,
+                "limit": limit,
+            },
+        )
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def summaries_moved(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    after: tuple[datetime, str] | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The live meeting summaries the sync wrote under `tag` whose transcript holds a live
+    copy at another revision than the one they were built from
+    (`source_transcript_revision`): each summary's address, its transcript's, that copy's
+    revision and when it was written (`ingested_at`, ISO UTC), the copies written last
+    first and then by address, past `after` (the write time and address of the last row
+    of a page before), at most `limit`. Both reads filter on the documents' key prefix
+    and the source's tag. Decision statement: the answer is judged for retirement."""
+    page = (
+        "AND (t.ingested_at < {at:DateTime} "
+        "OR (t.ingested_at = {at:DateTime} AND s.source_uri > {uri:String})) "
+        if after is not None
+        else ""
+    )
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT s.source_uri AS source_uri, s.transcript_uri AS transcript_uri, "
+            "t.revision AS revision, t.ingested_at AS ingested_at FROM ("
+            "SELECT source_uri, "
+            "JSONExtractString(metadata, 'source_transcript_uri') AS transcript_uri, "
+            "JSONExtractString(metadata, 'source_transcript_revision') AS built "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES} "
+            "AND JSONExtractString(metadata, 'ingested_format') = {summary:String}) AS s "
+            "INNER JOIN ("
+            f"SELECT source_uri, revision, ingested_at FROM loom.documents FINAL {_TAGGED_COPIES}"
+            ") AS t ON t.source_uri = s.transcript_uri "
+            f"WHERE toString(t.revision) != s.built {page}"
+            "ORDER BY t.ingested_at DESC, s.source_uri LIMIT {limit:UInt32}",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "summary": SUMMARY_FORMAT,
+                "limit": limit,
+                **({"at": to_naive_utc(after[0]), "uri": after[1]} if after is not None else {}),
+            },
+        )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "transcript_uri": str(r["transcript_uri"]),
+            "revision": str(r["revision"]),
+            "ingested_at": iso_utc_ms(r["ingested_at"]),
+        }
+        for r in rows
+    ]
+
+
 async def written_by_others(
     org: str, namespace: str, tag: str, uris: Collection[str], *, ch: _CHClient | None = None
 ) -> set[str]:
@@ -2925,6 +3008,10 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'read_at') AS read_at, "
         "JSONExtractString(metadata, 'text_sha256') AS text_sha256, "
+        # How the copy was converted: the extraction leg mines none of some formats.
+        "JSONExtractString(metadata, 'ingested_format') AS ingested_format, "
+        # A meeting summary's: the revision of the transcript it is built from.
+        "JSONExtractString(metadata, 'source_transcript_revision') AS transcript_revision, "
         # A Slack copy's figures (JSON numbers: JSONExtractString would answer '').
         "toString(JSONExtractInt(metadata, 'source_message_count')) AS message_count, "
         "toString(JSONExtractInt(metadata, 'source_reply_count')) AS reply_count, "
@@ -2980,6 +3067,8 @@ async def _with_liveness(
             "source_revision": str(r.get("source_revision") or ""),
             "read_at": str(r.get("read_at") or ""),
             "text_sha256": str(r.get("text_sha256") or ""),
+            "ingested_format": str(r.get("ingested_format") or ""),
+            "transcript_revision": str(r.get("transcript_revision") or ""),
             "message_count": str(r.get("message_count") or "0"),
             "reply_count": str(r.get("reply_count") or "0"),
             "last_message_ts": str(r.get("last_message_ts") or ""),
@@ -3501,6 +3590,8 @@ __all__ = [
     "sources_with_gap_above",
     "spliced",
     "state_row",
+    "summaries_moved",
+    "summary_orphans",
     "sync_copies",
     "trust_made",
     "worker_history_owners",

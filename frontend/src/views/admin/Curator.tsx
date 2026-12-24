@@ -20,6 +20,9 @@ import {
   type CuratorStatus,
   type CuratorStewardship,
 } from "../../api/curator";
+import { CopyButton } from "../../components/CopyButton";
+import { isOwnPlace } from "../../lib/namespace";
+import { shellWord } from "../../lib/shellWord";
 import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -496,7 +499,7 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
   const last = section.last_reminder;
   return (
     <Card
-      title="Stewardship"
+      title="Owners & review dates"
       actions={
         <Link
           component="button"
@@ -504,7 +507,7 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
           size="sm"
           onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
         >
-          Open Stewardship
+          Open Owners & review dates
         </Link>
       }
     >
@@ -992,7 +995,7 @@ const REVIEW_ACTIONS = {
   "Out of date": "Compare the memory with its linked code or document. Update it if the advice changed.",
   Proposals: "Review suggested memories. Accept the ones agents should use and reject the rest.",
   "Drafted answers": "Check each draft against its source before sharing it with agents.",
-  Stewardship: "Check which reviews are due and who can confirm the content is still accurate.",
+  "Owners & review dates": "Check which reviews are due and who can confirm the content is still accurate.",
   "Startup budget":
     "The guide or pinned facts exceed the space available at startup. Shorten the guide or unpin less useful facts.",
   "Worth pinning": "Agents use these memories often. Pin one only if it belongs at the start of every session.",
@@ -1014,6 +1017,8 @@ function CurrentFindings({
   selected: CuratorView;
   onShow: (title: ActionTitle) => void;
 }) {
+  const { org, namespace } = useIdentity();
+  const command = `loom curator run --org=${shellWord(org)} --namespace=${shellWord(namespace)}`;
   const actions: { title: ActionTitle; count?: string }[] = [];
   const add = (title: ActionTitle, n: number, capped = false) => {
     if (n > 0) actions.push({ title, count: fmtInt(n) + (capped ? "+" : "") });
@@ -1048,7 +1053,7 @@ function CurrentFindings({
       (sum, [key, count]) => (key === "current" ? sum : sum + count),
       0,
     );
-    if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Stewardship" });
+    if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Owners & review dates" });
   }
   // A pin count beyond the scan limit always exceeds the budget.
   if (primer?.over) actions.push({ title: "Startup budget" });
@@ -1089,6 +1094,19 @@ function CurrentFindings({
           {missing && <Line>Some checks were incomplete or unavailable. Open the full report for details.</Line>}
         </Panel>
       </nav>
+      {!isOwnPlace(namespace) && selected === "overview" && (
+        <Panel>
+          <SectionHeading label="Preview a team review" level={2} />
+          <Line>
+            Scheduled reviews suggest changes. To check trial results, expiring memories, frequently used facts and
+            unanswered searches together, run this command in a terminal. The preview leaves the team’s data unchanged.
+          </Line>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <code className="break-all text-sm">{command}</code>
+            <CopyButton text={command} label="Copy command" ariaLabel="Copy team review command" />
+          </div>
+        </Panel>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {schedule && (
           <>
@@ -1299,7 +1317,7 @@ export function CuratorPanel() {
       {visible("Drafted answers") && status.drafts && (
         <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />
       )}
-      {visible("Stewardship") && status.stewardship && <StewardshipCard section={status.stewardship} />}
+      {visible("Owners & review dates") && status.stewardship && <StewardshipCard section={status.stewardship} />}
       {visible("Needs a second look") && (
         <FindingsCard
           title="Needs a second look"

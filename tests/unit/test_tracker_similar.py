@@ -414,6 +414,9 @@ class _Src:
         if name in self.down:
             raise TrackerUnavailable(f"{name} OPEN")
 
+    async def reads_loom(self) -> bool:
+        return False
+
     async def similar_item(self, org, ns, number):
         self.calls.append(("item", {"number": number}))
         self._maybe_down("item")

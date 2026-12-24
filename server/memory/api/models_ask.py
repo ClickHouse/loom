@@ -444,7 +444,8 @@ class MemoryAskOutput(AudienceEcho):
     # One line naming the presupposition and what the trusted memory records;
     # empty when no conflict was found.
     premise_note: Annotated[str, CONTENT] = ""
-    # The synthesizer's premise verdict (supported / unsupported / "").
+    # The verdict on the question's premise (supported / unsupported / ""), written by
+    # the synthesis call whose answer is served.
     premise_verdict: str = ""
     # "fired" when the computed attribution note rode
     # the synthesis call, "" otherwise.

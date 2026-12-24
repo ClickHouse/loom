@@ -1453,8 +1453,8 @@ describe("Assistant: the worklist card", () => {
       entries: [draft("deploy-notes", 3), draft("rollback-notes", 1)],
     });
     const [first, second] = rowsOf(card, "Skill drafts");
-    expect(first).toHaveTextContent("revision 3 · Waiting for review · waiting since");
-    expect(second).toHaveTextContent("revision 1 · Waiting for review · waiting since");
+    expect(first).toHaveTextContent("revision 3 · Draft · waiting since");
+    expect(second).toHaveTextContent("revision 1 · Draft · waiting since");
     // The name is the label, the key and the ref: it shows once.
     expect(first.textContent?.match(/deploy-notes/g)).toHaveLength(1);
     // A viewer is told the kind is not shown to the role, by its label.
