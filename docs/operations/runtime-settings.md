@@ -144,6 +144,11 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
   -H 'content-type: application/json' -d '{"name": "memory_ask_recency_weight", "clear": true}'
 ```
 
+The `settings.list` answer also carries `notices`, in the shape of a change's warnings:
+what holds while a value is in force, such as `audit_reads_required` in force before every
+live process runs the release that applies it (`fleet_not_ready`). Deployment settings
+shows each beside its setting, and `loom doctor` names them (`settings_notices`).
+
 `POST /v1/admin/settings.history` takes `{"name": "...", "limit": 50}`. The Python SDK
 has `agent.deployment.settings()`, `set_setting(name, value, expected=...)`,
 `reset_setting(name, expected=...)` and `setting_history(name)`.

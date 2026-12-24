@@ -61,9 +61,9 @@ class DeploymentClient:
         """Override a live setting for the whole deployment; outlives a restart.
         `expected`: change nothing (409) unless that is the value in force. The answer's
         `warnings` say what the stored value means. A warning's `text` is the server's
-        sentence, or "" where the caller words it: from `code`, `sources` and `more` for
-        `bound_shorter_than_turns` and `interval_reaches_bound`, and for an
-        `advice_unavailable` the server answers when its check of the change failed."""
+        sentence, or "" for a code the caller words: `bound_shorter_than_turns` (from
+        `sources` and `more`), `interval_reaches_bound`, and the `advice_unavailable`
+        answered when the server's check of the change raised."""
         body: dict[str, Any] = {"name": name, "value": value}
         if expected is not ...:
             body["expected"] = expected
