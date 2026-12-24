@@ -23,13 +23,14 @@ server that answers in 1.2 ms begins answering after 3.2 ms and 29.2 ms. Point a
 `measure` sends `--warm` requests (5) to each server and drops them, then sends `--n`
 further requests, each with the same body to every `--base-url`, in a shuffled order per
 request, as the measurement reader `latency-bench`, which no served row or recall credit
-follows, in the traffic class an agent's call takes (`interactive`). It prints, per server:
-the build that answered (`LOOM_BUILD_COMMIT`), the client wall, its paired difference from
-the first server with the 95% interval of that difference's median, the hits each answer
-held and how many answers named a `degraded` reason, each stage `retrieval_work.stage_ms`
-reports, and the ClickHouse statements each request sent (`system.query_log` of the
-ClickHouse `--env` names, joined by the `x-request-id` its answer carries) with the longest
-chain of them that ran one after another:
+follows, in the default traffic class (`interactive`), which a call takes when no token
+claim or namespace row names one. It prints, per server: the build that answered
+(`LOOM_BUILD_COMMIT`), the client wall, its paired difference from the first server with the
+95% interval of that difference's median, the hits each answer held and how many answers
+named a `degraded` reason, each stage `retrieval_work.stage_ms` reports, and the ClickHouse
+statements each request sent (`system.query_log` of the ClickHouse `--env` names, joined by
+the `x-request-id` its answer carries) with the longest chain of them that ran one after
+another:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \\
         --namespace speed-80000 --n 60 \\
@@ -75,9 +76,9 @@ ORG = "scale-speed"
 # A measurement reader: no served row and no recall credit follow its reads, so a request's
 # statements are the ones its answer waited for.
 CONSUMER = "latency-bench"
-# The class an agent's call takes. A consumer named for a bench puts its reads in the bench
-# class, whose ClickHouse settings (a thread cap, a lower priority) no agent call runs under;
-# the field outranks that name.
+# The default class, which a call takes when no token claim or namespace row names one. A
+# consumer named for a bench puts its reads in the bench class, whose ClickHouse settings (a
+# thread cap, a lower priority) no such call runs under; the field outranks that name.
 TRAFFIC_CLASS = "interactive"
 
 

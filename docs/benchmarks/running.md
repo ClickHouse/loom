@@ -1358,20 +1358,21 @@ namespaces of 10,000, 80,000 and 340,000 keys into a ClickHouse of your own, `pr
 network round trip in front of it (by default 2 ms a request and 26 ms a new connection,
 which reproduce the answer times measured against a ClickHouse Cloud service from its
 region), and `measure` sends the same requests to each server as the measurement reader
-`latency-bench`, in the traffic class an agent's call takes (`interactive`). It prints the
-build that answered, each stage at p50 and at p99 (the maximum for a row of fewer than 563
-values), the wall's paired difference from the first server with the 95% interval of its
-median, the hits of each answer and how many answers named a `degraded` reason, and the
-statements a request sent with how many of them ran one after another. Start the harness's
-ClickHouse on port 18471 and load it once:
+`latency-bench`, in the default traffic class (`interactive`), which a call takes when no
+token claim or namespace row names one. It prints the build that answered, each stage at p50
+and at p99 (the maximum for a row of fewer than 563 values), the wall's paired difference
+from the first server with the 95% interval of its median, the hits of each answer and how
+many answers named a `degraded` reason, and the statements a request sent with how many of
+them ran one after another. Start the harness's ClickHouse on port 18471 and load it once:
 
 ```bash
 # a ClickHouse of the harness's own, removed once every pair is measured
 export LOOM_CH_CONTAINER=ch-search-speed LOOM_CH_HOST_PORT=18471 LOOM_CH_NATIVE_HOST_PORT=19471
 bash dev/ci_start_clickhouse.sh
-# migrate, load and measure read it; load writes its loom database, which the export pins
+# migrate, load and measure read it; load writes its loom database, which the export pins,
+# and no Postgres, so the export also makes ClickHouse the storage authority
 export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471 LOOM_CH_SECURE=false LOOM_CH_DATABASE=loom \
-    LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
+    LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev LOOM_STORAGE_AUTHORITY=clickhouse
 # both servers read this checkout's .env, so they run on the same settings
 export LOOM_ENV_FILE="$PWD/.env"
 # the schema and both servers take the fake embedder and the loaded vectors' width
