@@ -3616,9 +3616,9 @@ Follow its lines:
 
 - `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
   at least the longest write a bot runs), each write's age read from ClickHouse's clock.
-  It reads the request ledger and the audit rows of the window, so it waits up to
-  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds), and the newest 100 writers
-  of each; a count past what it read says "at least". Stop the named bots' writing jobs,
+  It reads the newest 100 writers of each of the request ledger and the audit rows of the
+  window, waiting up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds) for
+  each read; a count past what it read says "at least". Stop the named bots' writing jobs,
   wait, and run the check again.
 - `rollback_registered_writers` warns with every registered bot that can write (a
   platform admin, or a bot with `writer` or `admin` on a namespace that is neither

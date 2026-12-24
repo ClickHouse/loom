@@ -1159,7 +1159,11 @@ in.
   is printed when the offer first appears, again only when its count of
   sessions rose and its last print is a week old, and at the next start after
   `memory.user_corrections.undecline` reopened it (its `reopened_at` makes it a
-  new item); one counted in "Also waiting" brings no such line. The notice, the first due by priority: a start
+  new item); one counted in "Also waiting" brings no such line. An offer whose
+  `source_class` is not `""` (`imported`, `external`, or none from a server
+  that does not send it) is copied text: its line and the person's notice
+  leave its words out, and they print above the section, after the primer's
+  other lines, in a recalled-data block of their own. The notice, the first due by priority: a start
   that could keep no record of a session continuing an off-the-record one, at
   every such start;
   a shared namespace that

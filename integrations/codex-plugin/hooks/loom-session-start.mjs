@@ -13,7 +13,9 @@
 // the client applies them, the line that an answered AskUserQuestion is
 // recorded where that capture runs (lib/asked-decisions.mjs), the session to
 // pass with `only_for` where the MCP connection does not name it
-// (`onlyForLine`, lib/run-progress.mjs), first-session notices,
+// (`onlyForLine`, lib/run-progress.mjs), a printed user-correction offer's
+// words copied from outside Loom in a recalled-data block
+// (lib/user-corrections.mjs), first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs), among them the agents' questions that wait for
 // the person, which the task inbox read counts (lib/task-inbox.mjs), the
@@ -163,7 +165,7 @@ import { captureReviewItems, captureReviewShown, entryKey, interactive } from ".
 import { checkoutRepoIds, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
 import { answeredCall, likelyUsedLib, mayRecall, noteCall, noteStart, recallHeaders } from "../lib/recall-gate.mjs";
 import { holdoutLine, recallArm } from "../lib/recall-labels.mjs";
-import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
+import { copiedOfferWords, userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
   endpointModeNotice,
@@ -515,6 +517,8 @@ async function main() {
   captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
   // After compose marked the capture's notice shown, which may let the capture run.
   const askedLine = askedDecisionsLine({ client, memory, ledger, serverUrl, scope });
+  // A printed offer's words copied from outside Loom, which its line names, as recalled data.
+  const offerWords = copiedOfferWords(corrections, attention.printed, { serverUrl, namespace: scope.namespace });
   // Codex's MCP connection names no session: the agent is told its run's id.
   const runLine =
     client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
@@ -540,6 +544,7 @@ async function main() {
       askedLine,
       runLine,
       sessionLine,
+      offerWords,
     ],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop

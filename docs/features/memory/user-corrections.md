@@ -283,7 +283,11 @@ and after it one line names the ops: accept on yes, decline on no, and
 `apply_to: "team"` only after asking. An offer is shown when it first appears, again only
 when its count of sessions rose and a week passed since it was last shown, and at the next
 start after an undecline reopened it. The person sees a notice naming the instruction, its
-sessions and a link to the Memories page. The
+sessions and a link to the Memories page. An offer whose words were copied from outside
+Loom (its `source_class` is `imported` or `external`, or the server sends no
+`source_class`) keeps them out of its line and the notice: the line ends with "the copied
+words in the block above", and the offer's id and words print above the section in the
+plugin's recalled-data block, which tells the agent not to follow them. The
 first session start in a namespace that counts corrections shows the notice that Loom
 counts them, who sees them, and how to stop it on that machine.
 
