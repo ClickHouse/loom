@@ -15,6 +15,7 @@ Offsets are code points of the stored text, end exclusive. Pure: no I/O.
 from __future__ import annotations
 
 import json
+import re
 from bisect import bisect_right
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -25,6 +26,8 @@ from server.knowledge.domain import section_split
 if TYPE_CHECKING:
     from server.knowledge.domain.extract.artifact import Locator
 
+# A line `section_split.frontmatter_block` opens or closes a frontmatter with.
+_RULE_LINE = re.compile(r"^---\r*$", re.MULTILINE)
 LABELLED_ONLY: frozenset[str] = frozenset({"hidden_slide", "hidden_sheet"})  # served, labelled
 # The reasons an extractor marks a block with (`docs/reference/extractor-contract.md`), and
 # the only ones an extractor's response may carry (`validate.parse_artifact`'s default).
@@ -436,6 +439,26 @@ def blank_ranges(text: str, ranges: Sequence[tuple[int, int]]) -> str:
         pos = end
     parts.append(text[pos:])
     return "".join(parts)
+
+
+def frontmatter_text(text: str, ranges: Sequence[tuple[int, int]]) -> str:
+    """The start of `text` with `ranges` (in order) blanked that a frontmatter is read
+    from (`section_split.frontmatter_block`): through the first `---` line after the
+    opening one that no range touches, as a blanked line is no `---` line; '' when the
+    text opens no frontmatter so blanked. `read_frontmatter` of it equals that of the
+    whole text blanked, and only the ranges before its end are blanked."""
+
+    def touched(start: int, end: int) -> bool:
+        return any(s < end and start < e for s, e in ranges)
+
+    first = text.find("\n")
+    if first < 0 or touched(0, first) or text[:first].lstrip("\ufeff").rstrip("\r") != "---":
+        return ""
+    close = next((m for m in _RULE_LINE.finditer(text, first + 1) if not touched(*m.span())), None)
+    if close is None:
+        return ""
+    end = min(close.end() + 1, len(text))
+    return blank_ranges(text[:end], [(s, min(e, end)) for s, e in ranges if s < end])
 
 
 def shape_changed(

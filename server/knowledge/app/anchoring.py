@@ -312,7 +312,7 @@ class _Setting:
         org, ns = row.org, row.namespace
         spans = hidden_text.row_spans(row)
         cut = hidden_text.cut_ranges(spans)
-        fm = await frontmatter_reads.read(hidden_text.blank_ranges(row.content, cut))
+        fm = await frontmatter_reads.read(hidden_text.frontmatter_text(row.content, cut))
         inputs = _ScopeInputs.of(org, ns, fm, await wave.rules(org, ns))
         scope = inputs.scope(row, fm)
         targets = await wave.targets(org, scope.repo_ids)

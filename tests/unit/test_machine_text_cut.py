@@ -18,7 +18,7 @@ import pytest
 
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_anchors import ReplacesOut
-from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.app import discussion_hits, document_reads, source_access
 from server.knowledge.app.decision_mark_reads import DecisionPage, RestsOnRead
 from server.knowledge.app.links_read import ServedLinks
@@ -301,6 +301,15 @@ def _declared(
     )
 
 
+def _rests_and_replaces(output: KnowledgeGetOutput) -> tuple[list[str] | None, list[str] | None]:
+    """The decisions and the replaced documents `output` serves, null as null."""
+    rests_on, replaces = output.rests_on, output.replaces
+    return (
+        None if rests_on is None else [f"{e.namespace}/{e.key}" for e in rests_on],
+        None if replaces is None else [r.source_uri for r in replaces],
+    )
+
+
 @pytest.mark.parametrize(
     ("author_kind", "rests_on", "replaces"),
     [("bot", [], ["field.md"]), ("person", [DECISION], ["field.md", "frontmatter.md"])],
@@ -314,8 +323,7 @@ def test_a_cut_frontmatter_declares_no_decision_and_no_replaced_document(
     row = _row(FRONT + "release notes", author_kind, {})
     output = _cut(row, None)
     document_reads._living(output, row, _declared(row), NO_RULES, None)
-    assert [f"{e.namespace}/{e.key}" for e in output.rests_on or ()] == rests_on
-    assert [r.source_uri for r in output.replaces or ()] == replaces
+    assert _rests_and_replaces(output) == (rests_on, replaces)
 
 
 SHOWN, HIDDEN = (f"team/decision:{c * 16}" for c in "ab")
@@ -344,8 +352,7 @@ def test_a_hidden_cut_serves_what_the_rest_of_the_frontmatter_declares() -> None
     ):
         output = document_reads._get_output(row, row.source_uri, include_hidden=include)
         document_reads._living(output, row, page, NO_RULES, None)
-        assert [f"{e.namespace}/{e.key}" for e in output.rests_on or ()] == decisions
-        assert [r.source_uri for r in output.replaces or ()] == replaced_uris
+        assert _rests_and_replaces(output) == (decisions, replaced_uris)
 
 
 def test_a_read_at_a_past_time_refuses_exclude() -> None:

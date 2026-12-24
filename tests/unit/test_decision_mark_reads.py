@@ -229,6 +229,40 @@ def test_entries_only_a_warning_names_follow_the_declared_ones() -> None:
     }
 
 
+def test_a_served_frontmatter_keeps_only_what_it_names() -> None:
+    """A record an earlier build parsed with a hidden frontmatter passage in names what
+    that passage declared: a linked decision, a key not linked yet, an unknown one, an
+    entry that is no key and 23 keys past the bound. A read that leaves the passage out
+    serves what the rest names, a linked decision, an unknown one and an entry that is no
+    key, and no edge, address or warning of the hidden entries."""
+    hidden_bare = "decision:" + "d" * 16
+    read = RestsOnRead(
+        [edge(addr("a")), edge(addr("b"))],
+        [addr("a"), addr("e"), addr("b")],
+        [
+            warn("unknown", addr("e")),
+            warn("not_linked_yet", hidden_bare),
+            warn("unknown", addr("c")),
+            warn("not_a_key", "ADR-7"),
+            warn("not_a_key", "ADR-9"),
+            warn("limit_exceeded", "", "23"),
+        ],
+    )
+    served = read.served([addr("a"), addr("e"), "ADR-7"], DOC_NS)
+    assert served == RestsOnRead(
+        [edge(addr("a"))],
+        [addr("a"), addr("e")],
+        [warn("unknown", addr("e")), warn("not_a_key", "ADR-7")],
+    )
+    page = DecisionPage(dict(view(c) for c in "abce"))
+    out = rests_on_out(served, None, page, doc_namespace=DOC_NS, hints={})
+    assert [(e.state, e.declared) for e in out] == [
+        ("current", addr("a")),
+        ("not_linked", addr("e")),
+        ("not_linked", "ADR-7"),
+    ]
+
+
 def test_a_left_decision_is_said_to_have_left_only_to_its_reader() -> None:
     """N2.6: a not_live entry the reader cannot read reads as any key it cannot find, and a
     readable one names an unreadable successor as one it cannot read."""

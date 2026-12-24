@@ -1413,9 +1413,10 @@ def _without_machine_text(
     output.content, output.body_total = served.text, len(served.text)
     output.line_count = doc_lines.line_count(served.text)
     output.machine_omitted = len(ranges) if turn_map is not None else 1
-    if _frontmatter_cut(row.content, ranges):
-        cut = output._cut_frontmatter = _cut_frontmatter(row.content, served.cuts)
-        if cut is not None and output.properties is not None:  # a mirrored copy serves none
+    cut = _cut_frontmatter(row.content, served.cuts)
+    if cut is not None:
+        output._cut_frontmatter = cut
+        if output.properties is not None:  # a mirrored copy serves none
             output.properties = dict(cut.properties)
 
 
@@ -1433,10 +1434,12 @@ def _cut_frontmatter(content: str, cuts: Sequence[tuple[int, int]]) -> Frontmatt
     """The frontmatter an answer that leaves `cuts` (in order) out serves: read from
     `content` with each cut blanked, as the parse reads it with every passage a default
     read cuts blanked (`hidden_text.cut_ranges`), so a cut line declares nothing; None
-    when no cut reaches the stored frontmatter, which is then served whole."""
+    when no cut reaches the stored frontmatter, which is then served whole. Only the start
+    the frontmatter is read from is blanked (`hidden_text.frontmatter_text`): nothing
+    when a cut takes its opening line, as of a document a machine wrote."""
     if not _frontmatter_cut(content, cuts):
         return None
-    return read_frontmatter(hidden_text.blank_ranges(content, cuts))
+    return read_frontmatter(hidden_text.frontmatter_text(content, cuts))
 
 
 async def _verify_own(

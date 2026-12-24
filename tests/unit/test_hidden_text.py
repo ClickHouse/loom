@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from server.knowledge.domain import hidden_text
+from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.hidden_text import (
     VISIBLE,
     ChunkMark,
@@ -228,6 +229,30 @@ def test_blank_ranges_keeps_offsets_and_line_breaks() -> None:
     blanked = hidden_text.blank_ranges(text, [(2, 10)])
     assert len(blanked) == len(text)
     assert blanked == "a\n        \nb"
+
+
+FRONT = "---\na: 1\n---\nbody\n---\nb: 2\n---\nmore " + "x" * 40
+
+
+@pytest.mark.parametrize(
+    ("cut", "seen"),
+    [
+        ([], "---\na: 1\n---\n"),  # no range: the block through its closing line
+        ([(4, 8)], "---\n    \n---\n"),  # a blanked line declares nothing
+        ([(60, 70)], "---\na: 1\n---\n"),  # a range past the block is not blanked
+        ([(9, 12)], "---\na: 1\n   \nbody\n---\n"),  # its closing line cut: the next
+        ([(0, 2)], ""),  # its opening line cut: no frontmatter
+        ([(9, 12), (18, 21), (27, 30)], ""),  # every later `---` line cut: none
+    ],
+)
+def test_frontmatter_text_is_the_start_a_frontmatter_is_read_from(
+    cut: list[tuple[int, int]], seen: str
+) -> None:
+    """Fails when the start returned is not what `read_frontmatter` reads of the whole
+    text so blanked, or blanks past it."""
+    assert hidden_text.frontmatter_text(FRONT, cut) == seen
+    whole = read_frontmatter(hidden_text.blank_ranges(FRONT, cut))
+    assert read_frontmatter(seen) == whole
 
 
 def test_chunk_marks_by_overlap() -> None:

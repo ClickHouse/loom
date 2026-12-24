@@ -1951,9 +1951,11 @@ text says, and no model reads it.
   serves, whatever a person shows. The record has no reader, so it takes the most any read cuts, and a hidden
   frontmatter line declares no property, link, decision, anchor, switch or repository. `knowledge.get` reads
   `properties`, and the decisions and frontmatter `replaces` it serves, from the stored text with exactly its own cuts
-  blanked, so it and the record agree while no passage is shown; a passage a person shows to agents is served by
-  `knowledge.get`, its properties with it, and declares nothing in the record. The spans are verified once per parse
-  (`anchoring._Setting`). A document's spans are a parse input (`row_inputs`, only when it holds some), and the
+  blanked, so it and the record agree but in two cases: a passage a person shows to agents is served by `knowledge.get`,
+  its properties with it, and declares nothing in the record; and under `machine_authored: "exclude"` a read that cuts
+  text a machine wrote from the frontmatter serves nothing that text declares, which the record keeps. Only the start of
+  the text the frontmatter is read from is blanked (`hidden_text.frontmatter_text`). The spans are verified once per
+  parse (`anchoring._Setting`). A document's spans are a parse input (`row_inputs`, only when it holds some), and the
   reconcile leg parses again every record from before parse version 3, which was parsed with the passages in. Until it
   does, such a record is trusted ([one section, not the document](#the-file-hooks-documents)). A record whose
   frontmatter was read with the passages in keeps what a hidden line declared until it is parsed again: its properties,

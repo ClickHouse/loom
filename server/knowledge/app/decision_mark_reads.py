@@ -257,16 +257,17 @@ class RestsOnRead:
 
     def served(self, entries: Sequence[str], doc_namespace: str) -> RestsOnRead:
         """The list as far as `entries` declare it: the `decisions:` of the frontmatter an
-        answer serves, read with the text it leaves out blanked. The addresses and edges
-        they name and the warnings a parse of them gives (`declared_refs`) are kept; what
-        the record took from text the answer leaves out is not served."""
+        answer serves, read with the text it leaves out blanked. The record's addresses,
+        edges and warnings naming an address are kept for the addresses `entries` name;
+        `not_a_key` and `limit_exceeded` come from `entries` alone (`declared_refs`), so
+        what the record took from text the answer leaves out is neither served nor
+        counted."""
         refs = declared_refs(entries, doc_namespace)
         named = {ref.address for _, ref in refs.refs}
-        given = {(w.code, w.declared) for _, w in refs.warnings}
 
-        def kept(w: LinkWarning) -> bool:
+        def names(w: LinkWarning) -> bool:
             ref = parse_ref(w.declared, doc_namespace)
-            return (w.code, w.declared) in given or (ref is not None and ref.address in named)
+            return w.code in _NAMING and ref is not None and ref.address in named
 
         return RestsOnRead(
             [
@@ -275,7 +276,7 @@ class RestsOnRead:
                 if join_address(e["target_namespace"], e["target_uri"]) in named
             ],
             [a for a in self.addresses if a in named],
-            [w for w in self.warnings if kept(w)],
+            [*(w for w in self.warnings if names(w)), *(w for _, w in refs.warnings)],
         )
 
     def departed(self, mark: Mark | None, doc_namespace: str) -> list[Ref]:
