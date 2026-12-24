@@ -6864,6 +6864,8 @@ def test_an_import_moves_by_a_copy_of_a_package_s_own_path_in_a_tracked_node_mod
         ("node_modules/@types", "../../../vendor/types", "vendor/types/x__lib/index.d.ts", True),
         ("node_modules/@types", "../../../vendor/types", "vendor/types/x__lib.d.ts", True),
         ("node_modules", "../../vendor/nm", "vendor/nm/@types/x__lib.d.ts", True),
+        ("src/node_modules", "../../../vendor/nm", "vendor/nm/@x/lib/index.ts", True),
+        ("src/node_modules", "../../../vendor/nm", "vendor/nm/@x/lib.ts", True),
         ("node_modules/@x", "../../../vendor", "vendor/other/index.ts", False),
         ("node_modules/@x", "../../../vendor", "packages/lib/notes.ts", False),
     ],
@@ -6874,6 +6876,8 @@ def test_an_import_moves_by_a_copy_of_a_package_s_own_path_in_a_tracked_node_mod
         "types-link",
         "types-link-file",
         "node-modules-link-types-file",
+        "nested-link",
+        "nested-link-file",
         "another-name",
         "in-the-package",
     ],
@@ -6884,13 +6888,13 @@ def test_an_import_moves_by_a_copy_of_a_package_behind_a_nearer_node_modules_lin
     """`@x/lib` lies in `packages/lib` and holds `index.ts`, and the root's
     `node_modules/@x` is a link to `packages`; `.gitignore` names `node_modules`, so git
     tracks none. `app`'s `src/use.ts` imports `@x/lib` under Node10, and `app`'s `link`
-    leads to `target`: its `node_modules/@x` to `vendor`, its `node_modules` to
-    `vendor/nm`, its `node_modules/@x/lib` to `vendor/lib`, or its `node_modules/@types`
-    to `vendor/types`. The window adds or deletes `copy`, and git
+    leads to `target`: its `node_modules/@x` to `vendor`, its `node_modules` or
+    `src/node_modules` to `vendor/nm`, its `node_modules/@x/lib` to `vendor/lib`, or its
+    `node_modules/@types` to `vendor/types`. The window adds or deletes `copy`, and git
     the directories a deletion empties, so the link leads nowhere at one end: the
     compiler takes `vendor/lib/index.ts`, `vendor/nm/@x/lib/index.ts`,
-    `vendor/types/x__lib/index.d.ts`, `vendor/types/x__lib.d.ts` or
-    `vendor/nm/@types/x__lib.d.ts` through the nearer link at the other and
+    `vendor/nm/@x/lib.ts`, `vendor/types/x__lib/index.d.ts`, `vendor/types/x__lib.d.ts`
+    or `vendor/nm/@types/x__lib.d.ts` through the nearer link at the other and
     `packages/lib/index.ts` at the first (tsc 5.9.3), which moves the import;
     `vendor/other/index.ts`, at a name no package has, and `packages/lib/notes.ts`, in
     the package the root's link leads the name to, it takes at neither end, which moves

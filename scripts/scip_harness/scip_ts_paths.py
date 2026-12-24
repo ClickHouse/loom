@@ -203,13 +203,18 @@ def package_tree(
     that names nothing. A `package.json` that is a link counts only where `linked`: the
     compiler follows it, while scip-typescript passes over it (`Packages.symbol`:
     `fs.lstatSync(p).isFile()`). Also each directory the walk passes that holds a
-    `node_modules`, from which a file below it can resolve a package's name, and each
-    dot-directory it passes over, each list sorted."""
+    `node_modules`, from which a file below it can resolve a package's name, a link of
+    that name among them whether it leads anywhere or not, as one that leads nowhere at
+    the head led to a copy the window deleted, and each dot-directory it passes over,
+    each list sorted."""
     found = []
     linking = []
     hidden = []
     for top, dirs, files in os.walk(root):
-        if "node_modules" in dirs:
+        # the walk lists a link that leads nowhere among the files
+        if "node_modules" in dirs or (
+            "node_modules" in files and os.path.islink(os.path.join(top, "node_modules"))
+        ):
             linking.append(Path(top))
         hidden += [Path(top, d) for d in dirs if d.startswith(".")]
         # the walk does not go into what the list leaves out

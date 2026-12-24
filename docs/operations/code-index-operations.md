@@ -1309,9 +1309,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   that leads elsewhere leads to: `vendor/lib/index.ts`, `vendor/lib.ts` or any path below
   `vendor/lib/` where a nearer `node_modules/@x` is a link to `vendor/`, and
   `vendor/types/x__lib.d.ts` where a nearer `node_modules/@types` is one to
-  `vendor/types`, as for a nearer `node_modules` linked to `vendor/nm` or a
-  `node_modules/@x/lib` linked to `vendor/lib`. A link in such a copy counts by what it
-  leads to, `shared/x.ts` for a copy's `index.ts` linked to it. The check does not read a
+  `vendor/types`, as for a nearer `node_modules` linked to `vendor/nm`, one that leads
+  nowhere at the head among them, or a `node_modules/@x/lib` linked to `vendor/lib`. A
+  link in such a copy counts by what it leads to, `shared/x.ts` for a copy's `index.ts`
+  linked to it. The check does not read a
   subpath import no entry of `exports` names, which the compiler resolves by path: under
   Node10, which reads no `exports`, under `bundler` with
   `resolvePackageJsonExports: false`, and for a package with no `exports` under any
