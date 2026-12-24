@@ -201,7 +201,7 @@ Make a memory kept for one session, branch or person apply everywhere, as a new 
 | `namespace` | `str` | The namespace that holds the memory; '' when not found. |
 | `scope_before` | `str` | Where the memory applied before the call (`fact_scope`); '' when not found. |
 | `scope_after` | `str` | Where it applies after the call; the same as `scope_before` when nothing was written. |
-| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written, as memory.get serves it; '' for any other scope and for a tag that is no branch name in a line's form. |
+| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written, as memory.get serves it; '' for any other scope and when no `branch:` tag is a branch name in a line's form. |
 | `new_version` | `int \| None` | The written version; None when nothing was written. |
 | `content_sha256` | `str` | The SHA-256 of the written version's value; '' when nothing was written. |
 | `conflict_verdict` | `str \| None` | The conflict verdict of the written version, as memory.update_by_id answers it; None when nothing was written. |
@@ -619,6 +619,7 @@ List the keys of a namespace that changed between two record times and how each 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -632,11 +633,12 @@ List the keys of a namespace that changed between two record times and how each 
 | `session_id` | `str \| None` | `None` | Keep to one session's keys, `-` for keys of no session; unset or `*` reads every session the caller may read. |
 | `kinds` | `list[Literal['added', 'revised', 'retired', 'deleted', 'restored']]` | *(computed)* | Keep the page to these kinds. |
 | `limit` | `int` | `500` | At most this many changes a page, in key order. |
-| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id` and `kinds`; `limit` may differ. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id`, `kinds` and audience; `limit` may differ. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `since` | `datetime` | The two record times used; `until` is the first page's now when it was not sent. |
 | `until` | `datetime` |  |
 | `changes` | `list[MemoryChange]` | One entry a changed key, in key order. |
@@ -653,6 +655,7 @@ The memories of a namespace to consider removing, and why; it changes nothing.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -662,9 +665,11 @@ The memories of a namespace to consider removing, and why; it changes nothing.
 | `group` | `Literal['misleading', 'unused', 'not_served'] \| None` | `None` | The group whose rows to list; unset, the totals of all three and no rows. |
 | `limit` | `int` | `50` | Rows per page, 1 to 200 (default 50). |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of the same group; unset, its first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `groups` | `list[CleanUpGroup]` | The groups asked for: the named one, or all three. |
 | `rows` | `list[CleanUpRow]` | One page of the named group, the strongest case first. |
 | `next_cursor` | `str \| None` | Send as `cursor` for the next page; null on the last. |
@@ -1187,6 +1192,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
 | `memory_id` | `str` | The resolved memory row's id. |
 | `value` | `str` | The memory's value as text, clipped to 2000 characters. |
+| `source_class` | `str` | `imported` or `external` when the memory's content was copied from outside Loom, `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's own text and when not found. |
 | `items` | `list[MemoryEvidenceItem]` | One item per live evidence link on this page, ordered by `observed_at`. |
 | `truncated` | `bool` | True when the memory has more live links than `limit`. |
 | `cited` | `int` | Counts by scope over ALL links (not just the returned page). |
@@ -1495,7 +1501,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which automatic recall (session start, prompts, file edits, the stack) leaves out; "" for a row outside coding captures and decisions. |
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
-| `fact_branch` | `str` | The branch a branch row is kept for, its `branch:` tag as stored when that is a branch name in the form a line names one; left out on any other row and tag, whose label reads `(applies to one branch)` (`fact_scope.wire_of`). |
+| `fact_branch` | `str` | The branch a branch row is kept for: its first `branch:` tag, as stored, that is a branch name in the form a line names one (`fact_scope.wire_of`); left out on any other row and when no tag is in that form. |
 | `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)` when its last writer is its person, else `(applies to one person)`; left out on any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
@@ -2113,6 +2119,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `memory_type` | `str` | Dry-run preview of the destination: its type and the first 200 chars. |
 | `value_preview` | `str` | Dry run only: the first 200 chars of the destination value; "" for a high source, whose value is read by key (memory.get). |
 | `sensitivity` | `str` | Dry run only: the source's sensitivity tier ('' \| low \| medium \| high). |
+| `source_class` | `str` | Dry run only: `imported` or `external` when the source row's text was copied from outside Loom, `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's own text. |
 | `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
 | `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
@@ -2443,7 +2450,7 @@ Resolve a memory's origin for user-facing provenance.
 | `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| memory \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
 | `actor` | `str` | Stored at write time: who wrote the live version and asserted \| extracted \| observed \| derived \| imported \| external. |
 | `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
-| `source_label` | `str` | human-readable origin |
+| `source_label` | `str` | The origin in words: Loom's for a trace convention it knows, else the trace as its writer wrote it (`_source_label`). |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
 | `thread_exists` | `bool` | Whether the source conversation is live for the caller: one of its turns is still retained, in the caller's read scope and session reach; false when the thread read failed, which `degraded` names as `thread_unread`. |
 | `thread_title` | `str` | The live thread's title; empty when the thread is not live for the caller or is untitled. |

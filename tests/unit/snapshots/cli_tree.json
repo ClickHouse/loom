@@ -220,7 +220,7 @@
            "nargs": null,
            "type": "loom.cli_compliance:_sections",
            "required": false,
-           "help": "the sections, of audit, reads_summary, erasures, canaries (default: every section)",
+           "help": "the sections, of audit, reads_summary, erasures, grants, bots, credentials, governance, residency, canaries (default: every section)",
            "metavar": "A,B"
           },
           {
@@ -53756,7 +53756,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), default docs, slides, pdf, pptx; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video), default docs, slides, pdf, pptx; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
                "metavar": null
               },
               {
@@ -54435,7 +54435,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), replacing the stored file kinds; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video), replacing the stored file kinds; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
                "metavar": null
               },
               {

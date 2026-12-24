@@ -28,6 +28,7 @@ import {
   type KnowledgeSourceArchiveImport,
 } from "../../lib/archiveImport";
 import { callReason } from "../../lib/callReason";
+import { parseChTime } from "../../lib/chTime";
 import { ApiError } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
 import { absoluteTime, fmtInt, shortDay } from "../../lib/format";
@@ -386,7 +387,8 @@ function UndoStep({
   const sent = useRef(false);
   // Unix seconds, which the hook takes. A confirm in flight is left to its answer, which
   // refuses a count that expired.
-  const expiresAt = undo.expires_at ? Date.parse(undo.expires_at) / 1000 : null;
+  const expires = parseChTime(undo.expires_at);
+  const expiresAt = expires ? expires.getTime() / 1000 : null;
   usePreviewExpiry(expiresAt, () => {
     if (!sending) onStale(COUNT_AGAIN);
   });

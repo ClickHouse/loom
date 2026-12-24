@@ -99,9 +99,11 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
     return len(seen | served), tail
 
 
-# The hit fields a page derives on every read and never parks.
+# The hit fields a page derives on every read and never parks: the audience label is the
+# reading request's (`hit_labels.label_memory_hits`, from the ops that serve the page).
 _DERIVED = frozenset(
     {
+        "audience_label",
         "use_guidance",
         "said_by",
         "stage",
@@ -123,8 +125,8 @@ def parked_row(hit: Any) -> dict[str, Any]:
     kind, and under the Postgres authority what its check reads (`row_chunk`,
     `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
     serves the page may not know another value. What a later page derives again (the use
-    guidance, `said_by`, `stage`, the scope, whether it is a private note and what it names
-    of a replaced decision) is not stored."""
+    guidance, `said_by`, `stage`, the scope, whether it is a private note, what it names
+    of a replaced decision and the audience label) is not stored."""
     if not hasattr(hit, "model_dump"):
         return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
     out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))

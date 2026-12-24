@@ -9,7 +9,8 @@ author's left-out posts hold does not. Removing the entry later brings none of t
 messages into an imported copy, and a second import of the export writes nothing. A legal
 hold keeps the person's messages and counts none, and a credential only in a kept-out
 message refuses nothing, nor does a form or a credential only in what the source's strip
-rules remove."""
+rules remove. The count's words ("stored at most as a placeholder") hold for a document
+the entry erased whole and one refused, which store nothing."""
 
 from __future__ import annotations
 

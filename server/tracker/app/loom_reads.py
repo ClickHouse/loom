@@ -411,12 +411,14 @@ def similar_request(
     """The search.query a similar read sends: naming the read namespaces the caller reads (a
     non-empty set) and addressed to the first of them, the search checking each other one
     as a name it is sent; the item's title and body, the caller's text and frames as the
-    query, cut at `SIMILAR_QUERY_CHARS`; the knowledge section alone (so the search never
-    reads the tracker back); the families' source kinds; with an item, only documents
-    created no later than it; no literal pass, query rewrite, reranker or preference, so the
-    search asks no model; no similarity floor, as the tracker's own legs keep a candidate at
-    any similarity; copies folded and one hit per document; twice the items asked for and
-    one, within `search_top_k_max`."""
+    query, cut at `SIMILAR_QUERY_CHARS`; the knowledge section alone, so the search never
+    reads the tracker back and runs neither the memory nor the tracker section, which ask
+    models; the families' source kinds; with an item, only documents created no later than
+    it; the query rewrite off and no reranker, the knowledge section's model calls, so the
+    search asks no model (it still embeds the query); no literal pass or preference; no
+    similarity floor, as the tracker's own legs keep a candidate at any similarity; copies
+    folded and one hit per document; twice the items asked for and one, within
+    `search_top_k_max`."""
     head = [str(item.get("title") or ""), str(item.get("body") or "")] if item else []
     query = "\n".join(p for p in (*head, text, *frames) if p.strip())[:SIMILAR_QUERY_CHARS]
     kinds = spec.kinds or {}

@@ -18,19 +18,53 @@ from server.core import request_work
 _unreadable: ContextVar[bool] = ContextVar("authz_unreadable", default=False)
 
 
+class _Heard:
+    """Whether the read a `noting_unverified` awaits answered as if refused because a read
+    its check needed failed."""
+
+    __slots__ = ("noted",)
+
+    def __init__(self) -> None:
+        self.noted = False
+
+
+# The innermost `noting_unverified` running. A mutable value, so the tasks its read gathers,
+# which copy the context, report to it too.
+_heard: ContextVar[_Heard | None] = ContextVar("authz_answered_unverified_heard", default=None)
+
+
 def note_answered_unverified() -> None:
     """The request answered as if refused because a read the check needed
     failed (`row_in_scope`'s found=False): its row is the server's. Kept on
     the request's work bag, which the tasks a handler gathers share, rather
-    than in a ContextVar they would copy."""
+    than in a ContextVar they would copy, and told to the `noting_unverified`
+    read running."""
     bag = request_work.current()
     if bag is not None:
         bag.answered_unverified = True
+    heard = _heard.get()
+    if heard is not None:
+        heard.noted = True
 
 
 def answered_unverified() -> bool:
     bag = request_work.current()
     return bag is not None and bag.answered_unverified
+
+
+async def noting_unverified[T](read: Awaitable[T]) -> tuple[T, bool]:
+    """`read`'s answer, and whether it answered as if refused because a read the check
+    needed failed (`note_answered_unverified`), there or in a task it gathered, whether or
+    not a request bag is bound: for a caller that must not pass such an answer on as whole.
+    An enclosing `noting_unverified` hears it too."""
+    outer, own = _heard.get(), _Heard()
+    token = _heard.set(own)
+    try:
+        return await read, own.noted
+    finally:
+        _heard.reset(token)
+        if own.noted and outer is not None:
+            outer.noted = True
 
 
 def reset() -> None:

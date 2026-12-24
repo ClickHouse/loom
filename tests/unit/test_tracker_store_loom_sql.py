@@ -41,6 +41,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 TEAM, VAULT, OTHER = "team", "vault", "other"
+# an assigned source of `team` nobody verified within the bound
+UNVERIFIED = "5a1d1b0e-7d5c-4bb0-9f3c-0a1b2c3d4e5f"
 SHADOW = naming.shadow_of(TEAM)
 REPO = tl.REPO
 SPEC = store_loom.filled(
@@ -449,16 +451,16 @@ async def test_the_health_figures_count_what_the_caller_reads(
     assert health.model_dump() == {
         # the live items of `team`, `vault` and the readable shadow label set: no deleted
         # one, no other repository's and none of `other`, which the caller does not read
-        "items": {"change": 2, "issue": 6},
+        "items": {"change": 2, "issue": 8},
         # issue 6, whose document holds no host id
         "ids_follow_addresses": 1,
         # each over the items of the families whose table holds the column: labels over
         # the issues, the change columns over the changes, the component over both
         "columns": {
             "base_branch": 0.5,
-            "labels": 0.1667,
+            "labels": 0.125,
             "merged_at": 0.5,
-            "primary_component": 0.25,
+            "primary_component": 0.2,
             "state": 1.0,
         },
         # 9 fixes 5, and 10 fixes 5 (by an extractor version the links audit serves
@@ -584,7 +586,7 @@ async def test_a_withheld_document_is_left_out_of_a_projected_statement(
     synced = {f"{REPO}#60", f"{REPO}#61"}
     assert synced | {f"{REPO}#5", f"{REPO}#50"} <= every
     held = copy_freshness.Withheld(
-        pairs=frozenset({(TEAM, "5a1d1b0e-7d5c-4bb0-9f3c-0a1b2c3d4e5f")}),
+        pairs=frozenset({(TEAM, UNVERIFIED)}),
         unread=frozenset({TEAM}),
         org=tl.ORG,
         tagged=frozenset({(TEAM, "source:gh")}),
@@ -592,6 +594,49 @@ async def test_a_withheld_document_is_left_out_of_a_projected_statement(
     assert await served(held) == every - {f"{REPO}#60"}
     cards = copy_freshness.Withheld(org=tl.ORG, unread_native=frozenset({TEAM}))
     assert await served(cards) == every - synced
+
+
+async def test_the_copies_term_drops_a_link_a_withheld_copy_owns(
+    monkeypatch: pytest.MonkeyPatch, binding, tmp_path: Path
+) -> None:
+    """An edge is served only while the document that asserts it is: under the copies'
+    term, of a source nobody verified or of a namespace whose stamps were not read, a
+    link a copy in a read namespace owns is no edge, and a link an item owns stays one."""
+    copy = f"source-doc:{UNVERIFIED}:notes/crash"
+    path = tmp_path / "copy_links"
+    item_link_rows.kept(
+        path,
+        clickhouse_local.ddl("documents"),
+        insert_sql(
+            "loom.documents",
+            [
+                _doc(TEAM, issue(5), "#5 Crash on start", host_id="I_5"),
+                _doc(TEAM, issue(6), "Slow read"),
+                _doc(TEAM, pull(9), "#9 Fix crash", host_id="PR_9"),
+                _doc(TEAM, copy, "Crash notes"),
+            ],
+        ),
+        insert_sql(
+            "loom.item_links",
+            [
+                _link(TEAM, pull(9), "fixes", pull(9), issue(5)),
+                _link(TEAM, copy, "duplicate_of", issue(6), issue(5)),
+            ],
+        ),
+    )
+    sql = f"SELECT from_id, to_id, rel_type FROM {store_loom.LOOM_STORE_DB}.edges"
+
+    async def edges(held: copy_freshness.Withheld) -> set[tuple[str, str, str]]:
+        _reach(monkeypatch, held=held)
+        return {(r["from_id"], r["to_id"], r["rel_type"]) for r in await _read(path, sql)}
+
+    five = str(item_id("issue", "I_5"))
+    fixes = (str(item_id("change", "PR_9")), five, "fixes")
+    copied = (str(item_id("issue", issue(6))), five, "duplicate_of")
+    assert await edges(copy_freshness.Withheld()) == {fixes, copied}
+    unverified = copy_freshness.Withheld(pairs=frozenset({(TEAM, UNVERIFIED)}))
+    assert await edges(unverified) == {fixes}
+    assert await edges(copy_freshness.Withheld(unread=frozenset({TEAM}))) == {fixes}
 
 
 # Readers whose statement names a column `columns.COLUMNS_READ` does not list: no

@@ -414,9 +414,10 @@ For the kind **Google Drive**, **File types to pull** takes the types to read as
 patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx`
 by default; Google Docs, Slides and Sheets files are `*.gdoc`, `*.gslides` and
 `*.gsheet`. A chip under the field per type Loom reads adds its pattern, **Use the
-default file types** puts the default patterns back, and Check and Add stay off while
-the field names a type Loom can't read, a file name, a path, a wildcard, or nothing
-([the patterns](knowledge.md#document-sources)).
+default file types** puts the default patterns back, an audio or video pattern adds a
+line saying every file of that kind is pulled and transcribed, and Check and Add stay
+off while the field names a type Loom can't read, a file name, a path, a wildcard, or
+nothing ([the patterns](knowledge.md#document-sources)).
 
 For the kind **Slack channels** (a namespace admin's shared credential), the form takes
 the channels' links or ids, one per line, the bot token, how many days of earlier
@@ -3748,10 +3749,16 @@ that hold more than what waits, while nothing waits in them.
   row, in a dialog that shows the whole content and records only the hash of the text
   shown; for a document, the dialog says what the review covers and what the extraction
   did not read, and for a correction request it asks what is wrong and files it as a
-  report on the content read before it records the review. An admin names the first
-  steward and the review interval from a memory's More menu or a document's row menu on
-  the Documents page, changes or removes a steward and ends stewardship from the row, and names
-  the fallback steward. Under the fallback steward, the **Weekly reminder** line shows
+  report on the content read before it records the review. An admin chooses
+  **Add for review**, finds a shared memory or document, then picks an owner and a
+  review interval. For matching memory keys, check the writing agent. The picker
+  skips keys starting with `chunk:`, which open passages, and the writer `*`, which
+  matches any writer. A memory by an unnamed writer and one by the default
+  writer can have the same key. The first review
+  is due immediately. An admin can also start from the memory's More menu or the
+  document's row menu on the Documents page. The row in the queue lets an admin
+  change or remove an owner or stop scheduling reviews. A backup owner covers items
+  already on the list. Under the backup owner, the **Weekly reminder** line shows
   the task inbox the namespace's [weekly
   reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
   change the namespace's settings picks one of the namespace's inboxes or turns the

@@ -47,7 +47,7 @@ async def _status(agent: Any, key: str) -> str:
 async def _register(agent: Any) -> None:
     # The fake embedder puts the two texts at about 0.73 cosine: a threshold of 0.60
     # makes them a close pair, below the duplicate gate.
-    await agent.namespaces.register(owner_email="itest@loom", conflict_threshold=0.60)
+    await agent.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
 
 
 @pytest.mark.asyncio

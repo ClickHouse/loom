@@ -155,7 +155,9 @@ class ProposalSource(BaseModel):
     write carried and does not verify that the text came from it."""
 
     # The class the server stamped on the row: `asserted`, `extracted`, `observed`,
-    # `derived`, `imported` or `external`; "" for a row with none.
+    # `derived`, `imported` or `external`; `imported` for a row that names none, written
+    # before rows stored a class, which the fence reads as copied
+    # (`provenance.fenced_class`).
     source_class: str = ""
     # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
     # compared), `document`, `memory` (a memory of another namespace), `extracted`,
@@ -192,6 +194,9 @@ class ReplacedMemory(BaseModel):
     # with the user's, without decision:proposed. [] for a high row, which is never
     # revised.
     kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # `imported` or `external` when its text was copied from outside Loom, `imported` for
+    # a row that names no class (`provenance.fenced_class`); "" for Loom's own text.
+    source_class: str = ""
 
 
 class MemoryProposal(BaseModel):
@@ -301,6 +306,10 @@ class MemoryProposal(BaseModel):
     # The one parenthetical a printed line carries before its text, `(undecided)` or
     # `(undecided, said=assistant)`; "" for none. The answer's `legend` explains it.
     label: str = ""
+    # `imported` or `external` when its text was copied from outside Loom, `imported` for
+    # a row that names no class (`provenance.fenced_class`); "" for Loom's own text. It is
+    # `source.source_class` when that is a copied class.
+    source_class: str = ""
 
 
 class MemoryProposalsOutput(AudienceEcho):

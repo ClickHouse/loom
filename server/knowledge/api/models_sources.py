@@ -1200,6 +1200,102 @@ class KnowledgeSourceCheck(BaseModel):
     detail: str = Field("", max_length=CHECK_DETAIL_MAX)
 
 
+class KnowledgeSourceTranscription(BaseModel):
+    """What transcribing a source's audio and video would take, projected from a listing
+    bounded by the probe's time: hours of audio, the namespace's daily quota, and the
+    first sync's or backfill's hours, days and cost. A floor when `cut` or `estimated`
+    is set, and a ceiling when `meeting_transcripts` alone is; it never blocks an add."""
+
+    audio_hours_per_window: float | None = Field(
+        default=None,
+        description="Hours of audio the source transcribes in one window: every media file "
+        "each time its copy is derived again (knowledge_source_rolling_margin_hours before "
+        "the rolling window ends), and no more than the daily quota over the window when it "
+        "fits; or a recording window's meetings without a transcript. Null for a Drive source "
+        "that transcribes each file once, as it is new or changed (a strict rolling window, "
+        "or none).",
+    )
+    window_days: int | None = Field(
+        default=None,
+        description="The window in days: the source's rolling window, or the recording "
+        "listing's 30 days; null when audio_hours_per_window is.",
+    )
+    daily_quota_hours: float = Field(
+        description="Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds)."
+    )
+    fits: bool = Field(
+        description="Whether the daily quota keeps up: it transcribes every media file of a "
+        "rolling Drive source within a copy's life (its window less 24 hours), or a "
+        "recording window's hours within the window. False means copies expire before they "
+        "are transcribed again, or meetings wait longer for a transcript. True for a source "
+        "that transcribes each file once."
+    )
+    files_counted: int = Field(
+        default=0,
+        description="The media files or meetings the projection counted; a Drive source "
+        "counts no file its retention or exclusion rules keep out.",
+    )
+    estimated: bool = Field(
+        default=False,
+        description="Some lengths were estimated from file size, or were not given.",
+    )
+    cut: bool = Field(
+        default=False,
+        description="The listing stopped at its bound or at the probe's time limit, or a "
+        "recording scope's count was scaled from the people listed; the hours are a floor.",
+    )
+    backfill_hours: float = Field(
+        description="Hours of audio the first sync (a Drive source) or the first backfill (a "
+        "recording source, over backfill_days) transcribes."
+    )
+    backfill_days: int | None = Field(
+        default=None,
+        description="A recording source's backfill in days; null for a Drive source.",
+    )
+    backfill_days_at_quota: int | None = Field(
+        default=None,
+        description="Days the first sync or backfill takes at the namespace's daily quota; "
+        "null when the quota is 0.",
+    )
+    cost_usd_per_window: float | None = Field(
+        default=None,
+        description="USD the window's hours cost on a priced remote transcriber "
+        "(knowledge_stt_price_per_minute_usd); null for a local one or no price.",
+    )
+    backfill_cost_usd: float | None = Field(
+        default=None,
+        description="USD the first sync or backfill costs on a priced remote transcriber; "
+        "null as for cost_usd_per_window.",
+    )
+    route: Literal["local", "remote", "none", "unpriced", "unread"] = Field(
+        description="The transcriber the source's audio and video would go to: local or "
+        "remote; none when this deployment has no transcriber for them, so each item is "
+        "counted no_extractor and nothing is transcribed; unpriced for a remote one without "
+        "knowledge_stt_price_per_minute_usd, so each job ends stt_unpriced; unread when its "
+        "capabilities could not be read."
+    )
+    meeting_transcripts: bool = Field(
+        default=False,
+        description="A recording source that keeps the store's own meeting transcripts "
+        "(transcripts: all, with the credential's scope for them): a counted meeting the "
+        "store has one for is written from it and not transcribed, so fewer hours may be "
+        "transcribed than counted.",
+    )
+
+
+_TRANSCRIPTION = (
+    "projection of what transcribing the source's audio and video takes, for a Drive source "
+    "including audio or video or a recording source with transcribe: the hours a window "
+    "transcribes, the daily quota and what the first sync or backfill takes; null for any "
+    "other source and when transcription_unread is set."
+)
+_TRANSCRIPTION_UNREAD = (
+    "the source transcribes audio or video but its projection could not be read (a listing "
+    "the store refused, or an upstream budget that could not be read), so transcription is "
+    "null; a later dry run or check projects it again."
+)
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -1704,7 +1800,15 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="Drive only: the copies fetched and derived again before their rolling "
         "window ended, since the source began rolling; each is embedded again and "
-        "charged as any sync write.",
+        "charged as any sync write. A media copy handed to transcription again is counted "
+        "in rederive_queued instead.",
+    )
+    rederive_queued: int = Field(
+        default=0,
+        description="Drive only: the audio and video copies handed to transcription again "
+        "before their rolling window ended, since the source began rolling; each job writes "
+        "a new copy once the namespace's daily transcription quota lets it run, and a copy "
+        "still waiting at the window's end is removed.",
     )
     max_derived_age_s: int = Field(
         default=0,
@@ -1811,6 +1915,18 @@ class KnowledgeSourceSync(BaseModel):
         "meeting transcript the store deleted at once, but a recording in the store's trash "
         "only once the store answers it missing, which may be when the store deletes it for "
         "good. Null when none is held.",
+    )
+    pending_transcription: int | None = Field(
+        default=None,
+        description="Media items handed to transcription and not yet written as copies; "
+        "null for a source that transcribes nothing.",
+    )
+    transcription_codes: list[str] | None = Field(
+        default=None,
+        description="A source whose copies live in its namespace's mirror (a participants "
+        "audience, a mirrored Drive source): which of pending_transcription, no_extractor and "
+        "transcription_failed:<code> its last turn saw, without counts, since a mirror's "
+        "figures stay in it; null for every other source.",
     )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,
@@ -2887,7 +3003,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         None,
         description="What the source reads in the form that names ids per kind, instead of "
         "items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, "
-        "pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}; "
+        "pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides, "
+        "pdf, pptx; audio and video files are transcribed)}; "
         "linear: {project_ids: [1-20 project ids, "
         "UUIDs]}; notion: {page_ids: [...], database_ids: [...]} (1-20 ids in all); "
         "recording (config only): {provider: zoom, scope: ids|users (default ids), ids: [1-20 "
@@ -2897,14 +3014,17 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "to the people whose meetings it reads (never stored), transcripts: all|cloud (default "
         "all: a meeting with no cloud transcript is read from its meeting transcript), "
         "summaries: true to copy the store's summary of each meeting as a machine-authored "
-        "document derived from its transcript (default false)}; every recording option goes "
-        "in config, none in kind_options.",
+        "document derived from its transcript (default false), transcribe: true to "
+        "transcribe from its audio a meeting that still has no transcript once it settled, "
+        "by the deployment's speech-to-text service (default false)}; every recording option "
+        "goes in config, none in kind_options.",
     )
     include: list[str] | None = Field(
         None,
         description="gdrive with items or links: the file kinds read, of docs, slides, pdf, "
-        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html "
-        "(default docs, slides, pdf, pptx).",
+        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, "
+        "audio and video (transcribed by the deployment's speech-to-text service) (default "
+        "docs, slides, pdf, pptx).",
         fail_fast=True,
     )
     credential_mode: Literal["shared", "connected", "crawl"] = Field(
@@ -3062,6 +3182,12 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         description="The link profile stored with the source; left out when none was sent, "
         "when the call only probed, and when the source was stored but its profile could "
         "not be (`degraded` names profile_not_stored; knowledge.source.update applies it).",
+    )
+    transcription: KnowledgeSourceTranscription | None = Field(
+        default=None, description=f"A dry run's {_TRANSCRIPTION} Null on an add that stores."
+    )
+    transcription_unread: bool = Field(
+        default=False, description=f"On a dry run, true when {_TRANSCRIPTION_UNREAD}"
     )
 
 
@@ -3235,14 +3361,15 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     include: list[str] | None = Field(
         None,
         description="gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, "
-        "sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged.",
+        "sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default "
+        "unchanged.",
         fail_fast=True,
     )
     config: dict[str, Any] | None = Field(
         default=None,
         description="Recording only: the whole config, replacing the stored one and checked "
         "as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, "
-        "transcripts, summaries); default unchanged.",
+        "transcripts, summaries, transcribe); default unchanged.",
     )
     mine_decisions: bool | None = Field(
         None,
@@ -4070,6 +4197,12 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # The check's lines, in order, those it reached when it failed included; [] for a kind
     # that states none (every kind but github).
     checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
+    transcription: KnowledgeSourceTranscription | None = Field(
+        default=None, description=f"The {_TRANSCRIPTION}"
+    )
+    transcription_unread: bool = Field(
+        default=False, description=f"True when {_TRANSCRIPTION_UNREAD}"
+    )
 
 
 class KnowledgeSourceRotateInput(PerItemInput, AudienceInput):

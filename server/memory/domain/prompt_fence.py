@@ -158,12 +158,23 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "source_trace",
     "expire_reason",
     "memory_type",
+    # the provenance's words for a trace, which are the trace as written for a convention
+    # Loom does not know (`evidence_reads._source_label`)
+    "source_label",
+    # the reasons a version stores for its redaction, lock and rejection: a restore, an
+    # import, writes each as its payload holds it (`snapshot_rows.restore_rows`), and the
+    # expiry sweep's anonymize marker repeats the expiry reason (`expiry.plan`)
+    "redaction_reason",
+    "lock_reason",
+    "rejection_reason",
     "metadata",
     "properties",
     "change_note",
     "repo_path",
     "local_path",
     "content_preview",
+    # the start of a memory's value a move's dry run and a proposal's replaced row show
+    "value_preview",
     "original_filename",
     "section_content",
     "context_before",
@@ -269,10 +280,12 @@ _DECISION_TEXT: Final = frozenset(
 # row and the outcome an erasure preview's decisions quote, and of a question's answer a
 # copied decision settled or wrote (`QuestionAnswer`: its label, note and decision maker;
 # its `text` is one of `UNTRUSTED_TEXT_FIELDS`); the start of a copied row's text a chain
-# shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
-# its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
-# read's `code_moved`) and a decision's text before and after a review corrected it
-# (`ReviewEntry.before`, `.after`).
+# shows (`ChainRow.excerpt`, under `rows`), and the trace a clean-up row names of a copied
+# memory (`CleanUpRow.source_ref`, under `rows`); and of a copied memory, a model's
+# correction of its claim for the code a link names (`CodeLink.suggestion`, under `code`
+# and a file read's `code_moved`) and a decision's text before and after a review
+# corrected it (`ReviewEntry.before`, `.after`). The entries after `answer` say what each
+# fences.
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -289,19 +302,40 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
-    "rows": frozenset({"scenario", "outcome", "excerpt"}),
+    "rows": frozenset({"scenario", "outcome", "excerpt", "source_ref"}),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
     "reviews": frozenset({"before", "after"}),
     "decisions_quoting": frozenset({"outcome"}),
     "decisions_naming": frozenset({"outcome"}),
     "answer": frozenset({"label", "note", "answered_by"}),
+    # the start of a copied memory's text a briefing's anchor shows (`BriefEvidence`)
+    "evidence": frozenset({"excerpt"}),
+    # the start of a copied memory's value an inspection's newest row shows (`InspectRow`)
+    "newest": frozenset({"excerpt"}),
+    # a link's evidence on a copied memory's provenance (`MemoryProvenanceLink`), as its
+    # explanation: a `memory.link` caller's text, or a decision's scenario a stored edge
+    # quotes
+    "links": frozenset({"evidence"}),
+    # a copied definition's names and scope as its value writes them: a dispute's claim
+    # (`DefinitionClaim`), and another claim a dispute's detail lists (`OtherClaim`); the
+    # folded `names` that address the dispute are not fenced
+    "claims": frozenset({"term", "aliases", "applies_to"}),
+    "others": frozenset({"term", "applies_to"}),
+    # the scope of the definition a dispute's detail is of (`DefinitionDisputeDetail`)
+    "definition_dispute": frozenset({"applies_to"}),
+    # a shared definition's names, and the names it loses, as its source writes them
+    # (`DefinitionEntry`, `LostName`), by the class of that source
+    "definitions": frozenset({"term", "aliases"}),
+    "lost": frozenset({"name"}),
 }
-# The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
-# the title of an outline's entry, which is the section's heading, held as written in its
-# `path` and `address` too, which a read of the section sends back.
-HEADING_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
+# The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
+UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
+    # the title of an outline's entry, which is the section's heading, held as written in
+    # its `path` and `address` too, which a read of the section sends back
     "sections": frozenset({"title"}),
+    # Loom's words for a proposal's advice reason (`proposal_advice.REASON_TITLES`)
+    "advice_reasons": frozenset({"title"}),
 }
 # Each part stops at the next delimiter, so a scan of text with no closing one is linear.
 _MD_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\(([^\s()]{1,2048})\)")
@@ -336,8 +370,8 @@ def fenced_line(label: str, text: str, chars: int) -> str:
 
 def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a key
-    of `UNTRUSTED_FIELDS_UNDER` its fields there, but not its headings under a key of
-    `HEADING_FIELDS_UNDER`) of every untrusted mapping, at any depth, fenced
+    of `UNTRUSTED_FIELDS_UNDER` its fields there, but not the fields under a key of
+    `UNFENCED_FIELDS_UNDER`) of every untrusted mapping, at any depth, fenced
     (`_fenced_text`); and how many strings were fenced. A mapping is untrusted when its
     `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a live result or a
     memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
@@ -378,14 +412,14 @@ def _fence(
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
         any_class = frozenset() if own else _any_class_under(under)
-        headings = HEADING_FIELDS_UNDER.get(under, frozenset())
+        unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
         columns = None if own else _table_columns(value)
         changed: dict[Any, Any] = {}
         count = 0
         if columns is not None:
             changed, count = _fenced_table(value, columns, nonce, untrusted)
         for key, item in value.items():
-            if key in headings or (columns is not None and key in _TABLE_CELLS):
+            if key in unfenced or (columns is not None and key in _TABLE_CELLS):
                 continue
             if untrusted and key in RECORD_LIST_FIELDS and _records(item):
                 new, n = _fence(item, nonce, untrusted, str(key), own=own)

@@ -67,6 +67,7 @@ from server.core.ch import (
     BestEffortSlots,
     BusyError,
     best_effort,
+    best_effort_limit,
     query_step_tag,
     stops_when_cut,
 )
@@ -279,13 +280,9 @@ async def _count_withheld(
 
 @cache
 def _count_slots() -> BestEffortSlots:
-    """The pool slots the counts of what audiences withheld hold at once, process-wide:
-    as many as the code ops' lead block holds (`lead.lead_slots`: an eighth of the pool,
-    at least one, or 8 when it is unbounded), and apart from them, sized once, since the
-    pool's size is read at startup."""
-    from server.code.app.lead import lead_slots
-
-    return BestEffortSlots(limit=lead_slots())
+    """The pool slots the counts of what audiences withheld hold at once, process-wide,
+    apart from the other kinds of best-effort work (`ch.best_effort_limit`)."""
+    return BestEffortSlots(limit=best_effort_limit())
 
 
 def _count_width() -> int:
