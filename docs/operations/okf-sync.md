@@ -378,8 +378,8 @@ The export reads every row of the namespace, the copies too, before it leaves th
 out, so it costs what an export of every row costs
 ([what a run costs](#what-a-run-costs)). The import sends every raw chunk of the folder
 on every run, and of its session digests the one of the default session, `-`, of rows
-with no user: the server embeds each of them again, and writes the chunks and that
-digest again. `--no-evidence` on the import skips them.
+with no user: the server embeds each of them again, and writes the chunks again, and
+that digest when it accepts it. `--no-evidence` on the import skips them.
 
 The digest of a named session does not travel in this flow, and neither does a digest
 of a user's rows. An import sends a digest only with its rows, into a session this
