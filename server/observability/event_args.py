@@ -1689,6 +1689,10 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "row_ids": "the dataset row ids of each of `rows`",
         "incomplete": "why the result may not cover the source, one reason per dataset",
     },
+    "grants.list": {
+        "defined_field_classes": "the field class names the deployment defines, which a "
+        "grant may list: its settings, not the grants of `rows`",
+    },
     "namespace.audit": {"skipped": _SKIPPED},
     "namespace.validate": {"skipped": _SKIPPED},
     "namespace.tune": {
