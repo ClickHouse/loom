@@ -7533,6 +7533,9 @@ class ProviderSettings(ModelSettings):
     # A dashboard embedder can be in force while the LLM still follows the environment.
     _dashboard_embedding: bool = PrivateAttr(default=False)
     _dashboard_local_llm_root: str = PrivateAttr(default="")
+    # The fields a configuration saved in Models & keys with an LLM sets; empty under the
+    # environment's LLM.
+    _dashboard_llm_fields: frozenset[str] = PrivateAttr(default=frozenset())
     # Fields the env left unset and load filled in (the LLM pair, a local
     # model's width): assigning them marks them set, but they are not the env's.
     _inferred_fields: frozenset[str] = PrivateAttr(default=frozenset())
@@ -7794,6 +7797,11 @@ class ProviderSettings(ModelSettings):
         settings (`provider_runtime.apply_configuration`), with an LLM or without one: an
         embedding-only save keeps the environment's LLM and its source."""
         return self._dashboard_embedding
+
+    def dashboard_sets(self, name: str) -> bool:
+        """True while a configuration saved in Settings → Models & keys sets the model field
+        `name`, so its LOOM_* variable has no effect."""
+        return name in self._dashboard_llm_fields
 
     # Reasoning effort sent to OpenAI models. "" = the lowest the model accepts
     # (learned from its refusals, see server/llm/traits.py); set to pin one value

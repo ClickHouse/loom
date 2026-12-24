@@ -21,6 +21,7 @@ from server.knowledge.domain.addresses import key
 from server.knowledge.domain.findings import finding_address
 from server.memory.app import records
 from server.memory.app.records import RecordHead
+from server.observability import degradations
 from tests.fixtures.links.link_world import ORG, LinkWorld
 
 NS = "pub"
@@ -215,6 +216,23 @@ async def test_a_namespace_the_label_scope_may_narrow_shows_no_record(
     graph = await world.get(ISSUE, authority="all")
 
     assert graph["edges"] == [] and stored.head_reads == []
+
+
+async def test_records_that_cannot_be_read_drop_their_links_and_say_so(
+    world: LinkWorld, stored: Records
+) -> None:
+    """Fails when a links read whose finding records cannot be read serves their links, or
+    answers without naming `knowledge: finding_records_unread` in `degraded`."""
+    owner = stored.put(NS, "k1", {"item": ISSUE, "summary": SUMMARY})
+    lead(world, owner)
+    stored.fail = True
+
+    with degradations.scoped():
+        graph = await world.get(ISSUE, authority="all")
+        notes = degradations.current()
+
+    assert graph["edges"] == [] and [n["address"] for n in graph["nodes"]] == [ISSUE]
+    assert "knowledge: finding_records_unread (ConnectionError)" in notes, notes
 
 
 async def test_a_retired_record_drops_its_link(world: LinkWorld, stored: Records) -> None:

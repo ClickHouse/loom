@@ -154,16 +154,21 @@ def test_verify_token_tags_each_refusal_with_its_reason(monkeypatch: pytest.Monk
     assert auth_refusal_reason(header.value) == "malformed"
 
 
-def test_health_problem_series_splits_the_provider_out_of_the_code() -> None:
+def test_health_problem_series_splits_the_provider_and_the_job_out_of_the_code() -> None:
+    job = "code_search_concept_expand_model"  # whole: the longest of the setting names
     series = health_problem_series(
         [
             {"code": "fake_llm", "severity": "warn"},
+            {"code": "conflict_resolver_off", "severity": "warn"},
             {"code": "provider_failing:embedder", "severity": "error"},
+            {"code": f"job_model_key_missing:{job}", "severity": "warn"},
         ]
     )
     assert series == [
         (1, {"code": "fake_llm", "severity": "warn"}),
+        (1, {"code": "conflict_resolver_off", "severity": "warn"}),
         (1, {"code": "provider_failing", "severity": "error", "provider": "embedder"}),
+        (1, {"code": "job_model_key_missing", "severity": "warn", "job": job}),
     ]
 
 

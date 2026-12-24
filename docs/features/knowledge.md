@@ -5766,7 +5766,8 @@ an alias of a document's address counts for the document, and one at the address
 read. `linked_to` keeps live documents, each as the copy its link resolves to; an entity
 end, a deleted item and an address that names no stored document keep nothing.
 
-Each filter reads within bounds and refuses rather than filter part of what it names:
+Each filter reads within bounds and, past a bound, refuses rather than filter part of
+what it names:
 
 - **Links of the item.** `linked_to` reads at most `knowledge_links_traverse_max_nodes`
   (2,500) links of its item; an item with more answers 422 `VALIDATION_FAILED`,
@@ -5781,6 +5782,10 @@ Each filter reads within bounds and refuses rather than filter part of what it n
 - **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
   answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
   read.
+
+When the finding records cannot be read, a link with a finding at an end or owned by one
+counts for neither filter, and the answer's `degraded` names
+`knowledge: finding_records_unread`.
 
 A relation the addressed namespace does not register answers 422 `relation_unknown`
 with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
@@ -6855,7 +6860,9 @@ older revision of it; `gone` when it is deleted; or `unresolved` for an entity t
 resolves to no record, or only to leads. A node whose item moved names the address the
 link holds in `moved_from`. An address is one node: when the links to one address find
 items in different namespaces, all of them name the first live item a link finds in key
-order (below), else the first deleted one.
+order (below), else the first deleted one. When the finding records cannot be read, the
+answer leaves out every link that has a finding at an end or is owned by one, and
+`degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
