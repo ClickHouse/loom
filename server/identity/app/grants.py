@@ -28,6 +28,7 @@ from server.identity.api.models_grants import (
     GrantsPendingForMeOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
+    PublicGrantOpened,
     WithheldTarget,
     _GrantEntry,
     _PendingForMeEntry,
@@ -243,7 +244,8 @@ def grants_create_audit_subject(
 ) -> dict[str, Any]:
     """What `grants.create`'s audit row records: the input, as any op's
     (`audit.input_subject`); for `public`, whether it granted, the hash, and on a confirm
-    the dry run's counts and those taken again at the grant."""
+    what the dry run and the grant counted as opened (`PublicGrantOpened`), which every
+    reader of the collection is told as stored."""
     from server.observability import audit
 
     if not is_public(input.subject):
@@ -256,9 +258,16 @@ def grants_create_audit_subject(
         "role": input.role,
         "dry_run": not response.get("granted"),
         "preview_sha256": preview.get("preview_sha256") or input.preview_sha256,
-        "previewed": response.get("previewed"),
-        "applied": response.get("applied"),
+        "previewed": _opened(response.get("previewed")),
+        "applied": _opened(response.get("applied")),
     }
+
+
+def _opened(counts: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What `counts` holds of what a public grant opens: the withheld counts are left out."""
+    if counts is None:
+        return None
+    return PublicGrantOpened.model_validate(counts).model_dump(mode="json")
 
 
 async def create_grant(

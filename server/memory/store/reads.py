@@ -2706,20 +2706,22 @@ async def live_tally(
 
 
 async def shadow_set_rows(
-    org: str, shadow: str, *, limit: int, ch: _CHClient | None = None
+    org: str, shadow: str, *, scope: ReadFilters, limit: int, ch: _CHClient | None = None
 ) -> dict[int, int]:
-    """The served memory rows and current documents of the derived shadow `shadow`, by
-    label set id, for the `limit` lowest ids that hold one: one read of the shadow,
-    whose caller sums the sets its label scope admits."""
+    """The served memory rows inside `scope` and the current documents, which carry no
+    read scope, of the derived shadow `shadow`, by label set id, for the `limit` lowest ids
+    that hold one: one read of the shadow, whose caller sums the sets its label scope
+    admits."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "shadow": shadow, "cap": limit}
     rows = await ch.query_all(
         "SELECT label_set_id, count() AS n FROM ("
         "SELECT label_set_id FROM loom.memory FINAL WHERE org = {org:String} "
-        f"AND namespace = {{shadow:String}} AND {SERVED_ROWS} "
+        f"AND namespace = {{shadow:String}} AND {SERVED_ROWS}{scope_and(scope, params)} "
         "UNION ALL SELECT label_set_id FROM loom.documents FINAL WHERE org = {org:String} "
         "AND namespace = {shadow:String} AND superseded_at IS NULL"
         ") GROUP BY label_set_id ORDER BY label_set_id LIMIT {cap:UInt64}",
-        {"org": org, "shadow": shadow, "cap": limit},
+        params,
     )
     return {int(r["label_set_id"]): int(r["n"]) for r in rows}
 

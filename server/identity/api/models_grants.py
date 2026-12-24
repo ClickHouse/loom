@@ -78,10 +78,15 @@ class FeedingSource(BaseModel):
     last_synced_at: datetime | None = None
 
 
-class PublicGrantCounts(BaseModel):
-    """What a grant of a collection to `public` opens, and what stays withheld from it.
+class PublicGrantOpened(BaseModel):
+    """What a grant of a collection to `public` opens: the collection's own documents, rows
+    and sources, counted over what the caller reads.
 
-    Each count is taken over what the caller reads."""
+    These are what the dry run's record and the op's audit row keep, which every reader of
+    the collection reads, on any build. Each counts the collection's own content and names
+    no place outside it; a reader that holds fewer removal entries than the caller is told
+    how many more rows the caller reads there, as a lapse preview tells a reader of a place
+    the rows its removal entries hold, unread ones included."""
 
     # The collection's own current documents written for no one user.
     items_readable: int = Field(ge=0)
@@ -92,6 +97,15 @@ class PublicGrantCounts(BaseModel):
     feeding_sources: list[FeedingSource] = Field(default_factory=list, max_length=200)
     # True when `feeding_sources` was cut at 200.
     feeding_sources_truncated: bool = False
+
+
+class PublicGrantCounts(PublicGrantOpened):
+    """What a grant of a collection to `public` opens, and what stays withheld from it.
+
+    Each count is taken over what the caller reads. What stays withheld names places, and
+    counts sets, that the caller's reach decides, so it is answered to the caller alone
+    and never stored."""
+
     # Each place the caller reads whose rows the grant's lapsing removals withhold from
     # readers outside the collection, with their estimated count by removal rule.
     lapsed_withheld: list[WithheldTarget] = Field(default_factory=list)
@@ -122,9 +136,10 @@ class GrantsCreateOutput(BaseModel):
     granted_at: datetime | None = None
     # A dry run of a grant to `public`: what it would open, and its hash.
     preview: PublicGrantPreview | None = None
-    # A confirmed grant to `public`: the counts of the dry run it confirmed.
-    previewed: PublicGrantCounts | None = None
-    # A confirmed grant to `public`: the same counts taken again as it was granted.
+    # A confirmed grant to `public`: what the dry run it confirmed counted as opened, as
+    # its record keeps it.
+    previewed: PublicGrantOpened | None = None
+    # A confirmed grant to `public`: the counts taken again as it was granted.
     applied: PublicGrantCounts | None = None
 
 

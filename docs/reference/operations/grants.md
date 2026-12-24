@@ -90,8 +90,8 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `granted` | `bool` | False for a dry run's answer: nothing was granted. |
 | `granted_at` | `datetime \| None` | When the grant row was written (UTC); None on a dry run. |
 | `preview` | `PublicGrantPreview \| None` | A dry run of a grant to `public`: what it would open, and its hash. |
-| `previewed` | `PublicGrantCounts \| None` | A confirmed grant to `public`: the counts of the dry run it confirmed. |
-| `applied` | `PublicGrantCounts \| None` | A confirmed grant to `public`: the same counts taken again as it was granted. |
+| `previewed` | `PublicGrantOpened \| None` | A confirmed grant to `public`: what the dry run it confirmed counted as opened, as its record keeps it. |
+| `applied` | `PublicGrantCounts \| None` | A confirmed grant to `public`: the counts taken again as it was granted. |
 
 ## `grants.invite`
 

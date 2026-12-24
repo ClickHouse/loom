@@ -250,8 +250,8 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
 ) -> None:
     """Fails when a document added between the dry run and its confirm refuses the
     confirm, when the answer or the op's audit row lacks the dry run's counts or those
-    taken again, when the grant opens the collection's child to the public, or when the
-    child's own confirmed grant does not."""
+    taken again, when that row holds a withheld count, when the grant opens the
+    collection's child to the public, or when the child's own confirmed grant does not."""
     case = _case(org, ana)
     preview = _dry_run(org, ana, case.p)
     org.ok(
@@ -269,6 +269,9 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     assert audited["preview_sha256"] == preview["preview_sha256"]
     assert audited["previewed"]["items_readable"] == n0
     assert audited["applied"]["items_readable"] == n0 + 1
+    # What stays withheld is answered to the caller and never stored.
+    assert "shadow_rows_withheld" in out["applied"]
+    assert "shadow_rows_withheld" not in audited["applied"]
     _granted(org, ana, case.c)
     assert _served_to(org, ana, case) == {case.p, case.c}
 
@@ -414,8 +417,8 @@ def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
     and holds the removal of a collection everyone reads: a grant of P to the public
     lapses it. Fails when `ana`'s dry run names W, or answers other bytes when W's
     removal holds 40 rows than when it holds none; `cy`, who reads W, is shown it. Fails
-    too when `ana` reads W in P's audit log, which holds `cy`'s dry run, or `cy` does
-    not."""
+    too when P's audit log, which holds `cy`'s dry run and every reader of P reads as
+    stored, names W or holds a count over the caller's reach, to `ana` or to `cy`."""
     _skip_under_postgres(org.base)
     world = Org(base=org.base, org=unique_org("public-grant-unread"), mint=org.mint)
     tag = uuid.uuid4().hex[:6]
@@ -455,10 +458,17 @@ def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
     assert replies[0] == replies[1]
     shown = _dry_run(world, cy, p)["lapsed_withheld"]
     assert [(t["namespace"], t["rows"], t["by_rule"]) for t in shown] == [(w, 40, {"everyone": 40})]
-    for token, told in ((owner, False), (cy, True)):
+    for token in (owner, cy):
         audit = {"namespace": p, "event_type": "grants.public_preview"}
         rows = world.ok(token, "audit.list", audit)["rows"]
-        assert len(rows) == 3 and (w in json.dumps(rows)) is told, rows
+        assert len(rows) == 3 and w not in json.dumps(rows), rows
+        for row in rows:
+            assert set(json.loads(row["subject"])["counts"]) == {
+                "items_readable",
+                "rows_readable",
+                "feeding_sources",
+                "feeding_sources_truncated",
+            }, row
 
 
 def _child_token(org: Org, kind: str, person: str, ceiling: dict[str, str]) -> str:

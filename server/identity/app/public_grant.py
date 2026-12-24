@@ -3,16 +3,19 @@ dry run's hash (docs/features/namespaces-and-sharing.md#public-grants).
 
 A collection admin who is also an org admin grants a shared collection that is not
 restricted to `public`, as viewer, once every live replica reads public grants. The dry
-run counts what the grant opens and what stays withheld, over what the caller reads, and
-records those counts in an audit row of its own that it waits for, so the confirm reads
-back what the person saw: a confirm by another caller, or a day later, finds no record
-and is refused. The hash covers the collection's grants, its label settings and the
-removal entries the grant lapses, never a count: a document synced between the two calls
-changes nothing, a new grant or a newly lapsing entry refuses the confirm. A dry run
-hashes before it counts, so a change that lands while it counts refuses its confirm. A
-confirm finds its caller's record and counts first, then checks the classification as
-stored and the hash and grants under the collection's account claim, so two confirms never
-pass the same check and a restriction that lands first refuses the grant.
+run counts what the grant opens and what stays withheld, over what the caller reads. It
+records its hash and what it counted as opened in an audit row of its own that it waits
+for, which the confirm reads back: a confirm by another caller, or a day later, finds no
+record and is refused. Every build answers that row, and the op's, as stored to every
+reader of the collection, so neither holds what stays withheld, which names places and
+counts label sets that the caller's reach decides. The hash covers the collection's
+grants, its label settings and the removal entries the grant lapses, never a count: a
+document synced between the two calls changes nothing, a new grant or a newly lapsing
+entry refuses the confirm. A dry run hashes before it counts, so a change that lands while
+it counts refuses its confirm. A confirm finds its caller's record and counts first, then
+checks the classification and the hash as stored, in decision reads, and grants under the
+collection's account claim, so two confirms never pass the same check and a restriction
+that lands first refuses the grant.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from server.identity.api.models_grants import (
     GrantsCreateInput,
     GrantsCreateOutput,
     PublicGrantCounts,
+    PublicGrantOpened,
     PublicGrantPreview,
 )
 from server.identity.app import namespace_classification
@@ -62,7 +66,8 @@ FEEDING_SOURCES_MAX: Final = 200
 async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     """`grants.create` of `public`: refused unless the collection may be opened and the
     caller may open it; then a dry run's answer, or with the hash of the caller's own dry
-    run the grant, answered with the dry run's counts and the counts taken again."""
+    run the grant, answered with what that dry run counted as opened and the counts taken
+    again."""
     org, ns = input.org, input.namespace
     enforce_principal_target(ns, PUBLIC, public_grant=True)
     if await namespace_classification.is_restricted(org, ns):
@@ -111,7 +116,7 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     async with account_change(org, ns):
         if await stored_restricted(org, ns):
             raise _restricted()
-        if input.preview_sha256 != await decision_hash(org, ns):
+        if input.preview_sha256 != await stored_hash(org, ns):
             raise PreconditionFailedError(
                 "the collection's grants, label settings or lapsing removals changed since "
                 "the dry run: run it again and confirm its preview_sha256",
@@ -150,6 +155,13 @@ async def stored_restricted(org: str, namespace: str) -> bool:
     with sequential_reads(), decision_reads():
         stored = await namespaces_repo.classifications(org, [namespace])
     return stored.get(namespace) == namespace_classification.RESTRICTED
+
+
+async def stored_hash(org: str, namespace: str) -> str:
+    """`decision_hash` over the collection as stored now, which the confirm checks under
+    the account claim: its reads decide the grant, so each is a decision read."""
+    with sequential_reads(), decision_reads():
+        return await decision_hash(org, namespace)
 
 
 async def counts(
@@ -235,29 +247,31 @@ async def feeding_sources(org: str, namespace: str) -> tuple[list[FeedingSource]
 
 
 async def record_preview(
-    org: str, namespace: str, counts: PublicGrantCounts, preview_sha256: str, actor: str
+    org: str, namespace: str, counted: PublicGrantCounts, preview_sha256: str, actor: str
 ) -> None:
-    """The dry run's record, which its confirm reads back: a write that fails fails the
-    dry run, and nothing is granted either way."""
+    """The dry run's record, which its confirm reads back: its hash and what it counted as
+    opened (`PublicGrantOpened`). A write that fails fails the dry run, and nothing is
+    granted either way."""
+    opened = counted.model_dump(mode="json", include=set(PublicGrantOpened.model_fields))
     await audit.emit_strict(
-        public_previews.EVENT,
+        public_previews.PREVIEW_EVENT,
         org=org,
         namespace=namespace,
         actor=actor,
-        subject={"preview_sha256": preview_sha256, "counts": counts.model_dump(mode="json")},
+        subject={"preview_sha256": preview_sha256, "counts": opened},
         request_id=request_id_var.get() or "",
     )
 
 
 async def find_preview(
     org: str, namespace: str, preview_sha256: str, actor: str
-) -> PublicGrantCounts | None:
-    """The counts of `actor`'s own dry run with this hash within the last day; None when
-    there is none, or its record does not read as counts."""
+) -> PublicGrantOpened | None:
+    """What `actor`'s own dry run with this hash within the last day counted as opened;
+    None when there is none, or its record does not read as counts."""
     found = await public_previews.recorded(org, namespace, preview_sha256, actor)
     if found is None:
         return None
     try:
-        return PublicGrantCounts.model_validate(found.get("counts"))
+        return PublicGrantOpened.model_validate(found.get("counts"))
     except ModelInvalid:
         return None

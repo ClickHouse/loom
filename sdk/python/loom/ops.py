@@ -17822,7 +17822,7 @@ class GrantsCreateOutput(TypedDict, total=False):
     granted: NotRequired[bool]
     granted_at: NotRequired[Optional[str]]
     preview: NotRequired[Optional["PublicGrantPreview"]]
-    previewed: NotRequired[Optional["PublicGrantCounts"]]
+    previewed: NotRequired[Optional["PublicGrantOpened"]]
     applied: NotRequired[Optional["PublicGrantCounts"]]
 
 
@@ -17851,6 +17851,15 @@ class WithheldTarget(TypedDict, total=False):
     rows: Required[int]
     counted: NotRequired[bool]
     by_rule: NotRequired[dict[str, int]]
+
+
+class PublicGrantOpened(TypedDict, total=False):
+    "What a grant of a collection to `public` opens: the collection's own documents, rows"
+
+    items_readable: Required[int]
+    rows_readable: Required[int]
+    feeding_sources: NotRequired[list["FeedingSource"]]
+    feeding_sources_truncated: NotRequired[bool]
 
 
 class PublicGrantCounts(TypedDict, total=False):

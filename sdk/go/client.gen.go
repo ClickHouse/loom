@@ -4775,6 +4775,9 @@ type ProtectedPrefixOut = wire.ProtectedPrefixOut
 // PublicGrantCounts is a model used by Loom operations.
 type PublicGrantCounts = wire.PublicGrantCounts
 
+// PublicGrantOpened is a model used by Loom operations.
+type PublicGrantOpened = wire.PublicGrantOpened
+
 // PublicGrantPreview is a model used by Loom operations.
 type PublicGrantPreview = wire.PublicGrantPreview
 

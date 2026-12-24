@@ -7,8 +7,7 @@ rows of those calls (`loom.agent_events.args`, which keeps a run's answer as
 `out_from_namespace`) name that source, as a `skill.fork` ledger row names the
 original's namespace. A reader gets the counts and the name only with the viewer role
 on the source (`caller_audit_subject`, `scoped_ledger_row`, which take this module's
-answer). The places a public grant's audit rows list (`public_grant_audit.counted_places`)
-are checked in the same pass.
+answer).
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from server.identity.app.restricted_access import named_namespaces
-from server.identity.domain.public_grant_audit import counted_places
 from server.memory.domain.copy_rules import (
     LEDGER_SOURCE_EVENTS,
     LEDGER_SOURCE_FIELDS,
@@ -54,18 +52,17 @@ async def readable_sources(
     op: str,
     ledger_rows: Iterable[Mapping[str, Any]] = (),
 ) -> frozenset[str]:
-    """The namespaces, among the sources the copy audit rows of `rows` and the copy
-    ledger rows of `ledger_rows` name and the places the public grant rows of `rows`
-    list, that the caller reads. `rows` are `(event_type, subject)` pairs and
-    `ledger_rows` agent_events rows of one answer of `op`.
+    """The source namespaces, among those the copy audit rows of `rows` and the copy
+    ledger rows of `ledger_rows` name, that the caller reads. `rows` are
+    `(event_type, subject)` pairs and `ledger_rows` agent_events rows of one answer of
+    `op`.
 
-    Each distinct namespace takes one viewer check (`named_namespaces`), and one the
+    Each distinct source takes one viewer check (`named_namespaces`), and a source the
     caller reads leaves the restricted-access audit row such a read leaves. A check
-    that cannot be made leaves its namespace out, so its name and counts are withheld.
+    that cannot be made leaves its source out, so its name and counts are withheld.
     Rows of other events cost no check."""
     sources = [
         *(audit_source(event_type, subject) for event_type, subject in rows),
-        *(place for event_type, subject in rows for place in counted_places(event_type, subject)),
         *(source for row in ledger_rows for source in _ledger_sources(row)),
     ]
     return await named_namespaces(org, sources, op=op, transport="op")

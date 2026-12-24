@@ -350,16 +350,16 @@ document synced between the calls changes nothing, while a new grant on the coll
 a newly lapsing entry refuses the confirm with 409 `PRECONDITION_FAILED`,
 `reason: "preview_changed"`. The confirm also needs the caller's own dry run of the last 24
 hours, which the dry run records in the audit log: another admin's, or an older one, is
-refused with `reason: "preview_required"`. The answer carries the dry run's counts
-(`previewed`) and the same counts taken again as it grants (`applied`), and the op's audit
-row holds both.
+refused with `reason: "preview_required"`. The answer carries what the dry run counted as
+opened (`previewed`: `items_readable`, `rows_readable` and the feeding sources) and every
+count taken again as it grants (`applied`).
 
-Every reader of the collection reads its audit rows, so `audit.list` and `erasure.export`
-answer the dry run's record and the confirm's row with the counts that reader may be told.
-`lapsed_withheld` lists only the places the reader reads, and is left out when the list was
-cut, since which places a cut list holds follows all the dry run's caller reads;
-`lapsed_withheld_truncated` and `shadow_rows_withheld` are left out for the same reason. The
-counts carry `caller_counts: "withheld"`. A snapshot's audit tail lists no place.
+The dry run's record and the confirm's audit row hold what the dry run and the grant
+counted as opened, and nothing of what stays withheld: every reader of the collection reads
+its audit rows as stored, and what stays withheld names places, and counts label sets, that
+the caller's reach decides. `items_readable` and `rows_readable` count the collection's own
+content, so a reader is told them whatever removal entries it holds, as a dry run tells a
+reader of a place the rows its removal entries hold there, unread ones included.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`. A person runs the pair from the command line:

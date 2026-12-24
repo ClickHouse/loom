@@ -176,7 +176,8 @@ Then it writes from each build and reads from the other, and checks:
   while a base build without the audience gate serves, N refuses the dry run with a 503
   `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
   N grants the collection after its dry run, and the base build serves it, and never its
-  child, to a read for the audience `public` (rule 595);
+  child, to a read for the audience `public`, and answers the dry run's record in
+  `audit.list` with no count the caller's reach decides (rule 595);
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -3201,7 +3202,9 @@ class Scenario:
         a child of a collection granted to `public` under it. Beside a base build that
         carries the gate, N grants `p` after its dry run, and a read for the audience
         `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
-        `c` (rule 595 of `docs/architecture/rolling-upgrades.md`)."""
+        `c`. The base build answers every reader of `p` the dry run's record as stored, so
+        its `audit.list` of it holds no place and no count the caller's reach decides
+        (rule 595 of `docs/architecture/rolling-upgrades.md`)."""
         tag = uuid.uuid4().hex[:6]
         p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
         owner = mint(
@@ -3297,6 +3300,21 @@ class Scenario:
         self.check(
             served(c) is False,
             "N-1 does not serve the child of a collection N granted to public to its audience",
+        )
+
+        def recorded() -> list[str]:
+            """The subjects of the dry run records on `p` N-1's `audit.list` answers."""
+            body = {"org": self.org, "namespace": p, "event_type": "grants.public_preview"}
+            rows = post("N-1", "audit.list", body)[1].get("rows")
+            return [str(r.get("subject")) for r in rows] if isinstance(rows, list) else []
+
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while not (subjects := recorded()) and time.monotonic() < deadline:
+            time.sleep(1)
+        told = [s for s in subjects if "lapsed_withheld" in s or "shadow_rows_withheld" in s]
+        self.check(
+            bool(subjects) and not told,
+            f"N-1 answers N's dry run record with no count the caller's reach decides {told}",
         )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:

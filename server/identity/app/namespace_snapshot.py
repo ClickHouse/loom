@@ -132,9 +132,9 @@ async def handle_namespace_snapshot(
             event_type=event,
             actor=a.get("actor") or "",
             # An erasure failure an older build wrote with the driver's text is cut. A
-            # repository group edit's member names, and the places a public grant's counts
-            # list, are withheld for every caller: the tail leaves the server inside the
-            # snapshot, a file read later by people no scope check saw.
+            # repository group edit's member names are withheld for every caller: the
+            # tail leaves the server inside the snapshot, a file read later by people no
+            # scope check saw.
             subject_json=caller_audit_subject(event, subject, readable_sources=named),
         )
         for a, (event, subject) in zip(audit_rows, events, strict=True)

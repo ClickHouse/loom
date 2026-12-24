@@ -2033,32 +2033,79 @@ _GATED = (
     {"detail": {"code": "OVERLOADED", "reason": "rollout_incomplete", "retry_after_s": 30}},
 )
 _PREVIEW = (200, {"granted": False, "preview": {"preview_sha256": "a" * 64}})
+# A dry run's record as N stores it, and one that tells a reader the caller's places.
+_OPENED = '{"counts": {"items_readable": 3, "rows_readable": 4}, "preview_sha256": "a"}'
+_PLACES = '{"counts": {"items_readable": 3, "lapsed_withheld": [{"namespace": "col-w"}]}}'
 
 
 @pytest.mark.parametrize(
-    ("carried", "base", "head", "child_served", "failures", "confirmed"),
+    ("carried", "base", "head", "child_served", "record", "failures", "confirmed"),
     [
         pytest.param(
-            (_AUDIENCE_GATE,), (_RESERVED, _UNKNOWN_ARGUMENT), None, False, 0, True, id="gated"
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _OPENED,
+            0,
+            True,
+            id="gated",
         ),
         pytest.param(
-            (_AUDIENCE_GATE,), (_RESERVED, _RESERVED), None, True, 1, True, id="child-served"
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _RESERVED),
+            None,
+            True,
+            _OPENED,
+            1,
+            True,
+            id="child-served",
         ),
-        pytest.param((), (_RESERVED, _UNKNOWN_ARGUMENT), _GATED, False, 0, False, id="waits"),
-        pytest.param((), (_RESERVED, _UNKNOWN_ARGUMENT), _PREVIEW, False, 1, False, id="no-wait"),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _PLACES,
+            1,
+            True,
+            id="record-tells-places",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            None,
+            1,
+            True,
+            id="no-record",
+        ),
+        pytest.param((), (_RESERVED, _UNKNOWN_ARGUMENT), _GATED, False, None, 0, False, id="waits"),
+        pytest.param(
+            (), (_RESERVED, _UNKNOWN_ARGUMENT), _PREVIEW, False, None, 1, False, id="no-wait"
+        ),
         pytest.param(
             (),
             (_RESERVED, _UNKNOWN_ARGUMENT),
             (503, {"detail": {**_GATED[1]["detail"], "retry_after_s": 1}}),  # type: ignore[dict-item]
             False,
+            None,
             1,
             False,
             id="retry",
         ),
         pytest.param(
-            (), ((200, {"granted_at": "now"}), (200, {})), _GATED, False, 2, False, id="granted"
+            (),
+            ((200, {"granted_at": "now"}), (200, {})),
+            _GATED,
+            False,
+            None,
+            2,
+            False,
+            id="granted",
         ),
-        pytest.param((), (_PREVIEW, _PREVIEW), None, False, 0, False, id="base-has-the-path"),
+        pytest.param((), (_PREVIEW, _PREVIEW), None, False, None, 0, False, id="base-has-the-path"),
     ],
 )
 def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there(
@@ -2068,13 +2115,15 @@ def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there
     base: tuple[tuple[int, dict[str, object]], tuple[int, dict[str, object]]],
     head: tuple[int, dict[str, object]] | None,
     child_served: bool,
+    record: str | None,
     failures: int,
     confirmed: bool,
 ) -> None:
     """Fails when the base build answers a grant to public, or its dry run, with anything
     but a refusal, when N answers the dry run beside a base build without the audience
-    gate with anything but the 30-second `rollout_incomplete` refusal, or when the base
-    build serves the child of a collection N granted to public to that audience."""
+    gate with anything but the 30-second `rollout_incomplete` refusal, when the base
+    build serves the child of a collection N granted to public to that audience, or when
+    its `audit.list` answers no dry run record, or one that tells the caller's places."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
     for name in carried:
@@ -2093,6 +2142,9 @@ def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there
             else:
                 hit = {"source_uri": f"gate://public-{tag}/{'c' if child else 'p'}"}
                 status, body = 200, {"results": [hit]}
+        elif op == "audit.list":
+            assert url.startswith("http://base") and json["event_type"] == "grants.public_preview"
+            status, body = 200, {"rows": [{"subject": record}] if record else []}
         else:
             assert op == "grants.create" and json["subject"] == "public"
             if url.startswith("http://base"):

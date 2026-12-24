@@ -12996,15 +12996,21 @@ in ClickHouse as before.
      nothing, and a grant to `public` sent without them with 422 `public_reserved`. Only a
      build that carries that guard refuses the unknown arguments, and one without it drops
      them and serves the call as a plain grant, so N merges only into a release after a
-     tagged release that carries the guard. A rollback to N-1 leaves the rows written,
-     which N-1 serves as N does, and the dry runs' `grants.public_preview` audit rows,
-     which only N's confirm reads; a rollback to a build before migration 325 first
-     revokes every grant to `public`, which such a build reads as the grant of an account
-     whose login handle is `public` (rule 590). `tests/unit/test_public_grant.py` checks
-     N's refusals and the fleet gate; the mixed-version gate checks N-1's refusals of a
-     grant to `public` and of its dry run, N's 503 while a base build without migration 325
-     serves, and beside one with it N's grant, which the base build's read for the
-     audience `public` serves on the collection and never on its child.
+     tagged release that carries the guard. Every build answers the dry runs'
+     `grants.public_preview` audit rows and the confirms' `grants.create` rows as stored
+     to every reader of the collection, N-1 too, as any row of an event it does not know.
+     So they hold the hash and what the grant opens in the collection itself
+     (`PublicGrantOpened`), never a place or a count the dry run caller's reach decides,
+     which N answers to that caller alone. A rollback to N-1 leaves the grant rows
+     written, which N-1 serves as N does, and those audit rows; a rollback to a build
+     before migration 325 first revokes every grant to `public`, which such a build reads
+     as the grant of an account whose login handle is `public` (rule 590).
+     `tests/unit/test_public_grant.py` checks N's refusals, the fleet gate and the stored
+     subjects; the mixed-version gate checks N-1's refusals of a grant to `public` and of
+     its dry run, N's 503 while a base build without migration 325 serves, and beside one
+     with it N's grant, which the base build's read for the audience `public` serves on
+     the collection and never on its child, and the base build's `audit.list` of the dry
+     run's record, which holds no field the caller's reach decides.
 
 ## What checks them
 
@@ -13109,8 +13115,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   without the audience gate serves, this build refuses the dry run with a 503
   `rollout_incomplete` and a 30-second retry, and beside one with the gate it grants the
   collection after its dry run, which the base build serves, and never its child, to a
-  read for the audience `public` (`public_grant_across`, rule 595; a base build that
-  answers the dry run itself is printed and not judged);
+  read for the audience `public`, and the base build's `audit.list` answers the dry run's
+  record with no field the caller's reach decides (`public_grant_across`, rule 595; a
+  base build that answers the dry run itself is printed and not judged);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

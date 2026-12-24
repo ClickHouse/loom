@@ -41050,6 +41050,17 @@ pub struct PublicGrantPreview {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct PublicGrantOpened {
+    pub items_readable: Integer,
+    pub rows_readable: Integer,
+    #[serde(default = "default_public_grant_opened_feeding_sources")]
+    pub feeding_sources: Vec<FeedingSource>,
+    #[serde(default = "default_public_grant_opened_feeding_sources_truncated")]
+    pub feeding_sources_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PublicGrantCounts {
     pub items_readable: Integer,
     pub rows_readable: Integer,
@@ -41078,7 +41089,7 @@ pub struct GrantsCreateOutput {
     #[serde(default = "default_grants_create_output_preview")]
     pub preview: Option<PublicGrantPreview>,
     #[serde(default = "default_grants_create_output_previewed")]
-    pub previewed: Option<PublicGrantCounts>,
+    pub previewed: Option<PublicGrantOpened>,
     #[serde(default = "default_grants_create_output_applied")]
     pub applied: Option<PublicGrantCounts>,
 }
@@ -126393,6 +126404,15 @@ fn default_public_grant_preview_lapsed_withheld_truncated() -> bool {
 fn default_grants_create_output_preview() -> Option<PublicGrantPreview> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_public_grant_opened_feeding_sources() -> Vec<FeedingSource> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_opened_feeding_sources_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_create_output_previewed() -> Option<PublicGrantOpened> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_public_grant_counts_feeding_sources() -> Vec<FeedingSource> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -126404,9 +126424,6 @@ fn default_public_grant_counts_lapsed_withheld() -> Vec<WithheldTarget> {
 }
 fn default_public_grant_counts_lapsed_withheld_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_grants_create_output_previewed() -> Option<PublicGrantCounts> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_grants_create_output_applied() -> Option<PublicGrantCounts> {
     serde_json::from_str("null").expect("schema default")

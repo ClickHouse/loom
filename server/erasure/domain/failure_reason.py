@@ -16,7 +16,6 @@ import json
 
 from server.code.domain.repo_groups import EDIT_OPS, scoped_audit_subject
 from server.core.errors import stored_caller_text
-from server.identity.domain.public_grant_audit import COUNTS_FIELDS, scoped_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
     SOURCE_NAMING_EVENTS,
@@ -72,13 +71,11 @@ def caller_audit_subject(
     *,
     readable_sources: frozenset[str] = frozenset(),
     listed_members: frozenset[str] = frozenset(),
-    readable_places: frozenset[str] = frozenset(),
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: an erasure's failure reason cut by `shown_reason`, a copy's
     subject by who reads its source, a repository group edit's by which of its
-    members `code.repos` lists to the caller, a public grant's counts by which places
-    the caller reads, any other subject as stored.
+    members `code.repos` lists to the caller, any other subject as stored.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
@@ -89,14 +86,9 @@ def caller_audit_subject(
     (`scoped_run_subject`); a run subject that is not a JSON object is withheld whole,
     since its source cannot be read from it. A group edit's subject
     names only the members in `listed_members` and counts the others
-    (`scoped_audit_subject`). A public grant's dry run record and its confirm's row list
-    only the places in `readable_places`, the namespaces they name that the caller reads,
-    and withhold the counts taken over the dry run caller's whole reach
-    (`scoped_subject`). Each default withholds."""
+    (`scoped_audit_subject`). Each default withholds."""
     if event_type in EDIT_OPS:
         return scoped_audit_subject(subject, listed_members)
-    if event_type in COUNTS_FIELDS:
-        return scoped_subject(event_type, subject, readable_places)
     if event_type in SOURCE_NAMING_EVENTS:
         return _copy_subject(event_type, subject, readable_sources)
     field = _REASON_FIELDS.get(event_type)

@@ -247,11 +247,15 @@ with `public_grant`), whose governance journal record widens. Over MCP the subje
 refused with `OP_NOT_ON_MCP`.
 
 The counts are taken over what the dry run's caller reads, and every reader of the
-collection reads its audit rows. So a dry run's record and a confirm's row are answered
-per reader (`public_grant_audit.scoped_subject`, through `caller_audit_subject`): a place
-of `lapsed_withheld` only to a reader of it, a cut list to no one, since which places it
-holds follows the caller's whole reach, and `lapsed_withheld_truncated` and
-`shadow_rows_withheld` to no one, for the same reason.
+collection reads its audit rows, which every build answers as stored. So the dry run's
+record and the confirm's row keep only what the grant opens (`PublicGrantOpened`): the
+collection's own documents, rows and feeding sources. What stays withheld names the places
+of the caller's reach and counts the label sets its scope admits, so it is answered to the
+caller and never stored, and the confirm answers it as counted again (`applied`), over the
+removal entries its hash pins. A count of the collection's own rows is told to any reader
+of it whatever removal entries it holds: it names no place, and a reader of a place is
+told the rows its removal entries hold there, unread ones included, by any dry run that
+lists the place.
 
 `collection.move` is journalled by its effect on who reads the collection: each side's
 reach is that of the collection's lineage under the parent (`sharing.reach_map`), the

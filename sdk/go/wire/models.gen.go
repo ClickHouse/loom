@@ -8352,7 +8352,7 @@ type GrantsCreateOutput struct {
 	Granted     *bool                        `json:"granted,omitempty"`
 	GrantedAt   Optional[string]             `json:"granted_at,omitempty"`
 	Preview     Optional[PublicGrantPreview] `json:"preview,omitempty"`
-	Previewed   Optional[PublicGrantCounts]  `json:"previewed,omitempty"`
+	Previewed   Optional[PublicGrantOpened]  `json:"previewed,omitempty"`
 	Applied     Optional[PublicGrantCounts]  `json:"applied,omitempty"`
 }
 
@@ -20435,6 +20435,14 @@ type PublicGrantCounts struct {
 	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
 	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
 	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
+}
+
+// PublicGrantOpened is a model used by Loom operations.
+type PublicGrantOpened struct {
+	ItemsReadable           int64            `json:"items_readable"`
+	RowsReadable            int64            `json:"rows_readable"`
+	FeedingSources          *[]FeedingSource `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool            `json:"feeding_sources_truncated,omitempty"`
 }
 
 // PublicGrantPreview is a model used by Loom operations.

@@ -6689,6 +6689,13 @@ export interface WithheldTarget {
   by_rule?: Record<string, number>;
 }
 
+export interface PublicGrantOpened {
+  items_readable: number;
+  rows_readable: number;
+  feeding_sources?: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+}
+
 export interface PublicGrantCounts {
   items_readable: number;
   rows_readable: number;
@@ -6707,7 +6714,7 @@ export interface GrantsCreateOutput {
   granted?: boolean;
   granted_at?: string | null;
   preview?: PublicGrantPreview | null;
-  previewed?: PublicGrantCounts | null;
+  previewed?: PublicGrantOpened | null;
   applied?: PublicGrantCounts | null;
 }
 
