@@ -6,9 +6,10 @@ the index has dropped. The vector leg's shortlist reads all of them under FINAL 
 the live ones. Once per `code_twin_purge_interval_seconds` per namespace, the pass counts
 each configured twin's rows and live keys, and when the rows reach
 `code_twin_purge_min_ratio` times the keys it purges the rows FINAL no longer serves
-(`prefix_twin.purge_sql`), up to the version one interval back. A writer inserts a chunk row
-within its deadline of building it, and the interval is longer than any writer's deadline,
-so no row a writer is still holding is touched.
+(`prefix_twin.purge_sql`), up to the version one interval back. A writer stamps a chunk
+row's version when it builds the row and inserts it within its pass's deadline, or, outside
+a supervised pass, at most one file's embed call later; the interval is longer than either
+(`CodeSettings._check_twin_purge_interval`), so no row a writer is still holding is touched.
 """
 
 from __future__ import annotations
@@ -44,10 +45,11 @@ async def maybe_purge(
     is an interval old. The time is recorded first (`code_index_state` key `twin_purge`, the
     Unix seconds), so a purge that fails is a pass error and is tried again an interval
     later, not on every pass. A purge runs only in a supervised pass: like every unit of the
-    walk it starts only before the pass budget's stop (`budget`), and its statements end by
-    the pass's deadline, which erasure waits for, and within their usual deadlines; one
-    cut at either is a pass error. A refresh's pass has no deadline and purges nothing.
-    `head` is the steady-state steps' argument."""
+    walk it starts only before the pass budget's stop, which the walk checks before the
+    step, and its statements end by the pass's deadline, which erasure waits for, and within
+    their usual deadlines; one cut at either is a pass error. A refresh's pass has no
+    deadline and purges nothing. `head` and `budget` are the steady-state steps'
+    arguments."""
     interval = settings.code_twin_purge_interval_seconds
     labels = [label for label in mapping() if is_prefix_twin(label)]
     # The copy rewrites every live row of the namespace's twin, and a cut insert runs on in
@@ -56,8 +58,6 @@ async def maybe_purge(
     if interval <= 0 or not labels or not 0 < left < math.inf:
         return
     stop_at = time.monotonic() + left
-    if budget is not None and budget.exhausted():
-        return
     try:
         last = await repo.get_state_or_none(cfg.org, cfg.namespace, STATE_KEY)
         now = time.time()

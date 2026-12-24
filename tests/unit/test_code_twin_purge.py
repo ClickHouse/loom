@@ -4,7 +4,7 @@ On clickhouse-local, the purge leaves one row per key the twin and `loom.code_ch
 serve and the rows written since its cutoff, every column of a kept row as it was, and
 another namespace's rows; a key the twin serves and the index dropped goes, and below the
 ratio nothing is written. On fakes, each statement ends by the purge's stop and within its
-class's deadline, a write is retried only while the retry ends by the stop, and the pass
+usual deadline, a write is retried only while the retry ends by the stop, and the pass
 step purges only in a supervised pass, records its time before it purges, runs once an
 interval per namespace, ends by the pass's deadline and reports a failed purge as a pass
 error. The interval setting refuses a value shorter than a pass."""
@@ -266,11 +266,11 @@ async def test_a_lease_lost_after_the_copy_stops_the_delete(twin_configured: Non
 
 
 def _clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    """A manual monotonic clock, with the usual 30 s read and 60 s write deadlines."""
+    """A manual monotonic clock, with the usual 30 s read and 300 s DDL deadlines."""
     clock = ManualClock(0.0)
     monkeypatch.setattr(pt_store.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
-    monkeypatch.setattr(settings, "ch_timeout_write_s", 60.0)
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 300.0)
     return clock
 
 
@@ -279,10 +279,10 @@ async def test_each_statement_ends_by_the_purges_stop(
 ) -> None:
     clock = _clock(monkeypatch)
     ch = _Statements(clock, takes=30.0)
-    await _purge(ch, stop_at=100.0)
-    # The time left when each is sent, within its class's deadline: the read's 30 s, the
-    # copy's 60 s, then the 40 s left for the delete.
-    assert ch.bounds == [30.0, 60.0, 40.0]
+    await _purge(ch, stop_at=350.0)
+    # The time left when each is sent, within its deadline: the read's 30 s, the DDL class's
+    # 300 s for the copy, then the 290 s left for the delete.
+    assert ch.bounds == [30.0, 300.0, 290.0]
 
     late = _Statements(clock, takes=30.0)
     with pytest.raises(TimeoutError, match="ran out"):
@@ -306,15 +306,15 @@ async def test_a_write_is_retried_only_while_the_retry_ends_by_the_stop(
 ) -> None:
     clock = _clock(monkeypatch)
     ch = _Retried(clock, takes=10.0)
-    await _purge(ch, stop_at=200.0)
-    # Each retry, sent with the write's 60 s, still ends by the stop.
+    await _purge(ch, stop_at=1000.0)
+    # Each retry, sent with the DDL class's 300 s, still ends by the stop.
     leads = [sql.split()[0] for sql in ch.sent]
     assert leads == ["SELECT", "INSERT", "INSERT", "DELETE", "DELETE"]
 
     late = _Retried(clock, takes=10.0)
-    # The copy is sent 10 s in with 60 s, and its retry 10 s later would end past the stop.
+    # The copy is sent 10 s in with 300 s, and its retry 10 s later would end past the stop.
     with pytest.raises(TimeoutError, match="retry"):
-        await _purge(late, stop_at=clock.monotonic() + 75.0)
+        await _purge(late, stop_at=clock.monotonic() + 315.0)
     _weight, copy = late.sent
     assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
 
@@ -401,10 +401,6 @@ async def test_a_purge_started_by_the_budgets_stop_ends_by_the_passs_deadline(
     await _step(repo, monkeypatch, budget_left=1, left=200)
     (state, purge) = repo.calls
     assert state[0] == "state" and purge[-1] == 200
-    # A budget already spent leaves the purge, and its time, to a later pass.
-    spent = _Repo()
-    await _step(spent, monkeypatch, budget_left=-1, left=200)
-    assert not spent.calls
 
 
 @pytest.mark.parametrize("left", [None, 0.0])
@@ -469,5 +465,6 @@ def test_the_interval_is_off_or_at_least_an_hour_and_a_pass(
             load()
 
 
-def test_the_hour_covers_embed_recovery_the_other_chunk_writer() -> None:
-    assert pass_deadline_seconds("code_embed_recovery") < 3600
+@pytest.mark.parametrize("worker", ["code_embed_recovery", "code_paths_apply"])
+def test_the_hour_covers_the_other_chunk_writers_passes(worker: str) -> None:
+    assert pass_deadline_seconds(worker) < 3600

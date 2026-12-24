@@ -92,10 +92,11 @@ SETTINGS lightweight_deletes_sync = 0"""
 
 @contextmanager
 def _until(stop_at: float, cls: str) -> Iterator[None]:
-    """Each attempt of the block's statements of class `cls` (`ch.statement_class`) ends by
-    `stop_at` (`time.monotonic()`) and within the class's deadline. Past `stop_at` the block
-    raises TimeoutError before it sends a statement, and the client's retry of a write is
-    sent only while the bound still ends by `stop_at`."""
+    """The block's statements are sent with a bound that ends by `stop_at`
+    (`time.monotonic()`) and within the deadline of class `cls` (`ch.class_timeout_s`). Past
+    `stop_at` the block raises TimeoutError before it sends a statement, and the client's
+    retry of a write is sent only while the bound still ends by `stop_at`; a read's retry is
+    not checked."""
     left = stop_at - time.monotonic()
     if left <= 0:
         raise TimeoutError("the purge's time ran out")
@@ -135,11 +136,14 @@ class PrefixTwinMixin(CodeRepoBase):
         if rows < min_ratio * max(live, 1):
             return None
         copy, delete = purge_sql(table, code_vector_table(base))
-        with _fenced(), _until(stop_at, "write"):
+        # Each takes the namespace's twin rows whole: the DDL class's deadline, as erasure's
+        # bulk statements take, where the write deadline would cut a large namespace's copy
+        # on every purge.
+        with _fenced(), _until(stop_at, "ddl"):
             # No token: a retry selects again, and a token would drop its first blocks as
             # the cut attempt's, whatever rows they hold, and the delete would take theirs.
             await self._ch.execute(copy, params, dedup=False)
-        with _fenced(), _until(stop_at, "write"):
+        with _fenced(), _until(stop_at, "ddl"):
             await self._ch.execute(delete, params)
         return rows, live
 

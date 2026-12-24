@@ -409,9 +409,11 @@ chunk the index dropped. The ingest pass purges a namespace's twin every
 `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours; 0 turns it off) once its rows reach
 `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times its live keys: it rewrites each live chunk's row and
 removes the rest with a lightweight `DELETE`, logged as `purged twin`. Only the ingest
-worker purges, so with `LOOM_CODE_INGEST_ENABLED=false` nothing does. A failed purge is a
-pass error, retried an interval later
-([embeddings and vector tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
+worker purges, so with `LOOM_CODE_INGEST_ENABLED=false` nothing does. The copy and the
+delete each run within `LOOM_CH_TIMEOUT_DDL_S` (300 s), which at about 14,000 keys a second,
+the slowest copy measured, covers a twin of about four million live keys; raise it for a
+larger namespace. A failed purge is a pass error, retried an interval later ([embeddings and
+vector tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
 
 **Changing a table's sort key, partition key or vector codec** is a rebuild, never an
 `ALTER`: `scripts/ops/table_rebuild.py` and `scripts/ops/vector_codec_rebuild.py` copy

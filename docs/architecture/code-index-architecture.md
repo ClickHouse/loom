@@ -1198,22 +1198,26 @@ and a tombstone is the newest row of its key. Once per
 twin rows and live keys, and when the rows reach `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times the
 keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It
 records the time first, so a failed purge waits an interval. It runs only in a supervised
-pass: like any unit of the walk it starts only before the pass budget's stop, and each
-attempt of its statements, a retry's included, ends by the pass's deadline, which erasure
-waits for, and within its usual deadline. A refresh (`code.refresh`) runs its pass with no
-deadline and purges nothing, so with `LOOM_CODE_INGEST_ENABLED=false` no twin is purged. It
-copies each key whose newest twin row is live and older than the interval, and which the
-base label's table also serves, to one version past the cutoff, then deletes every row up to
-the cutoff in one lightweight `DELETE`. The delete's predicate is constant, which replicated
-engines accept, and it reaches the parts one at a time after it returns: until then a
-dropped key's older version may show in the shortlist. The rerank drops it, since it
+pass: like any unit of the walk it starts only before the pass budget's stop, and each of
+its statements is sent with a bound that ends by the pass's deadline, which erasure waits
+for, and within its usual deadline, the DDL class's (`LOOM_CH_TIMEOUT_DDL_S`) for the copy
+and the delete, which take the namespace's twin rows whole; a write's retry is sent only
+while it would still end by the pass's deadline. A refresh (`code.refresh`) runs its pass
+with no deadline and purges nothing, so with `LOOM_CODE_INGEST_ENABLED=false` no twin is
+purged. It copies each key whose newest twin row is live and older than the interval, and
+which the base label's table also serves, to one version past the cutoff, then deletes every
+row up to the cutoff in one lightweight `DELETE`. The delete's predicate is constant, which
+replicated engines accept, and it reaches the parts one at a time after it returns: until
+then a dropped key's older version may show in the shortlist. The rerank drops it, since it
 re-reads each key on the base table, and a copy made meanwhile skips it for the same reason.
 Deleted rows keep their disk until a merge rewrites their part. The rows written within the
-interval are left alone; the interval is at least an hour and a pass deadline
-(`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), longer than any writer holds a chunk row it built
-before it inserts it. A twin fill (`loom code vector-twin`) that lands between a purge's
-copy and its delete loses those rows to the delete, and the next fill writes them again. An
-entry another Loom instance indexes runs no pass here, so its twin is not purged.
+interval are left alone. A writer stamps a chunk row's version when it builds the row and
+inserts it within its pass's deadline, or, outside a supervised pass, at most one file's
+embed call later; the interval is at least an hour and the ingest pass's deadline
+(`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), and every other code worker's pass deadline is under
+an hour. A twin fill (`loom code vector-twin`) that lands between a purge's copy and its
+delete loses those rows to the delete, and the next fill writes them again. An entry another
+Loom instance indexes runs no pass here, so its twin is not purged.
 
 ## Compiler tier: SCIP
 
