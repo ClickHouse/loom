@@ -2,9 +2,11 @@
 directory gets its first org admin: the router's on a cell, or with no router under the
 ClickHouse authority the deployment's own (`local_orgs`).
 
-org.create and a verified self-service sign-up answer a one-time claim. Its owner posts it
-to `/org/claim` at the host of the org's cell, which checks it against the cell's copy of
-the org's row, writes nothing and answers a page with the redeem form.
+org.create and a verified self-service sign-up answer a one-time claim, or with an
+`owner_email` org.create mails it there. A claim bound to an email (a sign-up's verified
+email, or an `owner_email`) is posted with it: the binding is in the claim's hash. Its
+owner posts it to `/org/claim` at the host of the org's cell, which checks it against the
+cell's copy of the org's row, writes nothing and answers a page with the redeem form.
 The redeem spends the claim in the directory first (`claimed`, a compare-and-set under the
 org's name lock or lease), and only then makes the owner's account and its `loom.org_admins`
 row, so two redeems of one claim never both make one. The owner's identity comes through the
@@ -75,6 +77,7 @@ class OrgDirectory(Protocol):
         nonce: str,
         claim_hash: bytes,
         claim_ttl_s: int,
+        owner_email: str = "",
     ) -> dict[str, Any]: ...
 
     async def update(
@@ -89,6 +92,8 @@ class OrgDirectory(Protocol):
     ) -> dict[str, Any]: ...
 
     async def claimed(self, name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]: ...
+
+    async def set_owner(self, name: str, owner_email: str, actor: str) -> dict[str, Any]: ...
 
     async def delete(
         self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
@@ -125,6 +130,7 @@ class _Router:
         nonce: str,
         claim_hash: bytes,
         claim_ttl_s: int,
+        owner_email: str = "",
     ) -> dict[str, Any]:
         body = {
             "name": name,
@@ -134,6 +140,7 @@ class _Router:
             "nonce": nonce,
             "owner_claim_sha256": claim_hash.hex(),
             "owner_claim_ttl_s": claim_ttl_s,
+            "owner_email": owner_email,
             # Every URL this build hands out for the org names its cell's host.
             "any_cell": True,
         }
@@ -167,6 +174,10 @@ class _Router:
             "owner_claim_sha256": claim_hash.hex(),
         }
         return await ask_directory(name, "org claim", "POST", "/claimed", json=body)
+
+    async def set_owner(self, name: str, owner_email: str, actor: str) -> dict[str, Any]:
+        body = {"name": name, "owner_email": owner_email, "actor": actor}
+        return await ask_directory(name, "org owner change", "POST", "/owner", json=body)
 
     async def delete(
         self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
@@ -254,13 +265,23 @@ async def create(
     """Create org `name` in the directory with an owner claim; its row and the claim. A
     replayed request answers the create's own claim while it is unclaimed and unexpired,
     and none once it is claimed, expired or reissued; a platform admin's replay also answers
-    the claim the admin reissued. `email` and `nonce` are a self-service sign-up's verified
-    email and its link's nonce."""
-    digest = org_names.request_hash(name, display_name, origin, nonce)
+    the claim the admin reissued with the same email. `email` is the org's owner address,
+    which the row keeps and the claim is bound to: a self-service sign-up's verified email,
+    or the `owner_email` of a platform admin's create; '' for none. `nonce` is a sign-up
+    link's."""
+    email = email.strip().lower()
+    digest = org_names.request_hash(name, display_name, origin, nonce, email)
     claim = org_admins.secret(name, digest, 1)
     claim_hash = org_admins.stored_hash(claim, name, email)
     row = await org_directory().create(
-        name, display_name, origin, actor, nonce=nonce, claim_hash=claim_hash, claim_ttl_s=_ttl_s()
+        name,
+        display_name,
+        origin,
+        actor,
+        nonce=nonce,
+        claim_hash=claim_hash,
+        claim_ttl_s=_ttl_s(),
+        owner_email=email,
     )
     claim_version = row["owner_claim_version"]
     # A claim a platform admin reissued is theirs to hand out, never a sign-up link's.
@@ -271,22 +292,28 @@ async def create(
         return row, claim
     if claim_version == 1 and origin == "admin":
         # The first cell's root secret was rotated since the claim was made: a fresh one.
-        return await reissue(name, row["version"], actor, row=row)
+        return await reissue(name, row["version"], actor, row=row, email=email)
     return row, ""
 
 
 async def reissue(
-    name: str, version: int, actor: str, *, row: dict[str, Any] | None = None
+    name: str,
+    version: int,
+    actor: str,
+    *,
+    row: dict[str, Any] | None = None,
+    email: str = "",
 ) -> tuple[dict[str, Any], str]:
-    """A new claim for org `name` at directory `version`, with no email, which leaves the
-    org unclaimed: its redeem adds an org admin. The row and the claim. The first cell
-    makes it for an org on any cell: the org's cell only compares its hash."""
+    """A new claim for org `name` at directory `version`, bound to `email` ('' for none),
+    which leaves the org unclaimed: its redeem adds an org admin. The row and the claim.
+    The row's owner address stays as it is. The first cell makes it for an org on any
+    cell: the org's cell only compares its hash."""
     if row is None:
         row = await directory_row(name)
     digest = bytes.fromhex(row["request_hash"] or "")
     claim_version = row["owner_claim_version"] + 1
     claim = org_admins.secret(name, digest, claim_version)
-    reissued = (org_admins.stored_hash(claim, name), claim_version)
+    reissued = (org_admins.stored_hash(claim, name, email), claim_version)
     return await update_row(name, version, actor, claim=reissued), claim
 
 
@@ -321,7 +348,7 @@ def _entry_form(error: str = "", status: int = 200) -> Response:
 <form method="post" action="{CLAIM_PATH}">
 <input name="org" placeholder="org" required autocomplete="off">
 <input name="claim" placeholder="owner claim" required autocomplete="off">
-<input name="email" type="email" placeholder="email (a sign-up's claim only)">
+<input name="email" type="email" placeholder="email (a claim made for an email only)">
 <button type="submit">Continue</button></form>""",
         status,
     )
@@ -330,7 +357,8 @@ def _entry_form(error: str = "", status: int = 200) -> Response:
 def _not_live() -> Response:
     return _entry_form(
         "This claim does not match an org here: it may be mistyped, spent, expired or "
-        "reissued. A platform admin can reissue it.",
+        "reissued, or made for an email that was not entered with it. A platform admin can "
+        "reissue it.",
         404,
     )
 
@@ -359,8 +387,11 @@ async def _not_held(org: str) -> Response | None:
     return None
 
 
-async def _checked(form: dict[str, str], address: str) -> org_admins.Claimable | Response:
-    """The org whose live claim `form` posts, or the page that refuses it."""
+async def _checked(
+    form: dict[str, str], address: str
+) -> tuple[org_admins.Claimable, str] | Response:
+    """The org whose live claim `form` posts, with the email the claim is bound to ('' for
+    none), or the page that refuses it."""
     if not settings.cell and not org_admins.local():
         return _page("<h2>No org claims here</h2><p>This deployment has no org directory.</p>", 404)
     if await _failed_by_address.blocked(address):
@@ -369,11 +400,11 @@ async def _checked(form: dict[str, str], address: str) -> org_admins.Claimable |
     # An org name past the bound a call may send is no org's: the directory is not asked.
     named = bool(org) and not sent_name_refusal("org", org)
     found = await org_directory().claimable(org) if named else None
-    claim_email = email if found is not None and found.binds_email else ""
-    if found is None or not found.admits(claim, claim_email):
+    bound = found.bound_email(claim, email) if found is not None else None
+    if found is None or bound is None:
         await _failed_by_address.record(address)
         return _not_live()
-    return found
+    return found, bound
 
 
 @router.get(CLAIM_PATH)
@@ -389,13 +420,13 @@ async def claim_entry(request: Request) -> Response:
 async def claim_landing(request: Request) -> Response:
     """Check a posted claim and answer the redeem form. Writes nothing and sets no cookie."""
     form = await _form(request)
-    found = await _checked(form, address_key(client_address(request)))
-    if isinstance(found, Response):
-        return found
+    checked = await _checked(form, address_key(client_address(request)))
+    if isinstance(checked, Response):
+        return checked
+    found, email = checked
     refused = await _not_held(found.org)
     if refused is not None:
         return refused
-    email = form.get("email", "").strip() if found.binds_email else ""
     hidden = _field("org", found.org) + _field("claim", form["claim"].strip())
     hidden += _field("email", email)
     named = f"<p>Org <b>{html.escape(found.org)}</b> ({html.escape(found.display_name)})"
@@ -432,13 +463,13 @@ async def claim_redeem(request: Request) -> Response:
 
     form = await _form(request)
     address = client_address(request)
-    found = await _checked(form, address_key(address))
-    if isinstance(found, Response):
-        return found
+    checked = await _checked(form, address_key(address))
+    if isinstance(checked, Response):
+        return checked
+    found, email = checked
     refused = await _not_held(found.org)
     if refused is not None:
         return refused
-    email = form.get("email", "").strip() if found.binds_email else ""
     if settings.oauth_login_provider == "oidc":
         if form.get("password"):
             # That account could never sign in: under SSO the identity provider is the only way.

@@ -48,8 +48,8 @@ from server.settings import settings
 ORG_KEPT: dict[str, str] = {
     "loom.audit_log": "the audit trail outlives every erasure, an org's deletion included.",
     "loom.org_directory": (
-        "with no router, the org's tombstone: its state and times, no display name, so its "
-        "name is never used again."
+        "with no router, the org's tombstone: its state and times, no display name or owner "
+        "address, so its name is never used again."
     ),
     "loom.org_deletions": "with no router, the deletion's own record, kept with the tombstone.",
     "loom.erasure_requests": (

@@ -37,6 +37,8 @@ export interface Org {
 export interface OrgClaimed extends Org {
   owner_claim: string;
   claim_url: string;
+  /** Whether the mail server took the claim's mail to the `owner_email` the call named. */
+  emailed: boolean;
 }
 
 export interface OrgPage {
@@ -62,8 +64,10 @@ export function getOrg(name: string): Promise<Org> {
   return post<Org>("/v1/org.get", { name });
 }
 
-export function createOrg(name: string, displayName: string): Promise<OrgClaimed> {
-  return post<OrgClaimed>("/v1/org.create", { name, display_name: displayName });
+/** With `ownerEmail` the server mails the claim there and answers none. */
+export function createOrg(name: string, displayName: string, ownerEmail = ""): Promise<OrgClaimed> {
+  const owner = ownerEmail ? { owner_email: ownerEmail } : {};
+  return post<OrgClaimed>("/v1/org.create", { name, display_name: displayName, ...owner });
 }
 
 export function updateOrg(org: Org, change: OrgChange): Promise<OrgClaimed> {

@@ -1709,6 +1709,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.owner.get": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.owner.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.platform_grants": (
         "sdk_method",
         "dashboard",

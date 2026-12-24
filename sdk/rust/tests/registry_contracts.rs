@@ -13791,6 +13791,11 @@ fn org_create() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.create:deleted_at"
     );
+    assert_eq!(
+        encoded["emailed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.create:emailed"
+    );
 }
 #[test]
 fn org_get() {
@@ -13855,6 +13860,11 @@ fn org_update() {
         encoded["deleted_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.update:deleted_at"
+    );
+    assert_eq!(
+        encoded["emailed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.update:emailed"
     );
 }
 #[test]
@@ -14181,6 +14191,29 @@ fn org_issuers_delete() {
     assert!(encoded.is_object());
     let value: clickhouse_loom::OrgIssuersDeleteOutput =
         serde_json::from_str("{\"deleted\":false,\"takes_effect_within_s\":1.0}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_owner_get() {
+    let value: clickhouse_loom::OrgOwnerGetInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgOwner =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_owner_set() {
+    let value: clickhouse_loom::OrgOwnerSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgOwnerSet =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\",\"changed\":false}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

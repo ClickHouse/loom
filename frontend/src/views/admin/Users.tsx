@@ -35,6 +35,7 @@ import { oneOf } from "../../lib/oneOf";
 import { usePageTab } from "../../lib/usePageTab";
 import { Bots } from "./Bots";
 import { OperatorAccess } from "./OperatorAccess";
+import { OwnerAddress } from "./OwnerAddress";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -65,7 +66,7 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
     "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
   bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
   operators:
-    "See, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization.",
+    "See and change the organization's owner address, and see, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization.",
 };
 
 /**
@@ -273,9 +274,12 @@ export function Users() {
           </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="operators">
-          {/* org.platform_grants answers the org's own tokens alone. */}
+          {/* org.platform_grants answers the org's own tokens alone, and org.owner.set takes them alone. */}
           {whoami?.org === identity.org ? (
-            <OperatorAccess org={identity.org} />
+            <div className="space-y-6">
+              <OwnerAddress org={identity.org} />
+              <OperatorAccess org={identity.org} />
+            </div>
           ) : (
             <p className="text-sm text-text-muted">
               The org's operator grants are listed by its own admins, on a token of {identity.org}.

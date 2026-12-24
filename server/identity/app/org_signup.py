@@ -5,11 +5,11 @@ first cell of a router, or with no router under the ClickHouse authority, while
 `POST /v1/auth/org-signup` names an org and an email and mails a link; nothing is written to
 the org directory and the name is not held. The link's `GET /org/signup/verify` changes
 nothing (mail scanners open links): its page posts the link back, and only that POST creates
-the org, origin `self_service`, with an owner claim for the verified email, and shows the
-claim. The link is the org, the display name, the email, its expiry and a nonce, sealed
-under the root secret, so a URL log holds no email; the create's request hash covers the
-nonce, never the email. A second POST of one link answers the org it created without the
-claim, counting no limit: whoever reads the link in a log later gets no claim.
+the org, origin `self_service`, with an owner claim bound to the verified email, which the
+org's row keeps as its owner address, and shows the claim. The link is the org, the display
+name, the email, its expiry and a nonce, sealed under the root secret, so a URL log holds
+no email. A second POST of one link answers the org it created without the claim, counting
+no limit: whoever reads the link in a log later gets no claim.
 
 These routes mint no token and make no account, so they skip self-signup's gate: the owner's
 account is made only at the claim's redeem, through the deployment's own sign-in method.
@@ -51,7 +51,7 @@ router = APIRouter()
 VERIFY_PATH = "/org/signup/verify"
 _LINK_PURPOSE = "org_signup_link"
 LINK_TTL_S = 24 * 3600  # not a setting: the 24-hour window every org-count limit counts in
-_ACTOR = "self-service sign-up"  # the router's audit actor: no email reaches the directory
+_ACTOR = "self-service sign-up"  # the router's audit actor, which names no person
 # Providers whose mailboxes ignore dots in the local part, each alias folded to one domain.
 # A fact about those providers, not a tunable.
 DOT_BLIND_DOMAINS = {"gmail.com": "gmail.com", "googlemail.com": "gmail.com"}
@@ -223,7 +223,7 @@ async def verify(request: Request) -> Response:
     if link is None:
         return _expired()
     org, shown, email, nonce = (link[k] for k in ("org", "display_name", "email", "nonce"))
-    digest = org_names.request_hash(org, shown, "self_service", nonce).hex()
+    digest = org_names.request_hash(org, shown, "self_service", nonce, email).hex()
     try:
         row = await org_claims.directory_row(org)
     except NotFoundError:

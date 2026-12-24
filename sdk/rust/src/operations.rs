@@ -6685,6 +6685,42 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
         self.call("org.issuers.delete", &request, options).await
     }
+    /// Call `org.owner.get`.
+    pub async fn org_owner_get(
+        &self,
+        request: crate::OrgOwnerGetInput,
+    ) -> Result<crate::OrgOwner, crate::Error> {
+        self.org_owner_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.owner.get` with per-request options and metadata.
+    pub async fn org_owner_get_with_options(
+        &self,
+        request: crate::OrgOwnerGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgOwner>, crate::CallFailure> {
+        self.call("org.owner.get", &request, options).await
+    }
+    /// Call `org.owner.set`.
+    pub async fn org_owner_set(
+        &self,
+        request: crate::OrgOwnerSetInput,
+    ) -> Result<crate::OrgOwnerSet, crate::Error> {
+        self.org_owner_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.owner.set` with per-request options and metadata.
+    pub async fn org_owner_set_with_options(
+        &self,
+        request: crate::OrgOwnerSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgOwnerSet>, crate::CallFailure> {
+        self.call("org.owner.set", &request, options).await
+    }
     /// Call `org.domain.add`.
     pub async fn org_domain_add(
         &self,

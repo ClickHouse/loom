@@ -3,7 +3,9 @@ authority, ClickHouse migration 175): org.create writes the org's `loom.org_dire
 a redeem spends its claim once under the org's lease and makes the owner's account and
 `loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
-and removing an org admin ends only that org's org_admin tokens of the subject. Needs
+removing an org admin ends only that org's org_admin tokens of the subject, a create that
+names an owner address keeps it and mails a claim bound to it, under a test mailer, and an
+org in use with no row has no owner address while a name in no use answers 404. Needs
 LOOM_CH_HOST."""
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.passwords import hash_password_off_loop
 from server.core import ch_names, org_admins
 from server.core.ch import get_client
-from server.core.errors import OrgExistsError
+from server.core.errors import NotFoundError, OrgExistsError
 from server.core.principals import USER, end_user_revocation_subject
 from server.identity.api.models_org import (
     OrgCreateInput,
@@ -45,7 +47,8 @@ from server.identity.api.models_org import (
     OrgUpdateInput,
 )
 from server.identity.api.models_org_admins import OrgAdminChangeInput
-from server.identity.app import account_admin, org_admin_changes
+from server.identity.api.models_org_owner import OrgOwnerGetInput
+from server.identity.app import account_admin, mail, org_admin_changes, org_owner
 from server.identity.app import orgs as handlers
 from server.identity.store import namespace_census
 from server.identity.store import namespaces as namespaces_repo
@@ -105,6 +108,56 @@ async def test_a_create_writes_its_row_and_its_replay_answers_the_same_claim() -
         None,
     )
     assert org in [o.name for o in listed.orgs]
+
+
+async def test_a_create_naming_an_owner_mails_a_claim_whose_redeem_makes_the_owner_org_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def send(to: str, **letter: Any) -> bool:
+        sent.append({"to": to, **letter})
+        return True
+
+    monkeypatch.setattr(mail, "can_send", lambda: True)
+    monkeypatch.setattr(mail, "send_owner_claim", send)
+    org = unique_org("mailed")
+    with acting_as(ADMIN):
+        made = await handlers.handle_create(
+            OrgCreateInput(name=org, owner_email=" Owner@Example.test")
+        )
+    assert made.owner_claim == ""
+    [letter] = sent
+    assert (letter["to"], letter["org"]) == ("owner@example.test", org)
+    assert letter["url"] == made.claim_url
+    assert (await local_orgs.get(org))["owner_email"] == "owner@example.test"
+    found = await local_orgs.claimable(org)
+    assert found is not None and not found.admits(letter["claim"])
+    assert found.bound_email(letter["claim"], "OWNER@example.test") == "OWNER@example.test"
+    password_hash = await hash_password_off_loop("a long enough password")
+    page = await org_claims._redeem_new_account(
+        found, letter["claim"], "owner@example.test", "owner", "owner@example.test", password_hash
+    )
+    assert page.status_code == 200
+    assert await org_admins.admins(org) == {"owner"}
+    assert await namespaces_repo.holds_account(org, "owner")
+    # Nothing is written for the platform admin who created the org.
+    assert not await namespaces_repo.holds_account(org, ADMIN.subject)
+    spent = await local_orgs.claimable(org)
+    assert spent is None or not spent.admits(letter["claim"], "owner@example.test")
+    assert (await local_orgs.get(org))["owner_email"] == "owner@example.test"
+
+
+async def test_the_owner_address_of_an_org_in_use_with_no_row_is_none_and_of_no_org_404() -> None:
+    org = unique_org("norow")
+    await self_signup.provision_account(
+        org=org, namespace="ann", subject="ann", contact_email="ann@example.test"
+    )
+    with acting_as(ADMIN):
+        got = await org_owner.handle_get(OrgOwnerGetInput(org=org))
+        assert got.owner_email == ""
+        with pytest.raises(NotFoundError):
+            await org_owner.handle_get(OrgOwnerGetInput(org=unique_org("typo")))
 
 
 async def test_two_redeems_of_one_claim_make_one_org_admin_who_signs_in_as_one() -> None:

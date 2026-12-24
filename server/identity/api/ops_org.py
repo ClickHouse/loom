@@ -47,6 +47,7 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         replays=False,
         audit=True,
+        audit_subject=h.audit_subject,
         retains_no_payload=True,
     ),
     _op("org.get", OrgGetInput, Org, h.handle_get, idempotent=True),
@@ -60,6 +61,7 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         replays=False,
         audit=True,
+        audit_subject=h.audit_subject,
         retains_no_payload=True,
     ),
     # A resend of a delete answers the deletion under way, never a second one.

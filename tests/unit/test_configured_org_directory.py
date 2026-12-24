@@ -131,7 +131,7 @@ async def test_org_create_of_a_configured_org_names_the_reissue_and_the_reissue_
     row, claim = await org_claims.reissue("acme", 1, "root")
     assert (row["origin"], row["owner_claim_version"], row["version"]) == ("config", 1, 2)
     found = await local_orgs.claimable("acme")
-    assert found is not None and found.admits(claim) and not found.binds_email
+    assert found is not None and found.bound_email(claim) == ""
 
 
 async def test_the_boot_step_writes_the_configured_orgs_and_the_sign_up_org_only_where_it_gates(

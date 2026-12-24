@@ -21274,12 +21274,14 @@ type OrgClaimed struct {
 	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
 	OwnerClaim          string             `json:"owner_claim"`
 	ClaimURL            string             `json:"claim_url"`
+	Emailed             *bool              `json:"emailed,omitempty"`
 }
 
 // OrgCreateInput is the request to org.create.
 type OrgCreateInput struct {
 	Name        string  `json:"name"`
 	DisplayName *string `json:"display_name,omitempty"`
+	OwnerEmail  *string `json:"owner_email,omitempty"`
 }
 
 // OrgCreateOutput is the response from org.create.
@@ -21512,6 +21514,44 @@ type OrgModelCallsOutput struct {
 	LockedBy    *string            `json:"locked_by,omitempty"`
 }
 
+// OrgOwner is a model used by Loom operations.
+type OrgOwner struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	OwnerEmail  string             `json:"owner_email"`
+}
+
+// OrgOwnerGetInput is the request to org.owner.get.
+type OrgOwnerGetInput struct {
+	Org string `json:"org"`
+}
+
+// OrgOwnerGetOutput is the response from org.owner.get.
+type OrgOwnerGetOutput = OrgOwner
+
+// OrgOwnerSet is a model used by Loom operations.
+type OrgOwnerSet struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	OwnerEmail  string             `json:"owner_email"`
+	Changed     bool               `json:"changed"`
+}
+
+// OrgOwnerSetInput is the request to org.owner.set.
+type OrgOwnerSetInput struct {
+	Org        string `json:"org"`
+	OwnerEmail string `json:"owner_email"`
+}
+
+// OrgOwnerSetOutput is the response from org.owner.set.
+type OrgOwnerSetOutput = OrgOwnerSet
+
 // OrgPlatformGrantsInput is the request to org.platform_grants.
 type OrgPlatformGrantsInput struct {
 	Org   string `json:"org"`
@@ -21707,6 +21747,7 @@ type OrgUpdateInput struct {
 	Version           int64            `json:"version"`
 	DisplayName       Optional[string] `json:"display_name,omitempty"`
 	ReissueOwnerClaim *bool            `json:"reissue_owner_claim,omitempty"`
+	OwnerEmail        *string          `json:"owner_email,omitempty"`
 	State             Optional[string] `json:"state,omitempty"`
 	AddOrgAdmin       *string          `json:"add_org_admin,omitempty"`
 	RemoveOrgAdmin    *string          `json:"remove_org_admin,omitempty"`

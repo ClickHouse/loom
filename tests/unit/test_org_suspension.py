@@ -642,6 +642,7 @@ class _Table:
             "suspended_at": None,
             "deleting_at": None,
             "deleted_at": None,
+            "owner_email": "",
         }
         self.audited: list[dict[str, Any]] = []
 

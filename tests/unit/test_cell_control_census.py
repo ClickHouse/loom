@@ -161,7 +161,8 @@ EXEMPT_WRITERS = {
     },
     # The org directory's rows and audit. `reconciled` writes only the generation a cell
     # read its feed under, and only while that is still the cell's mutation generation;
-    # `claimed` spends an owner claim of an org placed on the calling cell.
+    # `claimed` spends an owner claim, and `set_owner` sets the owner address, of an org
+    # placed on the calling cell.
     "server/router/orgs.py": {
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
@@ -169,6 +170,7 @@ EXEMPT_WRITERS = {
         ("create_personal", "INSERT INTO", "loom_router.identity_orgs"): 1,
         ("update", "UPDATE", "loom_router.org_directory"): 4,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
+        ("set_owner", "UPDATE", "loom_router.org_directory"): 1,
         ("delete", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.cells"): 1,
@@ -729,6 +731,10 @@ MIGRATION_WRITERS = {
     # The mail domains orgs verified.
     "schemas/router_migrations/011_org_domains.sql": {
         ("CREATE TABLE IF NOT EXISTS", "loom_router.org_domains"): 1,
+    },
+    # An org's owner address.
+    "schemas/router_migrations/012_org_owner_email.sql": {
+        ("ALTER TABLE", "loom_router.org_directory"): 1,
     },
 }
 

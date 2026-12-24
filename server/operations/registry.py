@@ -36,6 +36,7 @@ from server.identity.api import ops_org as org_admin
 from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
 from server.identity.api import ops_org_issuers as org_issuers
+from server.identity.api import ops_org_owner as org_owner
 from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_scim as org_scim
 from server.identity.api import ops_org_sso as org_sso
@@ -176,6 +177,7 @@ _OPERATION_MODULES = (
     org_scim,
     org_sso,
     org_issuers,
+    org_owner,
     org_domains,
     credentials,
     person_aliases,

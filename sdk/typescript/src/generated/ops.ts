@@ -22703,6 +22703,8 @@ export interface OrgCreateInput {
   name: string;
   /** The name shown for the org; empty shows `name`. */
   display_name?: string;
+  /** The org's owner address, which the org keeps: the owner claim is bound to it and mailed there, and the answer carries none (409 where the server sends no mail). */
+  owner_email?: string;
 }
 
 export interface OrgClaimed {
@@ -22736,10 +22738,12 @@ export interface OrgClaimed {
   deleting_at?: string | null;
   /** When nothing of the org was left and it became `deleted` (ISO 8601); null before. */
   deleted_at?: string | null;
-  /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. */
+  /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. Alwa */
   owner_claim: string;
   /** Where the owner posts the claim. */
   claim_url: string;
+  /** Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). */
+  emailed?: boolean;
 }
 
 export interface OrgDeleteInput {
@@ -22954,6 +22958,34 @@ export interface OrgModelCallsOutput {
   locked_by?: string;
 }
 
+export interface OrgOwnerGetInput {
+  /** The org: the caller's own. */
+  org: string;
+}
+
+export interface OrgOwnerGetOutput {
+  /** The org. */
+  org: string;
+  /** The org's owner address: the email org.create named or a self-service sign-up verified, which the org's owner claim was bound to, or the one an org admin set si */
+  owner_email: string;
+}
+
+export interface OrgOwnerSetInput {
+  /** The org: the caller's own. */
+  org: string;
+  /** The org's new owner address, stored trimmed and lowercased. */
+  owner_email: string;
+}
+
+export interface OrgOwnerSetOutput {
+  /** The org. */
+  org: string;
+  /** The org's owner address: the email org.create named or a self-service sign-up verified, which the org's owner claim was bound to, or the one an org admin set si */
+  owner_email: string;
+  /** Whether the call changed the address: false when it was already the one set, which writes nothing. */
+  changed: boolean;
+}
+
 export interface OrgPlatformGrantsInput {
   /** The org whose platform grants are listed: the caller's own. */
   org: string;
@@ -23136,6 +23168,8 @@ export interface OrgUpdateInput {
   display_name?: string | null;
   /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
   reissue_owner_claim?: boolean;
+  /** With reissue_owner_claim: the email the new claim is bound to and mailed to, so the answer carries none (409 where the server sends no mail); the org's owner ad */
+  owner_email?: string;
   /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. */
   state?: "active" | "suspended" | null;
   /** An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. Empty makes none. */
@@ -27397,6 +27431,8 @@ export type OpName =
   | "org.issuers.set"
   | "org.list"
   | "org.model_calls"
+  | "org.owner.get"
+  | "org.owner.set"
   | "org.platform_grants"
   | "org.retention"
   | "org.scim.issue"
@@ -27990,6 +28026,8 @@ export interface OpMap {
   "org.issuers.set": { input: OrgIssuersSetInput; output: OrgIssuersOutput };
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
+  "org.owner.get": { input: OrgOwnerGetInput; output: OrgOwnerGetOutput };
+  "org.owner.set": { input: OrgOwnerSetInput; output: OrgOwnerSetOutput };
   "org.platform_grants": { input: OrgPlatformGrantsInput; output: OrgPlatformGrantsOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
@@ -28583,6 +28621,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.issuers.set", group: "org", method: "issuersSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.owner.get", group: "org", method: "ownerGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "org.owner.set", group: "org", method: "ownerSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.platform_grants", group: "org", method: "platformGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },

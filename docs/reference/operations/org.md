@@ -54,6 +54,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | --- | --- | --- | --- |
 | `name` | `str` | required | The new org's name: a DNS label, 1 to 63 of a-z, 0-9 and '-', starting and ending with a letter or digit, not starting with 'xn--'. |
 | `display_name` | `str` | `''` | The name shown for the org; empty shows `name`. |
+| `owner_email` | `str` | `''` | The org's owner address, which the org keeps: the owner claim is bound to it and mailed there, and the answer carries none (409 where the server sends no mail). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -74,6 +75,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
+| `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |
 
 ## `org.delete`
 
@@ -293,6 +295,38 @@ The org's current setting; enabled and unlocked when it was never set.
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
 
+## `org.owner.get`
+
+The org's owner address, '' when it has none.
+
+`POST /v1/org.owner.get` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `owner_email` | `str` | The org's owner address: the email org.create named or a self-service sign-up verified, which the org's owner claim was bound to, or the one an org admin set since. |
+
+## `org.owner.set`
+
+Set the org's owner address.
+
+`POST /v1/org.owner.set` · not served over MCP · role `org_admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org: the caller's own. |
+| `owner_email` | `str` | required | The org's new owner address, stored trimmed and lowercased. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `owner_email` | `str` | The org's owner address: the email org.create named or a self-service sign-up verified, which the org's owner claim was bound to, or the one an org admin set since. |
+| `changed` | `bool` | Whether the call changed the address: false when it was already the one set, which writes nothing. |
+
 ## `org.platform_grants`
 
 List the org's live platform grants.
@@ -472,6 +506,7 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `version` | `int` | required | The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. |
 | `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
 | `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
+| `owner_email` | `str` | `''` | With reissue_owner_claim: the email the new claim is bound to and mailed to, so the answer carries none (409 where the server sends no mail); the org's owner address stays as it is. |
 | `state` | `Literal['active', 'suspended'] \| None` | `None` | `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. |
 | `add_org_admin` | `str` | `''` | An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. |
 | `remove_org_admin` | `str` | `''` | An org admin's subject: revoked, the org's last one included, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
@@ -495,5 +530,6 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
+| `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |
 
 <!-- prettier-ignore-end -->

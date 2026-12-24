@@ -563,6 +563,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_org_issuers:OrgIssuer.audiences": "config",
     "server.identity.api.models_org_issuers:OrgIssuer.issuer": "config",
     "server.identity.api.models_org_issuers:OrgIssuer.required_claims": "config",
+    "server.identity.api.models_org_owner:OrgOwner.owner_email": "id",
     "server.identity.api.models_org_retention:OrgRetentionOutput.updated_by": "id",
     "server.identity.api.models_org_scim:OrgScimIssueOutput.token": "not_content:a bearer token, answered once",
     "server.identity.api.models_org_sso:OrgSsoConnection.admin_group": "config",

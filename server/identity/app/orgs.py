@@ -5,7 +5,12 @@ of a router serves them from the router's org directory with its own router cred
 and the cell keeps serving from its loom.orgs. With no router under the ClickHouse
 authority, the ClickHouse-only default, every process serves them from the deployment's own
 directory in ClickHouse (`server.auth.local_orgs`). A Postgres deployment with no router has no
-directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`."""
+directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`.
+
+A create or a reissue that names an `owner_email` binds the owner claim to it and mails it
+there. Its answer carries no claim, so the operator never holds it, only `emailed`, whether
+the mail server took it. A create keeps the address as the org's owner address
+(docs/architecture/cells.md, "Owner claims")."""
 
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ from typing import Any
 
 from server.auth import authz, local_orgs, org_claims
 from server.auth.context import current_caller
+from server.auth.self_signup import valid_signup_email
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
     BackendUnavailableError,
@@ -34,9 +40,10 @@ from server.identity.api.models_org import (
     OrgListOutput,
     OrgUpdateInput,
 )
-from server.identity.app import org_admin_changes
+from server.identity.app import mail, org_admin_changes
 from server.identity.store import org_replica
 from server.memory.app.provenance import writer_actor
+from server.observability import audit
 from server.settings import settings
 
 
@@ -83,8 +90,39 @@ def claim_url(row: dict[str, Any]) -> str:
     return f"{settings.public_base_url.strip().rstrip('/')}{org_claims.CLAIM_PATH}"
 
 
-def _with_claim(row: dict[str, Any], claim: str) -> OrgClaimed:
-    return OrgClaimed(**_org(row).model_dump(), owner_claim=claim, claim_url=claim_url(row))
+def _with_claim(row: dict[str, Any], claim: str, *, emailed: bool = False) -> OrgClaimed:
+    return OrgClaimed(
+        **_org(row).model_dump(), owner_claim=claim, claim_url=claim_url(row), emailed=emailed
+    )
+
+
+def _owner_email(given: str) -> str:
+    """`given` trimmed and lowercased, once it is one plain address and this server sends
+    mail; '' for none. Checked before anything is written."""
+    email = given.strip().lower()
+    if not email:
+        return ""
+    if not valid_signup_email(email):
+        raise ValidationError("owner_email is one plain email address")
+    if not mail.can_send():
+        raise PreconditionFailedError(
+            "this server sends no mail (smtp_url, mail_from and public_base_url), so it "
+            "cannot mail the owner claim: leave owner_email out and hand the answered claim "
+            "to the owner yourself",
+            reason="no_mail",
+        )
+    return email
+
+
+async def _mail(row: dict[str, Any], claim: str, email: str) -> bool:
+    """Whether the mail server took `claim`'s mail to `email`."""
+    return await mail.send_owner_claim(
+        email,
+        org=row["org"],
+        claim=claim,
+        url=claim_url(row),
+        expires_at=datetime.fromisoformat(row["owner_claim_expires_at"]),
+    )
 
 
 async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
@@ -92,13 +130,26 @@ async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
     with the most room. The same name and display name answer the org created before, at
     any age, with the same claim while it is unredeemed and unexpired; anything else that
     holds the name answers 409 `ORG_EXISTS`. With no router, an org already in use that has
-    no row gets one. The placement rule is docs/architecture/cells.md, "Where new orgs go"."""
+    no row gets one. The placement rule is docs/architecture/cells.md, "Where new orgs go".
+    With `owner_email` the claim is mailed there instead of answered."""
     actor = _admin()
     shown = inp.display_name or inp.name
     reason = org_names.chosen_refusal(inp.name, frozenset())
     if reason := reason or org_names.display_name_refusal(shown):
         raise ValidationError(reason)
-    return _with_claim(*await org_claims.create(inp.name, shown, "admin", actor))
+    email = _owner_email(inp.owner_email)
+    row, claim = await org_claims.create(inp.name, shown, "admin", actor, email=email)
+    if not email:
+        return _with_claim(row, claim)
+    # A resent create whose claim is spent or expired has none to mail; one resent after a
+    # mail not taken is a replay and mails the same claim again.
+    if claim and not await _mail(row, claim, email):
+        raise BackendUnavailableError(
+            "the mail server did not take the owner claim's mail: resend the create",
+            operation="mail",
+            reason="claim_not_mailed",
+        )
+    return _with_claim(row, "", emailed=bool(claim))
 
 
 async def handle_get(inp: OrgGetInput) -> Org:
@@ -124,6 +175,8 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
             "an update makes one change: display_name, reissue_owner_claim, add_org_admin, "
             "remove_org_admin or state"
         )
+    if inp.owner_email and not inp.reissue_owner_claim:
+        raise ValidationError("owner_email goes with reissue_owner_claim")
     if inp.state is not None:
         _, token_org = current_caller()
         if inp.state == "suspended" and token_org == inp.name:
@@ -147,12 +200,26 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
             await org_admin_changes.remove(inp.name, inp.remove_org_admin, actor, keep_one=False)
         return _with_claim(row, "")
     if inp.reissue_owner_claim:
-        return _with_claim(*await org_claims.reissue(inp.name, inp.version, actor))
+        email = _owner_email(inp.owner_email)
+        row, claim = await org_claims.reissue(inp.name, inp.version, actor, email=email)
+        if not email:
+            return _with_claim(row, claim)
+        # A resend would name the version this moved, so a mail not taken is answered with
+        # the new version rather than raised.
+        return _with_claim(row, "", emailed=await _mail(row, claim, email))
     shown = inp.display_name or ""
     if reason := org_names.display_name_refusal(shown):
         raise ValidationError(reason)
     answer = await org_claims.update_row(inp.name, inp.version, actor, display_name=shown)
     return _with_claim(answer, "")
+
+
+def audit_subject(inp: OrgCreateInput | OrgUpdateInput, response: Any) -> dict[str, Any]:
+    """The input's audit subject, with whether it named an owner address in place of the
+    address: `loom.audit_log` outlives the org's erasure, whose tombstone keeps none."""
+    subject = audit.input_subject(inp)
+    subject["owner_email"] = bool(inp.owner_email.strip())
+    return subject
 
 
 async def handle_delete(inp: OrgDeleteInput) -> Org:

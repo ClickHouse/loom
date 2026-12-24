@@ -127,15 +127,16 @@ async def end_tokens(org: str, subject: str, actor: str) -> None:
     )
 
 
-async def org_here(org: str) -> dict[str, Any]:
+async def org_here(org: str, *, asked: str = "the change") -> dict[str, Any]:
     """Org `org`'s directory row, refused unless this cell holds the org's admins: its own
-    cell, or with no router the deployment."""
+    cell, or with no router the deployment. The refusal says where to send what was
+    `asked`."""
     row = await org_claims.directory_row(org)
     if row["cell"] != settings.cell:
         at = f" at {row['host']}" if row.get("host") else ""
         raise PreconditionFailedError(
             f"org {quoted_name(org)} is placed on cell {row['cell']!r}, which holds its org "
-            f"admins: send the change to that cell{at}",
+            f"admins: send {asked} to that cell{at}",
             reason="cell",
         )
     return row
