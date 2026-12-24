@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -94,6 +94,7 @@ async def test_an_owner_email_create_mails_its_bound_claim_once_and_answers_none
     with acting_as(ADMIN):
         made = await handlers.handle_create(OrgCreateInput(name="acme", owner_email=" Ann@X.com"))
     assert made.owner_claim == "" and made.claim_url == "https://loom.example/org/claim"
+    assert made.emailed
     [sent] = mailer.sent
     assert (sent["to"], sent["org"], sent["url"]) == ("ann@x.com", "acme", made.claim_url)
     assert sent["until"].isoformat() == made.owner_claim_expires_at
@@ -115,7 +116,8 @@ async def test_a_reissue_with_owner_email_binds_and_mails_its_claim_and_keeps_th
                 name="acme", version=1, reissue_owner_claim=True, owner_email="bob@x.com"
             )
         )
-    assert made.owner_claim and reissued.owner_claim == ""
+    assert made.owner_claim and not made.emailed
+    assert reissued.owner_claim == "" and reissued.emailed
     assert reissued.owner_claim_version == 2
     [sent] = mailer.sent
     found = await directory.claimable("acme")
@@ -128,7 +130,7 @@ async def test_a_reissue_with_owner_email_binds_and_mails_its_claim_and_keeps_th
             OrgUpdateInput(name="acme", version=2, reissue_owner_claim=True)
         )
     found = await directory.claimable("acme")
-    assert found is not None and again.owner_claim
+    assert found is not None and again.owner_claim and not again.emailed
     assert found.bound_email(again.owner_claim) == ""
     assert found.bound_email(again.owner_claim, "cy@x.com") == ""
     assert len(mailer.sent) == 1
@@ -171,8 +173,53 @@ async def test_a_claim_mail_not_taken_answers_503_and_the_resent_create_mails_it
         # Another owner address is another request.
         with pytest.raises(OrgExistsError):
             await handlers.handle_create(OrgCreateInput(name="acme", owner_email="bob@x.com"))
-    assert again.owner_claim == "" and len(mailer.sent) == 2
+    assert again.owner_claim == "" and again.emailed and len(mailer.sent) == 2
     assert mailer.sent[0]["claim"] == mailer.sent[1]["claim"]
+
+
+async def test_a_resent_create_once_its_claim_is_spent_mails_nothing_and_says_so(
+    directory: _Directory, mailer: _Mailer
+) -> None:
+    create = OrgCreateInput(name="acme", owner_email="ann@x.com")
+    with acting_as(ADMIN):
+        await handlers.handle_create(create)
+        directory.rows["acme"].update(claimed_at=directory.now, owner_claim_expires_at=None)
+        again = await handlers.handle_create(create)
+    assert (again.owner_claim, again.emailed) == ("", False)
+    assert len(mailer.sent) == 1
+
+
+async def test_a_reissue_whose_mail_is_not_taken_answers_its_new_version_unmailed(
+    directory: _Directory, mailer: _Mailer
+) -> None:
+    """The reissue moved the version, so a resend of it could only be refused as stale: the
+    answer says the claim was not mailed and names the version to reissue at."""
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        mailer.takes = False
+        unmailed = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, reissue_owner_claim=True, owner_email="b@x.com")
+        )
+        assert (unmailed.version, unmailed.owner_claim, unmailed.emailed) == (2, "", False)
+        mailer.takes = True
+        mailed = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=2, reissue_owner_claim=True, owner_email="b@x.com")
+        )
+    assert mailed.emailed and mailed.owner_claim_version == 3
+    first, second = mailer.sent
+    found = await directory.claimable("acme")
+    assert found is not None and found.admits(second["claim"], "b@x.com")
+    assert not found.admits(first["claim"], "b@x.com")
+
+
+def test_the_claim_mail_fits_a_create_and_a_reissue_alike() -> None:
+    until = datetime(2027, 1, 2, 3, 4, tzinfo=UTC)
+    letter = mail._owner_claim(
+        "b@x.com", org="acme", claim="c-1", url="https://l/c", expires_at=until
+    )
+    text = letter.get_content()
+    assert "An owner claim for the Loom org acme was issued to this address" in text
+    assert "c-1" in text and "02 January 2027, 03:04 UTC" in text
 
 
 def test_the_audit_rows_say_an_owner_address_was_named_and_leave_it_out() -> None:
@@ -270,9 +317,12 @@ async def test_org_owner_set_changes_the_address_through_the_router_from_the_org
     assert directory.bodies[-1]["actor"].endswith("ann")
     # On a cell the org is not placed on, nothing is sent: the change goes to its cell.
     directory.rows["acme"]["cell"] = "c2"
-    with acting_as(_org_admin()), pytest.raises(PreconditionFailedError) as refused:
-        await org_owner.handle_set(OrgOwnerSetInput(org="acme", owner_email="cy@x.com"))
-    assert refused.value.extra["reason"] == "cell" and directory.calls[-1] == "/get"
+    with acting_as(_org_admin()):
+        with pytest.raises(PreconditionFailedError, match="send the change") as refused:
+            await org_owner.handle_set(OrgOwnerSetInput(org="acme", owner_email="cy@x.com"))
+        assert refused.value.extra["reason"] == "cell" and directory.calls[-1] == "/get"
+        with pytest.raises(PreconditionFailedError, match="send the read to that cell"):
+            await org_owner.handle_get(OrgOwnerGetInput(org="acme"))
 
 
 @pytest.mark.parametrize(
@@ -283,6 +333,7 @@ async def test_org_owner_set_changes_the_address_through_the_router_from_the_org
         "a platform admin of another org",
         "third-party session",
         "scoped",
+        "delegated",
     ],
 )
 async def test_only_an_org_admin_of_the_org_signed_in_itself_sets_its_owner_address(
@@ -294,6 +345,7 @@ async def test_only_an_org_admin_of_the_org_signed_in_itself_sets_its_owner_addr
         "a platform admin of another org": principal(Role.PLATFORM_ADMIN, org="ops"),
         "third-party session": _org_admin(session_id="client-session"),
         "scoped": _org_admin(ns_roles=(("ann", "admin"),)),
+        "delegated": _org_admin(creator="owner@example.com", parents=("parent-token",)),
     }[caller]
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme", owner_email="ann@x.com"))
@@ -311,6 +363,31 @@ async def test_org_owner_set_refuses_an_address_that_is_not_one(
     with acting_as(_org_admin()), pytest.raises(ValidationError):
         await org_owner.handle_set(OrgOwnerSetInput(org="acme", owner_email="ann at x"))
     assert directory.rows["acme"]["owner_email"] == ""
+
+
+def test_the_routers_owner_route_checks_its_body() -> None:
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from server.router.org_routes import OrgRoutes
+
+    # Each body here is refused before the cell's credential is read.
+    routes = OrgRoutes(None, lambda _cell: "")  # type: ignore[arg-type]
+    url = "/cells/v1/cells/eu-1/orgs/owner"
+    client = TestClient(Starlette(routes=[Route(url, routes.owner, methods=["POST"])]))
+    body = {"name": "acme", "owner_email": "ann@x.com", "actor": "ann"}
+    for bad in ({}, {**body, "extra": 1}, {k: v for k, v in body.items() if k != "actor"}):
+        r = client.post(url, json=bad)
+        assert r.status_code == 400 and "names name, owner_email and actor" in r.json()["error"]
+    for bad in (
+        {**body, "name": "-"},
+        {**body, "owner_email": 7},
+        {**body, "owner_email": "a" * 321},
+        {**body, "actor": None},
+    ):
+        r = client.post(url, json=bad)
+        assert r.status_code == 400 and "are text" in r.json()["error"]
 
 
 # -- with no router: ClickHouse's directory ---------------------------------------------------
@@ -349,3 +426,28 @@ async def test_with_no_router_the_row_keeps_the_address_until_its_tombstone(
         {**acme, "state": "deleting", "version": acme["version"] + 1}
     )
     assert (await local_orgs.mark_deleted("acme"))["owner_email"] == ""
+
+
+async def test_with_no_router_an_org_with_no_row_has_no_owner_address(
+    tables: _Tables, mailer: _Mailer
+) -> None:
+    """An org in use before it had a row reads as having no address, not as missing."""
+    with acting_as(_org_admin()):
+        got = await org_owner.handle_get(OrgOwnerGetInput(org="acme"))
+    assert (got.org, got.owner_email) == ("acme", "")
+    assert tables.inserts[local_orgs.TABLE] == []
+
+
+@pytest.mark.parametrize("state", ["deleting", "deleted"])
+async def test_with_no_router_a_deleting_or_deleted_org_keeps_its_owner_address(
+    tables: _Tables, mailer: _Mailer, state: str
+) -> None:
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme", owner_email="ann@x.com"))
+    [row] = tables.inserts[local_orgs.TABLE]
+    tables.inserts[local_orgs.TABLE].append({**row, "state": state, "version": 2})
+    with acting_as(_org_admin()), pytest.raises(PreconditionFailedError, match=state) as refused:
+        await org_owner.handle_set(OrgOwnerSetInput(org="acme", owner_email="new@x.com"))
+    assert refused.value.extra["reason"] == "state"
+    assert len(tables.inserts[local_orgs.TABLE]) == 2
+    assert (await local_orgs.get("acme"))["owner_email"] == "ann@x.com"

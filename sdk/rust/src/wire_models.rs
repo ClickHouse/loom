@@ -145530,6 +145530,7 @@ pub struct OrgClaimed {
     pub deleted_at: Option<String>,
     pub owner_claim: String,
     pub claim_url: String,
+    pub emailed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

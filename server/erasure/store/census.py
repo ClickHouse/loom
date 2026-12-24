@@ -2384,6 +2384,10 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.namespaces": _PRINCIPALS,
     "loom.oauth_state": _PRINCIPALS,
     "loom.operator_edges": _PRINCIPALS,
+    "loom.org_directory": (
+        "none: an org's owner address, which its admins change and the org's deletion "
+        "blanks; a person erasure removes a person's words, not an org's contact"
+    ),
     "loom.org_identity_groups": (
         "none: the org directory's groups by id, display name and the group's own "
         "addresses, no person's; their members are rows of loom.knowledge_group_members"

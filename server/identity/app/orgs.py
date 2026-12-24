@@ -8,8 +8,9 @@ directory in ClickHouse (`server.auth.local_orgs`). A Postgres deployment with n
 directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`.
 
 A create or a reissue that names an `owner_email` binds the owner claim to it and mails it
-there, and its answer carries no claim, so the operator never holds it; a create keeps the
-address as the org's owner address (docs/architecture/cells.md, "Owner claims")."""
+there. Its answer carries no claim, so the operator never holds it, only `emailed`, whether
+the mail server took it. A create keeps the address as the org's owner address
+(docs/architecture/cells.md, "Owner claims")."""
 
 from __future__ import annotations
 
@@ -89,8 +90,10 @@ def claim_url(row: dict[str, Any]) -> str:
     return f"{settings.public_base_url.strip().rstrip('/')}{org_claims.CLAIM_PATH}"
 
 
-def _with_claim(row: dict[str, Any], claim: str) -> OrgClaimed:
-    return OrgClaimed(**_org(row).model_dump(), owner_claim=claim, claim_url=claim_url(row))
+def _with_claim(row: dict[str, Any], claim: str, *, emailed: bool = False) -> OrgClaimed:
+    return OrgClaimed(
+        **_org(row).model_dump(), owner_claim=claim, claim_url=claim_url(row), emailed=emailed
+    )
 
 
 def _owner_email(given: str) -> str:
@@ -111,25 +114,15 @@ def _owner_email(given: str) -> str:
     return email
 
 
-async def _mailed(row: dict[str, Any], claim: str, email: str) -> OrgClaimed:
-    """The answer of a call that named `email`: its claim, when it answered one, mailed
-    there and left out. A mail the mail server did not take answers 503: a resent create
-    mails the same claim again."""
-    if claim:
-        sent = await mail.send_owner_claim(
-            email,
-            org=row["org"],
-            claim=claim,
-            url=claim_url(row),
-            expires_at=datetime.fromisoformat(row["owner_claim_expires_at"]),
-        )
-        if not sent:
-            raise BackendUnavailableError(
-                "the mail server did not take the owner claim's mail: retry",
-                operation="mail",
-                reason="claim_not_mailed",
-            )
-    return _with_claim(row, "")
+async def _mail(row: dict[str, Any], claim: str, email: str) -> bool:
+    """Whether the mail server took `claim`'s mail to `email`."""
+    return await mail.send_owner_claim(
+        email,
+        org=row["org"],
+        claim=claim,
+        url=claim_url(row),
+        expires_at=datetime.fromisoformat(row["owner_claim_expires_at"]),
+    )
 
 
 async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
@@ -146,7 +139,17 @@ async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
         raise ValidationError(reason)
     email = _owner_email(inp.owner_email)
     row, claim = await org_claims.create(inp.name, shown, "admin", actor, email=email)
-    return await _mailed(row, claim, email) if email else _with_claim(row, claim)
+    if not email:
+        return _with_claim(row, claim)
+    # A resent create whose claim is spent or expired has none to mail; one resent after a
+    # mail not taken is a replay and mails the same claim again.
+    if claim and not await _mail(row, claim, email):
+        raise BackendUnavailableError(
+            "the mail server did not take the owner claim's mail: resend the create",
+            operation="mail",
+            reason="claim_not_mailed",
+        )
+    return _with_claim(row, "", emailed=bool(claim))
 
 
 async def handle_get(inp: OrgGetInput) -> Org:
@@ -199,7 +202,11 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
     if inp.reissue_owner_claim:
         email = _owner_email(inp.owner_email)
         row, claim = await org_claims.reissue(inp.name, inp.version, actor, email=email)
-        return await _mailed(row, claim, email) if email else _with_claim(row, claim)
+        if not email:
+            return _with_claim(row, claim)
+        # A resend would name the version this moved, so a mail not taken is answered with
+        # the new version rather than raised.
+        return _with_claim(row, "", emailed=await _mail(row, claim, email))
     shown = inp.display_name or ""
     if reason := org_names.display_name_refusal(shown):
         raise ValidationError(reason)

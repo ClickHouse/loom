@@ -60,9 +60,15 @@ class OrgClaimed(Org):
     owner_claim: str = Field(
         description="The one-time owner claim its owner posts at `claim_url` to become org "
         "admin. A replayed create answers it again while unredeemed and unexpired; else empty. "
-        "Always empty for a call that named `owner_email`: the claim was mailed there."
+        "Always empty for a call that named `owner_email`, whose claim goes only by mail."
     )
     claim_url: str = Field(description="Where the owner posts the claim.")
+    emailed: bool = Field(
+        description="Whether the mail server took the owner claim's mail to `owner_email`: "
+        "false for a call that named none, a resent create with no live claim to mail, and a "
+        "reissue whose mail was not taken, whose new claim reached no one (reissue again at "
+        "`version`)."
+    )
 
 
 class OrgCreateInput(BaseModel):
