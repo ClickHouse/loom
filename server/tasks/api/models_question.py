@@ -92,6 +92,9 @@ class QuestionPrecedent(DecisionTrustOptional):
     memory_key: str
     # The namespace the decision was found in.
     namespace: str
+    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
     # The question the decision answered.
     scenario: Annotated[str, CONTENT] = ""
     # What was decided.

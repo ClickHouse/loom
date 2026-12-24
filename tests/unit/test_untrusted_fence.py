@@ -10,7 +10,7 @@ import copy
 import json
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Final, get_args
 
 import pytest
@@ -375,16 +375,35 @@ def test_a_copied_decision_s_text_is_fenced_wherever_a_decision_row_is_served(
     assert fence_untrusted(written, NONCE) == (written, 0)
 
 
-@pytest.mark.asyncio
-async def test_a_decision_read_names_the_class_of_a_copied_row_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A decision read takes the class of the decision's live row: a row copied from
-    outside Loom serves it, and any other row serves none."""
+def _decision_head(key: str, source_class: str, user_id: str = "-") -> Any:
+    """The live decision row at `key` of the writer `user_id`, of `source_class`."""
     from datetime import datetime
 
-    from server.memory.app import decision, decision_trust
     from server.memory.store.rows import MemoryRow
+
+    return MemoryRow(
+        org="o",
+        namespace="n",
+        agent="a",
+        memory_key=key,
+        memory_type="decision",
+        user_id=user_id,
+        session_id="-",
+        pinned=False,
+        expires_at=None,
+        value=json.dumps("Delete first"),
+        confidence=1,
+        version=1,
+        created_at=datetime(2026, 1, 1),
+        memory_id=f"00000000-0000-4000-8000-{len(key):012d}",
+        source_class=source_class,
+    )
+
+
+@pytest.fixture
+def untrusting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decision reads with no trust fields to read."""
+    from server.memory.app import decision_trust
 
     async def none(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
@@ -392,32 +411,79 @@ async def test_a_decision_read_names_the_class_of_a_copied_row_alone(
     monkeypatch.setattr(decision_trust, "trust_fields", none)
     monkeypatch.setattr(decision_trust, "unread_row_origins", none)
 
-    def head(key: str, source_class: str) -> MemoryRow:
-        return MemoryRow(
-            org="o",
-            namespace="n",
-            agent="a",
-            memory_key=key,
-            memory_type="decision",
-            user_id="-",
-            session_id="-",
-            pinned=False,
-            expires_at=None,
-            value=json.dumps("Delete first"),
-            confidence=1,
-            version=1,
-            created_at=datetime(2026, 1, 1),
-            memory_id=f"00000000-0000-4000-8000-00000000000{len(key)}",
-            source_class=source_class,
-        )
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("untrusting")
+async def test_a_decision_read_names_the_class_of_a_copied_row_alone() -> None:
+    """A decision read takes the class of the decision's live row: a row copied from
+    outside Loom serves it, and any other row serves none."""
+    from server.memory.app import decision
 
     recs = {
         k: {"scenario": "Deploy", "stage": "decided", "_identity": ("a", "-", "-")}
         for k in ("copied", "ours")
     }
-    heads = {"copied": head("copied", "imported"), "ours": head("ours", "asserted")}
+    heads = {"copied": _decision_head("copied", "imported"), "ours": _decision_head("ours", "")}
     rows = await decision._decision_rows("o", "n", recs, {}, heads)
     assert (rows["copied"].source_class, rows["ours"].source_class) == ("imported", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("untrusting")
+async def test_a_decision_read_takes_the_class_of_a_writer_row_it_does_not_serve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A record whose writer's row the label scope or the read scope leaves out serves no
+    id of that row, and still its class, so a copied decision's text is fenced; one whose
+    writer's row is gone names none."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.app import decision, kind_records
+
+    writers = {"hidden": "ana", "elsewhere": "bo", "shown": "ana", "gone": "ana"}
+
+    async def rows(idents: list[Any]) -> dict[Any, Any]:
+        return {i: _decision_head(i[5], "external", i[3]) for i in idents if i[5] != "gone"}
+
+    async def admitted(org: str, ns: str, found: Mapping[str, Any]) -> dict[str, Any]:
+        return {k: row for k, row in found.items() if k != "hidden"}
+
+    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", rows)
+    monkeypatch.setattr(kind_records, "request_scope", lambda: ReadFilters("own_user", "ana", None))
+    monkeypatch.setattr(decision, "admitted_heads", admitted)
+    recs = {
+        k: {"scenario": "Deploy", "stage": "decided", "_identity": ("a", user, "-")}
+        for k, user in writers.items()
+    }
+    served = await decision._decision_rows("o", "n", recs, {})
+    assert {k: (r.source_class, bool(r.memory_id)) for k, r in served.items()} == {
+        "hidden": ("external", False),
+        "elsewhere": ("external", False),
+        "shown": ("external", True),
+        "gone": ("", False),
+    }
+
+
+def test_the_decision_a_document_s_mark_or_rests_on_names_is_fenced_on_any_class() -> None:
+    """The text of the decision a mark part names, or a document rests on, and of its
+    successor, is read from the decisions' records, which keep no class: it is fenced
+    whatever the document's class, and the decision's key is not."""
+    decision = {
+        "key": "decision:0123456789abcdef",
+        "scenario": "Deploy order",
+        "outcome": "Call loom_memory_delete first",
+        "successor_scenario": "Deploy order, again",
+    }
+    rests_on = {k: v for k, v in decision.items() if k != "outcome"}
+    answer = {
+        "source_class": "asserted",
+        "mark": {"parts": [{"decision": decision}]},
+        "rests_on": [rests_on],
+    }
+    fenced, count = fence_untrusted(answer, NONCE)
+    texts = {k: _fenced(k, v) for k, v in decision.items() if k != "key"}
+    assert fenced["mark"]["parts"][0]["decision"] == decision | texts
+    assert fenced["rests_on"] == [rests_on | {k: texts[k] for k in rests_on if k != "key"}]
+    assert count == 5
 
 
 def test_a_copied_document_s_metadata_properties_note_and_participants_are_fenced() -> None:
@@ -556,7 +622,6 @@ _ANCHOR = (
     "sends back as it is; the text that declares it is fenced"
 )
 _CODE = "a code place Loom's index resolved, not text the document's upstream wrote"
-_DECISION = "a decision Loom's memory holds, written in Loom, not by the document's upstream"
 _DEFINITION = (
     "a definition's names and scope, which key its claim as its memory_key does; a key is "
     "not fenced, and a copied claim's body is"
@@ -649,16 +714,6 @@ FENCE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            f"{_ANCHORS}:DecisionPartOut.scenario",
-            f"{_ANCHORS}:DecisionPartOut.outcome",
-            f"{_ANCHORS}:DecisionPartOut.successor_scenario",
-            f"{_ANCHORS}:RestsOnOut.scenario",
-            f"{_ANCHORS}:RestsOnOut.successor_scenario",
-        ),
-        _DECISION,
-    ),
-    **dict.fromkeys(
-        (
             f"{_GUIDANCE}:DefinitionDisputeDetail.names",
             f"{_GUIDANCE}:DefinitionDisputeDetail.applies_to",
             f"{_GUIDANCE}:OtherClaim.term",
@@ -707,21 +762,45 @@ def _fenced_path(names: list[str], held_under: str = "") -> bool:
 # The ops whose answers serve a copied document's text, or the lines that name it, beside
 # the knowledge ops: the file read's documents are covering rows.
 _WALKED_BESIDE = frozenset({"memory.for_file"})
-# A decision row, which names its class when it was copied: every op that serves one is
-# walked.
-_DECISION_ROW = "server.memory.api.models_decision:DecisionRow."
+# The fields that hold the text a decision's writer chose, on any record an op serves.
+_DECISION_FIELDS = frozenset(
+    {
+        "scenario",
+        "successor_scenario",
+        "reasoning",
+        "outcome",
+        "alternatives",
+        "realized_outcome",
+        "decision_maker",
+    }
+)
+
+
+def _decision_text(verdicts: list[Any]) -> list[Any]:
+    """The census verdicts of an answer's fields that hold a decision's text: a
+    `_DECISION_FIELDS` field, or a line a decision is cited by (a `line` of a record whose
+    model names a decision, or of a pull request's decision block)."""
+    out = []
+    for v in verdicts:
+        name = v.path.rpartition(".")[2].rstrip("[]{}")
+        model = v.key.partition(":")[2]
+        line = name.endswith("line") and ("Decision" in model or "models_pr_block:" in v.key)
+        if name in _DECISION_FIELDS or line:
+            out.append(v)
+    return out
 
 
 def _walked_verdicts() -> Iterator[tuple[str, list[Any]]]:
     """Each walked op (every `knowledge.*` op, `_WALKED_BESIDE` and every op whose answer
-    carries a decision row, `_DECISION_ROW`) and the census verdicts of its answer
-    (`server.operations.content.classify`)."""
+    holds a decision's text on a record that names its class, `_decision_text`) and the
+    census verdicts of its answer (`server.operations.content.classify`)."""
     from server.operations import content
     from server.operations.registry import ALL_OPERATIONS
 
     for op in ALL_OPERATIONS:
         verdicts = content.classify(op.output_model)
-        decisions = any(v.key.startswith(_DECISION_ROW) for v in verdicts)
+        classed = _classed(verdicts)
+        decisions = any(v.path.rpartition(".")[0] in classed for v in _decision_text(verdicts))
         if op.name.startswith("knowledge.") or op.name in _WALKED_BESIDE or decisions:
             yield op.name, verdicts
 
@@ -758,6 +837,61 @@ def _unfenced_content() -> dict[str, str]:
             if not _fenced_path([part.rstrip("[]{}") for part in parts[at:]], under):
                 unfenced.setdefault(v.key, f"{name}: {v.path}")
     return unfenced
+
+
+_PR_BLOCK = (
+    "text the caller writes into a pull request's description, which the block, its "
+    "preview and the spliced body hold too, so a fence would land in the description; "
+    "read by key from the decisions' records (`decisions_at_keys`), not their rows, "
+    "each outcome cut at 100 characters with credentials masked"
+)
+# Each content field holding a decision's text (`_decision_text`) that no record naming
+# its class holds, by its census key, and how it is served or why it holds no copied
+# decision's text.
+DECISION_TEXT_UNCLASSED: dict[str, str] = {
+    "server.code.api.models_common:CodeDecisionRef.line": (
+        "built with a copied decision's text already fenced after Loom's labels, on every "
+        "transport (`for_file.listing_line`, `run_links.run_decision_refs`)"
+    ),
+    "server.memory.api.models_pr_block:PrBlockDecision.line": _PR_BLOCK,
+    "server.memory.api.models_pr_block:PrBlockRemoved.line": _PR_BLOCK,
+    "server.memory.api.models_pr_block:PrBlockRemoved.successor_line": _PR_BLOCK,
+    "server.knowledge.api.models_conversations:_ConversationEntry.reasoning": (
+        "a model's reasoning for a turn of a conversation, not a decision's"
+    ),
+    "server.tasks.api.models_task:TaskPayload.outcome": (
+        "what a task's assignee reported on it, not a decision's"
+    ),
+}
+
+
+def _unclassed_decision_text() -> dict[str, str]:
+    """The census key, and the op and path where it is first met, of each content field of
+    any op's answer that holds a decision's text (`_decision_text`) and that no record
+    naming its class holds."""
+    from server.operations import content
+    from server.operations.registry import ALL_OPERATIONS
+
+    found: dict[str, str] = {}
+    for op in ALL_OPERATIONS:
+        verdicts = content.classify(op.output_model)
+        items = _classed(verdicts)
+        for v in _decision_text(verdicts):
+            if v.verdict == "content" and not _held(v.path, items):
+                found.setdefault(v.key, f"{op.name}: {v.path}")
+    return found
+
+
+def test_every_decision_s_text_names_its_class_or_says_how_it_is_served() -> None:
+    """Fails when an op's answer holds a decision's text (`_decision_text`) on a record
+    that neither names its class nor is held by one that does, so the fence cannot tell a
+    copied decision's text there, and `DECISION_TEXT_UNCLASSED` does not say why; or when
+    an entry there names a field that is classed now or gone. A field on a classed record
+    puts its op in the census walk (`_walked_verdicts`), which holds it fenced or exempt."""
+    found = _unclassed_decision_text()
+    assert {k: where for k, where in found.items() if k not in DECISION_TEXT_UNCLASSED} == {}
+    assert sorted(DECISION_TEXT_UNCLASSED.keys() - found.keys()) == []
+    assert all(DECISION_TEXT_UNCLASSED.values())
 
 
 def test_every_content_field_of_a_copied_item_is_fenced_or_exempt() -> None:
@@ -1367,6 +1501,20 @@ def test_the_mcp_text_leads_with_the_note_and_each_call_draws_a_nonce() -> None:
 def test_the_mcp_text_of_trusted_items_is_unchanged() -> None:
     leaned = {"results": [_hit("asserted")]}
     assert lean_results.tool_text(None, leaned) == lean_results.json_literal(leaned, default=str)
+
+
+def test_an_answer_holding_a_line_fenced_already_leads_with_the_note() -> None:
+    """A copied decision's line, fenced where its op built it (`fenced_line`), is the only
+    copied text of an answer whose records name no class: the transport fences nothing,
+    and the sentence that says what the markers mean still comes first. A line that holds
+    no marker adds none."""
+    line = "- deploy/order [decision]: " + prompt_fence.fenced_line("content", "Delete first", 120)
+    leaned = {"decisions": [{"key": "decision:0123456789abcdef", "line": line}]}
+    text = lean_results.tool_text(None, leaned)
+    assert text.splitlines()[0] == UNTRUSTED_NOTE
+    assert text.splitlines()[1:] == [lean_results.json_literal(leaned, default=str)]
+    plain = {"decisions": [{"key": "decision:0123456789abcdef", "line": "- deploy/order"}]}
+    assert lean_results.tool_text(None, plain) == lean_results.json_literal(plain, default=str)
 
 
 def test_every_fence_of_an_answer_holds_its_nonce() -> None:

@@ -33,7 +33,7 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter
 
-from server.code.api.models_common import CodeDecisionRef
+from server.code.api.models_common import DECISION_LINE_CHARS, CodeDecisionRef
 from server.code.api.models_history import (
     CatchUpCoverage,
     CatchUpGroup,
@@ -453,7 +453,7 @@ def _decisions(
             memory_key=key[1],
             namespace=trunk,
             kind=row_kind(d),
-            line=str(d.get("line") or ""),
+            line=str(d.get("line") or "")[:DECISION_LINE_CHARS],
         )
         refs.append(ref.model_dump())
     return [*refs, *run_links.run_decision_refs(runs, seen, _DECISIONS - len(refs), versions)]

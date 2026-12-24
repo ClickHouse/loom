@@ -916,7 +916,10 @@ rows, those with something to check first. It serves whole rows, `check` rows fi
 then constraints. `LOOM_CODE_REVIEW_BRIEF_RATIONALE_TOKENS` defaults to `0` (unlimited);
 a positive setting or request token budget trims whole rows to fit. Each row
 carries the pre-edit block's line for it with its value cut at the line length (source,
-`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. The
+`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. A
+copied row's text is fenced on its line after the labels Loom writes, the line, fence
+included, cut to 300 characters
+([copied text](../provenance.md#copied-text-reaching-a-model)). The
 line shows a code state that is not `fresh`; `code_state` holds the state of every row.
 When a served row has a code state, `fresh` too, the section's `note` says what it was
 compared with: the repository as Loom indexed it, not the caller's checkout. Each
@@ -1074,8 +1077,8 @@ other run is left out of the list and of every count.
   requirement ids it named) and up to ten `decisions`, the newest recorded under the run.
 - The brief's `rationale` section adds `run_rows`: those decisions as
   `{memory_key, namespace, kind, line, via: "run", run_id}`, `line` as
-  `<scenario> -> <outcome>` (at most 300 characters), in the order of `runs` and each
-  run's newest first. A key the section's served `rows` cite in the trunk code namespace,
+  `<scenario> -> <outcome>` (at most 300 characters; a copied decision's line is cut,
+  then fenced whole, within them), in the order of `runs` and each run's newest first. A key the section's served `rows` cite in the trunk code namespace,
   or an earlier run row in the same namespace, is left out, and the list stops at
   `LOOM_CODE_REVIEW_BRIEF_RATIONALE_ROWS`: a decision a `token_budget` trimmed from
   `rows` is cited here when one of the runs recorded it. A decision a run recorded names
@@ -1191,7 +1194,8 @@ range's commits straight to the trunk (`pr_number` 0, `link_source: "direct"`): 
 with its goal, summary, requirements and their coverage, checks and its ten newest
 decisions, at most five runs a pull request and twenty in all. `related_decisions` holds up
 to five decisions and constraints of the repository's trunk code namespace linked to the
-file, as `memory.for_file` lists them.
+file, as `memory.for_file` lists them, each `line` cut at 300 characters and a copied
+row's text fenced on it ([copied text](../provenance.md#copied-text-reaching-a-model)).
 
 | `verdict`         | Meaning                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |

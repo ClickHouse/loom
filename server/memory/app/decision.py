@@ -27,7 +27,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.ifc import UNTRUSTED_CLASSES
+from server.core.ifc import copied_class
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
@@ -68,10 +68,13 @@ from server.memory.app.kind_edges import (
     write_status,
 )
 from server.memory.app.kind_records import (
+    admitted_heads,
     checked_text,
     ensure_kind_schema,
+    in_read_scope,
     set_kind_row,
     writer_heads,
+    writer_rows,
 )
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
@@ -144,14 +147,23 @@ async def _decision_rows(
     heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
     """The decisions read from `recs` with their writers' live rows' ids, the class of a
-    row copied from outside Loom, and trust fields: one `trust_fields` call for the page,
-    over `heads` (`writer_heads` of `recs`, read here when None). A record with no head
-    serves `memory_id` '', and its origin from its edges when the extractor wrote it."""
+    row copied from outside Loom (`copied_class`), and trust fields: one `trust_fields`
+    call for the page, over `heads` (`writer_heads` of `recs`, read here when None). A
+    record with no head serves `memory_id` '', and its origin from its edges when the
+    extractor wrote it. A record whose writer's row the read or label scope leaves out
+    still takes its class from that row, so a copied record's text is fenced, and the
+    row's id is not served. One whose writer's row is gone names no class: the delete
+    retires the record (`tombstone_kind_records`), so only a retire that failed leaves
+    one."""
     from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
     from server.memory.app.write import served_sha256
 
+    writers: Mapping[str, MemoryRow]
     if heads is None:
-        heads = await writer_heads(org, namespace, recs)
+        writers = await writer_rows(org, namespace, recs)
+        heads = await admitted_heads(org, namespace, in_read_scope(writers))
+    else:
+        writers = heads
     headless = {k: (namespace, *rec["_identity"], k) for k, rec in recs.items() if k not in heads}
     trust, unread = await asyncio.gather(
         trust_fields(org, [heads[key] for key in recs if key in heads], with_links=True),
@@ -160,14 +172,14 @@ async def _decision_rows(
     rows: dict[str, DecisionRow] = {}
     for key, rec in recs.items():
         rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace)
+        if (writer := writers.get(key)) is not None:
+            row.source_class = copied_class(writer.source_class)
         head = heads.get(key)
         if head is None:
             apply_trust(row, unread.get(headless[key]))
             continue
         row.memory_id, row.version = str(head.memory_id), head.version
         row.content_sha256 = served_sha256(head)
-        if head.source_class in UNTRUSTED_CLASSES:
-            row.source_class = head.source_class
         apply_trust(row, trust.get(row.memory_id))
     return rows
 

@@ -688,13 +688,13 @@ _LISTING_TEXT_MIN = _FIX_LEAD_CHARS + 30
 
 def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     """A row as the block prints it, its value cut at the line length even for a decision
-    or constraint, within `chars`: for a listing over several files that keeps its own
-    budget. On every transport, a row copied from outside Loom has its text, and what it
-    names of a replaced decision, fenced as data after Loom's labels and warnings, as the
-    block prints it (`_fenced_on_line`), at the longest cut, at most the block's, that keeps
-    the line within `chars`, so no cut takes the closing marker. When the labels leave the
-    text less than `_LISTING_TEXT_MIN`, the line is fenced whole (`prompt_fence.fenced_line`).
-    Any other line is cut at `chars`."""
+    or constraint: for a listing over several files that keeps its own budget. On every
+    transport, a row copied from outside Loom has its text, and what it names of a replaced
+    decision, fenced as data after Loom's labels and warnings, as the block prints it
+    (`_fenced_on_line`), at the longest cut, at most the block's, that keeps the line
+    within `chars`, so a reader's cut there never takes the closing marker. When the labels
+    leave the text less than `_LISTING_TEXT_MIN`, the line is fenced whole
+    (`prompt_fence.fenced_line`). Any other line is left as it is."""
     home = str(hit.get("namespace") or "")
     now, st = naive_utc_now(), _stage_of(hit)
 
@@ -702,7 +702,7 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
         return _row_line(hit, now, home, st, whole=False, fence=fence, text_chars=cut)
 
     if not _copied(hit):
-        return line(None, fence=False)[:chars]
+        return line(None, fence=False)
     # A line grows with its text's cut: the longest cut whose line fits.
     low, high = _LISTING_TEXT_MIN, _LINE_CHARS
     while low < high:

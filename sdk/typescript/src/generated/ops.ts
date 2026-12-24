@@ -6557,6 +6557,7 @@ export interface QueueRow {
   memory_id: string;
   namespace: string;
   memory_key: string;
+  source_class?: string;
   sensitivity?: string;
   content_sha256: string;
   version: number;
@@ -7233,12 +7234,14 @@ export interface SpeakerQuotingDecision {
   frozen: boolean;
   frozen_by?: string;
   source_uri?: string;
+  source_class?: string;
 }
 
 export interface SpeakerNamingDecision {
   memory_id: string;
   namespace: string;
   outcome: string;
+  source_class?: string;
 }
 
 export interface SpeakerMatchedId {
@@ -24334,6 +24337,7 @@ export interface QuestionPrecedent {
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   namespace: string;
+  source_class?: string;
   scenario?: string;
   outcome?: string;
   similarity?: number;

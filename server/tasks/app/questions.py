@@ -790,6 +790,7 @@ def _precedent_view(r: DecisionRow) -> QuestionPrecedent:
     view = QuestionPrecedent(
         memory_key=r.memory_key,
         namespace=r.namespace,
+        source_class=r.source_class,
         scenario=r.scenario,
         outcome=r.outcome,
         similarity=r.similarity,

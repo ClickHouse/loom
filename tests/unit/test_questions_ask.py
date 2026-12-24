@@ -365,6 +365,29 @@ async def test_a_searched_precedent_says_where_it_came_from(world: World) -> Non
     assert "origin" not in polled.model_dump(mode="json")["precedents"][0]
 
 
+async def test_a_copied_precedent_names_its_class_so_its_text_is_fenced(world: World) -> None:
+    """A precedent copied from outside Loom serves its class on question.ask as on
+    decision.precedents, so the MCP fence wraps its scenario, outcome and decision maker;
+    a precedent written in Loom names none and is served as it is."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    world.precedents = [
+        _precedent(outcome="Build from source", source_class="imported"),
+        _precedent(memory_key="decision:other", outcome="Build from source", similarity=0.6),
+    ]
+    asked = await ask()
+    assert [(p.memory_key, p.source_class) for p in asked.precedents] == [
+        (_precedent().memory_key, "imported"),
+        ("decision:other", ""),
+    ]
+    answer = asked.model_dump(mode="json")
+    fenced, count = fence_untrusted(answer, "0123abcd")
+    copied, written = fenced["precedents"]
+    for field in ("scenario", "outcome", "decision_maker"):
+        assert copied[field].startswith(f"<<data {field} 0123abcd>>")
+    assert written == answer["precedents"][1] and count == 3
+
+
 async def test_the_same_question_with_other_options_keeps_its_score(world: World) -> None:
     # Recorded under this question's key, but choosing an option this ask does not offer.
     world.precedents = [_precedent(outcome="Build from source")]

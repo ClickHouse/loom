@@ -247,6 +247,39 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(queue: 
     assert (served.category, served.sensitivity) == ("release", "high")
 
 
+async def test_a_copied_decision_names_its_class_so_its_text_and_turns_are_fenced(
+    queue: _Queue,
+) -> None:
+    """A decision whose row was copied from outside Loom serves that class on its queue row,
+    so the MCP fence wraps its outcome, its scenario and the turns around its quote; a row
+    of any other class names none."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    row = queue.add(1)
+    queue.maps[(NS, "zoom://m1", 2)] = _map()
+    queue.texts[(NS, "zoom://m1", 2)] = TEXT
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    (served,) = (await _list()).rows
+    assert served.source_class == ""
+    queue.heads[str(row.memory_id)] = row.model_copy(update={"source_class": "external"})
+    (served,) = (await _list()).rows
+    assert served.source_class == "external"
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, "0123abcd")
+    (got,) = fenced["rows"]
+    for field in ("outcome", "scenario"):
+        assert got[field].startswith(f"<<data {field} 0123abcd>>")
+    assert got["quote"]["turn_after"].startswith("<<data turn_after 0123abcd>>")
+
+
 async def test_a_sensitive_decision_offers_no_review_that_needs_its_hash(queue: _Queue) -> None:
     row = queue.add(1, caller_item=True)
     queue.writer = True

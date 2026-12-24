@@ -99,6 +99,9 @@ def fence_block(kind: str, label: str, text: str, nonce: str) -> str:
 # The opening marker line of a `data` block (`fence_block`) under a nonce `new_nonce`
 # drew, with the line break after it; the nonce captured.
 DATA_FENCE_OPEN: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ ([0-9a-f]{{{NONCE_CHARS}}})>>\n")
+# The opening marker of a `data` block wherever it sits: an answer holding a line its op
+# fenced already (`fenced_line`) shows one though the transport fences nothing more.
+DATA_FENCE_MARK: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ [0-9a-f]{{{NONCE_CHARS}}}>>")
 
 
 def fence(label: str, text: str, nonce: str) -> str:
@@ -182,13 +185,19 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
 # of it; and a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
 # hit's linked item, which the items that assert the link wrote, any of which may be
-# copied, and the edge keeps no class of them.
+# copied, and the edge keeps no class of them; and the text of the decision a document's
+# mark names (`DecisionPartOut`, under a mark part's `decision`) or a document rests on
+# (`RestsOnOut`, under `rests_on`), and of its successor, which is read from the
+# decisions' records, whose rows' class the read keeps no trace of, and any of which may
+# be copied.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
     "check_flags": frozenset({"suggestion"}),
     "edges": frozenset({"attributes"}),
     "edge": frozenset({"attributes"}),
+    "decision": frozenset({"scenario", "outcome", "successor_scenario"}),
+    "rests_on": frozenset({"scenario", "successor_scenario"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
@@ -202,8 +211,10 @@ UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
     {"repo_path", "matched_files", "local_path", "original_filename", "permalink"}
 )
-# The text a decision's writer chose (`DecisionRow`), fenced under the keys that hold a
-# decision row (`UNTRUSTED_FIELDS_UNDER`); not its key or category, which reads send back.
+# The text a decision's writer chose (`DecisionRow`, `QuestionPrecedent`, `QueueRow`),
+# fenced under the keys that hold such a row (`UNTRUSTED_FIELDS_UNDER`); not its key or
+# category, which reads send back. An erasure preview's decisions quote their outcome
+# alone (`SpeakerQuotingDecision`, `SpeakerNamingDecision`).
 _DECISION_TEXT: Final = frozenset(
     {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome", "decision_maker"}
 )
@@ -219,8 +230,11 @@ _DECISION_TEXT: Final = frozenset(
 # writers chose, kept to a name's characters but up to 60 of them; what a source
 # profile's preview quotes of a copied item (`PreviewItem`): the text around an
 # extractor's match, the passage a strip rule removes and the author of a machine block;
-# and the text of a copied decision (`DecisionRow`) a run's decisions, a precedent search
-# or a chain's seed serve (`_DECISION_TEXT`).
+# and the text of a copied decision a run's decisions, a precedent search (as
+# `decision.precedents` and `question.ask` serve it), a chain's seed, the review queue's
+# rows or an erasure preview's decisions serve (`_DECISION_TEXT`), and the turns around
+# the quote a review queue's row shows of the document it was mined from
+# (`QueueQuote.turn_before`, `.turn_after`).
 # Not every `name` or `revision`: a source's, a coverage note's or a code place's name is
 # Loom's, and so is a document's revision number.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
@@ -235,6 +249,10 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
+    "rows": frozenset({"scenario", "outcome"}),
+    "quote": frozenset({"turn_before", "turn_after"}),
+    "decisions_quoting": frozenset({"outcome"}),
+    "decisions_naming": frozenset({"outcome"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import authz
-from server.code.api.models_common import CodeDecisionRef
+from server.code.api.models_common import DECISION_LINE_CHARS, CodeDecisionRef
 from server.code.api.models_history import CodeBlameRangeInput, CodeWhyOutput, WhyPr
 from server.code.app import at_commit, run_links
 from server.code.app.blame import handle_code_blame_range
@@ -362,7 +362,7 @@ async def _related(org: str, trunk: str, path: str) -> list[CodeDecisionRef] | N
             memory_key=str(d["memory_key"]),
             namespace=trunk,
             kind=row_kind(d),
-            line=str(d.get("line") or ""),
+            line=str(d.get("line") or "")[:DECISION_LINE_CHARS],
         )
         for d in read.served
     ]

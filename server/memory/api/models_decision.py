@@ -436,6 +436,9 @@ class QueueRow(DecisionTrustOut):
     namespace: str
     # The decision's key; sent as memory_key, it lists this decision alone.
     memory_key: str
+    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
+    # fences as data; '' otherwise.
+    source_class: str = ""
     # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
     # are '', its check_flags and more_quotes are empty, its quote keeps who said it, when
     # and its link with text '' and no turns or spans, and the reviews naming the hash are

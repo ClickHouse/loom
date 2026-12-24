@@ -149,8 +149,8 @@ class CodeDecisionRef(BaseModel):
     # path-linked row.
     namespace: str
     kind: Literal["decision", "constraint"] = "decision"
-    # The row's line as `memory.for_file` lays it out (a run's: `scenario -> outcome`), at
-    # most 300 characters. Copied text on it is fenced on every transport, fence included.
+    # The row's line as `memory.for_file` lays it out (a run's: `scenario -> outcome`), cut
+    # at 300 characters. Copied text on it is fenced on every transport, fence included.
     line: Annotated[str, CONTENT] = Field(default="", max_length=DECISION_LINE_CHARS)
     via: Literal["path", "run"] = "path"
     # The run that recorded it; '' for a path-linked row.
