@@ -33,7 +33,7 @@ import pytest
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core.errors import NotFoundError
+from server.core.errors import AuthInsufficientError, NotFoundError
 from server.erasure.app import saga_steps
 from server.erasure.store import steps_item_links
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
@@ -58,6 +58,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import sources as sources_store
 from server.memory.domain.provenance import pipeline_actor
+from server.observability import invocation
 from server.operations.base import Role
 from server.settings import settings
 from tests.integration._in_process import drain, stores
@@ -107,6 +108,8 @@ INLINE_V2 = SourceProfile.model_validate(
     }
 )
 URI = "https://tracker.example.com/acme/41"
+# The person who samples and labels, whose erasure finds their labels.
+LABELLER = "ops@example.com"
 TEXT = "The deploy failed with error 62."
 NOBODY = "0" * 16
 
@@ -226,9 +229,18 @@ async def _due(org: str) -> list[Any]:
 async def _audit(
     org: str, ns: str, extractor: str = ERROR_CODES["id"], **args: Any
 ) -> KnowledgeLinksAuditOutput:
-    """`knowledge.links.audit` of an inline extractor, as an admin of `org` in `ns`."""
+    """`knowledge.links.audit` of an inline extractor, as a person who administers `org`
+    in `ns`, on their own HTTP call: only a person samples and labels."""
     body = KnowledgeLinksAuditInput(org=org, namespace=ns, source=NAME, extractor=extractor, **args)
-    return await _as(org, ns, lambda: link_audits.handle_knowledge_links_audit(body))
+    person = AuthInfo(
+        subject=LABELLER, org=org, namespaces=(ns,), roles=(Role.ADMIN,), is_service_account=False
+    )
+    token = current_auth_var.set(person)
+    try:
+        with invocation.bind({"transport": "http"}):
+            return await link_audits.handle_knowledge_links_audit(body)
+    finally:
+        current_auth_var.reset(token)
 
 
 async def _tickets(org: str, **args: Any) -> KnowledgeLinksAuditOutput:
@@ -262,6 +274,36 @@ async def test_an_admin_samples_and_labels_a_link(ch_client: Any, gate_open: Non
     assert sample.span is not None and sample.span.text == "error 62"
     assert (labelled.labels, labelled.correct, labelled.unlabelled) == (1, 1, 0)
     assert again.samples == [] and again.correct == 1
+
+
+async def test_a_service_account_admin_is_refused_samples_and_labels(
+    ch_client: Any, gate_open: None
+) -> None:
+    """An agent's admin token over HTTP is refused sample and label before any read, so
+    nothing is drawn and no label is written; status, counts alone, answers it. Fails
+    when a token that stands for no person is shown item text or labels a link."""
+    org = unique_org("audit-agent")
+    async with stores():
+        src = await _source(ch_client, org, NS)
+        await _synced(src)
+        refused = []
+        for args in (
+            {"action": "sample", "count": 5},
+            {"action": "label", "sample_id": NOBODY, "label": "correct"},
+        ):
+            body = KnowledgeLinksAuditInput(
+                org=org, namespace=NS, source=NAME, extractor=ERROR_CODES["id"], **args
+            )
+            with invocation.bind({"transport": "http"}), pytest.raises(AuthInsufficientError) as e:
+                await _as(org, NS, lambda b=body: link_audits.handle_knowledge_links_audit(b))
+            refused.append(e.value.extra)
+        status_body = KnowledgeLinksAuditInput(
+            org=org, namespace=NS, source=NAME, extractor=ERROR_CODES["id"]
+        )
+        status = await _as(org, NS, lambda: link_audits.handle_knowledge_links_audit(status_body))
+        rows = await _rows(ch_client, org)
+    assert refused == [{"reason": "person_only", "refused_action": "link_audit"}] * 2
+    assert (status.labels, status.unlabelled) == (0, 0) and rows == []
 
 
 async def test_knowledge_links_audit_out_of_reach_answers_as_missing(
@@ -447,7 +489,7 @@ async def test_erasure_removes_labels(ch_client: Any, gate_open: None) -> None:
         labelled = drawn.samples[0].sample_id
         await _tickets(org, action="label", sample_id=labelled, label="correct")
         before = await _rows(ch_client, org)
-        await saga_steps._step_delete_link_audits_by_user(org, "ops@example.com")
+        await saga_steps._step_delete_link_audits_by_user(org, LABELLER)
         after_user = await _rows(ch_client, org)
         await steps_item_links.delete_audits_by_namespace(org, NS)
         after_namespace = await _rows(ch_client, org)

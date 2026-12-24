@@ -458,9 +458,9 @@ async def handle_knowledge_links_audit(
     the samples the caller may read, with label after labelling one. Sample and label
     show stored item text around each span, hidden passages too, so only a person takes
     them over HTTP (`document_rules.require_person`), refused before any read; status
-    answers counts alone, as `knowledge.source.list` does, to any namespace admin. Only
-    the version the profile runs now is sampled or labelled; sample and label wait for
-    every live replica to run the link writers."""
+    answers counts, the interval and the serving state, no item text, to any namespace
+    admin. Only the version the profile runs now is sampled or labelled; sample and label
+    wait for every live replica to run the link writers."""
     _check_args(input)
     if input.action != "status":
         document_rules.require_person("link_audit")

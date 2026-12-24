@@ -15,8 +15,9 @@ setter's name.
 A person is a `human:` actor (`review_actor`, `document_review.is_person`): protection
 holds agents' writes only. The acts only a person may take (changing protection, Agent
 drafts or a collection's document rules, deciding a draft, reading hidden text with
-`include_hidden`, choosing the hidden passages agents read with `hidden_visible`) pass
-one test, `require_person`: the acting actor is a person and the call came over HTTP.
+`include_hidden`, choosing the hidden passages agents read with `hidden_visible`,
+drawing and labelling link-audit samples) pass one test, `require_person`: the acting
+actor is a person and the call came over HTTP.
 """
 
 from __future__ import annotations

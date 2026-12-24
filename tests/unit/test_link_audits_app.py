@@ -36,8 +36,6 @@ from typing import Any
 
 import pytest
 
-from server.auth.context import current_auth_var
-from server.auth.jwt import AuthInfo
 from server.core import ch_params, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
@@ -81,10 +79,10 @@ from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.link_audits import Position
-from server.observability import degradations, invocation
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit.principals import acting_as
+from tests.unit.principals import acting_as, over_http, principal
 
 ORG, NS = "acme", "eng"
 SRC = KnowledgeSource(ORG, NS, "tickets", "linear", "11111111-2222-4333-8444-000000000001")
@@ -113,10 +111,10 @@ C = "https://tracker.example.com/OPS/3"
 TARGET = "https://tracker.example.com/OPS/7"
 AT = datetime(2026, 12, 1, 9, 0)
 # A namespace admin who is a person, and an agent's service token with the same role.
-PERSON = AuthInfo(
-    subject="ops@acme.com", org=ORG, namespaces=(NS,), roles=(Role.ADMIN,), is_service_account=False
+PERSON = principal(
+    Role.ADMIN, org=ORG, namespaces=(NS,), subject="ops@acme.com", service_account=False
 )
-AGENT = dataclasses.replace(PERSON, subject="sa:triage", is_service_account=True)
+AGENT = principal(Role.ADMIN, org=ORG, namespaces=(NS,))
 # Another mirrored source of the namespace, whose copies share the mirror.
 OTHER_MIRRORED_ID = "11111111-2222-4333-8444-000000000004"
 
@@ -401,13 +399,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     link_audits._arms.clear()
     w = World()
     w.install(monkeypatch)
-    token = current_auth_var.set(PERSON)
-    try:
-        # A person's own call over HTTP, as the dashboard makes it.
-        with invocation.bind({"transport": "http"}):
-            yield w
-    finally:
-        current_auth_var.reset(token)
+    # A person's own call over HTTP, as the dashboard makes it.
+    with acting_as(PERSON), over_http():
+        yield w
 
 
 def _input(**kw: Any) -> KnowledgeLinksAuditInput:
@@ -882,14 +876,20 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
 _NO_ITEMS = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.OWN)
 
 
-def _left_out(world: World, how: str) -> contextlib.AbstractContextManager[None]:
-    """A call whose read plan binds none of the mirrored source's copies: under a per-item
-    scope that serves no item (`include_per_item` false or "own"), or with the plan
-    binding another source of the same mirror alone."""
+@contextlib.contextmanager
+def _left_out(world: World, how: str) -> Iterator[None]:
+    """Inside the block, a call whose read plan binds none of the mirrored source's
+    copies: under a per-item scope that serves no item (`include_per_item` false or
+    "own"), or with the plan binding another source of the same mirror alone."""
     if how == "no_items":
-        return per_item_scope.bound(_NO_ITEMS)
-    world.bound = {OTHER_MIRRORED_ID}
-    return contextlib.nullcontext()
+        with per_item_scope.bound(_NO_ITEMS):
+            yield
+        return
+    bound, world.bound = world.bound, {OTHER_MIRRORED_ID}
+    try:
+        yield
+    finally:
+        world.bound = bound
 
 
 @pytest.mark.parametrize("how", ["no_items", "other_source"])
@@ -918,7 +918,6 @@ async def test_a_mirrored_sample_is_withheld_unless_the_plan_binds_its_source(
     assert (world.starts_reads, world.candidate_calls, world.head_owners) == ([], [], [])
     assert world.inserted == [] and world.noted == [] and world.retained == []
 
-    world.bound = {MIRRORED.source_id}
     admitted = await link_audits.handle_knowledge_links_audit(_input(action="sample"))
     [shown] = admitted.samples
     assert shown.span is not None and shown.span.text == "OPS-7"
@@ -964,7 +963,7 @@ async def test_only_a_person_over_http_samples_or_labels(world: World) -> None:
                 await link_audits.handle_knowledge_links_audit(call)
             assert refused.value.extra == {"reason": "person_only", "refused_action": "link_audit"}
         status = await link_audits.handle_knowledge_links_audit(_input())
-    with invocation.bind({"transport": "mcp"}), pytest.raises(AuthInsufficientError):
+    with over_http(False), pytest.raises(AuthInsufficientError):
         await link_audits.handle_knowledge_links_audit(sample)
     assert (world.starts_reads, world.candidate_calls, world.head_owners) == ([], [], [])
     assert world.inserted == [] and world.read_owners == []

@@ -442,8 +442,10 @@ the change with a dry run and apply it with a new `version`; a shipped rule is n
 holding it inline, under its id, at a version above the shipped one. The admins' worklist
 lists each version that serves leads (`loom worklist --kind extractor_audit_due`), and
 `knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_pass` to an administrator. From a terminal, read the counts, draw five
-samples, and label one by the `sample_id` the draw answered:
+`labels_to_pass` to an administrator. `sample` and `label` take a person's own
+`loom login` session; an agent's or a service token gets 403 `person_only`. From a
+terminal, read the counts, draw five samples, and label one by the `sample_id` the draw
+answered:
 
 ```bash
 loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs
