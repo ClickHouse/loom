@@ -1850,7 +1850,7 @@ predates `links` names the field in `ignored_args` and answers no graph.
 
 A build whose derive reads the text a read serves stamps a `text` part on each
 derivation record it writes (`text=served`), and reads a record without one as behind,
-only once every live replica runs migration 380 (`SERVED_TEXT_MIGRATION`), which holds
+only once every live replica runs migration 381 (`SERVED_TEXT_MIGRATION`), which holds
 no statement (`item_links_write.served_open`, whose answer each process keeps 30
 seconds). Until then it digests a profile as an earlier build does, so neither marks the
 other's records behind, and a derive the earlier build runs can still link, mention or
@@ -1870,7 +1870,7 @@ none. Once the gate reopens, the sources' laps already target the part, so the p
 check starts no lap. The repair check of each idle source, at most an hour later, finds
 a live item behind on the part alone (`item_derive.behind_on_alone`) and starts a
 catch-up lap, which derives each such item again; a sync turn of a source whose turns
-compare their copies may derive one first ([rule 747](rolling-upgrades.md#the-rules)).
+compare their copies may derive one first ([rule 749](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

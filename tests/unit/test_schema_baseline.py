@@ -462,7 +462,7 @@ def test_the_journal_files() -> None:
         "378_notion_workspace_gate.sql",
         "379_entity_pairs.sql",
         "380_speaker_scope_versions_gate.sql",
-        "380_served_text_derive_gate.sql",
+        "381_served_text_derive_gate.sql",
     ]
 
 

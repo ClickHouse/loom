@@ -17550,8 +17550,8 @@ in ClickHouse as before.
      `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
      this rule.
 
-747. **A derive reads the text a read serves, and every item is derived again once the
-     fleet does** (`380_served_text_derive_gate.sql`, no statement;
+749. **A derive reads the text a read serves, and every item is derived again once the
+     fleet does** (`381_served_text_derive_gate.sql`, no statement;
      `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
      values from the text a read serves of it, without the hidden passages a read leaves
      out (`item_links_write.served_text`), and its key outputs read that text with no
