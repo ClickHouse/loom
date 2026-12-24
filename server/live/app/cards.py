@@ -952,7 +952,7 @@ class LiveCards:
             ops = await _admitted(reach, row.namespace, active, seen)
             out.append(
                 CatalogCard(
-                    type="registration",
+                    type=self.card_type,
                     name=row.source_name,
                     namespace=row.namespace,
                     kind=f"live_{row.engine}",

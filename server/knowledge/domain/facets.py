@@ -54,6 +54,8 @@ FacetType = Literal[
 ]
 # The value types, in the order of the stored Enum8.
 VALUE_TYPES: Final[tuple[str, ...]] = get_args(FacetType)
+# A person's address: a namespace may deny counting and grouping by a field of this type.
+PERSON_TYPE: Final[FacetType] = "person"
 FIELD_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
 RULE_ID_PATTERN: Final = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 # A block or strip rule's id, at most 58 characters so a trust entry's `rule` names a

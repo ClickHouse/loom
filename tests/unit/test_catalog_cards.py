@@ -46,7 +46,6 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.catalog_sets import SetsRead
-from server.knowledge.domain import composites as composite_dom
 from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
@@ -67,7 +66,7 @@ from server.knowledge.store.catalog import stat_row
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
-from tests.fixtures.composite_decl import composite_decl
+from tests.unit.test_composite_cards import _row as composite_row
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
@@ -913,19 +912,27 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
             state="current",
         )
 
-    class _Provider:
+    class _Registrations:
+        card_type = "registration"
+
         async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
-            return [
-                card("repository_set", "api"),
-                card("registration", "aaa"),
-                card("registration", "elsewhere", OTHER),
-            ]
+            return [card(self.card_type, "aaa"), card(self.card_type, "elsewhere", OTHER)]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
+
+    class _Sets:
+        card_type = "repository_set"
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            return [card(self.card_type, "api")]
 
         async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
             return []
 
     monkeypatch.setattr(catalog, "_providers", [])
-    catalog.register_provider(_Provider())
+    catalog.register_provider(_Sets())
+    catalog.register_provider(_Registrations())
     out = _ask()
     assert [(c.type, c.name) for c in out.sources] == [
         ("source", "chat"),
@@ -1049,20 +1056,7 @@ def _unverified_composite(world: _World, monkeypatch: pytest.MonkeyPatch) -> lis
     """The live provider and the composite provider registered, with an approved
     composite `weekly` in NS, whose reach the reader's grant cannot verify; the names each
     read of the composites asked for."""
-    decl = composite_dom.parse({**composite_decl(), "name": "weekly"}, max_parts=16)
-    at = WRITTEN.replace(tzinfo=None)
-    row = composite_store.CompositeRow(
-        org=ORG,
-        namespace=NS,
-        name="weekly",
-        digest=composite_dom.digest(decl),
-        description=decl.description,
-        declaration=composite_dom.declaration_json(decl),
-        state="approved",
-        set_at=at,
-        approved_at=at,
-        version=1,
-    )
+    row = composite_row(NS, "weekly", "approved")
     asked: list[list[str]] = []
 
     async def serving(
@@ -1096,13 +1090,13 @@ def test_a_card_look_up_asks_only_the_provider_of_its_type(
     assert notes == ["identity: composite_reach_unverified"] and asked == [["weekly"]]
 
 
-def test_a_card_write_stores_a_call_of_a_registration_a_composite_shares_the_name_of(
+def test_the_example_check_takes_a_call_of_a_registration_a_composite_shares_the_name_of(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a card write answers 503, to retry, for an example's call of a
-    registration address no card is shown at, because a composite of that name lies in
-    a namespace whose reach could not be verified: the registration's absence is
-    certain, so the call reads a document, which takes the field. A call of the
+    """Fails when the check of a card write's example call (`check_shown`) answers 503, to
+    retry, for a call of a registration address no card is shown at, because a composite
+    of that name lies in a namespace whose reach could not be verified: the registration's
+    absence is certain, so the call reads a document, which takes the field. A call of the
     composite's address still answers 503."""
     _unverified_composite(world, monkeypatch)
 

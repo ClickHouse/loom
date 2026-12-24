@@ -324,7 +324,17 @@ process.
   `stated_dates_only=`; `memory.get` also takes `version=`, and `memory.list` pages by
   `cursor=`. With a time field `get` and `get_by_id`
   return the whole answer, never `None`: read `verdict` and `coverage`
-  ([past-time reads](../features/memory/past-time-reads.md)). An answer to such a
+  ([past-time reads](../features/memory/past-time-reads.md)):
+
+  ```python
+  from datetime import datetime, timedelta, timezone
+
+  moment = datetime.now(timezone.utc) - timedelta(days=1)
+  answer = await bot.memory.get("deploy_window", known_as_of=moment)
+  print(answer["verdict"], answer["coverage"]["summary"])
+  ```
+
+  An answer to such a
   request whose `coverage` has no `clock` raises `PastTimeNotAnswered` (`.fields` names
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
@@ -336,6 +346,7 @@ process.
   answers `fresh` (its state at its source now, never stored) or `fresh_unavailable`, and
   an answer from a server that did not apply it raises `NotAppliedError`
   ([reading a document from its source now](../features/knowledge.md#reading-a-document-from-its-source-now)).
+
 - **Live operations.** `agent.live.query(calls=[...])` runs the approved operations of the
   live sources the Agent's token reads, in parallel, each call an operation's address with
   its `params`; `handle=` with `offset=`, `limit=` or `reduce=` reads a stored result
