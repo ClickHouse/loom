@@ -7,9 +7,11 @@ one agent's memory, in batches of at most 200 that a stopped run continues.
 
 Each line of the file is one JSON object: an item the other system distilled. A row
 takes `value`, the item's text, and optionally `tags`, `valid_at` (when the source first
-knew it, ISO 8601; a time with no zone is read as UTC), `source_trace` (its id or path
-there), `category` and `sensitivity`: the fields of an entry of memory.import, under its
-bounds. Blank lines are skipped.
+knew it), `valid_to` (when it stops being true), `source_trace` (its id or path there),
+`category` and `sensitivity`: the fields of an entry of memory.import, under its bounds.
+Both times are ISO 8601 between 1970 and 2106, a time with no zone is read as UTC, and
+`valid_to` is after `valid_at` to the second, as the server stores them. Blank lines are
+skipped.
 
 The whole file is checked before anything is sent. A line that is not such an object, a
 key outside that list, a value past a bound, a source trace memory.import refuses (one
@@ -35,7 +37,9 @@ the batch in flight is sent again under its key, which the server answers as bef
 once its first send is done, so no row is stored twice. An import of a file the
 checkpoint says was imported to the same server and identity prints that import's
 counts and sends nothing; with the checkpoint deleted, the file is imported again and
-stores nothing new.
+stores nothing new. When a row carries `valid_to`, the first batch that does is sent as a
+dry run before anything is written: a server that would store the rows with no end stops
+the command there.
 
 Progress and refusals go to standard error. The summary goes to standard output: the
 counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
@@ -74,6 +78,7 @@ from loom.cli_docs import _escaped
 from loom.cli_output import (
     FAILURES,
     THEN_RETRY,
+    not_applied_line,
     notes,
     option,
     print_notes,
@@ -84,7 +89,7 @@ from loom.cli_output import (
     stored_without,
     utc_minute,
 )
-from loom.errors import IdempotentInProgress
+from loom.errors import IdempotentInProgress, NotAppliedError
 from loom.pointers import redact_secrets
 
 OP: Final = "memory.import"
@@ -98,11 +103,15 @@ TAG_CHARS: Final = 256
 TRACE_MAX: Final = 512
 CATEGORY_MAX: Final = 256
 SENSITIVITIES: Final = ("", "low", "medium", "high")
+# The times a record's DateTime columns hold, in UTC: from the epoch to 2^32 seconds after.
+TIME_MIN: Final = datetime(1970, 1, 1, tzinfo=UTC)
+TIME_END: Final = datetime(2106, 2, 7, 6, 28, 16, tzinfo=UTC)
 # The op's default for each field of an entry but its value: the op reads a row that gives
 # one as the row without it.
 ROW_DEFAULTS: Final[Mapping[str, Any]] = {
     "tags": [],
     "valid_at": None,
+    "valid_to": None,
     "source_trace": "",
     "category": "",
     "sensitivity": "",
@@ -112,6 +121,7 @@ ROW_KEYS: Final = ("value", *ROW_DEFAULTS)
 # Loom's own writes stamp, and the marker of a moved row's lineage.
 RESERVED_TRACES: Final = (
     "memory.delete_version:",
+    "memory.withdraw_version:",
     "copy_rule:",
     "correction:",
     "amend:",
@@ -209,6 +219,11 @@ class ImportPlan:
     def entries(self, i: int) -> list[dict[str, Any]]:
         return [row.entry for row in self.batches[i]]
 
+    def first_ending(self) -> int | None:
+        """The first batch a row of which carries `valid_to`, None when none does."""
+        ending = (i for i, b in enumerate(self.batches) if any("valid_to" in r.entry for r in b))
+        return next(ending, None)
+
     def batch_sha256(self, i: int) -> str:
         """The SHA-256 of the canonical JSON of batch `i`'s entries."""
         body = b"[" + b",".join(row.canonical for row in self.batches[i]) + b"]"
@@ -244,19 +259,25 @@ def _check_text(entry: Mapping[str, Any], key: str, chars: int) -> None:
         raise ValueError(f"{key} is {len(given)} characters; the most is {chars}")
 
 
-def _instant(at: object) -> str:
-    """`at`, an ISO 8601 time, as UTC with its offset, which the server reads as the same
-    instant. The text is not sent as written: the server reads an all-digit date as Unix
-    time and refuses ISO 8601's reduced forms, both of which Python parses."""
+def _instant(entry: Mapping[str, Any], key: str) -> datetime | None:
+    """`entry[key]`, an ISO 8601 time, as UTC to the second, the instant the server stores;
+    None when it is not given. The text is not sent as written: the server reads an
+    all-digit date as Unix time and refuses ISO 8601's reduced forms, both of which Python
+    parses. Raises ValueError for a time the server refuses."""
+    at = entry.get(key)
+    if at is None:
+        return None
     if not isinstance(at, str):
-        raise ValueError("valid_at must be an ISO 8601 time")
+        raise ValueError(f"{key} must be an ISO 8601 time")
     try:
         parsed = datetime.fromisoformat(at)
         # The server reads a time with no zone as UTC.
         utc = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
     except (ValueError, OverflowError):
-        raise ValueError("valid_at must be an ISO 8601 time") from None
-    return utc.isoformat()
+        raise ValueError(f"{key} must be an ISO 8601 time") from None
+    if not TIME_MIN <= utc < TIME_END:
+        raise ValueError(f"{key} must fall between 1970 and 2106")
+    return utc.replace(microsecond=0)
 
 
 def _check_trace(trace: str) -> None:
@@ -289,8 +310,12 @@ def _entry(line: str) -> dict[str, Any]:
     _check_text(entry, "category", CATEGORY_MAX)
     if entry.get("sensitivity", "") not in SENSITIVITIES:
         raise ValueError(f"sensitivity is one of {', '.join(repr(s) for s in SENSITIVITIES)}")
-    if entry.get("valid_at") is not None:
-        entry["valid_at"] = _instant(entry["valid_at"])
+    start, end = _instant(entry, "valid_at"), _instant(entry, "valid_to")
+    if start is not None and end is not None and end <= start:
+        raise ValueError("valid_to must be after valid_at")
+    for key, at in (("valid_at", start), ("valid_to", end)):
+        if at is not None:
+            entry[key] = at.isoformat()
     # Without the fields given as their default, so that a repeat spelling one out is a
     # repeat, as the op reads it.
     return {k: v for k, v in entry.items() if k not in ROW_DEFAULTS or v != ROW_DEFAULTS[k]}
@@ -703,8 +728,14 @@ async def send(
         body["dry_run"] = True
     try:
         out = await _call(agent, args, body, key)
+    except NotAppliedError as e:
+        # A field of each entry the server dropped without naming it, which the SDK reads
+        # from the answer. A dry run stored nothing, whatever `e.stored` says.
+        then = THEN_RETRY if dry_run else stored_without(e.fields, "the batch")
+        print(not_applied_line(e.fields, then), file=sys.stderr)
+        return {}, False
     except FAILURES as e:
-        report(COMMAND, e)
+        report(COMMAND, e, args)
         return None
     # A run's batch stands without the field, so its line never asks to send it again. A
     # run sends `entries` alone, so the body's fields are the ones its line can name.
@@ -823,13 +854,13 @@ async def preview(agent: Any, args: argparse.Namespace, p: ImportPlan) -> int:
     return 0
 
 
-def _recorded(path: Path, cp: Checkpoint) -> bool:
+def _recorded(args: argparse.Namespace, path: Path, cp: Checkpoint) -> bool:
     """Whether `cp` was written to `path`, readable by its owner alone; the reason on
     standard error when it was not."""
     try:
         write_atomic(path, cp.to_bytes(), mode=0o600)
     except OSError as e:
-        report(COMMAND, e)
+        report(COMMAND, e, args)
         return False
     return True
 
@@ -855,6 +886,14 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
         finish(args, p, tally, lines, complete=True, checkpoint=path)
         return 0
     if cp.next_batch == 0:
+        # A server a release behind drops each entry's `valid_to` and stores the row with no
+        # end: a dry run of the first batch that sends one stops it before any write.
+        first = p.first_ending()
+        if first is not None:
+            answered = await send(agent, args, p, first, dry_run=True)
+            if answered is None or not answered[1]:
+                finish(args, p, tally, (), complete=False, checkpoint=None)
+                return 1
         try:
             write_atomic(path, cp.to_bytes(), mode=0o600)
         except OSError as e:
@@ -877,11 +916,11 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
         # again under its key; its counts and refused rows are reported once recorded.
         folded, refused = tally.fold(p.batches[i], out, dry_run=False)
         cp = cp.after(i + 1, folded)
-        if not _recorded(path, cp):
+        if not _recorded(args, path, cp):
             return _stopped(args, p, tally, path)
         tally = folded
         _progress(i, p, tally, refused, dry_run=False)
-    if not _recorded(path, cp.after(len(p.batches), tally, complete=True)):
+    if not _recorded(args, path, cp.after(len(p.batches), tally, complete=True)):
         return _stopped(args, p, tally, path)
     lines = [*summary(p, tally, dry_run=False), *next_steps(args)]
     finish(args, p, tally, lines, complete=True, checkpoint=path)

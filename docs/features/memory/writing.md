@@ -789,10 +789,11 @@ loom memory import --namespace team --agent bot --file notes.jsonl --resume
 ```
 
 The file holds one JSON object per line, blank lines skipped. A row takes the fields of an
-entry: `value` (required), `tags`, `valid_at`, `source_trace`, `category` and
-`sensitivity`, under the same bounds. `valid_at` is an ISO 8601 time, and a time with no
-zone is read as UTC; the command sends it in UTC with its offset. `--agent` is required;
-`--user-id` defaults to `-`.
+entry: `value` (required), `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and
+`sensitivity`, under the same bounds. `valid_at` and `valid_to` are ISO 8601 times between
+1970 and 2106, a time with no zone is read as UTC, and `valid_to` must be after `valid_at`
+to the second; the command sends each in UTC to the second with its offset, as the server
+stores it. `--agent` is required; `--user-id` defaults to `-`.
 
 Before anything is sent, the command checks every line:
 
@@ -802,8 +803,8 @@ Before anything is sent, the command checks every line:
   other fields, since the item's key comes from its text and the later row's fields would
   be lost. The command prints each line's number and what is wrong, never the row's text.
 - A row that repeats an earlier row counts as a duplicate and is not sent. A field given as
-  the op's default (empty `tags`, a null `valid_at`, an empty text) counts as left out, as
-  the op reads it.
+  the op's default (empty `tags`, a null `valid_at` or `valid_to`, an empty text) counts as
+  left out, as the op reads it.
 - A row whose value, tags, source trace or category holds a credential (a token, a private
   key, a password in a link) is held. The command never sends it and lists its line under
   `secret holds`, with the same patterns the coding-agent plugins redact.
@@ -826,6 +827,13 @@ again after each wait for up to two minutes until it gets the first send's answe
 other failure ends after the SDK's own retries. Within the server's 24-hour idempotency
 window the server replays that answer, and after it the rows' text keys answer `skipped`
 (`unchanged`). Either way no row is stored twice.
+
+A server a release behind drops each entry's `valid_to` and stores the row with no end. So
+when a row carries `valid_to`, a new import first sends the first batch that does as a dry
+run: a server that answers without applying it stops the command with exit 1 before
+anything is written. A batch that a replica a release behind writes later in the import,
+during a rolling upgrade, stops it the same way, and the checkpoint does not record that
+batch.
 
 The checkpoint decides what a run may do. The same import is the same file, server, org,
 namespace, agent and user id, cut into the same batches:

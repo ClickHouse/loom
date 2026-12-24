@@ -1,7 +1,7 @@
 """`loom memory import` end to end, run as a subprocess against the server under test: an
 import killed mid-run and continued with `--resume` stores each row once with its tags,
-sensitivity, valid_at and source trace, a dry run writes nothing, and rows land only in
-the namespace `--namespace` names."""
+sensitivity, valid_at, valid_to and source trace, a dry run writes nothing, and rows land
+only in the namespace `--namespace` names."""
 
 from __future__ import annotations
 
@@ -62,6 +62,11 @@ def _rows(n: int) -> list[dict[str, Any]]:
     ]
 
 
+def _column(at: str | None) -> str | None:
+    """An ISO 8601 UTC time as `toString(t, 'UTC')` prints it."""
+    return None if at is None else at.replace("T", " ").removesuffix("Z")
+
+
 def _write(path: Path, rows: Iterable[dict[str, Any]]) -> Path:
     path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     return path
@@ -102,7 +107,9 @@ def test_a_killed_import_resumes_and_stores_each_row_once(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any, tmp_path: Path
 ) -> None:
     ns = _ns()
-    rows = _rows(ROWS)
+    # Each third row ends, so the import sends the first batch as a dry run before any write.
+    end = {"valid_to": "2030-01-01T00:00:00Z"}
+    rows = [{**row, **end} if i % 3 == 0 else row for i, row in enumerate(_rows(ROWS))]
     path = _write(tmp_path / "store.jsonl", rows)
     checkpoint = Path(f"{path}.loom-import.json")
     env = _env(control_plane_url, mint_test_token(org=ORG, namespaces=[ns]), tmp_path)
@@ -138,18 +145,18 @@ def test_a_killed_import_resumes_and_stores_each_row_once(
     assert tuple(keys[0]) == (ROWS, ROWS)
     sample = {_key(r["value"]): r for r in rows[:: ROWS // 24]}
     stored = ch_client.query(
-        "SELECT memory_key, tags, sensitivity, toString(valid_at, 'UTC'), source_trace, "
-        "source_class FROM loom.memory FINAL "
+        "SELECT memory_key, tags, sensitivity, toString(valid_at, 'UTC'), "
+        "toString(valid_to, 'UTC'), source_trace, source_class FROM loom.memory FINAL "
         "WHERE org = {o:String} AND namespace = {n:String} AND memory_key IN {k:Array(String)}",
         parameters={"o": ORG, "n": ns, "k": list(sample)},
     ).result_rows
     assert len(stored) == len(sample)
-    for key, tags, sensitivity, valid_at, trace, source_class in stored:
+    for key, tags, sensitivity, valid_at, valid_to, trace, source_class in stored:
         row = sample[key]
         # The server adds its own labels after the row's tags, such as `sensitivity:medium`.
         assert list(tags[: len(row["tags"])]) == row["tags"]
         assert sensitivity == row["sensitivity"]
-        assert valid_at == row["valid_at"].replace("T", " ").removesuffix("Z")
+        assert (valid_at, valid_to) == (_column(row["valid_at"]), _column(row.get("valid_to")))
         assert (trace, source_class) == (row["source_trace"], "imported")
 
 

@@ -1,7 +1,8 @@
 """`loom memory import` (the Python SDK's command) against a fake `memory.import` that
 stores each entry under its text key, answers a key it holds `skipped` (`unchanged`),
 replays the answer of an Idempotency-Key sent again with the same body and answers 409
-for another body.
+for another body. As a replica a release behind, it drops each entry's `valid_to` and
+answers no `valid_to_written`.
 
 These tests fail when a batch holds more than 200 rows or shares a key, a dry run writes
 a row or a checkpoint, a resume sends a batch the checkpoint recorded, sends the batch in
@@ -10,8 +11,9 @@ or continues batches cut another way, a stopped import counts or reports a batch
 checkpoint does not record, a checkpoint of another import (another server, identity or
 cut of the file) is taken for this one, or blocks it once finished or with no batch
 recorded, a row is stored twice or without its tags, sensitivity, valid_at and source
-trace, a valid_at is sent in a form the server reads as another time, a repeat the op
-reads as the same entry stops the file, a row holding a credential or a row's text
+trace, a valid_at is sent in a form the server reads as another time, a time the op
+refuses is sent, a row with a valid_to is written by a server that drops it, a repeat
+the op reads as the same entry stops the file, a row holding a credential or a row's text
 reaches a request, the checkpoint or the output, a refused file or checkpoint sends a
 request, the command tells the person to delete a file it does not read as its
 checkpoint, a batch is sent past the SDK's attempts for any failure but an answer in
@@ -28,7 +30,7 @@ import json
 import re
 import stat
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,7 @@ from loom.cli_memory_import import (
 )
 from loom.pointers import redact_secrets
 from loom.retry import DEFAULT_RETRY_POLICY
+from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
 from server.memory.api import models_import
@@ -96,6 +99,8 @@ class _Server:
         # runs.
         self.busy = 0
         self.extra: dict[str, Any] = {}
+        # The requests, by their order from 0, a replica a release behind answers.
+        self.older: Container[int] = ()
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and request.url.path == "/v1/memory.import"
@@ -117,16 +122,19 @@ class _Server:
             if first != digest:
                 return httpx.Response(409, json={"detail": {"code": "IDEMPOTENT_CONFLICT"}})
             return httpx.Response(200, json=answer)
-        answer = {**self._import(body), **self.extra}
+        answer = {**self._import(body, older=len(self.sent) - 1 in self.older), **self.extra}
         MemoryImportOutput.model_validate(answer)
         self.answers[key] = (digest, answer)
         return httpx.Response(200, json=answer)
 
-    def _import(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _import(self, body: dict[str, Any], *, older: bool) -> dict[str, Any]:
         dry_run = bool(body.get("dry_run"))
         totals: Counter[str] = Counter()
         results = []
+        ended = 0
         for i, entry in enumerate(body["entries"]):
+            if older:
+                entry = {k: v for k, v in entry.items() if k != "valid_to"}
             key = import_key(entry["value"])
             outcome, reason = "written", ""
             if key in self.rows:
@@ -137,8 +145,14 @@ class _Server:
                 self.rows[key] = entry
                 self.stored[key] += 1
             totals[outcome] += 1
+            ended += outcome == "written" and "valid_to" in entry
             results.append({"index": i, "key": key, "outcome": outcome, "reason": reason})
-        return {"totals": {o: totals[o] for o in OUTCOMES}, "results": results, "dry_run": dry_run}
+        answer = {
+            "totals": {o: totals[o] for o in OUTCOMES},
+            "results": results,
+            "dry_run": dry_run,
+        }
+        return answer if older else {**answer, "valid_to_written": ended}
 
     def writes(self) -> list[tuple[dict[str, Any], str]]:
         return [(body, key) for body, key in self.sent if not body.get("dry_run")]
@@ -169,6 +183,13 @@ def _plain(n: int, start: int = 0) -> list[dict[str, Any]]:
         {"value": f"Runbook step {i} is owned by the platform team.", "tags": ["ops"]}
         for i in range(start, start + n)
     ]
+
+
+def _ending(n: int) -> list[dict[str, Any]]:
+    """`n` rows with tags, each from the 301st on with a `valid_to`: the first batch that
+    carries one is the second."""
+    end = {"valid_to": "2030-01-01T00:00:00Z"}
+    return [{**row, **end} if i >= 300 else row for i, row in enumerate(_plain(n))]
 
 
 def _write(path: Path, rows: Iterable[dict[str, Any]]) -> Path:
@@ -272,6 +293,30 @@ def test_the_command_refuses_the_source_traces_the_op_refuses() -> None:
         assert _refuses(cli_memory_import._check_trace, trace) == _refuses(
             delete_marks.caller_trace, trace
         ), trace
+
+
+def test_the_command_refuses_the_times_the_op_refuses() -> None:
+    times = [
+        None,
+        "1969-12-31T23:59:59Z",
+        "1970-01-01T00:00:00Z",
+        "1970-01-01T01:00:00+02:00",
+        "2025-03-14T08:00:00Z",
+        "2025-03-14T08:00:00.900",
+        "2025-03-14T08:00:01+00:00",
+        "2106-02-07T06:28:15Z",
+        "2106-02-07T06:28:16Z",
+    ]
+    for start in times:
+        for end in times:
+            entry = {"value": "a", "valid_at": start, "valid_to": end}
+            try:
+                models_import._MemoryImportEntry.model_validate(entry)
+            except ValidationError:
+                op_refuses = True
+            else:
+                op_refuses = False
+            assert _refuses(cli_memory_import._entry, json.dumps(entry)) == op_refuses, entry
 
 
 def test_the_command_is_named_in_the_server_cli_help() -> None:
@@ -402,8 +447,10 @@ def test_valid_at_is_sent_as_the_instant_the_server_reads(
         "2025-03-14T08": datetime(2025, 3, 14, 8, tzinfo=UTC),
         "2025-03-14T09:30:00+01:00": datetime(2025, 3, 14, 8, 30, tzinfo=UTC),
         "2025-03-14 08:45:00": datetime(2025, 3, 14, 8, 45, tzinfo=UTC),
+        # To the second, as the server stores it.
+        "2025-03-14T08:50:00.750Z": datetime(2025, 3, 14, 8, 50, tzinfo=UTC),
     }
-    rows = [{**row, "valid_at": at} for row, at in zip(_plain(4), given, strict=True)]
+    rows = [{**row, "valid_at": at} for row, at in zip(_plain(5), given, strict=True)]
     assert _import(capsys, _write(tmp_path / "store.jsonl", rows))[0] == 0
     [(body, _)] = server.sent
     sent = MemoryImportInput.model_validate(body).entries
@@ -638,6 +685,21 @@ def test_the_next_step_names_min_age_seconds_0(
         (['{"value": " "}'], "line 1: value must be text"),
         (['{"value": "a", "valid_at": "yesterday"}'], "line 1: valid_at must be an ISO 8601 time"),
         (['{"value": "a", "valid_at": 20250314}'], "line 1: valid_at must be an ISO 8601 time"),
+        (
+            ['{"value": "a", "valid_at": "1969-12-31T23:59:59Z"}'],
+            "line 1: valid_at must fall between 1970 and 2106",
+        ),
+        (
+            ['{"value": "a", "valid_to": "2106-02-07T06:28:16Z"}'],
+            "line 1: valid_to must fall between 1970 and 2106",
+        ),
+        (
+            [
+                '{"value": "a", "valid_at": "2025-03-14T08:00:00Z", '
+                '"valid_to": "2025-03-14T08:00:00.9Z"}'
+            ],
+            "line 1: valid_to must be after valid_at",
+        ),
         (['{"value": "a", "labels": []}'], "line 1: unknown key 'labels'; a row takes value,"),
         (
             ['{"value": "a", "source_trace": "correction:7:x"}'],
@@ -674,7 +736,14 @@ def test_a_repeat_that_gives_a_field_its_default_is_a_duplicate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server())
-    defaults = {"tags": [], "valid_at": None, "source_trace": "", "category": "", "sensitivity": ""}
+    defaults: dict[str, Any] = {
+        "tags": [],
+        "valid_at": None,
+        "valid_to": None,
+        "source_trace": "",
+        "category": "",
+        "sensitivity": "",
+    }
     rows = [{"value": "a"}, {"value": "a", **defaults}, {"value": "b", "tags": []}]
     code, out, _ = _import(capsys, _write(tmp_path / "store.jsonl", rows))
     assert code == 0 and "duplicates 1" in out.splitlines()
@@ -964,6 +1033,54 @@ def test_ignored_args_exit_1_before_the_checkpoint_records_the_batch(
     code, _, err = _import(capsys, path, "--dry-run")
     assert code == 1
     assert "not applied by this server: entries; try again after the upgrade" in err
+
+
+def test_a_valid_to_is_stored_after_a_dry_run_of_its_first_batch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    rows = _ending(450)
+    assert _import(capsys, _write(tmp_path / "store.jsonl", rows))[0] == 0
+    (probe, _), *writes = server.sent
+    assert probe["dry_run"] is True and probe["entries"] == writes[1][0]["entries"]
+    assert [body.get("dry_run") for body, _ in writes] == [None] * 3
+    for row in rows:
+        stored = server.rows[import_key(row["value"])]
+        assert stored.get("valid_to") == (
+            "2030-01-01T00:00:00+00:00" if "valid_to" in row else None
+        )
+
+
+@pytest.mark.parametrize("mode", [(), ("--dry-run",)], ids=["run", "dry run"])
+def test_a_server_that_drops_valid_to_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: tuple[str, ...],
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.older = range(1_000)
+    path = _write(tmp_path / "store.jsonl", _ending(450))
+    code, _, err = _import(capsys, path, *mode)
+    assert code == 1
+    assert "not applied by this server: valid_to; try again after the upgrade" in err.splitlines()
+    assert "continue with" not in err
+    assert all(body["dry_run"] for body, _ in server.sent) and not server.stored
+    assert not Path(f"{path}.loom-import.json").exists()
+
+
+def test_a_replica_that_drops_valid_to_stops_the_import_unrecorded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    # The dry run and the first batch reach this build; the second batch one a release behind.
+    server.older = {2}
+    path = _write(tmp_path / "store.jsonl", _ending(450))
+    code, _, err = _import(capsys, path)
+    assert code == 1
+    stored = "not applied by this server: valid_to; the server stored the batch without it"
+    assert stored in err.splitlines() and "continue with" not in err
+    assert len(server.sent) == 3 and _checkpoint(path)["next_batch"] == 1
 
 
 def test_a_viewer_is_refused_and_the_checkpoint_does_not_advance(
