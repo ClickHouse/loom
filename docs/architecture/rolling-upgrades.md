@@ -17991,6 +17991,7 @@ in ClickHouse as before.
      stored keys stay as they are.
      `tests/unit/test_linear_lifecycle_options.py` checks the gate and
      `tests/unit/test_catalog_admin.py` the card's; the mixed-version gate does not
+     check this rule.
 
 765. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
