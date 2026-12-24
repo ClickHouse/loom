@@ -13,6 +13,7 @@ import re
 import subprocess
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -708,3 +709,20 @@ def test_nothing_is_taken_or_removed_while_the_entries_do_not_parse(
     assert "not a JSON array" in compiler_tier.others_tree(cfg, "clang", tmp_path / "x")
     bootstrap._drop_stale_clones(cfg.git_dir)
     assert left.exists()
+
+
+def test_two_entries_on_one_checkout_never_share_a_tier_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each worker holds its own entry's lock, so two forced checkouts could meet in
+    `app.go`. The first entry that may run the tier keeps it."""
+    app = f"{tmp_path}/app"
+    first = repo_config(namespace="a", scip_checkout_dir=app, scip_producer="clang")
+    second = repo_config(namespace="b", scip_checkout_dir=app, scip_producer="clang")
+    _entries(monkeypatch, first, second)
+    assert compiler_tier.shared_tree(first, "go") == ""
+    assert "another entry's go tier" in compiler_tier.shared_tree(second, "go")
+    assert compiler_tier.shared_tree(second, "clang") == ""  # as with one tier each
+    first = replace(first, scip_excluded_producers=("go",))
+    _entries(monkeypatch, first, second)
+    assert compiler_tier.shared_tree(second, "go") == ""

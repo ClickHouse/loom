@@ -677,9 +677,12 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
     lead to (`no_directory`). A tier beside the entry's primary one works in a sibling
     directory: a link there, a link at the entry's checkout that names the sibling, or an
     entry configured to work in it would send the tier's forced checkout into a tree someone
-    edits. Paths are compared resolved, so a link whose target is still missing counts. The
-    entry's own checkout may be a link, and so may a parent, which both share. Workers run
-    this in a thread."""
+    edits. Of the entries that share one checkout the first that may run the tier has the
+    sibling, since each works under a lock of its own. Paths are compared resolved, so a
+    link whose target is still missing counts. The entry's own checkout may be a link, and
+    so may a parent, which both share. Workers run this in a thread."""
+    from server.code.domain.index.repos import local_repos
+
     base, tree = entry_checkout(cfg), checkout_for(cfg, producer)
     if why := no_directory(base) or no_directory(tree) or unread():
         return why
@@ -693,6 +696,12 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
         return "it is the entry's own checkout; give the tier a directory of its own"
     if any(_same_tree(tree, entry_checkout(c)) for c in every_entry()):
         return "it is another entry's checkout; give each entry a directory of its own"
+    for c in local_repos():
+        if (c.org, c.namespace) == (cfg.org, cfg.namespace):
+            break
+        for p in runnable_producers(c):
+            if p in TIER_PRODUCERS and _same_tree(tree, checkout_for(c, p)):
+                return f"it is another entry's {p} tier's; give each entry a directory of its own"
     if holds_entry_path(cfg, tree):
         return f"it {HOLDS_ENTRY_PATH}"
     return ""
