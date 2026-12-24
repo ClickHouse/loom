@@ -1151,6 +1151,7 @@ class Scenario:
         self.search_rerank_across()
         self.search_by_date_across()
         self.search_cursor_across()
+        self.listing_filters_across()
         self.parked_pages_across()
         self.catalog_cursor_across()
         self.continuation_across()
@@ -4879,6 +4880,64 @@ class Scenario:
                 continued or ignored,
                 f"{label} continues a search after its cursor or names cursor in ignored_args",
             )
+
+    def listing_filters_across(self) -> None:
+        """A `search.query` of the knowledge section with an empty query whose one filter
+        is `not_linked`, over a document N wrote. A build that lists by the filter answers
+        the document matched by the filter alone and names the order it served in
+        `applied`; a build that does not refuses with 422 `ORDER_RECENT_NEEDS_A_WORD`,
+        whether it reads the field or names it in `ignored_args`. N lists. Neither answers
+        a 5xx, and neither lists with the filter ignored."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri = "gate://listing-filters"
+        listing = {
+            **scope,
+            "query": "",
+            "not_linked": {"relations": ["references"], "direction": "in"},
+            "sections": ["knowledge"],
+            "top_k": 50,
+        }
+        text = "The ferry timetable changes with the winter tides."
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        for label in self.builds:
+            status, detail = self.answer(label, "search.query", listing)
+            refused = (status, detail.get("code")) == (422, "ORDER_RECENT_NEEDS_A_WORD")
+            listed = status == 200 and self.lists_by_filter(label, listing, uri)
+            if label == "N":
+                self.check(listed, "N lists an empty query by not_linked")
+            else:
+                self.check(
+                    listed or refused,
+                    f"{label} lists an empty query by not_linked or refuses it with "
+                    "ORDER_RECENT_NEEDS_A_WORD",
+                )
+
+    def lists_by_filter(self, build: str, body: dict[str, Any], uri: str) -> bool:
+        """Whether `build` answers the `search.query` `body` with the document at `uri`
+        among its knowledge hits, matched by the filters alone, reads every filter sent,
+        and names the order it served in `applied`, once the document's insert lands."""
+        deadline = time.monotonic() + LINK_WAIT_S
+        while True:
+            try:
+                out = self.call(build, "search.query", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                return False
+            hits = [h for h in _hits_at(out, "knowledge.results") if h.get("source_uri") == uri]
+            if hits or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)  # a document is listed once its insert lands
+        ordered = any(
+            (a.get("field"), a.get("served"), a.get("reason")) == ("order", "recent", "no_query")
+            for a in out.get("applied") or []
+        )
+        read = not set(body) & set(out.get("ignored_args") or [])
+        return ordered and read and [h.get("matched_by") for h in hits] == [["filter"]]
 
     def parked_pages_across(self) -> None:
         """A `knowledge.search` and a `search.query` reply N cuts to its budget park the

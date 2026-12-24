@@ -16477,8 +16477,9 @@ in ClickHouse as before.
      them, so its digest of a call that sends such a field, or an argument such an op does
      not declare, is another value; for every other call both builds store the same digest.
      A `grants.resolve` call that sends no other argument, and a `person.alias_add` or
-     `person.alias_remove` call, has no `_sha256` on N. Each build writes its own rows and
-     no build rewrites one, so a row N-1 wrote keeps its digest, which a reader can test a
+     `person.alias_remove` call, has no `_sha256` on N unless it sends a key the transports
+     read, such as the dashboard's `consumer`. Each build writes its own rows and no build
+     rewrites one, so a row N-1 wrote keeps its digest, which a reader can test a
      guessed value against, for as long as the ledger keeps the row: the days of its
      namespace's `retention_days`, else of its org's default (`org.set_retention`), else of
      `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
@@ -17765,7 +17766,25 @@ in ClickHouse as before.
      servers reach no GitHub. `tests/unit/test_github_pulls_turn.py` checks N's side of
      an N-1 turn's listing and ignore lists.
 
-756. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
+756. **An empty-query search lists by facet and link filters** (no migration; wire
+     change). N's `search.query` with a query that holds no word and no `contains` lists
+     newest first the documents that `facets`, `linked_to` or `not_linked` keep, and so
+     does N's `knowledge.search` under `order: "recent"`. N-1 refuses the same request
+     with 422 `ORDER_RECENT_NEEDS_A_WORD`, or names a field it does not read in
+     `ignored_args` and then refuses it for want of a filter, so neither build lists an
+     unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
+     never sends. An N-1 replica that serves a page an N listing parked answers its hits
+     with an empty `matched_by`. When `sources` or `kinds` select no source, N reads no
+     declared field and counts each asked field empty, where N-1, left no source that
+     declares a field, refuses each with `unknown_facet`. A later page of a `search.query`
+     listing answers its facet counts at the top level on N, as the first page does, and
+     on N-1 inside its knowledge section, or not at all when the page reads no document
+     past its cursor. Nothing is stored, so a rollback needs no step and brings the
+     refusal back. The mixed-version gate checks the listing by a link filter
+     (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
+     side of the rest.
+
+757. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
      migration, no statement; the stored forms are the `subject` of an
      `auth.alias_verified` row of `loom.audit_log` and the `args` map of a
      `person.alias_confirm` row of `loom.agent_events`, its `_sha256`): N's
@@ -17805,6 +17824,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a `search.query` of the knowledge section with an empty query whose one filter is
+  `not_linked` lists a document this build wrote, matched by the filter alone and with
+  the order named in `applied`, on this build, and a base build that does not list by
+  the filter refuses it with 422 `ORDER_RECENT_NEEDS_A_WORD` (`listing_filters_across`,
+  rule 756);
 - a `knowledge.catalog` chain of one pushed set a page, each page read on from the last
   one's `next` by the other process of this build (this build, then N+1, then this
   build), serves the whole answer's sets once and in order, and a base build sent this
