@@ -1779,6 +1779,7 @@ class KnowledgeSourceSync(BaseModel):
         description="The links the last sync pass did not store because the namespace's "
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "derived_relation (a derived rule's name, under which no link is stored), "
+        "relation_reserved (a decision relation, which only decision lineage writes), "
         "endpoint_type or self_link. Empty when none was.",
     )
     facets_written: int = Field(
@@ -2582,6 +2583,10 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
+    # Whether this deployment lets a linear source keep private teams for their members
+    # (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources
+    # here; False otherwise. The kind option is private_teams access members.
+    linear_private_team_members: bool = False
     revoked_sources: list[KnowledgeSourceRevoked] = Field(
         default_factory=list,
         description="The sources `sources` no longer lists whose copies are being purged "

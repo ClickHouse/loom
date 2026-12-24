@@ -1547,7 +1547,7 @@ Fetch a memory by its UUID (not memory_key).
 | `redacted_at` | `datetime \| None` | When the version's content was removed; set with `verdict: "redacted"`. |
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
-| `found` | `bool` | False when no live row carries this id in the org, the caller cannot read its namespace, or it can read more than one holding it (a restored namespace keeps the ids; use memory.get by key). |
+| `found` | `bool` | False when no live row carries this id in the org, its namespace is soft-deleted or the caller cannot read it, or the caller can read more than one holding it (a restored namespace keeps the ids; use memory.get by key). |
 | `coverage` | `Coverage \| None` | What an answer for another time covers; only with a time field. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
 | `memory_id` | `str` | The id asked for; '' when not found. |
@@ -2615,6 +2615,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `fold` | `dict[str, Any]` | Supersession is a field-level fold, not a whole-record replace: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]} against the record this write superseded; empty when there was none. |
 | `superseded_record_id` | `str` | The key's previously active record, now `superseded`; empty when there was none. |
 | `conflicts` | `int` | Field disagreements with the superseded record written to the conflicts table. |
+| `finding` | `FindingLink \| None` | The lead link the record asserts when its schema declares `link`; left out otherwise, and when a later write of the key stored its record first, which links the key. |
 
 ## `memory.redact`
 
@@ -3575,7 +3576,7 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `updated` | `bool` | False when memory_id has no live row in a namespace the caller can write, or when the caller can write more than one namespace holding a live row of it (a restored namespace keeps the ids; use memory.update by key there). |
+| `updated` | `bool` | False when memory_id has no live row in a namespace the caller can write that is not soft-deleted, or the caller can write more than one holding a live row of it (a restored namespace keeps the ids; use memory.update by key there). |
 | `new_version` | `int` | Nanosecond version of the written row; 0 when nothing was written. |
 | `content_sha256` | `str` | SHA-256 of the just-written value |
 | `conflict_verdict` | `str` | The semantic conflict verdict on the new value, as memory.set computes it — "" when the check did not run (flag off or a non-searchable type), else clear \| duplicate \| merge \| conflict \| refines. |
@@ -3713,7 +3714,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when the row does not exist, has expired or the caller cannot write its namespace; by memory_id, also when the caller can write more than one live namespace holding it (a restored namespace keeps the ids; pass namespace + memory_key). |
+| `found` | `bool` | False when the row does not exist, has expired or the caller cannot write its namespace; by memory_id, also when that namespace is soft-deleted or the caller can write several holding it (a restore keeps ids; pass namespace + memory_key). |
 | `changed` | `bool` | False only when revoking a row with no attestation: every attestation writes a version, a repeat by the same actor too. |
 | `memory_id` | `str` | Stable id of the attested row; '' when not found. |
 | `memory_key` | `str` | The row's key; '' when not found. |

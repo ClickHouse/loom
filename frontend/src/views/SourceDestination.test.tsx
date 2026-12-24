@@ -3,7 +3,9 @@
 // collection that exists and of each parent, a check answers for one pick and one audience,
 // and Add reads the audience again and adds nothing when it changed or could not be read.
 // From a person's own place nothing is picked: New collection makes the destination, whose
-// first reads are read again while a replica has not caught up.
+// first reads are read again while a replica has not caught up. Member access to a tracker's
+// private teams is offered where the pick's source list offers it, and a statement given for
+// one pick is given again for the next.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -20,7 +22,14 @@ import {
 import { toast } from "../components/Toast";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
-import { KIND_OPTIONS } from "../lib/knowledgeSources";
+import {
+  KIND_OPTIONS,
+  PRIVATE_TEAMS_ATTESTATION,
+  PRIVATE_TEAMS_WORDS,
+  privateRepositoriesLabel,
+  type SourceForm,
+  sourceAddBody,
+} from "../lib/knowledgeSources";
 import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -166,7 +175,7 @@ function Harness({
 }: {
   list: ListState;
   /** Null from a person's own place, named by `own`. */
-  opened: { namespace: string; label: string; noun: "collection" | "namespace" } | null;
+  opened: { namespace: string; label: string; noun: "collection" | "namespace"; teamMembers?: boolean } | null;
   own?: string;
   admin: boolean;
 }) {
@@ -1217,5 +1226,226 @@ describe("the add-source dialog from a person's own My files", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("stays in Documents"), "info");
+  });
+});
+
+/** A collection the person administers besides Team library. */
+const OPS = entry("col-ops", { title: "Operations" });
+const LISTED = { rows: [...ROWS, OPS] };
+/** A tracker source of teams with a shared credential: the form that asks about private teams. */
+async function trackerTeams() {
+  await userEvent.click(await screen.findByRole("radio", { name: "Linear" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Teams" }));
+  await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.leaveOut });
+}
+
+describe("member access to a tracker's private teams", () => {
+  /** What each place's source list answers for `linear_private_team_members`, or its failure. */
+  function lists(answers: Record<string, boolean | Error | Promise<boolean>>) {
+    vi.mocked(listKnowledgeSources).mockImplementation(async ({ namespace }) => {
+      const answer = await answers[namespace];
+      if (answer instanceof Error) throw answer;
+      return { enabled: true, sources: [], linear_private_team_members: answer === true };
+    });
+  }
+  const members = () => screen.queryByRole("radio", { name: PRIVATE_TEAMS_WORDS.members });
+  const leftOut = () => screen.getByRole("radio", { name: PRIVATE_TEAMS_WORDS.leaveOut });
+  /** The pick's reads answered: the select's description is no longer busy. */
+  const answered = () => waitFor(() => expect(described()).not.toHaveAttribute("aria-busy"));
+
+  it("is offered where the pick's list offers it, and read again as the pick changes", async () => {
+    lists({ "col-team": true, "col-ops": false });
+    await openOwn(LISTED);
+    await pick("Team library");
+    await trackerTeams();
+    await userEvent.click(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members }));
+    expect(members()).toBeChecked();
+    expect(await axeViolations(document.body)).toEqual([]);
+    // A pick whose list does not offer it takes the option away, and the choice with it.
+    await pick("Operations");
+    await answered();
+    expect(sourceReads("col-ops")).toBe(1);
+    expect(members()).toBeNull();
+    expect(leftOut()).toBeChecked();
+    // Back on Team library its list is read again, and the option is offered unchosen.
+    await pick("Team library");
+    expect(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members })).not.toBeChecked();
+    expect(sourceReads("col-team")).toBe(2);
+    expect(leftOut()).toBeChecked();
+  });
+
+  it("is taken away as the pick changes, before the next pick's list answers", async () => {
+    let offer: (offered: boolean) => void = () => {};
+    lists({
+      "col-team": true,
+      "col-ops": new Promise<boolean>((resolve) => {
+        offer = resolve;
+      }),
+    });
+    await openOwn(LISTED);
+    await pick("Team library");
+    await trackerTeams();
+    await userEvent.click(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members }));
+    // Team library's answer does not stand for Operations, whose list has not answered.
+    await pick("Operations");
+    expect(sourceReads("col-ops")).toBe(1);
+    await waitFor(() => expect(leftOut()).toBeChecked());
+    expect(members()).toBeNull();
+    await act(async () => offer(true));
+    expect(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members })).not.toBeChecked();
+    expect(leftOut()).toBeChecked();
+  });
+
+  it("is hidden while the pick's list is read and when that read fails", async () => {
+    let offer: (offered: boolean) => void = () => {};
+    lists({
+      "col-team": new Promise<boolean>((resolve) => {
+        offer = resolve;
+      }),
+      "col-ops": new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+    });
+    await openOwn(LISTED);
+    await pick("Team library");
+    await trackerTeams();
+    expect(sourceReads("col-team")).toBe(1);
+    expect(members()).toBeNull();
+    await act(async () => offer(true));
+    expect(await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.members })).toBeInTheDocument();
+    // A failed read offers nothing it did not answer.
+    await pick("Operations");
+    await screen.findByText(/^Couldn't read whether Operations takes document sources:/);
+    expect(members()).toBeNull();
+    expect(leftOut()).toBeChecked();
+  });
+
+  it("follows the list the opening view read for the place the dialog opened from", async () => {
+    lists({ "col-ops": false });
+    open({
+      list: LISTED,
+      opened: { namespace: "col-team", label: "Team library", noun: "collection", teamMembers: true },
+    });
+    await trackerTeams();
+    expect(members()).toBeInTheDocument();
+    await pick("Operations");
+    await answered();
+    expect(members()).toBeNull();
+    await pick("Team library");
+    expect(members()).toBeInTheDocument();
+    // The opening view read that place's list: the dialog reads only the other pick's.
+    expect(sourceReads("col-team")).toBe(0);
+    expect(sourceReads("col-ops")).toBe(1);
+  });
+});
+
+describe("a statement given for the place picked", () => {
+  /** The body the `n`th add call sent, built as the dialog's call builds it. */
+  function bodySent(n: number) {
+    const call = vi.mocked(addKnowledgeSource).mock.calls[n];
+    if (!call) throw new Error(`no add call ${n}`);
+    return sourceAddBody(call[0].org, call[0].namespace, call[1] as SourceForm, call[2]);
+  }
+  /** Checks where the form is, once Check is on, and waits for the answer. */
+  async function checkThere(n: number) {
+    await waitFor(() => expect(checkButton()).toBeEnabled());
+    fireEvent.click(checkButton());
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(n));
+  }
+
+  it("a tracker source's statement for every reader of the namespace is given again", async () => {
+    open({ list: LISTED });
+    await trackerTeams();
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "tracker" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Teams/ }), { target: { value: "ENG" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only API key/), { target: { value: "lin_api_example_key" } });
+    await userEvent.click(screen.getByRole("radio", { name: PRIVATE_TEAMS_WORDS.namespace }));
+    await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
+    await checkThere(1);
+    expect(bodySent(0)).toMatchObject({ kind_options: { private_teams_attested: true } });
+    await pick("Operations");
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION })).not.toBeChecked());
+    expect(screen.getByText("Tick the statement under Private teams, or choose another option.")).toBeInTheDocument();
+    expect(checkButton()).toBeDisabled();
+    // Given again for Operations, it is sent there.
+    await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
+    await checkThere(2);
+    expect(sentTo()).toEqual([
+      ["col-team", true],
+      ["col-ops", true],
+    ]);
+    expect(bodySent(1)).toMatchObject({ kind_options: { private_teams_attested: true } });
+  });
+
+  it.each([
+    {
+      kind: "github",
+      fill: () => {
+        fireEvent.click(screen.getByRole("radio", { name: "GitHub issues" }));
+        fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "issues" } });
+        fireEvent.change(screen.getByRole("textbox", { name: /^App ID/ }), { target: { value: "12345" } });
+        fireEvent.change(screen.getByRole("textbox", { name: "Installation ID" }), { target: { value: "42" } });
+        fireEvent.change(screen.getByLabelText(/^App private key/), {
+          target: { value: "-----BEGIN PRIVATE KEY-----a2V5-----END PRIVATE KEY-----" },
+        });
+        fireEvent.change(screen.getByRole("textbox", { name: /^Repositories/ }), { target: { value: "acme/secret" } });
+      },
+      answer: {
+        name: "issues",
+        kind: "github",
+        probe: {
+          documents: 1,
+          more: false,
+          sample: [],
+          repositories: [{ repository: "acme/secret", id: 1001, private: true, installed: true }],
+          checks: [{ name: "private_repositories", outcome: "attention" as const, detail: "acme/secret is private" }],
+        },
+      },
+      statement: privateRepositoriesLabel(["acme/secret"]),
+    },
+    {
+      kind: "slack",
+      fill: () => {
+        fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
+        fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "chat" } });
+        fireEvent.change(screen.getByRole("textbox", { name: "Channels" }), { target: { value: "C0123ABCD" } });
+        fireEvent.change(screen.getByLabelText(/^Bot token/), { target: { value: "xoxb-1234567890-abcdefghij" } });
+      },
+      answer: {
+        name: "chat",
+        kind: "slack",
+        probe: { documents: 0, more: false, sample: [] },
+        channels: [{ id: "C0123ABCD", name: "design", status: "ok", read_from: "" }],
+        backfill_days: 30,
+        notice: "Loom reads the public messages of this channel.",
+      },
+      statement: /^I've told the members of #design/,
+    },
+  ])("a $kind source's statement is given again after a new check", async ({ fill, answer, statement }) => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (id, _form, dry_run) => ({
+      ...answer,
+      namespace: id.namespace,
+      config: {},
+      dry_run,
+      access_rule: {
+        reader_policy: "collection_wide",
+        reason: "",
+        stores_copy: true,
+        later_matches: false,
+        limits: [],
+      },
+    }));
+    open({ list: LISTED });
+    fill();
+    await checkThere(1);
+    await userEvent.click(await screen.findByRole("checkbox", { name: statement }));
+    await waitFor(() => expect(addButton()).toBeEnabled());
+    await pick("Operations");
+    await checkThere(2);
+    expect(await screen.findByRole("checkbox", { name: statement })).not.toBeChecked();
+    expect(addButton()).toBeDisabled();
+    expect(sentTo()).toEqual([
+      ["col-team", true],
+      ["col-ops", true],
+    ]);
   });
 });

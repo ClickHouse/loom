@@ -1638,6 +1638,7 @@ CLIENTS = ("sdk/python/loom", "server/cli")
 REMOTE_READERS = {
     ("sdk/python/loom/_checkout.py", "origin_repo"): "checkout_reference",
     ("sdk/python/loom/_checkout.py", "push_remote"): "checkout_reference",
+    ("sdk/python/loom/_checkout.py", "work_line"): "checkout_reference",
     ("server/cli/native_memory.py", "checkout_remote"): "checkout_reference",
     ("server/cli/doctor_client.py", "_checkout_slug"): "checkout_reference",
 }

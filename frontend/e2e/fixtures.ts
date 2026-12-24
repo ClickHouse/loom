@@ -1361,19 +1361,43 @@ export const DERIVED_LINKS: DerivedLinksOption = {
   warnings: [],
 };
 
+/** An agent's finding in the document links fixture: its record, and the link from the
+ *  document read. */
+export const FINDING_RECORD = `record:${NAMESPACE}/finding/finding%3A3f9a`;
+export const FINDING_SUMMARY = "The retry loop drops the last page of results.";
+
+/** How `knowledge.links.confirm` answers in `routeDocumentLinks`: `ok` confirms the finding,
+ *  so every later read lists it decided; `changed` answers 409 `finding_changed`, and no
+ *  later read lists the finding, as its record names another item; `absent` leaves the op
+ *  to `installApi`'s `absentOps`, as a server a release behind. */
+export type LinksConfirm = "ok" | "changed" | "absent";
+
+export interface DocumentLinksRoute {
+  /** The `links` each `knowledge.get` sent. */
+  links: Record<string, unknown>[];
+  /** The bodies `knowledge.links.confirm` was sent. */
+  confirms: Record<string, unknown>[];
+}
+
 /** `knowledge.get` of any document: its text, and with `links` its links' graph, strong
  *  links one hop away, the two-hop nodes when `depth` is 2, a lead when `authority` is
- *  `all`, and with `derived` the `derivedLinks` (none by default). Routed after
- *  `installApi`. Returns the `links` each read sent. */
+ *  `all`, and with `derived` the `derivedLinks` (none by default). With `linksConfirm`, an
+ *  agent's finding on the document too, a lead until `knowledge.links.confirm` confirms it.
+ *  Routed after `installApi`. */
 export async function routeDocumentLinks(
   page: Page,
-  { derivedLinks = { links: [], warnings: [] } }: { derivedLinks?: DerivedLinksOption } = {},
-): Promise<Record<string, unknown>[]> {
-  const sent: Record<string, unknown>[] = [];
-  const node = (address: string, title: string, hop: number) => ({
+  {
+    derivedLinks = { links: [], warnings: [] },
+    linksConfirm,
+  }: { derivedLinks?: DerivedLinksOption; linksConfirm?: LinksConfirm } = {},
+): Promise<DocumentLinksRoute> {
+  const sent: DocumentLinksRoute = { links: [], confirms: [] };
+  let decided = false;
+  let moved = false;
+  const node = (address: string, title: string, hop: number, kind = "document") => ({
     address,
     title,
-    kind: "document",
+    kind,
     namespace: NAMESPACE,
     state: "live",
     hop,
@@ -1390,6 +1414,12 @@ export async function routeDocumentLinks(
     validity: {},
     hop,
   });
+  const finding = (uri: string) => ({
+    ...edge(uri, FINDING_RECORD, "suspected_cause", 1, decided ? "strong" : "lead"),
+    direction: "out",
+    basis: decided ? "decided" : "inferred",
+    asserters: decided ? ["agent:process:triage-bot", "person:human:admin@example.com"] : ["agent:process:triage-bot"],
+  });
   await page.route("**/v1/knowledge.get", (route) => {
     const body = posted(route);
     const uri = String(body.source_uri);
@@ -1403,7 +1433,7 @@ export async function routeDocumentLinks(
     };
     if (!isRecord(body.links)) return route.fulfill({ json: doc });
     const links = body.links;
-    sent.push(links);
+    sent.links.push(links);
     const nodes = [node(uri, doc.title, 0), node("changes/7.md", "Batch cart price lookups", 1)];
     const edges: Record<string, unknown>[] = [edge("changes/7.md", uri, "fixed_by", 1)];
     if (links.depth === 2) {
@@ -1413,6 +1443,10 @@ export async function routeDocumentLinks(
     if (links.authority === "all") {
       nodes.push(node("notes/standup.md", "Standup notes", 1));
       edges.push(edge("notes/standup.md", uri, "mentioned_by", 1, "lead"));
+    }
+    if (linksConfirm && !moved && (decided || links.authority === "all")) {
+      nodes.push(node(FINDING_RECORD, FINDING_SUMMARY, 1, "record"));
+      edges.push(finding(uri));
     }
     const graph = { nodes, edges, truncated: false };
     if (links.derived === true) {
@@ -1437,6 +1471,26 @@ export async function routeDocumentLinks(
     }
     return route.fulfill({ json: { ...doc, graph, applied: [] } });
   });
+  if (linksConfirm && linksConfirm !== "absent")
+    await page.route("**/v1/knowledge.links.confirm", (route) => {
+      sent.confirms.push(posted(route));
+      if (linksConfirm === "changed") {
+        moved = true;
+        return route.fulfill({
+          status: 409,
+          json: {
+            detail: {
+              code: "PRECONDITION_FAILED",
+              message: "The finding now names issue://example/app/3; nothing was confirmed.",
+              reason: "finding_changed",
+              current_address: "issue://example/app/3",
+            },
+          },
+        });
+      }
+      decided = true;
+      return route.fulfill({ json: { written: true } });
+    });
   return sent;
 }
 

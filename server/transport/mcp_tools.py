@@ -1179,12 +1179,15 @@ def _emit_mcp_event(
     result: Any = None,
     error: BaseException | None = None,
     connection: bool = False,
+    answered: BaseException | None = None,
 ) -> None:
     """Mirror the HTTP transport's agent_events emission so MCP calls are
     visible in cost / fleet dashboards alongside HTTP calls. `connection` marks a row
     filed for a connection and not for a call to an op: `raw_args` are then the
     connection's resolved defaults (`connection_identity`), never a caller's arguments.
-    They are the row's identity and nothing else, so the row is built from no argument."""
+    They are the row's identity and nothing else, so the row is built from no argument.
+    `answered` is the exception the caller was answered with when `error` is the
+    ledger's shortened copy of it, as `emit_agent_event` takes it."""
 
     # Shared with the HTTP transport. MCP passes no memory_key, and acts for no one but
     # the person a delegation token's bot reads as.
@@ -1214,6 +1217,7 @@ def _emit_mcp_event(
         raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
         result=team_part(result),
         error=error,
+        answered=answered,
         keep_error_message=ledger_keeps_error_message(op_name),
         keep_result_names=ledger_keeps_result_names(op_name),
         impersonated_by=acting_party(current_auth()),

@@ -5365,6 +5365,7 @@ type CollectionEntry struct {
 	PreferredNamespaces    *[]string                  `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOut      Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
+	FacetPersonGrouping    Optional[string]           `json:"facet_person_grouping,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -5419,6 +5420,7 @@ type CollectionSettingsSetInput struct {
 	ArchivedDownRankFactor  Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOutAdd    Optional[[]string] `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
+	FacetPersonGrouping     Optional[string]   `json:"facet_person_grouping,omitempty"`
 	DryRun                  *bool              `json:"dry_run,omitempty"`
 	PreviewSHA256           Optional[string]   `json:"preview_sha256,omitempty"`
 }
@@ -9882,6 +9884,13 @@ type FindingEvidence struct {
 	UpdatedAt     string `json:"updated_at"`
 }
 
+// FindingLink is a model used by Loom operations.
+type FindingLink struct {
+	Relation    string `json:"relation"`
+	FromAddress string `json:"from_address"`
+	ToAddress   string `json:"to_address"`
+}
+
 // FindingSection is a model used by Loom operations.
 type FindingSection struct {
 	SourceURI   string  `json:"source_uri"`
@@ -12534,6 +12543,30 @@ type KnowledgeLinksAuditOutput struct {
 	Samples      *[]LinkAuditSample `json:"samples,omitempty"`
 }
 
+// KnowledgeLinksConfirmInput is the request to knowledge.links.confirm.
+type KnowledgeLinksConfirmInput struct {
+	Org         string `json:"org"`
+	Namespace   string `json:"namespace"`
+	Finding     string `json:"finding"`
+	FromAddress string `json:"from_address"`
+}
+
+// KnowledgeLinksConfirmOutput is the response from knowledge.links.confirm.
+type KnowledgeLinksConfirmOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Finding     string             `json:"finding"`
+	Relation    string             `json:"relation"`
+	FromAddress string             `json:"from_address"`
+	ToAddress   string             `json:"to_address"`
+	Basis       *string            `json:"basis,omitempty"`
+	Authority   string             `json:"authority"`
+	Asserters   []string           `json:"asserters"`
+	Written     bool               `json:"written"`
+}
+
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry struct {
 	Namespace                *string                     `json:"namespace,omitempty"`
@@ -13758,22 +13791,23 @@ type KnowledgeSourceListOrgOutput = SourceListOrgOutput
 
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
-	IgnoredArgs          *[]string                      `json:"ignored_args,omitempty"`
-	DidYouMean           *map[string]string             `json:"did_you_mean,omitempty"`
-	Mirrored             *bool                          `json:"mirrored,omitempty"`
-	Degraded             *[]string                      `json:"degraded,omitempty"`
-	Audience             Optional[string]               `json:"audience,omitempty"`
-	Sources              *[]KnowledgeSourceEntry        `json:"sources,omitempty"`
-	Applied              *[]Applied                     `json:"applied,omitempty"`
-	CopyCounts           *KnowledgeSourceCopyCounts     `json:"copy_counts,omitempty"`
-	Enabled              *bool                          `json:"enabled,omitempty"`
-	AcceptsSources       *bool                          `json:"accepts_sources,omitempty"`
-	SelfService          *bool                          `json:"self_service,omitempty"`
-	SlackPrivateChannels *bool                          `json:"slack_private_channels,omitempty"`
-	RevokedSources       *[]KnowledgeSourceRevoked      `json:"revoked_sources,omitempty"`
-	ExtractorDefaults    Optional[[]ExtractorDefault]   `json:"extractor_defaults,omitempty"`
-	FacetFields          Optional[[]FacetFieldDeclared] `json:"facet_fields,omitempty"`
-	FacetCountFieldsMax  Optional[int64]                `json:"facet_count_fields_max,omitempty"`
+	IgnoredArgs              *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean               *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored                 *bool                          `json:"mirrored,omitempty"`
+	Degraded                 *[]string                      `json:"degraded,omitempty"`
+	Audience                 Optional[string]               `json:"audience,omitempty"`
+	Sources                  *[]KnowledgeSourceEntry        `json:"sources,omitempty"`
+	Applied                  *[]Applied                     `json:"applied,omitempty"`
+	CopyCounts               *KnowledgeSourceCopyCounts     `json:"copy_counts,omitempty"`
+	Enabled                  *bool                          `json:"enabled,omitempty"`
+	AcceptsSources           *bool                          `json:"accepts_sources,omitempty"`
+	SelfService              *bool                          `json:"self_service,omitempty"`
+	SlackPrivateChannels     *bool                          `json:"slack_private_channels,omitempty"`
+	LinearPrivateTeamMembers *bool                          `json:"linear_private_team_members,omitempty"`
+	RevokedSources           *[]KnowledgeSourceRevoked      `json:"revoked_sources,omitempty"`
+	ExtractorDefaults        Optional[[]ExtractorDefault]   `json:"extractor_defaults,omitempty"`
+	FacetFields              Optional[[]FacetFieldDeclared] `json:"facet_fields,omitempty"`
+	FacetCountFieldsMax      Optional[int64]                `json:"facet_count_fields_max,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -18944,6 +18978,7 @@ type MemoryRecordWriteOutput struct {
 	Fold               *map[string]json.RawMessage `json:"fold,omitempty"`
 	SupersededRecordID *string                     `json:"superseded_record_id,omitempty"`
 	Conflicts          *int64                      `json:"conflicts,omitempty"`
+	Finding            Optional[FindingLink]       `json:"finding,omitempty"`
 }
 
 // MemoryRedactInput is the request to memory.redact.
@@ -19163,13 +19198,14 @@ type MemorySchemaProposeOutput = MemorySchemaRegisterOutput
 
 // MemorySchemaRegisterInput is the request to memory_schema.register.
 type MemorySchemaRegisterInput struct {
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	Name        string             `json:"name"`
-	Description *string            `json:"description,omitempty"`
-	Fields      []SchemaFieldInput `json:"fields"`
-	CreatedBy   *string            `json:"created_by,omitempty"`
-	Status      *string            `json:"status,omitempty"`
+	Org         string                    `json:"org"`
+	Namespace   string                    `json:"namespace"`
+	Name        string                    `json:"name"`
+	Description *string                   `json:"description,omitempty"`
+	Fields      []SchemaFieldInput        `json:"fields"`
+	CreatedBy   *string                   `json:"created_by,omitempty"`
+	Status      *string                   `json:"status,omitempty"`
+	Link        Optional[SchemaLinkInput] `json:"link,omitempty"`
 }
 
 // MemorySchemaRegisterOutput is the response from memory_schema.register.
@@ -19186,11 +19222,12 @@ type MemorySchemaRegisterOutput struct {
 
 // MemorySchemaSummary is a model used by Loom operations.
 type MemorySchemaSummary struct {
-	SchemaID    string               `json:"schema_id"`
-	Name        string               `json:"name"`
-	Description *string              `json:"description,omitempty"`
-	Status      *string              `json:"status,omitempty"`
-	Fields      *[]SchemaFieldOutput `json:"fields,omitempty"`
+	SchemaID    string                    `json:"schema_id"`
+	Name        string                    `json:"name"`
+	Description *string                   `json:"description,omitempty"`
+	Status      *string                   `json:"status,omitempty"`
+	Fields      *[]SchemaFieldOutput      `json:"fields,omitempty"`
+	Link        Optional[SchemaLinkInput] `json:"link,omitempty"`
 }
 
 // MemorySearchHit is a model used by Loom operations.
@@ -20773,6 +20810,7 @@ type NamespaceGetOutput struct {
 	PreferredNamespaces                 Optional[[]string]                     `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
+	FacetPersonGrouping                 Optional[string]                       `json:"facet_person_grouping,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
@@ -21166,6 +21204,7 @@ type NamespaceRegisterInput struct {
 	ArchivedDownRankFactor     Optional[float64]                    `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOutAdd       Optional[[]string]                   `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`
+	FacetPersonGrouping        Optional[string]                     `json:"facet_person_grouping,omitempty"`
 	DryRun                     *bool                                `json:"dry_run,omitempty"`
 	PreviewSHA256              Optional[string]                     `json:"preview_sha256,omitempty"`
 }
@@ -21791,6 +21830,8 @@ type OntologyEntry struct {
 	Entity           Optional[EntitySpec]          `json:"entity,omitempty"`
 	Derived          Optional[OntologyDerivedRule] `json:"derived,omitempty"`
 	SHA256           *string                       `json:"sha256,omitempty"`
+	Reserved         *bool                         `json:"reserved,omitempty"`
+	Shadowed         *bool                         `json:"shadowed,omitempty"`
 }
 
 // OntologyNote is a model used by Loom operations.
@@ -25975,6 +26016,13 @@ type SchemaFieldOutput struct {
 	EnumValues  *[]string                   `json:"enum_values,omitempty"`
 	Constraints *map[string]json.RawMessage `json:"constraints,omitempty"`
 	Description *string                     `json:"description,omitempty"`
+}
+
+// SchemaLinkInput is a model used by Loom operations.
+type SchemaLinkInput struct {
+	Relation     string           `json:"relation"`
+	AddressField string           `json:"address_field"`
+	TitleField   Optional[string] `json:"title_field,omitempty"`
 }
 
 // ScopeStatus is a model used by Loom operations.

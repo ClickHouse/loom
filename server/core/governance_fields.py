@@ -702,6 +702,11 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary(
         "loom.namespaces",
+        "whether a read may group by a person facet; who reads which item is unchanged",
+        "facet_person_grouping",
+    ),
+    **_ordinary(
+        "loom.namespaces",
         "an address notices go to; no access",
         "contact_email",
         "budget_alert_inbox",

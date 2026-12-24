@@ -5,19 +5,22 @@ words out of every later discussion write (docs/architecture/speaker-erasure.md)
 
 Steps, in order: `speaker.suppress` (entries first, closing the race with a sync),
 `speaker.decisions` (quotes are matched on the person's turns at the head and in the
-versions below it, so before the rewrite and the purge), `speaker.rewrite`,
-`speaker.code_rows` (the code plane's rows by the person's code-host logins, stripped of
-their text), `speaker.receipts` (the read receipts and ledger rows that name the person by
-an identifier that is no Loom user id), `speaker.purge_versions`, then `verify.residue`. The
-decisions, rewrite and purge steps cover each mirror the request includes as well. Each step
-is idempotent per page. `speaker.suppress` first copies the preview record under the
-erasure's id: each document the preview listed with every name it matched, which the stored
-edits narrow. The decisions and rewrite steps record what they are about to change in
-`loom.speaker_erasure_items` before the write, and the purge acts on what they recorded; the
-receipts step records nothing and finds its rows again on each run. Every list is read page
-by page, so no count of the person's items stops an erasure. A legal hold wins: a held
-document is listed, left, and erased by the release runner registered at the end of this
-module.
+versions below it, so before the rewrite and the purge), `speaker.entities` (the person's
+entity records in reach and the rows naming them, found by the scope's emails),
+`speaker.rewrite`, `speaker.code_rows` (the code plane's rows by the person's code-host
+logins, stripped of their text), `speaker.receipts` (the read receipts and ledger rows that
+name the person by an identifier that is no Loom user id), `speaker.purge_versions`, then
+`verify.residue`. The decisions, rewrite and purge steps cover each mirror the request
+includes as well. Each step is idempotent per page. `speaker.suppress` first copies the
+preview record under the erasure's id: each document the preview listed with every name it
+matched, which the stored edits narrow. The decisions and rewrite steps record what they
+are about to change in `loom.speaker_erasure_items` before the write, and the purge acts on
+what they recorded; the receipts and entities steps record nothing and find their rows
+again on each run. Every list is read page by page, so no count of the person's items stops
+an erasure. A legal hold wins: a held document is listed, left, and erased by the release
+runner registered at the end of this module. The entities step binds no hold: it plans from
+the records it deletes last, so no release could find a held document's mention links of
+the person again.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
-from server.core import governance_journal, leases, pg
+from server.core import governance_journal, keyed_hash, leases, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
 from server.core.datetimes import naive_utc_now
@@ -64,6 +67,7 @@ from server.erasure.domain.person_hash import (
 from server.erasure.domain.scope_sentences import requester_view
 from server.erasure.domain.scopes import (
     SCOPE_VERSIONS_MIGRATION,
+    UNNAMED_LABEL_MIGRATION,
     DecisionReach,
     SpeakerScope,
     hash_speaker_scope,
@@ -119,7 +123,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
 from server.memory.domain.lineage import MemoryKey, pr_citation
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -148,6 +152,7 @@ SPEAKER_RUN_S = 600.0  # not a setting: recovery's MAX_PASS_SECONDS is sized to 
 SPEAKER_STEP_NAMES = (
     "speaker.suppress",
     "speaker.decisions",
+    "speaker.entities",
     "speaker.rewrite",
     "speaker.code_rows",
     "speaker.receipts",
@@ -219,6 +224,13 @@ class SpeakerPurgeIncomplete(Exception):
 
 class SpeakerDeliveriesOwed(Exception):
     """More documents of a namespace wait for delivery to ClickHouse than one read lists."""
+
+
+class SpeakerHeadsUnpublished(Exception):
+    """Listed documents of a namespace have a head ClickHouse does not hold at its
+    version: the step waits for the reconcile after a ClickHouse restore to publish them
+    or, for a document whose privacy removal is purged, for the reconcile after a Postgres
+    restore to delete its head."""
 
 
 # ============================================================
@@ -536,9 +548,11 @@ async def prepare(
     whose builds read a mirror by every version, the upstream ids and the mirror lines,
     and accept a passage its source removed since the preview, SPEAKER_ERASURE_MIGRATION,
     before which a build reads no speaker scope, and the read receipts' MIGRATION_V2,
-    before which a build resumes the saga without `speaker.receipts`.
-    `report`: the (namespace, report id) of the removal request the erasure answers, kept
-    in the stored scope."""
+    before which a build resumes the saga without `speaker.receipts`. A request that
+    selects `sm.UNNAMED` in a document waits for UNNAMED_LABEL_MIGRATION instead, which
+    implies it: a build before it selects no turn or entry by that label. `report`: the
+    (namespace, report id) of the removal request the erasure answers, kept in the stored
+    scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -555,14 +569,17 @@ async def prepare(
                 setting=KEEP_OUT_MAX_SETTING,
             )
     person = HashedPerson.of_request(org, scope)
+    unnamed = sm.label_hash(org, sm.UNNAMED)
     parts: dict[str, str] = {}
     narrowed: dict[str, dict[str, tuple[str, ...]]] = {}
     stale: list[dict[str, str]] = []
+    selects_unnamed = False
     for ns in scope.namespaces:
         record = await speaker_items.read_preview(org, scope.preview_id, ns)
         if record is None:
             continue
         choices = _choices(org, scope, ns, record)
+        selects_unnamed = selects_unnamed or any(unnamed in n for n, _t in choices.values())
         parts[ns] = sm.preview_namespace_sha256(
             {uri: names for uri, (names, _turns) in choices.items()},
             {uri: turns for uri, (names, turns) in choices.items() if names},
@@ -585,7 +602,8 @@ async def prepare(
             reason="preview_stale",
             documents=stale,
         )
-    await machines.require_fleet(get_client(), SCOPE_VERSIONS_MIGRATION)
+    gate = UNNAMED_LABEL_MIGRATION if selects_unnamed else SCOPE_VERSIONS_MIGRATION
+    await machines.require_fleet(get_client(), gate)
     return input.model_copy(
         update={
             "scope_value": hash_speaker_scope(
@@ -1391,6 +1409,39 @@ async def step_decisions(run: SpeakerRun) -> int:
 
 
 # ============================================================
+# speaker.entities
+# ============================================================
+
+
+def entity_reach(scope: SpeakerScope) -> tuple[str, ...] | None:
+    """The namespaces the person's entity rows are erased in: every namespace of the org
+    (None) under an org-wide confirmation, as for decisions (`in_reach`), the stored
+    scope's under a namespace admin's."""
+    return None if scope.decisions_reach == "org" else scope.namespaces
+
+
+async def _entity_keys(run: SpeakerRun) -> list[str]:
+    """The person keys of the stored scope's emails, already `person_hash` values: the
+    keys a record holding one of them stores. EntityKeyUnavailable while the entity hash
+    key cannot be loaded."""
+    await entity_key.ensure()
+    return keyed_hash.contact_keys(run.scope.emails)
+
+
+async def step_entities(run: SpeakerRun) -> int:
+    """The person's entity records in reach, those joined to them, their aliases, pair
+    rows and the mention links naming them (`saga_steps.erase_entity_person`), found by
+    the stored scope's emails. A scope with no email reads nothing."""
+    from server.erasure.app.saga_steps import erase_entity_person  # it imports this module
+
+    if not run.scope.emails:
+        return 0
+    return await erase_entity_person(
+        run.org, await _entity_keys(run), user_id=None, namespaces=entity_reach(run.scope)
+    )
+
+
+# ============================================================
 # speaker.rewrite
 # ============================================================
 
@@ -1638,6 +1689,8 @@ async def _rewrite_page(
             wait_turns[uri] = len(p.m.turn_ids)
             continue
         plans.append((d, p))
+    # The row the page read may be an older one under a head ClickHouse does not hold.
+    await _refuse_unpublished(run, ns, sorted(left))
     await _record_gone(run, ns, left, deleted=False)
     await run.record(titles)
     await _hold_waits(run, ns, waits, wait_turns, {u: loaded[u].source_name for u in waits})
@@ -1724,6 +1777,25 @@ async def _purge_found(
     await _drop_answer_caches(run.org, {ns, *(k[0] for k in keys)})
 
 
+async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> None:
+    """Fail the step while a document of `uris`, listed and about to be recorded as gone
+    or for removal, has a head the full read leaves out
+    (`speaker_documents.unpublished_heads`): the person's turns are in that head, so the
+    address is not recorded as gone, whether the read answers no row of it or an older
+    live row without those turns, and an older deleted row ClickHouse holds under it is
+    not recorded for removal. No read for no address."""
+    if not uris:
+        return
+    waiting = await speaker_documents.unpublished_heads(run.org, ns, uris)
+    if waiting:
+        raise SpeakerHeadsUnpublished(
+            f"{len(waiting):,} documents of {quoted_name(ns)} have a head ClickHouse does not "
+            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them "
+            "or, for a document whose privacy removal is purged, "
+            "`loom reconcile --restored postgres --point <time> --apply` deletes its head"
+        )
+
+
 async def _remove_deleted(
     run: SpeakerRun,
     ns: str,
@@ -1738,10 +1810,14 @@ async def _remove_deleted(
     head holds none of the person's turns, or that has no head at all, is judged gone
     (`_record_gone`), the deleted head to go with it; a deleted head past the preview's
     that names them by a name alone is kept as a live one is, since another person may
-    share the name, and only the rows below it go."""
+    share the name, and only the rows below it go. A document whose head ClickHouse does
+    not hold at its version fails the step (`_refuse_unpublished`), whether the read
+    answers no row of it or an older deleted one."""
     loaded = await speaker_documents.load_deleted(run.org, ns, page)
     plans: dict[str, Plan] = {}
-    left: dict[str, LoadedDoc | None] = {u: None for u in page if u in not_live and u not in loaded}
+    unread = [u for u in page if u in not_live and u not in loaded]
+    await _refuse_unpublished(run, ns, [*unread, *loaded])
+    left: dict[str, LoadedDoc | None] = dict.fromkeys(unread)
     named: dict[str, LoadedDoc | None] = {}
     for u, d in loaded.items():
         p = plan_document(run, ns, d, sel)
@@ -2275,9 +2351,10 @@ async def speaker_residue(run: SpeakerRun) -> dict[str, int]:
     documents, the documents past the preview's a stored version of which names the
     person that the saga did not record, late or recorded decisions still stored, rule notes
     still naming the person, receipts, ledger rows and spend rollup rows still naming
-    them, and code rows of the person's logins, read again, that still hold text.
-    Decision statements: a short count passes an erasure with rows live. Every list is
-    read a page at a time."""
+    them, code rows of the person's logins, read again, that still hold text, and the
+    person's entity rows in the erasure's reach. Decision statements: a short count passes
+    an erasure with rows live. Every list is read a page at a time. EntityKeyUnavailable
+    while the entity hash key cannot be loaded and the scope holds an email."""
     with decision_reads():
         return await _speaker_residue(run)
 
@@ -2451,6 +2528,13 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     )
     for table, n in code.items():
         _bump(out, table, n)
+    if run.scope.emails:
+        from server.erasure.app.saga_steps import entity_person_residue
+
+        person_keys = await _entity_keys(run)
+        reach = entity_reach(run.scope)
+        for table, n in (await entity_person_residue(run.org, person_keys, reach)).items():
+            _bump(out, table, n)
     return out
 
 
@@ -2486,6 +2570,7 @@ SpeakerStep = tuple[str, Callable[[SpeakerRun], Awaitable[int]]]
 SPEAKER_STEPS: tuple[SpeakerStep, ...] = (
     ("speaker.suppress", step_suppress),
     ("speaker.decisions", step_decisions),
+    ("speaker.entities", step_entities),
     ("speaker.rewrite", step_rewrite),
     ("speaker.code_rows", step_code_rows),
     ("speaker.receipts", step_receipts),
@@ -2746,10 +2831,11 @@ async def erase_released(
     good, and every row of a document recorded `erased` with no head left purged. Below
     any other deleted head, such as one written during the hold, one an `erased` record
     does not name, or a mirror's that names the person by a name alone, only the rows go
-    (`_release_deleted`). ReleaseLeft for those still held, written again as their removal
-    ran, deleted or purged as their rewrite ran, conflicted twice, leaky, still holding the
-    person, or with a decision not confirmed purged. Decision statements: a short read
-    reports a document erased with the person still stored."""
+    (`_release_deleted`). ReleaseLeft for those still held, with a head ClickHouse does
+    not hold at its version (`speaker_documents.unpublished_heads`), written again as
+    their removal ran, deleted or purged as their rewrite ran, conflicted twice, leaky,
+    still holding the person, or with a decision not confirmed purged. Decision
+    statements: a short read reports a document erased with the person still stored."""
     with decision_reads():
         await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
 
@@ -2793,7 +2879,12 @@ async def _erase_released(
         newly = await legal_holds.held_documents(
             org, namespace, sorted({*loaded, *tomb}), held=held
         )
-        left |= {u for u, ids in newly.items() if ids}
+        # A head ClickHouse does not hold at its version may hold the person's turns, and
+        # the loads answer an older row of its address or none: its row waits as a held
+        # one's does, with every row and decision of the address.
+        left |= {u for u, ids in newly.items() if ids} | set(
+            await speaker_documents.unpublished_heads(org, namespace, page)
+        )
         for uri, d in loaded.items():
             if uri in left:
                 continue

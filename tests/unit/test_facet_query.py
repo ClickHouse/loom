@@ -21,6 +21,7 @@ import pytest
 from server.core.ch import caller_shaped_var
 from server.core.errors import ScopeTooLargeError, ValidationError
 from server.core.listed_names import quoted_names
+from server.identity.app import facet_grouping
 from server.knowledge.api.models_query import KnowledgeQueryInput
 from server.knowledge.app import coverage_sources, facet_reads, source_access
 from server.knowledge.app import query as query_app
@@ -29,6 +30,7 @@ from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.facet_query import FacetPlan, resolve_facets
 from server.knowledge.store import document_facets, source_rules
 from server.knowledge.store import facet_query as store
+from server.observability import audit
 
 DECLARED = {
     "component": DeclaredField(frozenset({"keyword"})),
@@ -553,3 +555,41 @@ def test_a_plan_mixing_a_facets_dataset_is_refused_before_any_read(
         asyncio.run(query_app.handle_knowledge_query(KnowledgeQueryInput.model_validate(body)))
     assert refused.value.extra == {"reason": "facet_dataset_alone"}
     assert (reads.lived, reads.declared_of, reads.queries) == ([], [], [])
+
+
+def test_a_group_by_a_person_field_is_refused_where_the_namespace_denies_it(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group-by over a person field is refused before the count set is read, while an
+    aggregate over the field and a filter by one person are no grouping and are served."""
+
+    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
+        return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
+
+    async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
+        return ("eng",)
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        rows.append((event_type, kw["namespace"]))
+        return ""
+
+    rows: list[tuple[str, str]] = []
+    monkeypatch.setattr(source_rules, "declared_facets", declared)
+    monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
+    monkeypatch.setattr(audit, "emit", emit)
+    with pytest.raises(ValidationError) as refused:
+        _query(fields=("assignee", "points"), group_by=[_col("assignee")])
+    assert refused.value.extra == {
+        "reason": "person_grouping_denied",
+        "fields": ["assignee"],
+        "denied_in": ["eng"],
+    }
+    assert (reads.queries, reads.ran) == ([], [])
+    assert rows == [("knowledge.person_grouping_refused", "eng")]
+
+    _query(
+        fields=("assignee", "component"),
+        aggregates=[{"fn": "count_distinct", **_col("assignee"), "name": "people"}],
+        where=[{**_col("assignee"), "op": "eq", "value": "u-7f3a"}],
+    )
+    assert len(reads.ran) == 1 and len(rows) == 1

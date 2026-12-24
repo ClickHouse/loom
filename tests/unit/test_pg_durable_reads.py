@@ -43,7 +43,7 @@ _NOT_READS = {
     },
     "pg_documents": {
         "refuse_unstorable_keys", "encode_row", "decode_row", "commit", "complete",
-        "complete_own", "drop_unbacked", "claim_due", "failed", "release", "drop_version",
+        "complete_own", "claim_due", "failed", "release", "drop_version", "drop_purged",
         "sweep_erasure_evidence", "sweep_settled", "hold_for_republish", "hold_heads",
         "release_held",
     },

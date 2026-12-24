@@ -122,6 +122,8 @@ An operation request that got no answer while the caller's context is live retur
 
 A 2xx answer that shows the server did not apply a request field the operation checks returns `*loom.Error` with `Code` `loom.CodeNotApplied` (`NOT_APPLIED`), `Category` `dependency`, the HTTP status and `RequestID`. A server a release behind answers a call whose field it does not know without that field: it names the field in `ignored_args`, or answers without the field only a server that applied it sends. The `Fields` method names the fields, in the order the operation lists them. `Stored` reports whether a write was stored without them, so another call writes it again, and `Retryable` is true only when nothing was stored. `Error()` returns the `Message` alone, which names the operation and the fields. For an operation whose checked fields include `audience`, an answer that does not echo the audience the request sent, in the body or in an `X-Loom-Audience` request header, is not applied either.
 
+A request that carried a time field (`known_as_of`, `as_of`) and got an answer with no past-time `coverage` block returns `*loom.Error` with `Code` `loom.CodePastTimeNotAnswered` (`PAST_TIME_NOT_ANSWERED`), `Category` `dependency` and `Retryable` true: the server that answered did not read the time field and served today's state, as an older build does during a rolling upgrade ([past-time reads](../features/memory/past-time-reads.md#a-client-checks-the-coverage)).
+
 ```go
 _, err := client.Erasure.List(ctx, loom.WithInput(loom.ErasureListInput{PersonEmail: loom.Ptr("ada@example.com")}))
 var e *loom.Error

@@ -5,7 +5,7 @@
  * Strands' `MemoryManager` consumes any object with the store fields and
  * `search()` (plus `add()` when writable) and folds the results into the
  * model input. This adapter gives a Strands agent loom's memory — dedup on
- * write, conflict detection, bitemporal validity, calibrated abstention —
+ * write, conflict detection, validity dates, calibrated abstention —
  * through the SDK's own `Agent`. No dependency on `@strands-agents/sdk`: the
  * protocol shape is structural.
  *

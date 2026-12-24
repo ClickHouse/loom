@@ -124,7 +124,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.pg_datasets:forget_published": "knowledge.delete",
     "server.knowledge.store.pg_documents:_purge_by_uris": "knowledge.document_purge",
     "server.knowledge.store.pg_documents:complete_own": "store.settled",
-    "server.knowledge.store.pg_documents:drop_unbacked": "erasure.fence",
+    "server.knowledge.store.pg_documents:drop_purged": "knowledge.document_purge",
     "server.knowledge.store.pg_documents:drop_version": "knowledge.reingest",
     "server.knowledge.store.pg_documents:sweep_settled": "pg.retention_sweep",
     "server.knowledge.store.pg_jobs:expire": "pg.retention_sweep",

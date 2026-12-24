@@ -16,6 +16,7 @@ from server.core import ch_params
 from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import (
+    LINEAGE_ASSERTER,
     Authority,
     Basis,
     ItemRef,
@@ -213,6 +214,30 @@ async def test_end_rows_as_of_reads_the_rows_live_then_and_holding_then(tmp_path
     assert {r.other_address for r in await read(ch)} == {
         "kb://docs/early.md", "kb://docs/late.md", "kb://docs/window.md"
     }  # fmt: skip
+
+
+async def test_a_decision_relation_is_served_only_as_lineage_asserted_it(
+    tmp_path: Path,
+) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    await insert(
+        ch,
+        "loom.item_links",
+        [
+            # as an older replica may have stored it from a field rule
+            row("kb://docs/a.md", relation="revises", asserter="field:status"),
+            row("kb://docs/b.md", relation="supersedes", asserter="person:ada"),
+            row("kb://docs/c.md", relation="decided_in", asserter=LINEAGE_ASSERTER),
+            row("kb://docs/d.md", relation="fixes", asserter="field:status"),
+            # as a namespace relation an earlier build registered under an inverse wrote it
+            row("kb://docs/e.md", relation="revised_by", asserter="field:status"),
+        ],
+    )
+    for authority in ("all", "strong"):
+        served = {(r.relation, r.other_address) for r in await read(ch, authority=authority)}
+        assert served == {("decided_in", "kb://docs/c.md"), ("fixes", "kb://docs/d.md")}
+        for pair in (("revises", "out"), ("revised_by", "out")):
+            assert await read(ch, authority=authority, pairs=[pair]) == []
 
 
 async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:

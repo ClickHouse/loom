@@ -1406,6 +1406,10 @@
               "body",
               "options"
             ],
+            "links_confirm": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -4812,6 +4816,7 @@
               "description",
               "status",
               "created_by",
+              "link",
               "namespace"
             ]
           }
@@ -4863,7 +4868,8 @@
           "user_corrections",
           "link_suggestions",
           "coverage_sweep",
-          "document_review"
+          "document_review",
+          "facet_person_grouping"
         ],
         "register_category": [
           "name",

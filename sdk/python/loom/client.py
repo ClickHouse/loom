@@ -2283,6 +2283,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.links.audit", body, **options),
         )
 
+    async def links_confirm(
+        self, body: _ops.KnowledgeLinksConfirmBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLinksConfirmOutput:
+        """`knowledge.links.confirm`."""
+        return cast(
+            "_ops.KnowledgeLinksConfirmOutput",
+            await self._agent.call("knowledge.links.confirm", body, **options),
+        )
+
     async def list(
         self, body: _ops.KnowledgeListBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeListOutput:

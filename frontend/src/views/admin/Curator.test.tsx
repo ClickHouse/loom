@@ -220,12 +220,13 @@ afterEach(() => {
 });
 
 /** Renders the panel for an admin over `status`, as its read on open answers it. */
-async function show(status: CuratorStatus) {
+async function show(status: CuratorStatus, mode: "overview" | "all" = "all") {
   vi.mocked(curatorStatus).mockResolvedValueOnce(status);
   seed("admin");
   const view = render(<CuratorPanel />);
   await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  if (mode === "all") await userEvent.click(await screen.findByRole("button", { name: "Full report" }));
   return view;
 }
 
@@ -1155,6 +1156,7 @@ describe("CuratorPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the curator's findings");
     expect(screen.queryByText(/not available on this deployment/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Full report" }));
     await waitFor(() => expect(cards()).toEqual(CARDS));
     expect(curatorStatus).toHaveBeenCalledTimes(2);
   });
@@ -1175,22 +1177,54 @@ const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({
 const passCard = () => within(card("Scheduled pass"));
 
 describe("CuratorPanel's scheduled pass", () => {
+  it("keeps the startup budget warning when there are too many pins to measure", async () => {
+    const primer = { ...must(FULL.primer, "the primer"), pinned: 0, pinned_tokens: 0, unavailable: "too_large" };
+    await show({ primer }, "overview");
+    expect(screen.getByText(/Some checks were incomplete/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Startup budget" }));
+    const budget = within(card("Startup budget"));
+    expect(budget.getByText("Over budget")).toBeVisible();
+    expect(budget.getByText("Too many pinned facts to measure")).toBeVisible();
+  });
+
+  it("keeps reports visible when there are no flagged memories", async () => {
+    await show(reported({ items: [], reports: { ...NO_REPORTS, missing: 2 } }), "overview");
+    await userEvent.click(screen.getByRole("button", { name: "Needs a second look" }));
+    expect(card("Needs a second look")).toHaveTextContent(/2 missing/);
+    await userEvent.click(screen.getByRole("button", { name: "Overview" }));
+    expect(screen.queryByRole("region", { name: "Needs a second look" })).toBeNull();
+  });
+
+  it("distinguishes incomplete checks from a clear report", async () => {
+    await show({ pin: { items: [], partial: BREADTH_UNREAD } }, "overview");
+    expect(screen.getByText("No findings in the checks that finished.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(card("Worth pinning")).toBeVisible();
+  });
+
   it("jumps to live findings when scheduled reviews are off and preserves the count limit", async () => {
-    await show({
-      ...FULL,
-      state: "off",
-      stale: {
-        items: Array.from({ length: 50 }, (_, i) => finding(`memory-${i}`, "stale_link", "Linked code changed")),
+    await show(
+      {
+        ...FULL,
+        state: "off",
+        stale: {
+          items: Array.from({ length: 50 }, (_, i) => finding(`memory-${i}`, "stale_link", "Linked code changed")),
+        },
+        pin: { items: [], unavailable: "unavailable" },
       },
-      pin: { items: [], unavailable: "unavailable" },
-    });
+      "overview",
+    );
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByText(/Some checks were incomplete/)).toBeVisible();
     const summary = within(screen.getByRole("navigation", { name: "Current findings" }));
     expect(summary.getByRole("button", { name: "Proposals (3)" })).toBeVisible();
     expect(summary.queryByText(/Worth pinning/)).toBeNull();
     await userEvent.click(summary.getByRole("button", { name: "Proposals (3)" }));
     expect(card("Proposals")).toHaveFocus();
+    expect(fireEvent.keyDown(card("Proposals"), { key: "ArrowDown" })).toBe(true);
     summary.getByRole("button", { name: "Out of date (50+)" }).focus();
     await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("region", { name: "Proposals" })).toBeNull();
     const stale = within(card("Out of date"));
     expect(stale.getByRole("button", { name: "memory-0" })).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");
@@ -1229,7 +1263,7 @@ describe("CuratorPanel's scheduled pass", () => {
     {
       state: "deployment_off",
       badge: "Not running",
-      says: /^An operator has not turned the curator on for this deployment, so no scheduled pass runs\./,
+      says: /^Scheduled reviews cannot run on this deployment yet\./,
       due: null,
       pass: null,
     },
@@ -1404,6 +1438,18 @@ describe("CuratorPanel's scheduled pass", () => {
     passCard()
       .queryAllByRole("listitem")
       .map((item) => item.textContent);
+
+  it("shows the unmet requirement when scheduling is enabled but replicas are not ready", async () => {
+    const setup = [need("deployment_on", "pass", "operator", true), need("fleet_ready", "pass", "operator", false)];
+    await show({ ...FULL, mode: "findings", state: "deployment_off", setup }, "overview");
+    expect(screen.getByText("Not running")).toBeVisible();
+    expect(screen.queryByText(/operator must enable/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(unmet()).toEqual([
+      "Title of fleet_ready. Needed for a pass. An operator of this deployment can change this.",
+    ]);
+    expect(passCard().queryByText(/operator has not turned/)).toBeNull();
+  });
 
   // Fails when a met entry is listed, when an unmet one is listed without what it is
   // needed for or who can change it, or when a mode that asks no model lists what only

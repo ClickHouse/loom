@@ -78,6 +78,7 @@ import {
   toggleLinearInclude,
   trackerItemSets,
   trackerItemText,
+  trackerOptions,
   trackerSetChanges,
   unattestedRepositories,
   UNSHARE_BOUND_HELP,
@@ -98,6 +99,7 @@ import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { FollowPatterns } from "./FollowPatterns";
+import { LinearArchived, LinearPrivateTeamsFixed } from "./LinearTeamOptions";
 import {
   DatabaseRefusal,
   FOLLOW_CHANNELS_LABEL,
@@ -257,6 +259,12 @@ function EditSourceItems({
   const restricted = classification === "restricted";
   const setChanges = tracker ? trackerSetChanges(items, sets, removed, classification === "standard") : [];
   const setsChanged = setChanges.length > 0;
+  // Such a source's archived issues as the server holds them, and as the form has them, and
+  // who reads its private teams, which no update changes; null: the source takes neither.
+  const lifecycle = trackerOptions(source);
+  const [storedArchived, setStoredArchived] = useState(lifecycle?.archived ?? null);
+  const [archived, setArchived] = useState(storedArchived);
+  const archivedChanged = archived !== storedArchived;
   // A page store source that reads its workspace takes exclusions to add; the held ones are
   // rows, removed as any item is.
   const workspace = source.kind === "notion" && items.some((item) => item.type === "workspace");
@@ -301,6 +309,7 @@ function EditSourceItems({
     ...(rollingDaysChanged ? { rolling_days: rollingDays } : {}),
     ...(rederiveChanged ? { rolling_rederive: rederive } : {}),
     ...(unshareSent !== null ? { unshare_bound_s: unshareSent } : {}),
+    ...(archivedChanged && archived !== null ? { archived } : {}),
   };
   const switched = {
     ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
@@ -318,6 +327,7 @@ function EditSourceItems({
     rederiveChanged && `re-derivation turned ${rederive ? "on" : "off"}`,
     unshareSent !== null && `unshare bound set to ${hoursMinutes(unshareSent)}`,
     setsChanged && `data sets changed for ${setChanges.length} ${setChanges.length === 1 ? "item" : "items"}`,
+    archivedChanged && `archived issues ${archived === "retire" ? "retired" : "kept"}`,
     ...pullChanges.map(
       (item) => `pull requests turned ${item.pulls === true ? "on" : "off"} for ${String(item.id ?? "")}`,
     ),
@@ -362,6 +372,7 @@ function EditSourceItems({
     rederive,
     unshare,
     sets,
+    archived,
     excludedSourcesText,
     excludedCreatorsText,
     pulls,
@@ -384,6 +395,7 @@ function EditSourceItems({
     rederiveChanged ||
     unshareSent !== null ||
     setsChanged ||
+    archivedChanged ||
     addedExclusions.length > 0 ||
     pullsChanged;
   // A slack source's added channels and a wider window need the check's notice and the
@@ -556,6 +568,7 @@ function EditSourceItems({
       if (storedRolling !== null)
         setStoredRolling({ days: rollingDays ?? storedRolling.days, rederive: rederive ?? storedRolling.rederive });
       if (unshareSent !== null) setStoredUnshare(unshareSent);
+      setStoredArchived(archived);
     }
     if (!missed.includes("backfill_days")) setStoredDays(days ?? storedDays);
     if (!missed.includes("add_items") && !missed.includes("remove_items")) {
@@ -674,6 +687,9 @@ function EditSourceItems({
       setStoredUnshare(freshUnshare);
       setUnshareHours(unshareFields(freshUnshare).hours);
       setUnshareMinutes(unshareFields(freshUnshare).minutes);
+      const freshArchived = trackerOptions(fresh)?.archived ?? null;
+      setStoredArchived(freshArchived);
+      setArchived(freshArchived);
       const freshDays = slack ? (fresh.backfill_days ?? null) : null;
       setStoredDays(freshDays);
       setDaysText(freshDays === null ? "" : String(freshDays));
@@ -970,6 +986,8 @@ function EditSourceItems({
             kind={source.kind}
           />
         )}
+        {archived !== null && <LinearArchived value={archived} onChange={setArchived} />}
+        {lifecycle && <LinearPrivateTeamsFixed access={lifecycle.privateTeams} />}
         {mining === null &&
           source.credential_mode === "shared" &&
           source.access === "namespace" &&
