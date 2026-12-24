@@ -80434,6 +80434,8 @@ pub enum ScopeWarningCode {
     OneCluster,
     #[serde(rename = "default_not_built")]
     DefaultNotBuilt,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80557,6 +80559,8 @@ pub enum DryRunWarningCode {
     OneCluster,
     #[serde(rename = "default_not_built")]
     DefaultNotBuilt,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

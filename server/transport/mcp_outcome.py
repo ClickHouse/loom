@@ -488,8 +488,8 @@ async def _success_response(
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
         lean_dict = with_source(lean_dict, call.source)
     lean_dict = fit_for_assistant(op.name, lean_dict)
-    # The lists the lean shape and the assistant fit shortened, read before the fit narrows
-    # them by what it carries: the receipts follow what it keeps (`_answer_kept`).
+    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
+    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
     shortened = request_work.reply_carried(op.name)
 
     # The text is the structured content as sent.

@@ -406,8 +406,8 @@ def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_r
     moved, and a retry from it (`since="last"`) skips the pull requests the refused
     answer listed. This pins that behaviour: under `audit_reads_required` the read fails
     closed, and the caller lists them again with `since` set to a date or a commit. A
-    held call with no budget commits before it keeps the position
-    (`test_a_held_catch_up_commits_before_it_keeps_the_position`)."""
+    held call with no budget that continues no cut answer commits before it keeps the
+    position (`test_a_held_catch_up_commits_before_it_keeps_the_position`)."""
     from server.code.api.models_history import CodeCatchUpInput
 
     landed: list[dict[str, Any]] = []
