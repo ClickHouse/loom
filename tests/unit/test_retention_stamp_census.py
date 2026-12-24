@@ -33,8 +33,10 @@ STAMPED_SITES = {
         "stamps, the ones its chunk copy sets"
     ),
     ("server/knowledge/store/vector_index.py", "<module>"): (
-        "a tag rewrite's index copy sets the namespace's stamps, the ones its chunk copy "
-        "sets; a version fill copies each chunk's stamps within its (org, namespace)"
+        "a tag rewrite's index copy sets the namespace's stamps, the ones its chunk copy sets"
+    ),
+    ("server/knowledge/store/vector_index.py", "_fill_versions"): (
+        "a restore's version fill copies each chunk's stamps within its (org, namespace)"
     ),
 }
 

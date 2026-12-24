@@ -363,7 +363,8 @@ automatic TTL merges would not pick those rows until the part merged for another
   per partition at most every `merge_with_ttl_timeout`: a day on `agent_events`,
   `agent_events_private` and `memory_usage_events`, 4 hours by default on the other
   tables. A row may stay up to that long past its expiry, and a vector index row an
-  audit period and a rebuild longer; erasure, not retention, is the deletion guarantee.
+  audit period and a rebuild longer, or one build more when it expired while a build
+  ran; erasure, not retention, is the deletion guarantee.
   There is no restore window, and tombstones age out with the rows they hide.
 - **An Undo holds while its record does.** The conflict resolver honours a person's Undo
   of a retirement by its `memory.unsupersede` row in `audit_log`. With an `audit_log` TTL

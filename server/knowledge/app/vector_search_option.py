@@ -46,6 +46,7 @@ from server.core.vectors.index import budget, classes, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
+from server.identity.app import retention_stamp
 from server.knowledge.api.models_vector_search import (
     VectorClassDefault,
     VectorSearchEstimate,
@@ -56,7 +57,6 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusOutput,
 )
 from server.knowledge.app import vector_index_read
-from server.knowledge.app.vector_index_build import ttl_days
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -190,7 +190,8 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
     # A chunk past its expiry has no index row (`server/knowledge/store/vector_index.py`).
-    days = (await ttl_days({(org, namespace)}))[org, namespace]
+    scope = (org, namespace)
+    days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
     chunks_live = await repo.live_chunks(org, namespace, model=model, days=days)
     cost = reference.estimate(
         chunks=chunks_live,

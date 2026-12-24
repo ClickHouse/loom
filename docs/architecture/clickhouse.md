@@ -1271,10 +1271,13 @@ audit's `INSERT`, `REPLACE PARTITION` from the staging table and `DROP PARTITION
 and nothing else: no row delete, no mutation and no `OPTIMIZE`. Rows leave the index
 table one by one only by the TTL of `chunks`, which both tables share: an index row
 carries its chunk's `created_at`, a revision copy gives the chunk and its index row one
-time, and in a namespace whose chunks expire the build copies no chunk past its expiry
-and builds the index again when its audit counts rows more than
-`merge_with_ttl_timeout` past it, the old graph serving until then. A part
-`REPLACE PARTITION` moves keeps the TTL it was written under. A `MATERIALIZE TTL` on
+time, and in a namespace whose chunks expire neither the build nor a restore's fill
+copies a chunk past its expiry, and the build builds the index again when its audit
+counts rows more than `merge_with_ttl_timeout` past it, the old graph serving until the
+new one moves in. A part `REPLACE PARTITION` moves keeps the TTL it was written under,
+and the rows that expired while its build ran wait for its TTL merge: the audit begins
+no such build until the parts are `merge_with_ttl_timeout` and an audit period old, or
+it would begin one after every build that runs longer than that. A `MATERIALIZE TTL` on
 these tables records each part's expiry and rewrites no part
 (`materialize_ttl_recalculate_only`), so it builds no graph again. The staging table's
 merges leave the graph out, so its TTL drops only a part whose every row expired
@@ -1776,8 +1779,8 @@ spare key or a fallback and never a silent miss. A candidate statement that retu
 fewer rows than it was asked for, and fewer than the builds counted when they last
 vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
 `chunk_vectors` loses rows only by a partition drop, a build's swap or a TTL merge of
-rows past their expiry, so such an index is empty, being built again or lost rows its
-next audit counts. A filtered read whose page is short asks the graph once
+rows past their expiry, so such an index is empty, being built again or lost rows the
+next pass records. A filtered read whose page is short asks the graph once
 more at the ceiling, when the rows its namespaces rescore there stay under the rescoring
 bound, and reads only the keys the first read did not; still short, or with no such
 refill, its namespaces are ranked by their scan, named `filtered` (or `permission` when

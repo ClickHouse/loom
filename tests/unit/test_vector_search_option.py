@@ -148,7 +148,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert migration == DOCUMENT_INDEX.migration
         return w.fleet
 
-    async def ttl_days(scopes: Any) -> dict[tuple[str, str], int]:
+    async def index_ttl_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
+        assert table == DOCUMENT_INDEX.index_table
         return dict.fromkeys(scopes, w.ttl_days)
 
     async def live_chunks(org: str, namespace: str, *, model: str, days: int = 0) -> int:
@@ -169,7 +170,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(budget, "refusal", refusal)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(option, "fleet_at", fleet_at)
-    monkeypatch.setattr(option, "ttl_days", ttl_days)
+    monkeypatch.setattr(option.retention_stamp, "index_ttl_days", index_ttl_days)
     monkeypatch.setattr(option, "get_embedder", lambda: _Embedder())
     monkeypatch.setattr(option, "get_client", lambda: object())
     monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")

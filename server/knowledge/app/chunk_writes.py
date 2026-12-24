@@ -38,6 +38,7 @@ from server.core.vectors.index import domain as index_domain
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.identity.app import retention_stamp
 from server.knowledge.domain import vector_index
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
@@ -175,8 +176,6 @@ async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], d
     """What a copy into `namespace` gives its chunks and their index rows: the
     namespace's retention stamps (`retention_days`, `org_retention_days`, `warm_days`)
     and one time, to the second, so the two rows cross their expiry together."""
-    from server.identity.app import retention_stamp
-
     found = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
     stamp = (found.retention_days, found.org_retention_days, found.warm_days)
     return stamp, naive_utc_now_seconds()
@@ -186,12 +185,21 @@ async def unretire(
     org: str, namespace: str, source_uri: str, versions: Sequence[int], at: datetime
 ) -> None:
     """A restore's un-retirement of a document's ingestions (`restore.unretire`), their
-    index rows filled first when the namespace's method is `hnsw`."""
+    index rows filled first when the namespace's method is `hnsw`: of the chunks not
+    past their expiry, as a build fills them."""
     width = await _width_of_index(org, namespace)
     if width:
+        scope = (org, namespace)
+        days = await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope})
         async with _index_write(namespace):
             await vector_index_repo.fill_versions(
-                org, namespace, source_uri, versions, model=get_embedder().model_name, dim=width
+                org,
+                namespace,
+                source_uri,
+                versions,
+                model=get_embedder().model_name,
+                dim=width,
+                days=days[scope],
             )
     await restore_repo.unretire(org, namespace, source_uri, versions, at)
 

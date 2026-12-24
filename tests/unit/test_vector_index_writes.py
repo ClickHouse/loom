@@ -360,9 +360,20 @@ async def test_a_reflagged_copy_indexes_the_chunks_its_flags_leave_visible(insta
     assert "f_idx" not in chunks[2] and "indexOf" not in chunks[1]
 
 
-async def test_a_restore_fills_the_index_rows_before_it_unretires(install: Any) -> None:
+@pytest.mark.parametrize("days", [0, 30])
+async def test_a_restore_fills_the_index_rows_before_it_unretires(
+    install: Any, monkeypatch: pytest.MonkeyPatch, days: int
+) -> None:
     """The restored ingestions' index rows are filled from `loom.chunks` before their
-    supersession rows are deleted: between the two the version is not live yet."""
+    supersession rows are deleted: between the two the version is not live yet. In a
+    namespace whose rows expire, the fill leaves out the chunks past their expiry, as a
+    build's does: their rows would be overdue on arrival."""
+
+    async def index_ttl_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
+        assert table == DOCUMENT_INDEX.index_table
+        return dict.fromkeys(scopes, days)
+
+    monkeypatch.setattr(retention_stamp, "index_ttl_days", index_ttl_days)
     ch = install(_CH([_method("docs")]))
     at = datetime(2026, 1, 2, 3, 4, 5)
 
@@ -370,7 +381,8 @@ async def test_a_restore_fills_the_index_rows_before_it_unretires(install: Any) 
 
     assert ch.writes() == ["loom.chunk_vectors", "DELETE"]
     kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
-    assert sql == vector_index_repo.FILL_VERSIONS
+    fill = vector_index_repo.FILL_VERSIONS_UNEXPIRED if days else vector_index_repo.FILL_VERSIONS
+    assert sql == fill
     assert settings["materialize_skip_indexes_on_insert"] == 0
     assert params == {
         "org": "o",
@@ -379,6 +391,7 @@ async def test_a_restore_fills_the_index_rows_before_it_unretires(install: Any) 
         "vs": [5, 6],
         "model": MODEL,
         "dim": WIDTH,
+        **({"days": days} if days else {}),
     }
     # only what the index lacks, and no chunk an erasure stamped
     assert "NOT IN (SELECT chunk_idx, doc_version FROM loom.chunk_vectors" in sql

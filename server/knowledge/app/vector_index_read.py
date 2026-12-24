@@ -53,7 +53,7 @@ namespaces take their scan, named `filtered` (`permission` when only label remov
 filter it). Fewer rows than asked for, and fewer than the builds counted when they
 vouched for the indexes, are no page: the index table loses rows only by a partition
 drop or by a TTL merge of rows past their expiry, so such an index is empty, being
-filled again, or lost rows its next audit counts, and the scan answers.
+filled again, or lost rows the next pass records, and the scan answers.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.

@@ -68,6 +68,9 @@ from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 S = index_state.sql(DOCUMENT_INDEX)
+# The times, as ages in seconds, of a ready index whose parts the build moved in a TTL
+# merge period and an audit period ago, at the fake's period.
+_MERGED = {vi.STARTED_AT: 20_000, vi.DROPPED_AT: 19_990, vi.READY_AT: 19_000}
 # The fills, the reads of missing rows and the counts the build sends: whether a fill or a
 # read of missing rows is of the staging table, whether a count's range has no end, and
 # whether the namespace's rows expire.
@@ -540,10 +543,13 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
         assert actor == DOCUMENT_INDEX.actor
         client.audits.append((event, (org, namespace), dict(subject)))
 
-    async def ttl_days(scopes: Any) -> dict[tuple[str, str], int]:
+    async def expiry_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
+        assert table == DOCUMENT_INDEX.index_table
         return dict.fromkeys(scopes, client.days)
 
-    hooks = replace(build.HOOKS, delete_build_row=delete_build_row, audit=audit, ttl_days=ttl_days)
+    hooks = replace(
+        build.HOOKS, delete_build_row=delete_build_row, audit=audit, expiry_days=expiry_days
+    )
     monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
     # The fake's model: a part's graph takes a byte a row, so a test sets a graph's
     # loaded bytes as its part's rows. tests/unit/test_vector_budget.py checks the model.
@@ -1554,7 +1560,7 @@ async def test_a_ready_index_whose_audit_asks_for_a_build_keeps_serving_behind_t
     ch.below_staging = True
     ch.add(1, 2, 3, 4, 5)
     ch.method(vi.HNSW)
-    ch.ready(audited_at=3601, stamped=True)
+    ch.ready(audited_at=3601, stamped=True, **(_MERGED if due == "expired" else {}))
     if due == "purge":
         ch._row(SCOPE)["purge_age_ms"] = 100_000  # after the build began
     elif due == "worn":
@@ -2818,7 +2824,7 @@ async def test_rows_past_their_expiry_and_the_ttl_merge_period_rebuild(
     ch.days = 30
     ch.add(1, 2, 3, 4, 5)
     ch.method(vi.HNSW)
-    ch.ready(audited_at=3601, stamped=True)
+    ch.ready(audited_at=3601, stamped=True, **_MERGED)
 
     await build.run_once()
     assert ch.written() == [vi.READY] and reasons == []
@@ -2856,11 +2862,14 @@ async def test_a_walk_goes_on_from_counts_a_release_before_expiry_wrote(ch: _CH,
     assert counted[0] == "doc://001" and ch.state().detail["dead"] == 1
 
 
-async def test_rows_that_expire_while_the_build_runs_wait_for_the_next_audit(
+async def test_rows_that_expire_while_the_build_runs_wait_for_a_ttl_merge_period(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The catch-up right after the swap calls the index ready whatever expired while it
-    ran: a TTL merge removes those rows, and the next audit builds again for any left."""
+    """The catch-up right after the swap, and every audit until the parts it moved in had
+    a TTL merge period and an audit period, call the index ready whatever expired while
+    the build ran: the partition's next TTL merge may come a period after the one before
+    the swap, and a build begun at once would begin again after each long one. An audit
+    after that builds again for any row left."""
     reasons = _counted(monkeypatch)
     ch.days = 30
     ch.add(1, 2)
@@ -2872,9 +2881,15 @@ async def test_rows_that_expire_while_the_build_runs_wait_for_the_next_audit(
 
     await _until(ch, vi.READY)
     assert reasons == [] and ch.state().detail[vi.SERVING] == vi.HNSW
+    ch.times[SCOPE][vi.READY_AT] = (ch.ttl_timeout + vi.AUDIT_SECONDS - 1) * 1000
     ch.audit_due()
     await build.run_once()
-    assert reasons == [vi.BEGAN_EXPIRED]
+    assert reasons == [] and ch.written()[-1] == vi.READY
+    assert ch.state().ages_ms[vi.AUDITED_AT] == 0  # audited: the count waits for the period
+    ch.times[SCOPE][vi.READY_AT] = (ch.ttl_timeout + vi.AUDIT_SECONDS) * 1000
+    ch.audit_due()
+    await build.run_once()
+    assert reasons == [vi.BEGAN_EXPIRED] and ch.state().serving_graph() is not None
 
 
 @pytest.mark.parametrize("days", [30, 0])
@@ -2909,6 +2924,26 @@ async def test_a_build_begun_before_index_rows_carried_their_chunks_time_is_buil
     ch.elapse(60)
     await build.run_once()
     assert ch.state().build == vi.READY and reasons == [vi.RESET_SET, vi.BEGAN_UNSTAMPED]
+
+
+async def test_a_stale_index_begun_before_rows_carried_their_chunks_time_catches_up_first(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An index with no `stamped` mark that nobody vouched for in ten minutes catches up
+    before it is built again: the build then keeps its graph serving, where one begun at
+    once would turn the namespace's searches to the scan until it ends."""
+    reasons = _counted(monkeypatch)
+    ch.days = 30
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)
+
+    await build.run_once()  # the catch-up walk finds nothing missing
+    assert ch.written() == [vi.READY] and reasons == []
+    ch.elapse(60)
+    await build.run_once()
+    assert reasons == [vi.BEGAN_UNSTAMPED] and ch.state().build == vi.BUILDING
+    assert ch.state().serving_graph() is not None and ch.state().detail[vi.STAMPED] is True
 
 
 def _counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:

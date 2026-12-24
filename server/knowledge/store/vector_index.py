@@ -18,8 +18,8 @@ Every row carries its chunk's `created_at` and the namespace's retention stamps,
 both tables take the TTL of `loom.chunks`, so a row expires with its chunk: a write's
 rows take the chunk rows' time and `ch.insert` stamps them, a copy within a namespace
 copies both, and a revision copy gives its rows the time and stamps it gives the chunks.
-In a namespace whose rows expire, the build copies no chunk past its expiry and counts
-the rows a TTL merge left past it.
+In a namespace whose rows expire, neither the build nor a restore's fill copies a chunk
+past its expiry, and the build counts the rows a TTL merge left past it.
 """
 
 from __future__ import annotations
@@ -126,19 +126,27 @@ COPY_REVISIONS = (
     "ORDER BY source_uri, chunk_idx, doc_version DESC LIMIT 1 BY source_uri, chunk_idx"
 )
 
-# The index rows of a document's ingestions that hold none yet: a version retired
-# before its namespace took the method has no row, and one written under it kept its
-# row when it was retired. A chunk an erasure stamped is not copied.
-FILL_VERSIONS = (
-    f"INSERT INTO loom.chunk_vectors ({_COPIED}) SELECT {_COPIED} FROM loom.chunks "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
-    "AND doc_version IN {vs:Array(UInt64)} AND doc_superseded_at IS NULL "
-    f"AND {_INDEXABLE} AND (chunk_idx, doc_version) NOT IN ("
-    "SELECT chunk_idx, doc_version FROM loom.chunk_vectors "
-    "WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND embedding_model = {model:String} AND source_uri = {uri:String}) "
-    "LIMIT 1 BY chunk_idx, doc_version"
-)
+
+def _fill_versions(expiring: bool) -> str:
+    """The index rows of a document's ingestions that hold none yet: a version retired
+    before its namespace took the method has no row, and one written under it kept its
+    row when it was retired. A chunk an erasure stamped is not copied, and with
+    `expiring` neither is one past its expiry, whose row would expire on arrival."""
+    unexpired = f" AND {UNEXPIRED_SQL}" if expiring else ""
+    return (
+        f"INSERT INTO loom.chunk_vectors ({_COPIED}) SELECT {_COPIED} FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND doc_version IN {vs:Array(UInt64)} AND doc_superseded_at IS NULL "
+        f"AND {_INDEXABLE}{unexpired} AND (chunk_idx, doc_version) NOT IN ("
+        "SELECT chunk_idx, doc_version FROM loom.chunk_vectors "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND embedding_model = {model:String} AND source_uri = {uri:String}) "
+        "LIMIT 1 BY chunk_idx, doc_version"
+    )
+
+
+FILL_VERSIONS = _fill_versions(False)
+FILL_VERSIONS_UNEXPIRED = _fill_versions(True)
 
 # --- The index build (`server/core/vectors/index/build.py`) ---
 #
@@ -481,22 +489,27 @@ async def fill_versions(
     *,
     model: str,
     dim: int,
+    days: int = 0,
     ch: _CHClient | None = None,
 ) -> None:
     """The index rows of these ingestions of a document that hold none yet, inside
-    ClickHouse. Run again, it inserts nothing."""
+    ClickHouse; in a namespace whose rows expire `days` after their `created_at`, of
+    the chunks not past it. Run again, it inserts nothing."""
     if not versions:
         return
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "uri": source_uri,
+        "vs": list(versions),
+        "model": model,
+        "dim": dim,
+    }
+    if days:
+        params["days"] = days
     await (ch or _default_client()).execute(
-        FILL_VERSIONS,
-        params={
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "vs": list(versions),
-            "model": model,
-            "dim": dim,
-        },
+        FILL_VERSIONS_UNEXPIRED if days else FILL_VERSIONS,
+        params=params,
         settings=INDEX_INSERT_SETTINGS,
     )
 

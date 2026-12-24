@@ -351,10 +351,11 @@ def test_the_index_columns_are_listed_once() -> None:
     stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
     assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
     assert repo._COPIED == ", ".join(stamped)
-    copies = (repo.FILL_VERSIONS, repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
-    for statement in copies:
+    copies = (repo.FILL_VERSIONS, repo.FILL_VERSIONS_UNEXPIRED)
+    given = (repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
+    for statement in (*copies, *given):
         assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
-    for statement in copies[1:]:
+    for statement in given:
         assert f"embedding, {repo._GIVEN} FROM loom.chunks " in statement
 
 
