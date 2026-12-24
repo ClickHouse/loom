@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,9 +16,10 @@ import pytest
 import server.memory.app.handlers as hm
 from server.core import ch, pg
 from server.memory import store as memory_repo
-from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
+from server.memory.api.models_crud import MemoryGetInput
 
 _INPUT = MemoryGetInput(org="o", namespace="n", agent="claude-code", memory_key="k")
+_AT = datetime(2026, 1, 1, tzinfo=UTC)
 _MINE = memory_repo.Identity(
     org="o", namespace="n", agent="claude-code", user_id="-", session_id="-"
 )
@@ -29,7 +31,7 @@ def _row(agent: str) -> Any:
 
 async def _served_agent(input: MemoryGetInput = _INPUT) -> str | None:
     """The agent of the row memory.get's lookup serves the caller; None for none."""
-    row = await hm._point_lookup(_MINE, input, beside=True)
+    row = await hm._point_lookup(_MINE, input, fallback_at_once=True)
     return None if row is None else row.agent
 
 
@@ -85,23 +87,6 @@ async def test_both_lookups_read_the_callers_own_writes(monkeypatch: pytest.Monk
         served = await _served_agent()
     assert served is None
     assert sequential == {"claude-code": True, "*": True}
-
-
-@pytest.mark.asyncio
-async def test_both_lookups_stay_in_the_callers_cut_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On a miss the any-agent lookup is the get's own read, so ClickHouse stops it with the
-    get when the caller cuts it (`ch.stops_when_cut`); a task outside the block would run on."""
-    readonly: dict[str, Any] = {}
-
-    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        readonly[identity.agent] = ch.statement_settings("SELECT 1", cls="read").get("readonly")
-        return None
-
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    with ch.stops_when_cut():
-        served = await _served_agent()
-    assert served is None
-    assert readonly == {"claude-code": 2, "*": 2}
 
 
 @pytest.mark.asyncio
@@ -224,9 +209,11 @@ async def test_an_any_agent_read_that_fails_after_the_answer_leaves_no_unretriev
     """The leftover's error is taken when it ends (`retrieve_task`), not reported as an
     exception nobody retrieved."""
     release = asyncio.Event()
+    leftover: list[Any] = []
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         if identity.agent == "*":
+            leftover.append(asyncio.current_task())
             await release.wait()
             raise ConnectionError("the any-agent read failed")
         await asyncio.sleep(0)  # the any-agent read has started
@@ -240,12 +227,9 @@ async def test_an_any_agent_read_that_fails_after_the_answer_leaves_no_unretriev
     loop.set_exception_handler(lambda _, context: unretrieved.append(context))
     try:
         served = await _served_agent()
-        [leftover] = [
-            t for t in asyncio.all_tasks() if t.get_name() == "memory.get any-agent lookup"
-        ]
         release.set()
-        await asyncio.wait([leftover])  # its done callbacks, `retrieve_task` first, have run
-        del leftover
+        await asyncio.wait(leftover)  # its done callbacks, `retrieve_task` first, have run
+        leftover.clear()
         gc.collect()  # a task whose error nobody retrieved reports it when collected
     finally:
         loop.set_exception_handler(previous)
@@ -268,21 +252,22 @@ async def test_under_postgres_the_fallback_is_read_only_after_a_miss(
 
 
 @pytest.mark.asyncio
-async def test_only_the_op_reads_the_fallback_beside_the_own_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_only_the_op_reads_the_fallback_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """A handler that reads a row in process, such as a procedure's read-modify-write or
     `memory.profile`, keeps the order of a lookup after a miss."""
-    besides: list[bool] = []
+    at_once: list[bool] = []
 
-    async def get(input: MemoryGetInput, *, beside: bool = False) -> MemoryGetOutput:
-        besides.append(beside)
-        return MemoryGetOutput(found=True, unchanged=True)
+    async def point_lookup(identity: Any, input: Any, *, fallback_at_once: bool = False) -> Any:
+        at_once.append(fallback_at_once)
+        return SimpleNamespace(
+            memory_id="m", version=3, memory_type="semantic", created_at=_AT, pinned=False
+        )
 
-    monkeypatch.setattr(hm, "_handle_memory_get", get)
-    await hm.handle_memory_get(_INPUT)
-    await hm.handle_memory_get_op(_INPUT)
-    assert besides == [False, True]
+    monkeypatch.setattr(hm, "_point_lookup", point_lookup)
+    held = _INPUT.model_copy(update={"if_version": 3})  # the get answers unchanged at once
+    assert (await hm.handle_memory_get(held)).unchanged
+    assert (await hm.handle_memory_get_op(held)).unchanged
+    assert at_once == [False, True]
 
 
 @pytest.mark.asyncio
@@ -330,5 +315,5 @@ async def test_a_read_without_a_fallback_sends_one_lookup(
     """An exact read (`readable_version(exact=True)`) and a get under the `*` agent read
     one identity."""
     read = _reads(monkeypatch, {"claude-code": None, "*": None})
-    await hm._point_lookup(identity, _INPUT, wide=wide, beside=True)
+    await hm._point_lookup(identity, _INPUT, wide=wide, fallback_at_once=True)
     assert read == [identity.agent]

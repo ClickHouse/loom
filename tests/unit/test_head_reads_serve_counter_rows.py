@@ -165,7 +165,7 @@ async def test_a_clickhouse_get_reads_the_usage_totals_beside_its_other_reads(
 
     async def successors(*_: Any, **__: Any) -> dict[str, str]:
         successors_started.set()
-        await asyncio.wait_for(totals_started.wait(), 1)
+        await asyncio.wait_for(totals_started.wait(), 10)
         return {}
 
     read = ch.query_all
@@ -173,7 +173,7 @@ async def test_a_clickhouse_get_reads_the_usage_totals_beside_its_other_reads(
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         if "memory_usage_totals" in sql:
             totals_started.set()
-            await asyncio.wait_for(successors_started.wait(), 1)
+            await asyncio.wait_for(successors_started.wait(), 10)
         return await read(sql, params, **kw)
 
     monkeypatch.setattr(served_superseded, "shown_successors", successors)

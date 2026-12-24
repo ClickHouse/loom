@@ -28,6 +28,7 @@ from server.memory.store import (
     get_by_key,
     identity_key,
     list_by_namespace,
+    overlay_usage_totals_many,
 )
 from tests.unit.memory_rows import projection_row
 
@@ -143,9 +144,9 @@ async def test_get_by_key_returns_none_when_missing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_by_key_can_overlay_usage_totals() -> None:
-    """User-facing reads can derive counters from memory_usage_totals while
-    default repo reads preserve persisted loom.memory columns for RMT writers."""
+async def test_the_usage_totals_raise_a_read_rows_counters() -> None:
+    """User-facing reads derive counters from memory_usage_totals, while the repo's
+    reads keep the persisted loom.memory columns for RMT writers."""
 
     ch = StubCH()
     ch.query_one_returns.append(_sample_row())
@@ -166,15 +167,10 @@ async def test_get_by_key_can_overlay_usage_totals() -> None:
         user_id="alice@example.com",
     )
 
-    row = await get_by_key(
-        identity,
-        "deploy_window",
-        ch=ch,
-        include_usage_totals=True,
-        scope=WHOLE_NAMESPACE,
-    )
-
+    row = await get_by_key(identity, "deploy_window", ch=ch, scope=WHOLE_NAMESPACE)
     assert row is not None
+    [row] = await overlay_usage_totals_many([row], ch=ch)
+
     # The write's own credit plus four evidence events.
     assert row.evidence_count == 5
     assert row.recall_count == 7
@@ -186,27 +182,17 @@ async def test_get_by_key_can_overlay_usage_totals() -> None:
 
 @pytest.mark.asyncio
 async def test_a_usage_totals_read_that_fails_keeps_the_rows_counters_and_says_so() -> None:
-    from server.memory.store.reads import overlay_usage_totals_many
     from server.observability import degradations
 
     class _Down(StubCH):
-        async def query_one(self, sql: str, params: dict[str, Any] | None = None):
-            if "memory_usage_totals" in sql:
-                raise ConnectionError("totals unread")
-            return await super().query_one(sql, params)
-
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             raise ConnectionError("totals unread")
 
     ch = _Down()
     ch.query_one_returns.append(_sample_row())
     identity = Identity(org="clickhouse", namespace="personal-alice", agent="claude-desktop")
-    row = await get_by_key(
-        identity, "deploy_window", ch=ch, include_usage_totals=True, scope=WHOLE_NAMESPACE
-    )
-    assert row is not None and row.recall_count == 0
-    assert degradations.current() == ["memory: usage_totals_unread (ConnectionError)"]
-    degradations.begin()  # the two reads note alike: each is checked on its own
+    row = await get_by_key(identity, "deploy_window", ch=ch, scope=WHOLE_NAMESPACE)
+    assert row is not None
     assert await overlay_usage_totals_many([row], ch=ch) == [row]
     assert degradations.current() == ["memory: usage_totals_unread (ConnectionError)"]
 
