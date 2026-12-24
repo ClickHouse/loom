@@ -429,6 +429,14 @@ either: neither comes from a grant.
   `loom.cache_generations`, on a listen session of its own, and reads it every
   `acl_watermark_poll_seconds` while that session is not verified, with the same stale bound
   ([storage layout](storage-layout.md#cache-generations)).
+- Under the ClickHouse authority, a request served an entry in the second half of its TTL
+  starts the entry's next read without waiting for it, so the subject's next request after
+  the TTL finds that read's entry instead of waiting for one. An entry is read ahead once,
+  and only while the ClickHouse pool has a free slot for it. No entry is served past the
+  TTL, and a read that ran across a change is not served, as for any read. Every value the
+  cache keeps per org is read ahead the same way. Under the Postgres authority nothing is
+  read ahead: the grant and group reads are Postgres index lookups, and a request past the
+  TTL of an org value waits for its read.
 - A failed re-read serves the cached entry while it is younger than
   `jwt_revocation_max_stale_seconds`, the bound a token check already lives with, and
   answers a retryable 503 past it.
@@ -624,14 +632,20 @@ a closed repository's refusals carry no join hint, and a token whose claim does 
 it is refused in a missing name's words; only the note, for a token holding
 `platform_admin` without wielding it, still tells the two apart, as the restricted gate's
 does. A scoped token's grant hint stays where its claim names the repository, since a
-grant admits there. The gate reads the rule from the org's classification snapshot, read before the
-refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
-held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
-namespace from such a caller as it keeps a restricted one, unless the token's claim names
-it, which the gate's refusal answers (`namespace_membership.kept_from`): a near name or a
-branch spelling resolves past it. A missing name's suggestions leave a closed or
-restricted namespace out unless the claim names it, for its members too, who find it in
-`code.repos` (`namespace_resolve.suggestable`). Only a code read of a missing name that is
+grant admits there. The gate reads the rule from the org's classification snapshot, read
+before the refusal, which notes each closed row (`directory().may_be_closed`). With no
+snapshot held, or one whose read began `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` or longer
+ago, every repository may be closed: no repository's refusal has the join hint, and a
+token whose claim does not cover the repository is refused in a missing name's words.
+Under Postgres so may a repository a notice named since the snapshot was read, and every
+repository while a move that names no row has left the head with no snapshot of the org,
+until the row is read again. The MCP namespace screen keeps a closed namespace from such
+a caller as it keeps a restricted one, unless the token's claim names it, which the
+gate's refusal answers (`namespace_membership.kept_from`): a near name or a branch
+spelling resolves past it. A missing name's suggestions leave a closed or restricted
+namespace out unless the claim names it, for its members too, who find it in `code.repos`
+(`namespace_resolve.suggestable`), and past that staleness limit they leave
+out every namespace the claim does not name. Only a code read of a missing name that is
 near no suggestion is offered such a namespace: the repository of its own connection
 (`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller is told of it
 (`source.resolve_code_source`). A code call that names no namespace,
@@ -666,11 +680,13 @@ and the join hint read a namespace's kind from this process's snapshot
 is refused as a repository at writer or above, and that refusal can carry the note and no
 join hint until the snapshot holds it. And the join hint reads the closed rule from the
 classification snapshot, which refreshes on its TTL while reads succeed and stays the
-last good one while they fail: a repository closed since it was read can still get the
-hint, though the join answers it as a missing name, and one opened since then gets none.
-And the refusal of an MCP connection that says nothing of its checkout names namespaces
-from the list kept for 60 seconds: one whose grant was revoked within that time can still
-be named, and the gate refuses it.
+last good one while they fail, until its read began
+`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` ago: a repository closed since it was read can
+still get the hint until then, though the join answers it as a missing name, and one
+opened since then gets none. Under Postgres a repository closed since gets no hint once
+the change's notice reaches the process. And the refusal of an MCP connection that says
+nothing of its checkout names namespaces from the list kept for 60 seconds: one whose
+grant was revoked within that time can still be named, and the gate refuses it.
 
 A restricted namespace's note is its gate's (`_check_restricted`): on a repository read,
 which a token wielding the role reads on its own authority whether or not the claim
@@ -1493,9 +1509,25 @@ read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
 - the token names the namespace literally;
-- the token's own role reaches the op's;
+- the token's own role reaches the op's, a delegated token's (one with a `creator`,
+  which a strict trusted caller acting for a person also carries) counting as `writer` at
+  most (`restricted_own_role`), so no such token administers a restricted namespace; a
+  trusted caller that is not strict, acting for a person (`X-Loom-On-Behalf-Of`), gets no
+  creator from the header and keeps the role its operator gave it, so it administers
+  there where that role is `admin` and the person holds a direct admin grant;
 - a live direct grant for the token's own subject reaches it (a service account does not
   inherit its creator's grant).
+
+The cap on a delegated token's own role keeps it within what the person's sign-in holds
+there without an admin's office, `writer` at most, whatever role it was given: a bot's
+token under a group consent carries the bot's role, which an operator may have set to
+`admin`, and a consent recorded at `admin` while the namespace was standard keeps that
+role once it is restricted. The gate applies it, so no recorded role or claim widens
+it, and the listings that report a delegated token's role on a namespace
+(`delegated_role`, and the gate itself for `grants.pending_for_me` and
+`namespace.list_mine`) apply the same cap. An admin of a restricted namespace decides
+there from a token with no creator: an org or platform admin's sign-in, or a token an
+operator mints in their name.
 
 A token that wields `platform_admin` reads every repository that
 `NamespaceDirectory.code_entry` recognizes in the current configuration or registry
@@ -1531,7 +1563,25 @@ behavior also applies to platform administrators. No schema or stored-grant migr
 needed. Auth-off behavior is unchanged.
 
 No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. If
-the classification cannot be read, access is denied.
+the classification cannot be read and no snapshot may stand in for it, access is denied.
+
+The gate reads the directory rows' classification from a snapshot of the org's restricted
+rows that each process holds (`server/identity/app/namespace_classification.py`) and
+reads again once it is 30 s old (`_TTL_S`). The process that restricts a namespace adds
+it to its own snapshot at once (`note_restricted`), and to the snapshot that each of its
+reads under way keeps, since such a read may return the rows from before the write. Every
+other process enforces it within 30 s while it can read the classification. A read that
+fails serves the last snapshot while the read that filled it began under
+`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` ago (600 s), the bound a token check lives with
+while the revocation list cannot be read. Past that the lookup raises
+`ClassificationUnavailable` until a read succeeds, as it does in a process that holds no
+snapshot: every call on a namespace of the org that the restricted check decides (any but
+a collection) is refused, a direct grant's holder included, in the words of any other
+refusal, and counted as the server's failure. So a namespace restricted after the
+snapshot was read stays unenforced on a process that cannot read the classification for
+at most that long. Under the Postgres authority the snapshot is read from the registry's
+head and patched by name from its notices, under the same limit
+([cache generations](storage-layout.md#cache-generations)).
 
 A caller who may not read a restricted namespace is answered as for a name that does not
 exist:
@@ -1768,16 +1818,16 @@ it lists the tables, columns and row counts the source's one credential reads, w
 admin of any of its namespaces already relies on, and returns no record. They decide a
 restricted namespace of the source by these rules but one: the token need not name the
 namespace, since the registrant's token is minted before the namespace exists. So a
-primary token and a delegated `*` claim admit there, while a scoped token's role map and
-a delegated token's namespace list must still hold the namespace. A write claim
-(`ns_write`) that leaves it out refuses (`write_ceiling`), and a trusted caller acting for a
-person (`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries its own claims. A
-namespace the source registered as restricted counts as one until its directory row is
-written; the row then decides, as it does for every read. The token's own role there
-still caps the grant, so a dashboard session of anyone but a platform admin (a `writer`
-token) cannot change or retire a private tracker even though its person holds the admin
-grant: that takes a token with the `admin` role, which an operator mints with
-`loom mint-token --roles admin`
+flat token with no creator admits there, a token with a role map only where the map holds
+the namespace, and a delegated token never administers one (`authz.restricted_own_role`).
+A write claim (`ns_write`) that leaves it out refuses (`write_ceiling`), and a trusted
+caller acting for a person (`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries
+its own claims. A namespace the source registered as restricted counts as one until its
+directory row is written; the row then decides, as it does for every read. The token's own
+role there still caps the grant, so a dashboard session of anyone but an org or platform
+admin (a `writer` token) cannot change or retire a private tracker even though its person
+holds the admin grant: that takes a token with the `admin` role, which an operator mints
+with `loom mint-token --roles admin`
 ([tracker sources](../features/tracker/record-contract.md#adding-a-tracker-source)).
 
 Every request admitted to the restricted namespace it names, through an op or a raw route,
@@ -3464,13 +3514,15 @@ fresh name matches none, so each branch reads to the end of the name's range, or
 org's for the few tables keyed by org alone, and never another org's rows. `sso_links`,
 `sql_access` and `erasure_requests` are not sorted by the name: their branches list the
 name's keys from a projection sorted by it, then read those keys through the table's own
-key. The statement is read under the name's claim and the account's (`account_change`,
-which `namespace.register` and `namespace.restore` hold too) with sequential consistency,
-which costs one Keeper round trip per table read on a replicated or shared table and
-nothing on a plain MergeTree table; when it cannot be read the sign-up fails and nothing is
-provisioned. The personal-namespace auto-claim passes over a name in use to its fallback
-name, a workload trust's exchange refuses an agent name in use, and a first write's
-auto-registration names no owner on a name in use (rows a read or a run leaves aside,
+key. The statement is read under the name's claim and the account's (`account_change`, which
+`namespace.register` and `namespace.restore` hold too) with sequential consistency, which
+costs one Keeper round trip per table read on a replicated or shared table and nothing on a
+plain MergeTree table; when it cannot be read the sign-up fails and nothing is provisioned.
+It is a decision statement, read with the query condition cache off, as are the registry
+reads a claim makes before it ([decision statements](clickhouse.md#decision-statements)).
+The personal-namespace auto-claim passes over a name in use to its fallback name, a workload
+trust's exchange refuses an agent name in use, and a first write's auto-registration names
+no owner on a name in use (rows a read or a run leaves aside,
 `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still counts; a
 search's knowledge-gap miss and the gap builds the daily pass makes of misses are among
 them, so a writer who searched the name first still owns it), so only an admin of the name
@@ -3846,12 +3898,13 @@ of a review candidate that only the namespace's administrators read. The curator
 words of its report and passages of a shared document, each inside such a fence, and
 what the model answers there also reaches one place: the proposed text of a correction
 plan, which changes nothing until a person who administers the namespace accepts it. The
-candidate and the plan are the curator's only content writes. Its modules name no
-operation's handler, and call the function `memory.set`'s handler hands its write to
-only as a dry run, which `tests/unit/test_curator_modules.py` checks against the handler
-of every operation, and they call no correction function but the open, the stage, the
-close, the cancel and three reads, which the same test checks. A
-candidate is written only when each quote the answer rests on stands in the cited
+candidate and the plan are the curator's only content writes. Its modules name the
+handler of no operation but two reports that write nothing, call the function
+`memory.set`'s handler hands its write to only as a dry run, and call no correction
+function but the open, the stage, the close, the cancel and three reads.
+`tests/unit/test_curator_modules.py` checks each by reading the modules' source
+([what it checks](curator.md#source-entry-points)).
+A candidate is written only when each quote the answer rests on stands in the cited
 revision of the document, and it becomes a fact only when a person who administers the
 namespace accepts the hash of the text they were served. The quote check does not prove
 that the answer follows from the quotes: a document written to mislead can get a false

@@ -150,6 +150,13 @@ NO_MODEL_CALL = {
         "server.memory.app.link_suggestions.model_missing",
         "server.memory.app.link_suggestions._client",
     ): "builds the suggestion model's client only to tell whether a key is set",
+    (
+        "server.tracker.app.loom_reads.similar",
+        "server.memory.app.loom_search.handler.handle_search",
+    ): (
+        "sends a search with the query rewrite off and no reranker (`similar_request`), the "
+        "search's only model calls"
+    ),
 }
 # The ops that continue by replaying a read that costs more than a keyed read, each with
 # why the replay stands: a page costs what the first call cost, an answer that changed
@@ -260,7 +267,7 @@ DECLARED = {
     ),
     "skill.get": (
         "items",
-        ("files", "unserved_files", "operations", "evidence", "history"),
+        ("files", "unserved_files", "operations", "evidence", "history", "approvals"),
         ("include_files", "path", "history", "include_evidence"),
     ),
     "conversation.search": ("items", ("hits",), ("top_k",)),

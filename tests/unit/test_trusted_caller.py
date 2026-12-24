@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 import server.auth.bearer as bearer_mod
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, LoomServerError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.restricted_directory import RESTRICTED, RestrictedDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -213,6 +214,52 @@ def test_a_strict_caller_acts_for_nobody_with_a_delegated_token(
         gateway.effective_auth(_strict(creator="bob"), "alice@example.com")
     # Without the header a strict caller is itself.
     assert gateway.effective_auth(_strict(creator="bob"), "").subject == "sa:gateway"
+
+
+@pytest.mark.parametrize(("acting_for", "admin"), [("strict", False), ("attribution", True)])
+def test_a_strict_caller_never_administers_a_restricted_namespace_for_its_admin(
+    monkeypatch: pytest.MonkeyPatch, acting_for: str, admin: bool
+) -> None:
+    """Fails when a strict caller at `admin` on a restricted namespace, acting for a person
+    who holds a direct admin grant there, passes the real gate at admin: it carries the
+    person as its creator, so its own role there counts as `writer` at most
+    (`authz.restricted_own_role`). A caller that is not strict gets no creator from the
+    header and keeps the role its operator gave it, so it administers there."""
+    from dataclasses import replace
+
+    from server.auth import authz, delegation, gateway
+    from server.auth.bot_flags import BotFlags
+    from server.auth.jwt import Role
+    from server.transport import http as http_mod
+
+    async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
+        return Role.ADMIN if (org, ns, subject) == ("clickhouse", RESTRICTED, "alice") else None
+
+    async def active(org: str, creator: str) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(authz, "directory", lambda: RestrictedDirectory())
+    monkeypatch.setattr(delegation, "creator_account_active", active)
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    bot = replace(
+        _auth(),
+        namespaces=(RESTRICTED,),
+        roles=(Role.ADMIN,),
+        bot_flags=BotFlags(acting_for=acting_for),
+    )
+    acting = gateway.effective_auth(bot, "alice")
+    assert acting.creator == ("alice" if acting_for == "strict" else "")
+
+    async def admitted(role: Role) -> bool:
+        try:
+            await authz.check_authorized(acting, role, "clickhouse", RESTRICTED)
+        except PermissionError:
+            return False
+        return True
+
+    assert asyncio.run(admitted(Role.ADMIN)) is admin
+    assert asyncio.run(admitted(Role.WRITER))
 
 
 def test_agent_event_carries_impersonated_by() -> None:

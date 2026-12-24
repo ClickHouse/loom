@@ -46,11 +46,12 @@ import re
 import signal
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from server.core import ch_params
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import sorted_migrations, split_statements
 from server.core.schema.vector_codec_ddl import (
@@ -74,7 +75,9 @@ _CREATE_RE = re.compile(
 _ORDER_RE = re.compile(r"^\s*ORDER BY\s+(.+?)\s*$", re.MULTILINE)
 _VERSION_RE = re.compile(r"\bENGINE\s*=\s*ReplacingMergeTree\(\s*`?(\w*)", re.IGNORECASE)
 _PARTITION_RE = re.compile(r"^\s*PARTITION BY\s+(.+?)\s*$", re.MULTILINE)
-CONSISTENT = {"select_sequential_consistency": 1}
+# Every replica's newest parts, and no query condition cache: these reads decide which rows
+# survive before a copy is dropped (`server.core.ch.decision_settings`).
+CONSISTENT = {"select_sequential_consistency": 1, "use_query_condition_cache": 0}
 
 
 class RebuildBlocked(RuntimeError):
@@ -87,6 +90,18 @@ class Layout:
 
     sorting_key: str
     partition_key: str
+
+
+def statement_db() -> str:
+    """The configured database as a statement the tools print for the operator names it,
+    and an instruction to run one on a table: bare when it is a plain identifier, else in
+    double quotes, since the line that prints a statement wraps it in backticks. The tools'
+    own statements say `loom.`, which their client maps there."""
+    # Imported here: settings load backup groups, which import this module, and ch_names
+    # reads settings.
+    from server.core import ch_names
+
+    return ch_names.quote(ch_names.database(), mark='"')
 
 
 def declared_tables(sql: str) -> list[str]:
@@ -219,6 +234,38 @@ def live_layout(ch: Any, table: str) -> Layout | None:
     return Layout(str(rows[0][0]), str(rows[0][1])) if rows else None
 
 
+def column_types(cols: Mapping[str, tuple[Any, ...]], names: Sequence[str]) -> list[str]:
+    """The ClickHouse type of each of `names` in `cols` (as `columns` returns them), for a
+    parameter that binds their values. Every Loom sort key and version names columns;
+    RuntimeError for an expression. Pure."""
+    missing = [n for n in names if n.strip("`") not in cols]
+    if missing:
+        raise RuntimeError(f"{missing} name no column of the table: no type to bind")
+    return [str(cols[n.strip("`")][0]) for n in names]
+
+
+def keys_in(
+    key: Sequence[str], types: Sequence[str], keys: Sequence[Sequence[Any]]
+) -> list[tuple[str, dict[str, Any]]]:
+    """A condition `tuple(<key>) IN {keys:Array(Tuple(<types>))}` and its parameter for
+    each part of `keys` one form field carries (`ch_params.chunks`), or a key longer than
+    that alone. The keys come back to the client first: on a shared cluster an
+    `IN (subquery)` INSERT runs the subquery on other replicas, which a user without
+    cluster-wide grants is refused. The driver writes each value as its declared type
+    reads it: a DateTime64 to its fraction, a FixedString's bytes escaped. Pure."""
+    cond = f"tuple({', '.join(key)}) IN {{keys:Array(Tuple({', '.join(types)}))}}"
+    return [(cond, {"keys": part}) for part in ch_params.chunks([tuple(k) for k in keys])]
+
+
+def insert_bound(ch: Any, sql: str, params: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
+    """Run the INSERT … SELECT `sql` through `query`, which sends a parameter longer than
+    4 KiB in the request body. `command` puts every parameter in the URL, where
+    percent-encoding takes three bytes for each byte of a non-ASCII string, and a part of
+    keys `keys_in` sized to one form field then passes ClickHouse's 128 KiB limit
+    ("Field value too long")."""
+    ch.query(sql, parameters=dict(params), settings=dict(settings))
+
+
 def copy_sql(src: str, dst: str, cols: Iterable[str], where: str = "") -> str:
     """`INSERT INTO loom.<dst> SELECT` the named columns of `loom.<src>`, every
     row or those matching `where` (which may carry query parameters)."""
@@ -262,12 +309,18 @@ def same_columns(ch: Any, table: str, twin: str) -> None:
     require_same(table, columns(ch, table), columns(ch, twin))
 
 
+def column_diff(
+    have: Mapping[str, tuple[Any, ...]], want: Mapping[str, tuple[Any, ...]]
+) -> list[str]:
+    """The columns `have` and `want` (as `columns` returns them) do not hold alike. Pure."""
+    return sorted(n for n in set(have) | set(want) if have.get(n) != want.get(n))
+
+
 def require_same(
     table: str, have: Mapping[str, tuple[Any, ...]], want: Mapping[str, tuple[Any, ...]]
 ) -> None:
     """Raise unless the twin's columns `want` are exactly `table`'s, `have`."""
-    if have != want:
-        diff = sorted(n for n in set(have) | set(want) if have.get(n) != want.get(n))
+    if diff := column_diff(have, want):
         raise RuntimeError(
             f"the target DDL of loom.{table} does not restate its columns (differs on {diff}); "
             "a rebuild moves rows, it never changes what a build reads or writes"
@@ -310,11 +363,23 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
         raise RebuildBlocked(
             "these tables hold rows in the old layout: "
             + ", ".join(f"loom.{t} ({n} rows)" for t, n in blocked.items())
-            + f". For each, run {TOOL} with `python -P -m scripts.ops.table_rebuild "
-            "--table <t> --dry-run`, then again with `--yes` in place of `--dry-run`; "
-            "then boot again"
+            + f". For each, {_rebuild_advice('<t>')}; then boot again"
         )
     return states
+
+
+def tool_command(table: str) -> str:
+    """The operator tool's command line for `table`, as the module TOOL names: the image
+    runs it so, since the file has no execute bit there."""
+    return f"python -P -m {TOOL.removesuffix('.py').replace('/', '.')} --table {table}"
+
+
+def _rebuild_advice(table: str) -> str:
+    """What a refusal asks of the operator for `table`: the tool's dry run, then its run."""
+    return (
+        f"run {TOOL} with `{tool_command(table)} --dry-run`, then again with `--yes` in "
+        "place of `--dry-run`"
+    )
 
 
 _STATE_TEXT = {
@@ -355,9 +420,7 @@ def apply(ch: Any, table: str, stmt: str) -> None:
         ch.command(stmt)
         return
     if kind == "blocked" and not copies:
-        raise RebuildBlocked(
-            f"loom.{table} holds rows; run {TOOL} --table {table} --dry-run, then --yes, first"
-        )
+        raise RebuildBlocked(f"loom.{table} holds rows: first, {_rebuild_advice(table)}")
     create, settings = twin_ddl(ch, table, stmt)
     exchange_twin(ch, table, create, settings, copy_rows=kind == "blocked")
 
@@ -444,8 +507,9 @@ def log(*a: Any) -> None:
     print(time.strftime("%H:%M:%SZ", time.gmtime()), *a, flush=True)
 
 
-class Interrupted(Exception):
-    """SIGTERM, raised where the run was, so the cleanup and the report run."""
+class Interrupted(BaseException):
+    """SIGTERM, raised where the run was, so the cleanup and the report run. Not an
+    `Exception`, so no handler of a failed statement takes it for one."""
 
 
 class Aborted(Exception):
@@ -494,14 +558,20 @@ def flush_async_queue(ch: Any, table: str) -> None:
         ch.command(f"SYSTEM FLUSH ASYNC INSERT QUEUE loom.{table}")
 
 
+def flush_before_exchange(ch: Any, table: str) -> None:
+    """Flush `loom.<table>`'s async insert queue before an exchange of it: an insert still
+    in the queue at the exchange fails with code 741."""
+    try:
+        flush_async_queue(ch, table)
+    except Exception as e:  # noqa: BLE001 - a narrower window, not a precondition
+        log("could not flush the async insert queue:", str(e)[:120])
+
+
 def swap_in(ch: Any, table: str) -> None:
     """Exchange the twin in and rename the old table to the rollback copy, the
     two statements under held signals; then stop the copy's merges."""
     twin, pre = table + TWIN_SUFFIX, table + PRE_SUFFIX
-    try:  # an insert still in the async queue at the swap fails with code 741
-        flush_async_queue(ch, table)
-    except Exception as e:  # noqa: BLE001 - a narrower window, not a precondition
-        log("could not flush the async insert queue:", str(e)[:120])
+    flush_before_exchange(ch, table)
     with signals_deferred():
         ch.command(f"EXCHANGE TABLES loom.{table} AND loom.{twin}")
         ch.command(f"RENAME TABLE loom.{twin} TO loom.{pre}")
@@ -519,20 +589,38 @@ def guidance(
     twin: bool | None,
     pre: bool | None,
     *,
+    db: str,
     steps: bool = False,
+    unchecked: bool = False,
+    forward_flags: str = "",
+    settled: bool | None = True,
+    rolled_back: bool | None = True,
+    since: int | None = None,
+    rollback_flags: str = "",
 ) -> str:
     """The next step from what the three names hold. `live` / `twin` / `pre`: None
     when the name is absent, else whether it holds the target layout; `run` is the
-    tool's command line up to its flags; `steps`: the declaring file has steps on the
-    old layout, whose run after a swap reads the rollback copy. Pure."""
+    tool's command line up to its flags; `db` the database a statement it names for the
+    operator names, and a table it asks the operator to run one on (`statement_db`);
+    `steps`: the declaring file has steps on the old layout, whose run after a swap reads
+    the rollback copy, and this run has not both run them and made the check after them;
+    `unchecked`: this run did not make the check after a swap for a delete the old table
+    took and the live one lacks; `forward_flags` what the `--yes` that finishes such a run
+    takes besides. `settled`, after a swap:
+    True (the default) when the run that swapped ran its post-swap delta copies or the
+    tool has none, False when this run stopped before them, None when it is not the run
+    that swapped, which alone knows. `rolled_back`, after a rollback's exchange, likewise
+    for whether the rollback logged `ROLLED BACK:`, `since` the version its copies back
+    start from, `rollback_flags` what its resume and the drop after it take besides. Pure."""
     tw, pr = f"loom.{table}{TWIN_SUFFIX}", f"loom.{table}{PRE_SUFFIX}"
     if live is None:
         return f"loom.{table} is absent: inspect {tw} and {pr} by hand before anything else"
     if live and twin is False and pre is None:
         # an exchange swaps the target layout in, so a twin off it is the old table
+        old, kept = f"{db}.{table}{TWIN_SUFFIX}", f"{db}.{table}{PRE_SUFFIX}"
         return (
             f"the exchange ran but the rename did not: {tw} is the old table; run "
-            f"`RENAME TABLE {tw} TO {pr}`, then `SYSTEM STOP MERGES {pr}`"
+            f"`RENAME TABLE {old} TO {kept}`, then `SYSTEM STOP MERGES {kept}`"
         )
     if live and twin and pre is None:
         return (
@@ -541,17 +629,71 @@ def guidance(
             f"either by hand"
         )
     if live and pre is not None:
-        kept = f"swapped: `{run} --rollback --yes` undoes it, `--drop-pre-rebuild --yes` keeps it"
-        if steps and pre is False:
-            kept += (
-                f"; a run stopped after its exchange is finished first by `{run} --yes`, "
-                f"which runs the steps on the old layout again, reading {pr}"
+        # The post-swap delta copies bring the rows written to the old table in the seconds
+        # around the exchange: until they ran, dropping it would lose those. An org deletion,
+        # and for a `code_*` table a namespace purge, reach the old table and wait on its
+        # stopped merges; no other erasure reaches it. A rollback brings it back whole.
+        alone = f"rows written in the seconds around the exchange may be only in {pr}"
+        erasure = f"An erasure does not clear {pr}: take this step before one runs"
+        if settled is False:
+            return (
+                f"swapped, then stopped before its post-swap delta copies: {alone}. "
+                f"`{run} --rollback{rollback_flags} --yes` brings them back, then "
+                f"`{run} --drop-pre-rebuild --yes` drops the new-layout copy and `{run} --yes` "
+                f"copies again. {erasure}"
             )
-        return kept
+        kept = (
+            f"swapped: `{run} --rollback{rollback_flags} --yes` undoes it, "
+            "`--drop-pre-rebuild --yes` keeps it"
+        )
+        if settled is None:
+            kept += (
+                " once the run that swapped logged both `post-swap delta rows:` lines; before "
+                f"them {alone}, so roll back instead"
+            )
+        if (steps or unchecked) and pre is False:
+            after = "after them" if settled is None else "after its exchange"
+            again = f"runs the steps on the old layout again, reading {pr}, and " if steps else ""
+            # Without steps that run names none of the live table's deletes since the exchange.
+            then = (
+                ""
+                if steps
+                else f"; then run again on {db}.{table} each delete or update it took from the "
+                "exchange time on that run's `swap:` line to the interruption, before the rows "
+                "the post-swap copies brought"
+            )
+            kept += (
+                f"; a run interrupted {after}, before its check, is finished first by "
+                f"`{run}{forward_flags} --yes`, which {again}checks for a delete {pr} took that "
+                f"loom.{table} lacks{then}"
+            )
+        return f"{kept}. {erasure}"
     if live:
         return "on the target layout; nothing to do"
     if pre:
-        return f"rolled back: `{run} --drop-pre-rebuild --yes` drops the new-layout copy {pr}"
+        # The copies back bring the rows written to the new layout since the swap: until
+        # they ran, dropping the copy would lose those rows. An erasure the live table took
+        # alone makes the resume refuse and name its statement to run on the copy; an org
+        # deletion reaches both under a tag of its own on each, so its delete is named too.
+        alone = f"rows written to the new layout since the swap may be only in {pr}"
+        v = "<v>" if since is None else since
+        resume = f"`{run} --rollback --since {v}{rollback_flags} --yes`, before an erasure runs"
+        if rolled_back is False:
+            return (
+                f"the rollback stopped before `ROLLED BACK:`: {alone}. Finish it with "
+                f"{resume}; then `{run} --drop-pre-rebuild{rollback_flags} --yes` drops the "
+                "new-layout copy"
+            )
+        dropped = (
+            f"rolled back: `{run} --drop-pre-rebuild{rollback_flags} --yes` drops the new-layout "
+            f"copy {pr}"
+        )
+        if rolled_back is None:
+            dropped += (
+                f" once the rollback logged `ROLLED BACK:`; before it {alone}: finish it "
+                f"with {resume}, <v> from its `rollback:` line"
+            )
+        return dropped
     if pre is not None:
         return (
             f"{pr} holds an earlier layout and blocks a new run: `{run} --drop-pre-rebuild --yes`"

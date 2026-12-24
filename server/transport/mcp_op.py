@@ -469,9 +469,10 @@ _INSTEAD: dict[str, str] = {
         "`loom sources held` with the source's namespace and name (the SDK CLI)",
     ),
     "knowledge.source.import_archive": person_decision(
-        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
-        "import or cancels one",
-        "the CLI's `loom call` with this operation",
+        "in the dashboard's Library → Sources, the source's Jobs section, where a namespace "
+        "admin follows, cancels or undoes an import",
+        "`loom knowledge source import-archive`, which imports a chat source's workspace "
+        "export and confirms the import",
     ),
     "knowledge.links.confirm": person_decision(
         "in the Library document view's Links section → Confirm, which a namespace admin uses",
@@ -481,6 +482,11 @@ _INSTEAD: dict[str, str] = {
     "person.alias_confirm": person_decision(
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
+    ),
+    # The org's identity source is trusted by every source declaring org group evidence.
+    "org.set_identity_source": person_decision(
+        "in the dashboard's Settings → Identity, Org identity source",
+        "the CLI's `loom call` with this operation",
     ),
     # Only the person approves a bot reading as them, signed in on the page the link opens.
     "delegation.grant": person_decision(
@@ -813,6 +819,13 @@ _PERSON_FIELD_INSTEAD = {
         "--namespace <ns> --scope org` or `--scope global` (the SDK CLI). The same call "
         "without scope is served: "
         f"its pattern refuses the writes of this namespace that match it. {_NO_WORKAROUND}"
+    ),
+    "group_evidence": (
+        "A namespace admin decides where a source's group entries find their members, "
+        "previewed and confirmed, with `loom call knowledge.source.update org=<org> namespace=<ns> "
+        'name=<source> group_evidence:=\'{"mode": "org"}\' dry_run:=true`, then the same '
+        "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
+        f"user which evidence to set. {_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

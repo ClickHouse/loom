@@ -32,18 +32,27 @@ from typing import Any
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 
 from server.auth import (
+    agents,
     alias_rows,
     aliases,
     authz,
     ceiling_access,
     consent,
+    identity_index,
+    jit,
+    local_orgs,
     namespace_labels,
+    namespace_rows,
+    org_claims,
+    personal_namespace,
     reader_identity,
     revocation,
     scim,
     scim_people,
+    self_signup,
 )
 from server.auth.alias_rows import AliasClaim
 
@@ -67,6 +76,7 @@ from server.core import (
     grant_cache,
     idempotency,
     lease_writes,
+    org_admins,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -113,7 +123,7 @@ from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
-from server.identity.store import instance_transfers
+from server.identity.store import instance_transfers, namespace_census
 from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -169,6 +179,7 @@ from server.knowledge.store import composites as composite_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
+from server.knowledge.store import org_identity as org_identity_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
@@ -213,6 +224,8 @@ from server.memory.store import (
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
+from server.tracker.app import loom_gate
+from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
 
 OFF = {"use_query_condition_cache": 0}
@@ -312,6 +325,22 @@ async def _label_sets_read() -> None:
     """The loader's read of a shadow's label sets, past this process's copy."""
     namespace_labels._shadow_sets.clear()
     await namespace_labels.shadow_sets("acme", ["c~derived"])
+
+
+async def _through(module: Any, read: Awaitable[Any], client: _SettingsRecorder) -> None:
+    """`read`, with `module`'s own binding of `get_client` answering `client`."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "get_client", lambda: client)
+        await read
+
+
+async def _held_name(client: _SettingsRecorder) -> None:
+    """A claim's read of what holds a name, its live org admin branch included. The
+    recorder's row holds the name, so the claim is refused."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(org_admins, "local", lambda: True)
+        with pytest.raises(HTTPException):
+            await self_signup.refuse_empowered(client, "acme", "team")
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -1259,6 +1288,22 @@ async def _withheld_sources(client: _SettingsRecorder) -> None:
         await copy_freshness._read_withholding("acme", ["team"], client)
 
 
+async def _aggregate(client: _SettingsRecorder, read: Callable[[], Awaitable[Any]]) -> None:
+    """A read of one aggregate with no GROUP BY, which ClickHouse answers with one row even
+    when no row matches."""
+    record = client.query_all
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await record(sql, params, settings, **kw)
+        return [_Counts()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await read()
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _REVOCATION = revocation_queue.Revocation(
     "acme",
@@ -1706,6 +1751,56 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["team"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a name or an org holds rows decides whether a new owner may claim it.
+    "name in use": lambda c: namespace_census.in_use(
+        "acme",
+        "team",
+        ["loom.memory"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "org in use": lambda c: namespace_census.org_in_use("acme", ch=c),  # type: ignore[arg-type]
+    # Whether a name is registered and who owns it, which a claim reads before the in-use
+    # check: a sign-up's and a first write's, an auto-claim's, JIT's, a workload trust's,
+    # the directory row the other paths read, and the org admin row JIT reads.
+    "namespace registry row check": lambda c: namespace_rows.registered("acme", "team", ch=c),
+    "JIT registry row": lambda c: _through(jit, jit.registry_row("acme", "team"), c),
+    "JIT org admin row": lambda c: _through(org_admins, jit.admin_row_live("acme", "team"), c),
+    "workload trust registry row": lambda c: _through(
+        agents, agents._registry_row("acme", "bot-team"), c
+    ),
+    "org claim account check": lambda c: _through(
+        namespace_rows, org_claims._account_exists("acme", "team"), c
+    ),
+    # What else a claim reads before it provisions: what holds the name, whether the email
+    # has an account, JIT's accounts of the email, and whether the org has any row.
+    "name held": _held_name,
+    "sign-up email in use": lambda c: self_signup.email_in_use(c, "acme", "ada@example.com"),
+    "JIT accounts of an email": lambda c: _through(
+        jit, jit.accounts_naming("acme", "ada@example.com"), c
+    ),
+    "org registry rows": lambda c: identity_index.holds_registry_rows("acme"),
+    # Whether an owner grant was ever written, which decides whether one is written over a
+    # revoked one: a workload trust's and JIT's.
+    "workload trust owner grant": lambda c: _through(
+        agents, agents._granted("acme", "bot-team", "ada"), c
+    ),
+    "JIT owner grant": lambda c: _through(
+        jit, jit._ever_granted("acme", {"namespace": "team", "owner": "ada"}), c
+    ),
+    # An org's own row, which decides its create, update, delete, claim and in-use check.
+    "org row": lambda c: _through(local_orgs, local_orgs._read("acme"), c),
+    "personal namespace owner": lambda c: personal_namespace.namespace_owner(c, "acme", "team"),
+    "namespace directory row": lambda c: namespaces_repo.fetch_row(
+        "acme",
+        "team",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The bench names the collector erases with no recheck.
+    "bench gc candidates": lambda c: namespace_census.bench_gc_candidates(
+        idle_hours=24,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
@@ -1718,6 +1813,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The addresses a user erasure takes as the user's, which find the aliases it deletes.
     "erased user's alias addresses": lambda c: alias_rows.addresses_of(
         "acme", ["ada", "ada@example.com"], c
+    ),
+    # The org identity source's directory: whose account a record's primary is, the
+    # directory aliases a retirement picks and the re-read that keeps one changed since.
+    "directory record persons": lambda c: alias_rows.persons_of("acme", ["ada@example.com"]),
+    "directory aliases a retirement picks": lambda c: alias_rows.directory_aliases(
+        "acme", after=("", ""), limit=10
+    ),
+    "directory alias removal re-read": lambda c: alias_rows.remove_unchanged(
+        "acme",
+        [
+            alias_rows.AliasRow(
+                "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
+            )
+        ],
     ),
     # A person's entity records, which name every row the person erasure deletes, and the
     # counts of those rows left, which gate the records' delete and pass the census.
@@ -1824,6 +1933,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb/notes.md"],
         ch=c,
     ),
+    # A tracker binding's statement over Loom's store while a native withhold applies in a
+    # read namespace (`ReadScope.decides`): what it leaves out decides what the caller reads.
+    "tracker statement under a native withhold": lambda c: loom_gate.query_rows(
+        "SELECT 1",
+        {},
+        scope=ReadScope("d", ("team",), decides=True),
+        tag="items",
+        max_execution_s=1.0,
+        query_settings=None,
+    ),
     "revocation entries": lambda c: revocation_queue.of_sources(
         "acme",
         "docs",
@@ -1900,7 +2019,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # The purged records that decide which restored heads a reconcile deletes or leaves
-    # unpublished.
+    # unpublished, and which claimed deliveries a publication sends.
     "purged removal records": lambda c: document_removals.purged_at(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]
@@ -1982,6 +2101,31 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         _JOB,
         after="",
         ch=c,  # type: ignore[arg-type]
+    ),
+    # What an undo counts, and the removals its end counts again.
+    "archive import undo count": lambda c: _aggregate(
+        c,
+        lambda: archive_imports.undo_figures(
+            "acme",
+            "docs",
+            "chat://acme/",
+            "src:chat",
+            _JOB,
+            b"",
+            ch=c,  # type: ignore[arg-type]
+        ),
+    ),
+    "archive import undo removals": lambda c: _aggregate(
+        c,
+        lambda: archive_imports.removed_since(
+            "acme",
+            "docs",
+            "chat://acme/",
+            "src:chat",
+            _JOB,
+            datetime(2026, 1, 1, tzinfo=UTC),
+            ch=c,  # type: ignore[arg-type]
+        ),
     ),
     "source copies": lambda c: source_store.every_copy("acme", "docs", "source:notes", ch=c),  # type: ignore[arg-type]
     "source copies at addresses": lambda c: source_store.revisions_at(
@@ -2321,6 +2465,84 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "grant field classes carried over": _grant_class_carry,
     "the owner of a mirror a classed read touches": _mirror_owner_of_a_classed_read,
+    # The org identity source: which source is designated, and which removed one still
+    # holds evidence to retire.
+    "org identity source": lambda c: source_store.org_identity_sources(
+        "acme",
+        limit=8,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "removed org identity sources": lambda c: source_store.retired_org_identity_sources(
+        limit=8,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A turn's keep-out read, the address lookup and an evidence read by address.
+    "erased directory addresses": lambda c: org_identity_store.erased(
+        "acme",
+        ["h1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "known directory addresses": lambda c: org_identity_store.known(
+        "acme",
+        ["h1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory groups by address": lambda c: org_identity_store.groups_by_email(
+        "acme",
+        ["eng@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # What a turn's flattening reads, and what a retirement or an erasure rewrites.
+    "directory groups a turn listed": lambda c: org_identity_store.turn_groups(
+        "acme",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory groups' own members": lambda c: org_identity_store.direct_members(
+        "acme",
+        ["g1"],
+        datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory people re-read": lambda c: org_identity_store.people_of(
+        "acme",
+        ["h1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory people a turn did not list": lambda c: org_identity_store.unlisted_people(
+        "acme",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory groups re-read": lambda c: org_identity_store.groups_of(
+        "acme",
+        ["g1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "directory groups a turn did not list": lambda c: org_identity_store.unlisted_groups(
+        "acme",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "org memberships naming an erased user": lambda c: org_identity_store.naming_keys(
+        "acme",
+        ["ada@example.com"],
+        after=("", ""),
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "org memberships naming an erased user, read whole": lambda c: (
+        org_identity_store.members_naming(
+            "acme",
+            ["ada@example.com"],
+            [("org-identity", "g1")],
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",

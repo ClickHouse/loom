@@ -262,8 +262,11 @@ deletion or apply a write twice:
   process holds a cached entry younger than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
   (600 s) that no grant change has superseded, which it serves
   ([tokens](security.md#tokens)). The single grant lookup
-  (`authz.grant_role_for`) counts a failed read as no grant. A restricted namespace whose
-  classification cannot be read is denied.
+  (`authz.grant_role_for`) counts a failed read as no grant. A failed read of an org's
+  namespace classifications serves the last snapshot while it is younger than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; past that, or with none, every call on a
+  namespace of the org that the restricted check decides (any but a collection) is
+  refused, a direct grant's holder included.
 - **Boot migrations.** A failed migration stops the process before any worker starts.
 - **Erasure.** A federated backend that cannot confirm deletion fails its step; residue
   anywhere in scope fails the saga.
@@ -545,13 +548,13 @@ a source when a person calls it.
   and the source's sync answer shows it by the same rule. The reason is a fixed code,
   never the upstream's text.
 
-| `status`       | What the probe met                                                                                                                                                                                                                                                                                                                | `failures` |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `ok`           | the upstream answered                                                                                                                                                                                                                                                                                                             | set to 0   |
-| `failed`       | the upstream refused the credential (`credential_refused`), did not answer (`unreachable`), does not know a person a recording source reads (`unknown_user`, which a check answers as unreachable) or still has the API off (`upstream_disabled`); or the credential no longer opens (`credential_invalid`), and no call went out | one more   |
-| `timeout`      | the probe ran past its bound (`timeout`)                                                                                                                                                                                                                                                                                          | one more   |
-| `skipped`      | nothing of whether the upstream works: the budget refused the call or the upstream throttled it (`rate_limited`), or the budget's store did not answer and no call went out (`budget_unavailable`)                                                                                                                                | kept       |
-| `unconfigured` | the source's kind has no probe (`kind_unsupported`)                                                                                                                                                                                                                                                                               | kept       |
+| `status`       | What the probe met                                                                                                                                                                                                                                                                                                                                                                                                                                       | `failures` |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `ok`           | the upstream answered                                                                                                                                                                                                                                                                                                                                                                                                                                    | set to 0   |
+| `failed`       | the upstream refused the credential (`credential_refused`), did not answer (`unreachable`), does not know a person a recording source reads (`unknown_user`, which a check answers as unreachable), answered for a recording account with more active users than a source may read (`unreachable`, as a check answers it) or still has the API off (`upstream_disabled`); or the credential no longer opens (`credential_invalid`), and no call went out | one more   |
+| `timeout`      | the probe ran past its bound (`timeout`)                                                                                                                                                                                                                                                                                                                                                                                                                 | one more   |
+| `skipped`      | nothing of whether the upstream works: the budget refused the call or the upstream throttled it (`rate_limited`), or the budget's store did not answer and no call went out (`budget_unavailable`)                                                                                                                                                                                                                                                       | kept       |
+| `unconfigured` | the source's kind has no probe (`kind_unsupported`)                                                                                                                                                                                                                                                                                                                                                                                                      | kept       |
 
 - **Clearing.** A passing probe of a source whose API was turned off clears
   `upstream_disabled` and records a sync request in the same write, as a passing check
@@ -955,7 +958,8 @@ So:
   serving loop roughly doubled request p90: `memory.get` 148 ms against 74–79 ms during
   a `code_ingest` pass). The child runs the
   supervisor and what its workers use (the ClickHouse client, the provider configuration,
-  the event emitter, the tracker and repository registries), not the serving lifespan.
+  the event emitter, the tracker and repository registries, the revocation list and the
+  signing keyring), not the serving lifespan.
   It reads the lease deadline from its parent every second; the deadline stops moving
   once the lease is not fresh. The child is gone by that deadline plus T/6: it exits by
   itself then, its parent kills it then, and the kernel kills it when the parent dies
