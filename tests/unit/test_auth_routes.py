@@ -302,7 +302,7 @@ def test_whoami_asks_the_memory_plane_whether_a_note_can_be_kept_private(
     with caplog.at_level(logging.WARNING, logger="server.auth.routes"):
         assert _whoami_as("alice", "")["private_notes"] is None
         assert "private notes were not judged (OSError)" in caplog.text
-        monkeypatch.setattr(routes, "_availability", None)
+        monkeypatch.setattr(routes, "_private_notes_check", None)
         assert _whoami_as("alice", "")["private_notes"] is None
         assert "the private notes check is not wired" in caplog.text
 
@@ -317,7 +317,7 @@ def test_whoami_judges_private_notes_for_the_subject_acted_for(
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
     monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     check = AsyncMock(return_value={"available": True, "why": "", "fix": ""})
-    monkeypatch.setattr(routes, "_availability", check)
+    monkeypatch.setattr(routes, "_private_notes_check", check)
     assert _whoami_as("gateway", "x")["private_notes"] == check.return_value
     (auth, org), _ = check.await_args
     assert (auth.subject, org) == ("x", "o")

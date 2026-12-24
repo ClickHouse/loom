@@ -396,8 +396,10 @@ def test_a_session_list_answers_the_fields_asked_for(session: Session) -> None:
     assert set(whole) == set(SessionListRow.model_fields)
     asked = list_sessions(namespace="team", fields=["branch"]).model_dump()
     assert asked["sessions"] == [{"session_id": "s", "branch": "main"}]
-    with pytest.raises(ValidationError, match="unknown field secret"):
-        list_sessions(namespace="team", fields=["secret"])
+    for readable in ({"team"}, set()):  # also where the list would be empty
+        session.readable = readable
+        with pytest.raises(ValidationError, match="unknown field secret"):
+            list_sessions(namespace="team", fields=["secret"])
 
 
 def test_a_moved_label_scope_reads_again(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
