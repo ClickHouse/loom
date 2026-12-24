@@ -17,7 +17,7 @@ import pytest
 from server.code.app.index import sandbox
 from server.code.domain.index.compiler_tiers import PASS_APPLY, moved_detail
 from server.code.workers import scip_ts_delta as w
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import repo_config, serve_rows
 from tests.unit.git_repo import git
 
 
@@ -332,7 +332,7 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
     repo = _repo("b" * 40, "")
-    repo.live_scip_rowed_paths.return_value = {"web/a.ts", "web/bad.ts", "web/gone.ts"}
+    serve_rows(repo, {"web/a.ts", "web/bad.ts", "web/gone.ts"})
     repo.scip_stale_marks.return_value = set()
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
@@ -384,7 +384,7 @@ async def test_a_full_run_retires_a_document_that_holds_compiler_edges_alone(
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
     repo = _repo("b" * 40, "")
-    repo.live_scip_rowed_paths.return_value = {"web/a.ts", "web/calls.ts"}
+    serve_rows(repo, {"web/a.ts", "web/calls.ts"})
     repo.scip_stale_marks.return_value = set()
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
@@ -500,11 +500,9 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
     repo = _repo("b" * 40, "a" * 40)
-    repo.live_scip_rowed_paths.return_value = {
-        "packages/app/src/a.ts",
-        "packages/lib/src/b.ts",
-        "packages/dropped/src/d.ts",
-    }
+    serve_rows(
+        repo, {"packages/app/src/a.ts", "packages/lib/src/b.ts", "packages/dropped/src/d.ts"}
+    )
     repo.scip_stale_marks.return_value = set()
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:

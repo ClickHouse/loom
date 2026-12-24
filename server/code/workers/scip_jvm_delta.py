@@ -79,6 +79,7 @@ from server.code.app.index.entry_lock import (
 from server.code.app.index.sandbox import tool_mounts
 from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.state import written_at
+from server.core.ch import own_write_reads
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -418,9 +419,9 @@ async def _apply(
     if not scip_commit:
         # a full run sees the whole tree: a JVM document with live compiler rows, a symbol
         # or an edge alone, that it does not emit is gone
-        delta.deleted_files = gone_documents(
-            await repo.live_scip_rowed_paths(cfg.org, cfg.namespace), delta, PRODUCER
-        )
+        with own_write_reads():  # a path a lagging replica misses would keep its rows
+            live = await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
+        delta.deleted_files = gone_documents(live, delta, PRODUCER)
     return await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
 
 

@@ -35,6 +35,7 @@ from server.code.app.index.tier_checkout import CHECKOUT_MARKER
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import tier_health
 from server.code.workers import scip_jvm_delta as w
+from server.core.ch import sequential_reads_active
 from server.settings import settings
 from server.workers.pass_context import PassStopped
 from tests.unit.code_fixtures import repo_config
@@ -54,7 +55,8 @@ class _Repo:
     """code_index_state over a dict, each row with its value, the time it was written and
     its version, which a write takes one past the key's newest, or one past `past`; the
     live compiler-tier paths for a full run, those with a symbol row (`live`) and those
-    with edges alone (`edged`)."""
+    with edges alone (`edged`), which only a read with sequential consistency sees, as on
+    a replica behind their writes (`serve_rows`)."""
 
     def __init__(self, **state: str) -> None:
         self.state = dict(state)
@@ -102,7 +104,7 @@ class _Repo:
         return version
 
     async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
-        return self.live | self.edged
+        return self.live | self.edged if sequential_reads_active() else set()
 
     def record(self) -> tier_health.TierHealth | None:
         return tier_health.parse("jvm", self.state.get("tier_health:jvm", ""))

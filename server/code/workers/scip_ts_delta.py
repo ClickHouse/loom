@@ -63,6 +63,7 @@ from server.code.app.index.typescript_dependencies import (
     LOCKFILES,
     prepare_dependencies,
 )
+from server.core.ch import own_write_reads
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -201,11 +202,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
             # (`run_typescript_delta.sh`): upload mode, which reads no live paths,
             # retires by that list alone, and here a full pass also retires the live
             # paths git no longer tracks and those of a member the harness skipped.
-            delta.deleted_files = gone_documents(
-                await repo.live_scip_rowed_paths(cfg.org, cfg.namespace),
-                delta,
-                PRODUCER,
-            )
+            with own_write_reads():  # a path a lagging replica misses would keep its rows
+                live = await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
+            delta.deleted_files = gone_documents(live, delta, PRODUCER)
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
     await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp, past=past)
     result.deltas_applied += 1
