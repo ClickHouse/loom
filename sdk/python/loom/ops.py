@@ -504,12 +504,14 @@ OpName = Literal[
     "namespace.list_mine",
     "namespace.list_ontology",
     "namespace.mark_seen",
+    "namespace.ontology_verbs",
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
     "namespace.restore",
     "namespace.rollback",
     "namespace.search_categories",
+    "namespace.set_inherited_ontology",
     "namespace.snapshot",
     "namespace.summary",
     "namespace.taxonomy",
@@ -1110,12 +1112,14 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.list_mine",
     "namespace.list_ontology",
     "namespace.mark_seen",
+    "namespace.ontology_verbs",
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
     "namespace.restore",
     "namespace.rollback",
     "namespace.search_categories",
+    "namespace.set_inherited_ontology",
     "namespace.snapshot",
     "namespace.summary",
     "namespace.taxonomy",
@@ -6665,6 +6669,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "namespace.ontology_verbs": OpSpec(
+        "namespace.ontology_verbs",
+        "NamespaceOntologyVerbsInput",
+        "NamespaceOntologyVerbsBody",
+        "NamespaceOntologyVerbsOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
+        False,
+        True,
+    ),
     "namespace.register": OpSpec(
         "namespace.register",
         "NamespaceRegisterInput",
@@ -6736,6 +6752,18 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "namespace.set_inherited_ontology": OpSpec(
+        "namespace.set_inherited_ontology",
+        "NamespaceSetInheritedOntologyInput",
+        "NamespaceSetInheritedOntologyBody",
+        "NamespaceSetInheritedOntologyOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        True,
+        False,
     ),
     "namespace.snapshot": OpSpec(
         "namespace.snapshot",
@@ -9234,7 +9262,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.list": {"audience": "audience"},
     "namespace.list_accessible": {"reply_offset": ""},
     "namespace.list_categories": {"reply_offset": "", "audience": "audience"},
+    "namespace.ontology_verbs": {"reply_offset": "", "audience": "audience"},
     "namespace.search_categories": {"reply_offset": "", "audience": "audience"},
+    "namespace.set_inherited_ontology": {"audience": "audience"},
     "namespace.snapshot": {"audience": "audience"},
     "namespace.summary": {"reply_offset": "", "audience": "audience"},
     "namespace.taxonomy": {"reply_offset": "", "audience": "audience"},
@@ -9660,11 +9690,13 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_namespace_list_mine": "namespace.list_mine",
     "loom_namespace_list_ontology": "namespace.list_ontology",
     "loom_namespace_mark_seen": "namespace.mark_seen",
+    "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
     "loom_namespace_register": "namespace.register",
     "loom_namespace_register_category": "namespace.register_category",
     "loom_namespace_register_ontology": "namespace.register_ontology",
     "loom_namespace_rollback": "namespace.rollback",
     "loom_namespace_search_categories": "namespace.search_categories",
+    "loom_namespace_set_inherited_ontology": "namespace.set_inherited_ontology",
     "loom_namespace_summary": "namespace.summary",
     "loom_namespace_taxonomy": "namespace.taxonomy",
     "loom_namespace_try_ontology": "namespace.try_ontology",
@@ -19730,6 +19762,9 @@ class ErasureListRow(TypedDict, total=False):
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
+    derived_erased: NotRequired[Optional[dict[str, int]]]
+    derived_scrubbed: NotRequired[Optional[dict[str, int]]]
+    derived_outside_scope: NotRequired[Optional[int]]
 
 
 class WaitingOnHold(TypedDict, total=False):
@@ -19860,6 +19895,7 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     unchecked_namespaces: NotRequired[list[str]]
     search_forms: NotRequired[list[str]]
+    derived_line: NotRequired[str]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -19880,6 +19916,9 @@ class SpeakerPreviewNamespace(TypedDict, total=False):
     code_rows: NotRequired[list["SpeakerCodeRow"]]
     code_rows_more: NotRequired[int]
     mirrors: NotRequired[list["SpeakerMirrorLine"]]
+    derived_rows: NotRequired[list["SpeakerDerivedRow"]]
+    derived_more: NotRequired[int]
+    derived_outside_scope: NotRequired[int]
 
 
 class SpeakerPreviewDocument(TypedDict, total=False):
@@ -19998,6 +20037,18 @@ class SpeakerMirrorLine(TypedDict, total=False):
     count: NotRequired[Optional[int]]
 
 
+class SpeakerDerivedRow(TypedDict, total=False):
+    "A document, memory or shadow row built from the person's items, found through the"
+
+    kind: Required[Literal["document", "memory", "shadow"]]
+    namespace: Required[str]
+    key: Required[str]
+    memory_id: NotRequired[str]
+    basis: Required[Literal["quotes", "names"]]
+    path: Required[str]
+    summary: Required[str]
+
+
 class ErasureStatusInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20061,6 +20112,12 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_outside: NotRequired[Optional[list[str]]]
     unattributed: NotRequired[Optional[str]]
     scope_sentence: NotRequired[Optional[str]]
+    derived_erased: NotRequired[Optional[dict[str, int]]]
+    derived_scrubbed: NotRequired[Optional[dict[str, int]]]
+    derived_outside_scope: NotRequired[Optional[int]]
+    held_derived: NotRequired[Optional[list["HeldDerived"]]]
+    held_sentence: NotRequired[Optional[str]]
+    derived_line: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -20083,6 +20140,11 @@ class SpeakerReceiptMirror(TypedDict, total=False):
     code: Required[str]
     choice: Required[Literal["include", "leave"]]
     count: NotRequired[Optional[int]]
+
+
+class HeldDerived(TypedDict, total=False):
+    namespace: Required[str]
+    source_uri: Required[str]
 
 
 class ErasureSuppressionsListInput(TypedDict, total=False):
@@ -23938,6 +24000,9 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     facets: NotRequired[Optional[dict[str, list[str]]]]
     facet_explain: NotRequired[Optional[list["KnowledgeFacetExplain"]]]
+    audience_label: NotRequired[str]
+    machine_authored: NotRequired[bool]
+    _meta: NotRequired[Optional["ItemMeta"]]
     items: NotRequired[Optional[list["FetchItemOut"]]]
     graph: NotRequired[Optional["Graph"]]
     applied: NotRequired[list["Applied"]]
@@ -24074,6 +24139,20 @@ class KnowledgeFacetExplain(TypedDict, total=False):
     snapshot: NotRequired[Optional[str]]
 
 
+class ItemMeta(TypedDict, total=False):
+    "A served item's `_meta`."
+
+    ifc: Required["IfcLabel"]
+
+
+class IfcLabel(TypedDict, total=False):
+    "A served item's information-flow label."
+
+    source_class: Required[str]
+    audience_label: Required[str]
+    machine_authored: Required[bool]
+
+
 class FetchItemOut(TypedDict, total=False):
     "One document of a read of several (`items`), at the place the call named it."
 
@@ -24153,6 +24232,9 @@ class FetchItemOut(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     facets: NotRequired[Optional[dict[str, list[str]]]]
     facet_explain: NotRequired[Optional[list["KnowledgeFacetExplain"]]]
+    audience_label: NotRequired[str]
+    machine_authored: NotRequired[bool]
+    _meta: NotRequired[Optional["ItemMeta"]]
     deferred: NotRequired[bool]
 
 
@@ -26871,6 +26953,9 @@ class SearchHit(TypedDict, total=False):
     linked: NotRequired[Optional[list["LinkedItem"]]]
     linked_cut: NotRequired[Optional["NodeCut"]]
     facets: NotRequired[Optional[dict[str, list[str]]]]
+    audience_label: NotRequired[str]
+    machine_authored: NotRequired[bool]
+    _meta: NotRequired[Optional["ItemMeta"]]
 
 
 class Alternate(TypedDict, total=False):
@@ -27727,7 +27812,7 @@ class HeldItemOut(TypedDict, total=False):
 
 
 class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
-    "Preview or cancel a chat source's import of its platform's workspace export: one"
+    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
 
     org: Required[str]
     namespace: Required[str]
@@ -27737,11 +27822,13 @@ class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
-    "Preview or cancel a chat source's import of its platform's workspace export: one"
+    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -27751,6 +27838,8 @@ class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
 
 
@@ -27769,14 +27858,17 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     error_reason: NotRequired[str]
     paused_reason: NotRequired[str]
     requested_by: NotRequired[str]
+    confirmed_by: NotRequired[str]
     cancelled_by: NotRequired[str]
     created_at: NotRequired[str]
+    confirmed_at: NotRequired[str]
     started_at: NotRequired[str]
     ended_at: NotRequired[str]
     preview: NotRequired[Optional["ArchiveCountsOut"]]
     preview_sha256: NotRequired[str]
     preview_expires_at: NotRequired[str]
     counts: NotRequired["ArchiveCountsOut"]
+    changed_channels: NotRequired[list[str]]
 
 
 class ArchiveCountsOut(TypedDict, total=False):
@@ -27966,6 +28058,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     summary_gone: NotRequired[Optional[int]]
     summary_withheld: NotRequired[Optional[int]]
     no_transcript: NotRequired[Optional[int]]
+    store_deleted: NotRequired[Optional[int]]
+    store_deleted_held: NotRequired[Optional[int]]
     revocation: NotRequired[Optional["KnowledgeSourceRevocation"]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -40066,6 +40160,8 @@ class NamespaceListOntologyOutput(TypedDict, total=False):
     namespace: Required[str]
     derived_max_path: NotRequired[Optional[int]]
     delivery: NotRequired[Optional["VocabularyDelivery"]]
+    extraction: NotRequired[Optional["ExtractionOffer"]]
+    section_warnings: NotRequired[list["TermWarning"]]
 
 
 class OntologyEntry(TypedDict, total=False):
@@ -40084,6 +40180,11 @@ class OntologyEntry(TypedDict, total=False):
     attributes: NotRequired[list["RelationAttribute"]]
     aliases: NotRequired[list[str]]
     origin: NotRequired[Literal["seed", "namespace"]]
+    copy_of: NotRequired[Optional[Literal["seed"]]]
+    hidden: NotRequired[bool]
+    memory_facts: NotRequired[Optional[bool]]
+    memory_facts_own: NotRequired[bool]
+    warnings: NotRequired[list["TermWarning"]]
     usage_notes: NotRequired[str]
     code_refs: NotRequired[list[str]]
     code_refs_declared: NotRequired[list[str]]
@@ -40106,6 +40207,11 @@ class RelationAttribute(TypedDict, total=False):
     type: Required[str]
     enum: NotRequired[list[str]]
     required: NotRequired[bool]
+
+
+class TermWarning(TypedDict, total=False):
+    code: Required[str]
+    text: Required[str]
 
 
 class EntitySpec(TypedDict, total=False):
@@ -40148,6 +40254,11 @@ class VocabularyDelivery(TypedDict, total=False):
     capped: Required[int]
 
 
+class ExtractionOffer(TypedDict, total=False):
+    types_accepted: Required[int]
+    offered_per_input: Required[int]
+
+
 class NamespaceMarkSeenInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -40163,6 +40274,52 @@ class NamespaceMarkSeenBody(TypedDict, total=False):
 class NamespaceMarkSeenOutput(TypedDict, total=False):
     namespace: Required[str]
     seen_at: Required[str]  # date-time as ISO-8601 text
+
+
+class NamespaceOntologyVerbsInput(TypedDict, total=False):
+    "Verbs stored in this namespace's facts that its vocabulary does not hold, with their"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+    stored_form_of: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceOntologyVerbsBody(TypedDict, total=False):
+    "Verbs stored in this namespace's facts that its vocabulary does not hold, with their"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+    stored_form_of: NotRequired[list[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceOntologyVerbsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    verbs: NotRequired[list["OntologyVerb"]]
+    truncated: NotRequired[bool]
+    stored_forms: NotRequired[dict[str, str]]
+    skipped: NotRequired[Optional[Literal["not_memory"]]]
+
+
+class OntologyVerb(TypedDict, total=False):
+    stored: Required[str]
+    facts: Required[int]
+    memories: Required[int]
 
 
 class NamespaceRegisterInput(TypedDict, total=False):
@@ -40449,6 +40606,7 @@ class NamespaceRegisterOntologyOutput(TypedDict, total=False):
     entry: NotRequired[Optional["OntologyEntry"]]
     sha256: NotRequired[str]
     written: NotRequired[bool]
+    layer_effect: NotRequired[Optional[Literal["follows", "copies"]]]
 
 
 class NamespaceRestoreInput(TypedDict, total=False):
@@ -40666,6 +40824,76 @@ class CategoryHit(TypedDict, total=False):
     similarity: Required[float]
 
 
+class NamespaceSetInheritedOntologyInput(TypedDict, total=False):
+    "Follow, hide or show a seed term in this namespace, or choose whether memory facts"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "follow",
+            "hide",
+            "show",
+            "use_for_memory_facts",
+            "stop_using_for_memory_facts",
+            "inherit_memory_facts",
+        ]
+    ]
+    if_match_sha256: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceSetInheritedOntologyBody(TypedDict, total=False):
+    "Follow, hide or show a seed term in this namespace, or choose whether memory facts"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "follow",
+            "hide",
+            "show",
+            "use_for_memory_facts",
+            "stop_using_for_memory_facts",
+            "inherit_memory_facts",
+        ]
+    ]
+    if_match_sha256: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceSetInheritedOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    kind: Required[str]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "follow",
+            "hide",
+            "show",
+            "use_for_memory_facts",
+            "stop_using_for_memory_facts",
+            "inherit_memory_facts",
+        ]
+    ]
+    entry: Required["OntologyEntry"]
+    previous: Required["OntologyEntry"]
+    written: Required[bool]
+    consequence: Required[str]
+    folds: NotRequired[list[str]]
+    dry_run: NotRequired[bool]
+
+
 class NamespaceSnapshotInput(TypedDict, total=False):
     "Freeze a namespace's curated state as a portable JSON payload."
 
@@ -40824,6 +41052,7 @@ class TryEntry(TypedDict, total=False):
     usage_notes: NotRequired[Optional[str]]
     code_refs: NotRequired[Optional[list[str]]]
     transitive: NotRequired[Optional[bool]]
+    cardinality: NotRequired[Optional[Literal["", "one", "many"]]]
     inverse: NotRequired[Optional[str]]
     direction: NotRequired[Optional[str]]
     authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
@@ -40865,6 +41094,7 @@ class NamespaceTryOntologyOutput(TypedDict, total=False):
     capped: NotRequired[int]
     budget_tokens: NotRequired[int]
     preview: NotRequired[Optional["TryPreview"]]
+    layer_effect: NotRequired[Optional[Literal["follows", "copies"]]]
 
 
 class TriedEntry(TypedDict, total=False):
@@ -47232,19 +47462,46 @@ class TrackerSimilarOutput(TypedDict, total=False):
 
 
 class TrackerSourceAddInput(TypedDict, total=False):
-    "Register a tracker source: a ClickHouse endpoint and database"
+    "Register a tracker source: an external database, or a binding over Loom's store."
 
     org: Required[str]
     name: Required[str]
-    host: Required[str]
+    host: NotRequired[str]
     port: NotRequired[int]
     secure: NotRequired[bool]
-    database: Required[str]
-    user: Required[str]
-    password: Required[str]
+    database: NotRequired[str]
+    user: NotRequired[str]
+    password: NotRequired[str]
+    store: NotRequired[Literal["external", "loom"]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
     namespaces: Required[list["TrackerSourceNamespaceSpec"]]
     mapping: NotRequired[Optional[dict[str, Any]]]
     dry_run: NotRequired[bool]
+
+
+class StoreSpec(TypedDict, total=False):
+    "What a tracker binding on Loom's store reads; only `read_namespaces` is required."
+
+    read_namespaces: Required[list[str]]
+    kinds: NotRequired[Optional[dict[str, "FamilySpec"]]]
+    columns: NotRequired[Optional[dict[str, str]]]
+    relations: NotRequired[Optional[dict[str, str]]]
+    tables: NotRequired[dict[str, "DerivedTable"]]
+
+
+class FamilySpec(TypedDict, total=False):
+    "A family's items: the source kind whose documents they are, and their address template."
+
+    kind: Required[str]
+    address: Required[str]
+
+
+class DerivedTable(TypedDict, total=False):
+    "A contract table built from one family's items, one row per item or per facet value."
+
+    family: Required[Literal["issue", "change"]]
+    explode: NotRequired[Optional[str]]
+    columns: NotRequired[dict[str, str]]
 
 
 class TrackerSourceNamespaceSpec(TypedDict, total=False):
@@ -47263,16 +47520,18 @@ class Audience(TypedDict, total=False):
 
 
 class TrackerSourceAddBody(TypedDict, total=False):
-    "Register a tracker source: a ClickHouse endpoint and database"
+    "Register a tracker source: an external database, or a binding over Loom's store."
 
     org: NotRequired[str]
     name: Required[str]
-    host: Required[str]
+    host: NotRequired[str]
     port: NotRequired[int]
     secure: NotRequired[bool]
-    database: Required[str]
-    user: Required[str]
-    password: Required[str]
+    database: NotRequired[str]
+    user: NotRequired[str]
+    password: NotRequired[str]
+    store: NotRequired[Literal["external", "loom"]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
     namespaces: Required[list["TrackerSourceNamespaceSpec"]]
     mapping: NotRequired[Optional[dict[str, Any]]]
     dry_run: NotRequired[bool]
@@ -47290,6 +47549,8 @@ class TrackerSourceAddOutput(TypedDict, total=False):
     written: NotRequired[bool]
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
+    store: NotRequired[Literal["external", "loom"]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
 
 
 class AudienceCheck(TypedDict, total=False):
@@ -47340,6 +47601,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     id_basis: NotRequired[Literal["upstream_id", "source_id", ""]]
     id_note: NotRequired[str]
     dangling_edges: NotRequired[Optional["DanglingEdges"]]
+    store: NotRequired[Literal["external", "loom"]]
 
 
 class DanglingEdges(TypedDict, total=False):
@@ -47499,6 +47761,8 @@ class TrackerSourceSetMappingInput(TypedDict, total=False):
     name: Required[str]
     mapping: NotRequired[Optional[dict[str, Any]]]
     dry_run: NotRequired[bool]
+    store: NotRequired[Optional[Literal["external", "loom"]]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
 
 
 class TrackerSourceSetMappingBody(TypedDict, total=False):
@@ -47508,6 +47772,8 @@ class TrackerSourceSetMappingBody(TypedDict, total=False):
     name: Required[str]
     mapping: NotRequired[Optional[dict[str, Any]]]
     dry_run: NotRequired[bool]
+    store: NotRequired[Optional[Literal["external", "loom"]]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
 
 
 class TrackerSourceSetMappingOutput(TypedDict, total=False):

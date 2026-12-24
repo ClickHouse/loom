@@ -1636,3 +1636,30 @@ async def test_a_parked_page_keeps_the_term_legs_note(search_env, monkeypatch) -
     out = await _run(search_env, top_k=1, paging=True)
     assert out.next_page and parked["hits"]
     assert parked["degraded"] == ["memory.search: term_definitions_withheld (ConnectionError)"]
+
+
+async def test_discarded_empty_retry_records_one_search_and_one_gap(
+    search_env, monkeypatch
+) -> None:
+    from server.memory import store
+    from server.memory.app.search import handler, output
+
+    search_env.hits = []
+    finished = []
+    logged = []
+    gaps = []
+    finish = output._finish_search_output
+
+    async def capture(ctx: Any, out: Any, hits: Any) -> None:
+        finished.append(ctx.input._pass_depth)
+        await finish(ctx, out, hits)
+
+    monkeypatch.setattr(store, "read_your_writes_enabled", lambda: True)
+    monkeypatch.setattr(handler, "_finish_search_output", capture)
+    monkeypatch.setattr(
+        output, "_schedule_trace_log", lambda inp, *a, **kw: logged.append(inp.query)
+    )
+    monkeypatch.setattr(output, "_record_gap_miss", lambda inp, out: gaps.append(inp.query))
+    await _run(search_env)
+    assert finished == [1, 0]
+    assert logged == gaps == [_input().query]

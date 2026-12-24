@@ -115,6 +115,12 @@ SCOPE_VERSIONS_MIGRATION = 380
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 UNNAMED_LABEL_MIGRATION = 392
 
+# The comment-only migration of the first build whose speaker saga runs `speaker.derived`:
+# a confirmation whose preview record holds a derived document, memory or shadow row is
+# accepted only once every live replica runs it, so no older build resumes the saga without
+# the step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
+PERSON_DERIVED_MIGRATION = 399
+
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract

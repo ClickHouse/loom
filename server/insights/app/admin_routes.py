@@ -1185,9 +1185,11 @@ async def admin_settings_set(
     """Install a deployment-wide override of a live setting ({name, value}) or
     remove it ({name, clear: true}); with `expected`, only while that is the value
     in force. Every process applies it within `runtime_overrides_refresh_seconds`;
-    this one at once. A change of a copy bound or of the full sync interval also answers
-    `warnings`: the sources whose turns arrive less often than the new value, and the
-    value to set back."""
+    this one at once. A change can also answer `warnings`: of a copy bound, the sources
+    whose turns arrive less often than the new value; of the full sync interval, that it
+    reaches a copy bound; of `audit_reads_required`, what one replica's loss means for the
+    reads it covers. Each names the value to set back, except the `advice_unavailable`
+    answered when working out the warnings raised."""
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 

@@ -652,6 +652,12 @@ request there, or a member's request for a higher role, with a link to the page 
 shows the namespace. The email is sent once the grant's claim is released.
 `namespaces.login_emails` finds the account an admin's grant names, by handle or by a
 verified email, and each mailbox, as the limits below fold an address, gets one email.
+On a restricted namespace the email also says that the request is approved or declined
+only from a token whose own role there is admin: the sign-in of an org admin or platform
+admin, or a token an operator mints in the admin's name. The join counts every admin by
+grant there, since each decides on such a token, and the server cannot tell which of them
+signs in as an org admin: an org sign-in connection's admin group gives that role at
+sign-in and stores it nowhere.
 The same request again, or one made with no token, tells no one. At most four mailboxes
 are asked, the first in address order (one past its limit is not replaced by the next),
 one per mail thread, so no send queues behind another of the request and one request
@@ -674,13 +680,30 @@ that names namespaces, those it does not name, except where a platform admin's o
 authority reaches past the claim (a `write_namespaces` claim still holds it); the
 handler then keeps a request only where the gate admits the caller at admin, the same
 check `grants.approve` makes, once per namespace. So every row listed is one its reader
-can decide, and these rows say `has_admin: false`. Rows the gate refuses are skipped by
-reading further windows of at least 500 rows, at most four a poll; behind a longer run of
-refused rows, older requests on namespaces with no admin are not listed until that run
-shrinks, while one more read past the cap lists the older requests in the caller's own
-namespaces. The gate keeps out another org's admins and every restricted namespace, which
-no org authority reaches, so the list never names one to an org admin who may not know of
-it. With no one able to decide it, `namespace.join` refuses a request on a restricted
+can decide, and these rows say `has_admin: false`. The requests in the namespaces the
+caller's subject administers pass the same check, since a token can hold less than its
+subject: a delegated token holds no more than its creator holds now, so a service
+account's token is not shown a request where the account is an admin and its creator is
+not, and a token with a role map holds no more than the map names, so for it the
+statement reads only the namespaces its map names at admin. A grant of the subject never
+stands in for the gate. On a restricted namespace that gate also needs the token's own
+role at admin, beside the direct admin grant and the name in its claim, so the request is
+listed to the sign-in of an org admin or platform admin who administers the namespace, or
+to a token an operator mints at `admin` there in the name of an admin of the namespace
+(`loom mint-token`),
+and not to the `writer` sign-in of a person who is no org admin, which `grants.approve`
+refuses there too. A token a person makes (`loom token create`, the dashboard,
+`admin/token.mint`) holds at most `writer` on a restricted namespace, so it never lists
+or decides those requests. A namespace whose settings carry a
+default label, which the gate refuses to every caller
+([labels](labels.md#a-namespace-with-a-default-label)), has its requests listed to no
+one. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
+at most four a poll; behind a longer run of refused rows, older requests are not listed
+until that run shrinks, while one more read past the cap takes the older requests in the
+caller's own namespaces and lists those the gate admits. On a namespace with no admin,
+the gate keeps out another org's admins and every restricted namespace, which no org
+authority reaches, so the list never names one to an org admin who may not know of it.
+With no one able to decide it, `namespace.join` refuses a request on a restricted
 namespace with no admin (409, `reason: "no_admin"`) instead of filing it. The caller
 already knows the name there: they hold a grant or request on it, or it is a listed
 repository, whose listing already says it has no maintainer. No one is emailed about a

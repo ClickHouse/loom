@@ -3291,6 +3291,67 @@ async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
     return {table: int(n) for table, n in counts.items() if n}
 
 
+def _holds_text(row: str) -> str:
+    """The predicate that the stored row `row` (a jsonb expression) still holds its text:
+    not redacted, and a value or a sealed one's ciphertext."""
+    return (
+        f"({row}->>'redacted_at' IS NULL "
+        f"AND ({row} ? '{SEALED}' OR coalesce({row}->>'value', '') <> ''))"
+    )
+
+
+# The current heads and the journal revisions of exact keys, each at or below its bound,
+# and the journal revisions of exact (key, memory_id, version) revisions.
+_BOUND_KEYS = (
+    "JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+    "$7::bigint[]) AS k(org, namespace, agent, user_id, session_id, memory_key, bound) "
+    "USING (org, namespace, agent, user_id, session_id, memory_key)"
+)
+_JOURNAL_REVISIONS = (
+    "FROM loom.memory_journal j JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], "
+    "$5::text[], $6::text[], $7::uuid[], $8::bigint[]) "
+    "AS k(org, namespace, agent, user_id, session_id, memory_key, memory_id, version) "
+    "USING (org, namespace, agent, user_id, session_id, memory_key, memory_id, version)"
+)
+
+
+async def text_left(
+    ends: Sequence[tuple[IdentityKey, int]], versions: Sequence[tuple[IdentityKey, str, int]] = ()
+) -> dict[str, int]:
+    """What a redaction left on the authority, by table: of each key of `ends` (erased
+    whole, with the version that ended its judged head), its head in `memory_current`
+    while that is at or below the version and not deleted or holding its text, and each
+    `memory_journal` revision of it at or below the version holding its text (a later
+    write is not the erasure's); of `versions` ((key, memory_id, version) a scrub named),
+    each of those revisions holding its text: one statement a table, however many keys.
+    A table with none is absent."""
+    ends = [e for e in ends if not pg.unstorable_key(e[0])]
+    versions = [v for v in versions if not pg.unstorable_key(v[0])]
+    holds = _holds_text(_PAYLOAD_ROW)
+    counts: dict[str, int] = defaultdict(int)
+    if ends:
+        args = [*_key_arrays([k for k, _e in ends]), [int(e) for _k, e in ends]]
+        counts["memory_current"] += await pg.fetchval(
+            f"SELECT count(*) FROM loom.memory_current c {_BOUND_KEYS} "
+            f"WHERE c.version <= k.bound "
+            f"AND (c.row->>'tombstoned_at' IS NULL OR {_holds_text('c.row')})",
+            *args,
+        )
+        counts["memory_journal"] += await pg.fetchval(
+            f"SELECT count(*) FROM loom.memory_journal j {_BOUND_KEYS} "
+            f"WHERE j.version <= k.bound AND {holds}",
+            *args,
+        )
+    if versions:
+        counts["memory_journal"] += await pg.fetchval(
+            f"SELECT count(*) {_JOURNAL_REVISIONS} WHERE {holds}",
+            *_key_arrays([k for k, _m, _v in versions]),
+            [UUID(str(m)) for _k, m, _v in versions],
+            [int(v) for _k, _m, v in versions],
+        )
+    return {table: int(n) for table, n in counts.items() if n}
+
+
 # Only a head holding one of the two texts can answer, so no other head's row is read.
 _PAIR_HELD = (
     "SELECT 1 FROM loom.memory_current "

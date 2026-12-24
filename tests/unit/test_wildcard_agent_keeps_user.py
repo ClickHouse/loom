@@ -305,7 +305,8 @@ async def test_the_evidence_fallback_under_one_agent_reads_no_other_agents_row(
 
 class _Versions:
     """loom.memory_versions for a history listing: every version equal to each bound
-    `column = {param:String}` of the statement, newest first."""
+    `column = {param:String}` of the statement, newest first and without its value, and
+    then the values of the versions the second statement names (`vs`)."""
 
     def __init__(self, store: MemoryStore) -> None:
         self.store = store
@@ -313,7 +314,14 @@ class _Versions:
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
         binds = set(re.findall(r"(\w+) = \{(\w+):String\}", sql))
         rows = [r for r in self.store.versions if all(r[c] == params[p] for c, p in binds)]
-        return sorted(rows, key=lambda r: -int(r["version"]))
+        if "vs" in params:
+            return [
+                {k: r[k] for k in ("memory_id", "version", "value")}
+                for r in rows
+                if int(r["version"]) in params["vs"]
+            ]
+        listed = [{k: v for k, v in r.items() if k != "value"} for r in rows]
+        return sorted(listed, key=lambda r: -int(r["version"]))
 
 
 @pytest.mark.asyncio
@@ -335,6 +343,7 @@ async def test_a_history_under_any_agent_lists_the_named_users_revisions(
     wild = Identity(org="o", namespace="A", agent="*", user_id=user_id, session_id=session_id)
     listed = await history.list_history(wild, "k", scope=WHOLE_NAMESPACE, ch=_Versions(table))
     assert [v.user_id for v in listed] == writers
+    assert [v.value for v in listed] == [f"{w}'s note" for w in writers]
 
 
 @pytest.mark.asyncio

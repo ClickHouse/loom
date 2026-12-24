@@ -1,13 +1,14 @@
-"""The relations every namespace starts from. A namespace overrides one by registering its
-name, or retires it by registering it `tombstoned`. Each passes the validator a
-registration does (`tests/unit/test_relation_seed.py`). `related_to` and `backports` are
-the spellings tracker rows store, so those rows read under `references` and
-`backport_of`.
+"""The relations every namespace starts from. A namespace copies one by registering its
+name with relation fields, and hides it with `namespace.set_inherited_ontology`; it never
+retires one, and a registered one stays a seed relation (`ontology_layers`). Each passes
+the validator a registration does (`tests/unit/test_relation_seed.py`). `related_to` and
+`backports` are the spellings tracker rows store, so those rows read under `references`
+and `backport_of`.
 
 The decision relations (`RESERVED`) are Loom's own: only decision lineage writes them
-(`item_links_write.assert_lineage_links`), a namespace can neither override nor retire
-them for links, and their decision end is `addresses.DECISION_END`, which the identity
-plane cannot import (`tests/unit/test_relation_seed.py` holds the two equal)."""
+(`item_links_write.assert_lineage_links`), a namespace can neither copy nor hide them for
+links, and their decision end is `addresses.DECISION_END`, which the identity plane
+cannot import (`tests/unit/test_relation_seed.py` holds the two equal)."""
 
 from __future__ import annotations
 

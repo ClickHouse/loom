@@ -95,6 +95,11 @@ class TrackerEndpoint:
     # Unique in the deployment: an operator source's name, or `registry_key(org, name)`
     # for a registry row. Its client, breaker and contract report are keyed by it.
     key: str = ""
+    # What it reads: `external`, the database above, or `loom`, the documents of the
+    # namespaces its `store_spec_json` names (a registry row's only; no host, database or
+    # credential)
+    store: str = "external"
+    store_spec_json: str = ""
 
     @property
     def configured(self) -> bool:
@@ -145,6 +150,10 @@ class DbSource:
     # The stored password is sealed under the sealing root, which the key manager has not
     # unwrapped in this process: `password` is '' until the snapshot is read again.
     password_waits: bool = False
+    # `external` (the database above) or `loom` (Loom's own store, as `store_spec_json`
+    # says: host, database and credential are empty)
+    store: str = "external"
+    store_spec_json: str = ""
 
     @property
     def password_unopened(self) -> bool:
@@ -299,10 +308,24 @@ def _operator(text: str) -> _Operator:
 # --- the parser (one for every source) ------------------------------------------
 
 
-def _endpoint_from_json(key: str, name: str, org: str, raw: Any) -> TrackerEndpoint | None:
+def _endpoint_from_json(
+    key: str, name: str, org: str, raw: Any, *, registry: bool = False
+) -> TrackerEndpoint | None:
+    """A source's endpoint. A registry row on Loom's store has no host or database; every
+    other source needs both, the operator's always: its JSON declares external sources only."""
     if not isinstance(raw, dict):
         _warn_once(f"source:{key}", f"{_SETTING} source {key!r} is not an object")
         return None
+    if registry and raw.get("store") == "loom":
+        return TrackerEndpoint(
+            name=name,
+            host="",
+            database="",
+            org=org,
+            key=key,
+            store="loom",
+            store_spec_json=str(raw.get("store_spec") or ""),
+        )
     host = host_of(str(raw.get("host") or ""))
     database = str(raw.get("database") or "").strip()
     if not host or not database:
@@ -465,8 +488,16 @@ def _build(operator_text: str, credentials_text: str, rows: list[DbSource]) -> _
         if op.source_org.get(s.name) == s.org:
             key = s.name  # the operator's source of this org wins by name
         else:
-            raw = {"host": s.host, "port": s.port, "secure": s.secure, "database": s.database}
-            ep = _endpoint_from_json(key, s.name, s.org, {**raw, "mapping": s.mapping_json})
+            raw = {
+                "host": s.host,
+                "port": s.port,
+                "secure": s.secure,
+                "database": s.database,
+                "mapping": s.mapping_json,
+                "store": s.store,
+                "store_spec": s.store_spec_json,
+            }
+            ep = _endpoint_from_json(key, s.name, s.org, raw, registry=True)
             if ep is not None:
                 endpoints[key] = ep
             if (cred := _credential({"user": s.user, "password": s.password})) is not None:
