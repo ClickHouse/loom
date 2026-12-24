@@ -17871,7 +17871,7 @@ in ClickHouse as before.
      the row a top-level read tombstones, and `tests/unit/test_code_link_deps.py` the
      callee a top-level read names; the mixed-version gate does not check this rule.
 
-754. **Derived relation rules** (`383_namespace_ontology_derived.sql`: the column
+761. **Derived relation rules** (`385_namespace_ontology_derived.sql`: the column
      `loom.namespace_ontology.derived_json`; `derived_rules.DERIVED_RULES_MIGRATION`; wire
      change): N stores a derived rule, a relation computed at read from a path of stored
      relations, in `derived_json`, and answers `links.derived` on `knowledge.get` with the
@@ -17883,11 +17883,11 @@ in ClickHouse as before.
      it served would land the column's DEFAULT (`''`) over a stored rule. So N's
      `namespace.register_ontology` that sends `derived` answers 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
-     every live replica runs migration 383: no rule exists while N-1 serves. A name N-1
+     every live replica runs migration 385: no rule exists while N-1 serves. A name N-1
      registered as a plain verb during the rollout is a stored relation to N, which a
      rule may take only after it is tombstoned. Nothing a rule derives is stored, and
      `derived_json` holds relation and facet names only, so erasure is unchanged. A
-     rollback below 383 after rules were stored leaves each one a verb without relation
+     rollback below 385 after rules were stored leaves each one a verb without relation
      fields to N-1, under which its link writers accept links, and a register N-1 serves
      clears the rule; so the rules are tombstoned before the rollback.
      `tests/unit/test_namespace_ontology_derived.py` checks the gate; the mixed-version
@@ -18199,7 +18199,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   stored as a plain relation verb, and the base build answers `links.derived` with no
   derived link, naming it there too; this build refuses a rule with a 503
   `rollout_incomplete` and a 30-second retry while the base build serves, and stores it
-  once the base build stops (`derived_relations_across`, rule 754; skipped where the base
+  once the base build stops (`derived_relations_across`, rule 761; skipped where the base
   build declares the rule);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build

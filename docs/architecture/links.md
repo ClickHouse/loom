@@ -1565,8 +1565,8 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   `derived_relation`, so no link is stored under a rule's name. Nor is it a memory verb:
   the memory extraction prompt, the triple writer and the typed facts reads leave rules
   out of the namespace's vocabulary, so a memory fact under a rule's name is
-  unregistered. A rule is written only once every live replica runs migration 383
-  ([rolling upgrades](rolling-upgrades.md), rule 754).
+  unregistered. A rule is written only once every live replica runs migration 385
+  ([rolling upgrades](rolling-upgrades.md), rule 761).
 - **Where a path ends.** At its last step, or before any of its optional last steps:
   `[a, b?]` ends after `a` and after `b`, `[a, b?, c?]` after each, `[a, b]` after `b`
   alone.

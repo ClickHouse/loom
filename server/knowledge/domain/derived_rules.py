@@ -18,9 +18,9 @@ from typing import Any, Final, Literal
 from server.core.errors import ValidationError
 from server.identity.domain.relations import RelationIndex, fold
 
-# schemas/migrations/383_namespace_ontology_derived.sql: a rule is stored only once every
+# schemas/migrations/385_namespace_ontology_derived.sql: a rule is stored only once every
 # live replica runs it.
-DERIVED_RULES_MIGRATION: Final = 383
+DERIVED_RULES_MIGRATION: Final = 385
 
 Direction = Literal["out", "in"]
 _FLIP: Final[dict[Direction, Direction]] = {"out": "in", "in": "out"}
