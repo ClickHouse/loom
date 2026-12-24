@@ -508,6 +508,7 @@ def _row(status: str = "active", duplicate_of: str = "") -> SimpleNamespace:
         verified_sha256="",
         grounding="",
         evidence="",
+        evidence_class="",
         char_limit=None,
         mentioned_at=None,
     )
