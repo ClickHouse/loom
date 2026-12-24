@@ -38,6 +38,7 @@ from server.core.usage_counts import older_build_margin_s
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain import recheck
 from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.store import pg_memory, pg_records, protection_gate, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
@@ -87,8 +88,9 @@ def use_writer(writer: Callable[[], str]) -> None:
 
 
 def audit_row_for(row: Mapping[str, Any], *, request_id: str, writer: str) -> dict[str, Any]:
-    """The hash-only audit row of one committed revision, naming `writer` (else `-` in a
-    request and `process:loom` outside one, Loom's own jobs), never the value."""
+    """The audit row of one committed revision, naming `writer` (else `-` in a request and
+    `process:loom` outside one, Loom's own jobs), never the value, and of a `high` one no
+    hash (`sensitivity.receipt_hash`)."""
     from server.observability.audit import audit_row
 
     return audit_row(
@@ -100,7 +102,7 @@ def audit_row_for(row: Mapping[str, Any], *, request_id: str, writer: str) -> di
             "memory_key": str(row["memory_key"]),
             "memory_id": str(row["memory_id"]),
             "version": int(row["version"]),
-            "content_sha256": str(row.get("content_sha256") or ""),
+            **receipt_hash(row),
             "source_class": str(row.get("source_class") or ""),
             "status": str(row.get("status") or "active"),
             "pinned": bool(row.get("pinned")),
@@ -132,7 +134,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 739 says loses the times.
+# afterwards is a rollback, which rule 741 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -150,7 +152,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment beating into this
     Postgres runs such a build, a commit of a row with a recheck time is refused (503,
     retry in 30 s), whichever write it is: a set, an update, a restore, an import, a copy,
-    a worker's version (docs/architecture/rolling-upgrades.md, rule 739). The live
+    a worker's version (docs/architecture/rolling-upgrades.md, rule 741). The live
     processes are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from
     a host `.env` has none); a read that fails, or finds no live process because none
     runs, refuses too, but an error the read raises with its own code (503

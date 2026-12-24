@@ -1826,6 +1826,11 @@ SYNC_FIELDS: dict[str, type] = {
     "links_invalid": int,
     "links_capped": int,
     "links_refused": dict,
+    # The facet rows the last turn's writes stored, the facet values its rules dropped,
+    # and each facet rule's counts.
+    "facets_written": int,
+    "facets_dropped": int,
+    "facet_rules": dict,
     # A rolling source's: the copies derived again since it began rolling, and when its
     # window began to apply ('' while it is not rolling); the age of its oldest live copy
     # and the copies the governance pass removed at their window's end, none derived again.

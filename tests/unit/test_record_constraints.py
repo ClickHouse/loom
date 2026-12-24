@@ -71,6 +71,14 @@ def test_register_validator_surfaces_bad_constraint_as_400() -> None:
     )
 
 
+def test_a_field_name_with_a_final_newline_is_refused_at_register() -> None:
+    # `$` alone matches before a final newline; the name would be stored with it.
+    with pytest.raises(HTTPException) as exc:
+        _validate_schema_fields([SchemaFieldInput(name="amount\n", type="number")])
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "BAD_FIELD_NAME"
+
+
 def test_a_declared_pattern_is_compiled_and_not_kept() -> None:
     """`_compiled` holds the patterns records are checked against. A declaration, which a
     writer's proposal is, is compiled to be judged and leaves no entry there."""

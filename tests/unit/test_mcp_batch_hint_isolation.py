@@ -54,13 +54,26 @@ def test_a_refused_entry_does_not_record_the_previous_entrys_hint_or_class(
     assert seen == [("VALIDATION_FAILED", "", "")]
 
 
-# The token of the connection that sends the handshake or the primer read, and the
-# principal an earlier entry's served call acted as.
-_CALLER = principal(subject="alice@example.com", org="o", namespaces=("ns",), service_account=False)
+# The token of the connection that sends the handshake or the primer read, which a
+# gateway presents for its subject.
+_CALLER = principal(
+    subject="alice@example.com",
+    org="o",
+    namespaces=("ns",),
+    service_account=False,
+    impersonated_by="sa:gateway",
+)
+# The principal the earlier entry's call binds. `/mcp` cannot produce this state, since
+# every entry of one POST shares one verified token; it stands in for whatever the task
+# holds, so a row that took the task's token names the wrong subject.
 _EARLIER = principal(subject="sa:earlier", org="o", namespaces=("ns",))
 _ENTRIES = {
     "initialize": ({"method": "initialize", "params": {}}, "mcp.initialize"),
     "loom_prompt": ({"method": "prompts/get", "params": {"name": "loom"}}, "prompts.loom"),
+    "loom_activate": (
+        {"method": "tools/call", "params": {"name": "loom_activate", "arguments": {}}},
+        "loom_activate",
+    ),
 }
 
 
@@ -69,10 +82,11 @@ _ENTRIES = {
 def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
     monkeypatch: pytest.MonkeyPatch, entry: str, sent: str
 ) -> None:
-    """An `initialize` and a primer read write a row of their own, sent alone or after a
-    served call in a batch (MCP forbids `initialize` in one, but a client may send it):
-    the connection's token names its subject and consumer, and it carries none of the
-    call's hint, traffic class or run."""
+    """An `initialize` and a primer read (the `loom` prompt, a `loom_activate` tool call)
+    write a row of their own, sent alone or after a served call in a batch (MCP forbids
+    `initialize` in one, but a client may send it): the connection's token names its
+    subject, the party acting for it and its consumer, and it carries none of the call's
+    hint, traffic class or run."""
     rows: list[Any] = []
 
     class _Emitter:
@@ -95,7 +109,7 @@ def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
 
     async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
-        if req["method"] == "tools/call":
+        if req["params"].get("name") == "loom_memory_get":
             # What a served `loom_memory_get` of a missing key leaves on the task.
             set_current_auth(_EARLIER)
             ledger.set_hint_context("get_miss")
@@ -116,8 +130,9 @@ def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
     assert (
         row.operation,
         row.subject,
+        row.impersonated_by,
         row.consumer,
         row.args.get("out_hint_code"),
         row.traffic_class,
         row.run_id,
-    ) == (operation, "alice@example.com", "user", None, "", "")
+    ) == (operation, "alice@example.com", "sa:gateway", "user", None, "", "")

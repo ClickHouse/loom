@@ -2097,9 +2097,26 @@ were last written at, `''` on a link they are not computed for.
   function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
   use, under all the signatures it had, is not recorded on the memories of its callers; a
   definition that uses several overloads of it counts once for each.
-- **Which definition.** An edge names its callee by symbol id, which holds the name and the
-  signature. Two C or C++ files may each define a static function of one name and
-  signature, under one id: code calls the one in its own file.
+- **Which definition.** An edge names its callee by symbol id, which holds the name and
+  the signature. Two C or C++ files may each define a function of one name and signature
+  (a static function, one in an anonymous namespace, `main`) under one id, whose row in
+  the index names one of the files. Code calls the one in its own file. A link to either
+  takes the ids of its definition and what is declared inside it from the text of its own
+  file. The pass computes links in batches of up to 100 and the rest of the links on its
+  last path. For each id the index has at the places of a batch's links, it reads up to
+  200 call sites, those in the batch's linked files first, so the linked files that share
+  the id share those 200. An id that only a link's own text gives, because no link of the
+  batch is on the definition its row names or one that holds it, is read for the links of
+  that file alone, with 200 sites of its own. Go qualifies a name by its package, not its
+  file: two files of a package with no `//go:build` line that define one function with one
+  signature (`open_linux.go` and `open_windows.go`) share an id, as do two `init`
+  functions on the same line of two files (`init@L<n>`). A link to the definition in the
+  file the row does not name, computed whole, records none of the changes of its callees
+  before the head it is computed at: the index has no id at its place, and the pass reads
+  a link's own text for C and C++ only. The exception is a batch that holds a link on the
+  definition the row names or one that holds it, whose read of the id's call sites takes
+  in both files. Later ranges mark the link, since they match a caller by the path and
+  name its edge holds.
 - **A range.** The pass compares the two ends of each file changed since the head in
   `memory_deps_checked`, finds the callers of what differs through the edges, and compares
   each callee with its text at the commit the link was written against
@@ -3783,7 +3800,8 @@ pass's own share.
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash, source class and verdict. The row hash and the checkpoint chain are described in
+hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
+row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
 
 A successful ClickHouse `memory.set` insert requires an acknowledged receipt. Receipt storage

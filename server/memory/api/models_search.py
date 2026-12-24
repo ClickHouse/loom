@@ -10,6 +10,7 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -38,7 +39,7 @@ from server.memory.domain.fact_scope import FactScope, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef, PageFilters
+from server.memory.domain.search_types import ChunkRef, Looked, PageFilters
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -1062,6 +1063,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
     # as served (False for a search or a page of its ranked tail). Private, never on the wire.
     _reply_cut: bool = False
+    # What of `namespaces_searched` the search did not read, and what became of its read of
+    # the caller's private notes, for `searched`; private, never on the wire.
+    _looked: Looked = PrivateAttr(default_factory=Looked)
     # Whether the private notes' own search abstained, and its confidence (`search.private`);
     # private, never on the wire.
     _private_verdict: tuple[bool, float] = (True, 0.0)
@@ -1084,6 +1088,10 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # there is none; nobody else's answer has them. A reply over its budget leaves them out
     # before any of `results`.
     private_results: list[_MemorySearchHit] = Field(default_factory=list, exclude_if=operator.not_)
+    # When no list above holds a hit, one sentence that says where the search looked: the
+    # namespaces, the caller's private notes if they can have any, and what it did not
+    # search in time. Over MCP an abstaining search says it too. Left out otherwise.
+    searched: str = Field(default="", exclude_if=operator.not_)
     # What the answer covers and may leave out: the memory leg, partly searched with the
     # readable namespaces a limit left unread, and one sentence. An answer to a request
     # that sent a time field carries the past-time block instead.

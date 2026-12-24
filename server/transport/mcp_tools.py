@@ -1520,9 +1520,9 @@ def _not_read(payload: dict[str, Any]) -> str:
 
 
 def _covered(payload: dict[str, Any]) -> list[str]:
-    """The first line of the text: the coverage summary, which says what the answer
-    covers (each section searched or not and why; at another time, the time, the one
-    namespace searched and what is today's)."""
+    """The line on what the answer covers: the coverage summary (each section searched or
+    not and why; at another time, the time, the one namespace searched and what is
+    today's)."""
     summary = (payload.get("coverage") or {}).get("summary")
     return [str(summary)] if summary else []
 
@@ -1868,7 +1868,8 @@ def search_answer(
     cut: SearchCut | None = None,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, the audience the answer
+    summary clients read first — where an answer that found nothing looked (`searched`),
+    what the answer covers, the tracker verdict, the counts, the audience the answer
     was read for, the reply budget's cut, the options served otherwise than sent, a line
     for each name a person marked not an entity, then each section's hits, those of
     documents followed by a line when `knowledge.cut.next` lists more — and the lean
@@ -1954,7 +1955,8 @@ def search_answer(
     if live_lines and arguments.get("bodies") == "none":
         structured = {**structured, "live": _live_without_bodies(structured["live"])}
     text = (
-        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k, notes)
+        ([payload["searched"]] if payload.get("searched") else [])
+        + _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k, notes)
         + _covered(payload)
         + lines
     )

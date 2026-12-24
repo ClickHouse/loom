@@ -130,6 +130,7 @@ async def _search_one(ctx: SearchContext, ns: str) -> tuple[str, list[Any]]:
         # can see the answer was drawn from less than the store holds.
         log.warning("memory.search vector leg failed open on fresh-part error (ns=%s): %s", ns, e)
         _degradations.partial("clickhouse", "vector_leg_empty", "fresh-part code 10 after retries")
+        ctx.looked.failed.append(ns)
         return ns, []
 
 
@@ -210,6 +211,9 @@ async def _run_vector_legs(
             threshold=PRIVATE_HIT_THRESHOLD,
             span=functools.partial(traced, "ch.query.memory_embeddings", top_k=input.top_k),
         )
+
+    reached = {ns for ns, _ in results_per_ns}
+    ctx.looked.unreached = tuple(ns for ns in ctx.namespaces if ns not in reached)
 
     # Join the entity-store ANN task launched before the vector legs.
     if entity_boost_task is not None:

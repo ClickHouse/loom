@@ -186,6 +186,14 @@ async def record_report(
     )
 
 
+async def labels_landed(op: str) -> bool:
+    """Whether every label this process buffered has landed (`usage.labels_landed`). The wait
+    is the budget `op` has left, and never less than a flush loop's insert already sending
+    takes to answer."""
+    background_s = settings.ch_batched_insert_background_wait_max_ms / 1000 + 0.1
+    return await usage_store.labels_landed(max(request_time_left_s(op), background_s))
+
+
 @dataclass(frozen=True, slots=True)
 class CreditRetraction:
     """What one retraction cancelled: distinct memories per label kind whose credit it
@@ -230,13 +238,8 @@ async def retract_credit(
     Retry-After 5 s)."""
     # This process's buffered labels land first, so a retraction right after a
     # run.complete on the same process cancels them too. One that cannot land would be
-    # left counting after the retraction: refuse instead. The wait is the op's budget
-    # left, and never less than a flush loop's insert already sending takes to answer.
-    wait_s = max(
-        request_time_left_s("run.retract_credit"),
-        settings.ch_batched_insert_background_wait_max_ms / 1000 + 0.1,
-    )
-    if not await usage_store.labels_landed(wait_s):
+    # left counting after the retraction: refuse instead.
+    if not await labels_landed("run.retract_credit"):
         raise BackendUnavailableError("this process's usage labels have not landed; retry")
 
     # A dry run writes nothing, so it waits for no other retraction.

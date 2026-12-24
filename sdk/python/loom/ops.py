@@ -8651,6 +8651,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "explain": "",
         "fresh": "",
         "include_hidden": "",
         "include_turns": "",
@@ -23209,6 +23210,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
     links: NotRequired[Optional["LinksRequest"]]
+    explain: NotRequired[Optional[Literal["facets"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -23275,6 +23277,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
     links: NotRequired[Optional["LinksRequest"]]
+    explain: NotRequired[Optional[Literal["facets"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -23354,6 +23357,8 @@ class KnowledgeGetOutput(TypedDict, total=False):
     set_changed: NotRequired[Optional[bool]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+    facets: NotRequired[Optional[dict[str, list[str]]]]
+    facet_explain: NotRequired[Optional[list["KnowledgeFacetExplain"]]]
     items: NotRequired[Optional[list["FetchItemOut"]]]
     graph: NotRequired[Optional["Graph"]]
     applied: NotRequired[list["Applied"]]
@@ -23471,6 +23476,21 @@ class DiscussionParticipant(TypedDict, total=False):
     email: NotRequired[Optional[str]]
 
 
+class KnowledgeFacetExplain(TypedDict, total=False):
+    "Where one facet value of an item came from."
+
+    field: Required[str]
+    value: Required[str]
+    type: Required[str]
+    rule_id: Required[str]
+    input: Required[str]
+    span: NotRequired[Optional[tuple[int, int]]]
+    excerpt: NotRequired[Optional[str]]
+    entry: NotRequired[Optional[int]]
+    generation: NotRequired[Optional[str]]
+    inputs: NotRequired[Optional[list[str]]]
+
+
 class FetchItemOut(TypedDict, total=False):
     "One document of a read of several (`items`), at the place the call named it."
 
@@ -23548,6 +23568,8 @@ class FetchItemOut(TypedDict, total=False):
     set_changed: NotRequired[Optional[bool]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+    facets: NotRequired[Optional[dict[str, list[str]]]]
+    facet_explain: NotRequired[Optional[list["KnowledgeFacetExplain"]]]
     deferred: NotRequired[bool]
 
 
@@ -26332,6 +26354,7 @@ class SourceProfile(TypedDict, total=False):
     trust: NotRequired[list["TrustEntry"]]
     extractors: NotRequired[list[Union["DefaultExtractor", "ReferenceRule"]]]
     container: NotRequired[Optional["ContainerRule"]]
+    facets: NotRequired[list["FacetRule"]]
 
 
 class LinkFieldRule(TypedDict, total=False):
@@ -26444,6 +26467,135 @@ class ContainerRule(TypedDict, total=False):
 
     pattern: Required[str]
     prefix: Required[str]
+
+
+class FacetRule(TypedDict, total=False):
+    "One facet rule: the field it sets, the type its values are parsed to, and where"
+
+    id: Required[str]
+    field: Required[str]
+    type: Required[
+        Literal[
+            "keyword",
+            "enum",
+            "number",
+            "version",
+            "datetime",
+            "duration",
+            "boolean",
+            "person",
+            "address",
+        ]
+    ]
+    values: NotRequired[Optional[list[str]]]
+    multi: NotRequired[bool]
+    rule: Required[
+        Union[
+            "FieldRule",
+            "LabelMapRule",
+            "PathMapRule",
+            "TemplateRule",
+            "TitleTagRule",
+            "SectionRule",
+            "DerivedRule",
+            "CaptureRule",
+        ]
+    ]
+
+
+class FieldRule(TypedDict, total=False):
+    "The value at a dotted metadata path; a list gives one value per item."
+
+    kind: Required[Literal["field"]]
+    path: Required[str]
+
+
+class LabelMapRule(TypedDict, total=False):
+    "Each label of a metadata list that an entry matches gives the entry's value."
+
+    kind: Required[Literal["label_map"]]
+    path: NotRequired[str]
+    entries: Required[list["MapEntry"]]
+
+
+class MapEntry(TypedDict, total=False):
+    "One label or title tag map entry: the raw texts it matches give `value`."
+
+    match: Required[list[str]]
+    value: Required[str]
+    prefix: NotRequired[bool]
+
+
+class PathMapRule(TypedDict, total=False):
+    "Each path gives the value of the entry with its longest matching prefix: every"
+
+    kind: Required[Literal["path_map"]]
+    input: Required["PathInput"]
+    entries: Required[list["PathEntry"]]
+
+
+class PathInput(TypedDict, total=False):
+    "The paths a path map reads: a metadata path's texts, or a section's lines."
+
+    source: Required[Literal["field", "section"]]
+    path: NotRequired[Optional[str]]
+    heading: NotRequired[Optional[str]]
+
+
+class PathEntry(TypedDict, total=False):
+    "One path map entry: a path that one of its texts prefixes gives `value`."
+
+    match: Required[list[str]]
+    value: Required[str]
+
+
+class TemplateRule(TypedDict, total=False):
+    "The first generation whose headings all appear decides where the value is."
+
+    kind: Required[Literal["template"]]
+    generations: Required[list["TemplateGeneration"]]
+
+
+class TemplateGeneration(TypedDict, total=False):
+    "One generation of an item template: its headings, and the one holding the value."
+
+    id: Required[str]
+    detect: Required[list[str]]
+    heading: Required[str]
+
+
+class TitleTagRule(TypedDict, total=False):
+    "Bracketed tags in the title, mapped by the entries or kept as written."
+
+    kind: Required[Literal["title_tag"]]
+    entries: NotRequired[Optional[list["MapEntry"]]]
+    keep_unmapped: NotRequired[bool]
+
+
+class SectionRule(TypedDict, total=False):
+    "The listed headings that appear (`heading`), or the lines under them (`lines`),"
+
+    kind: Required[Literal["section"]]
+    take: Required[Literal["heading", "lines"]]
+    headings: Required[list[str]]
+    pattern: NotRequired[Optional[str]]
+
+
+class DerivedRule(TypedDict, total=False):
+    "A value from facets of the same item that other rules set: `duration` is the"
+
+    kind: Required[Literal["derived"]]
+    op: Required[Literal["duration", "first_of"]]
+    inputs: Required[list[str]]
+
+
+class CaptureRule(TypedDict, total=False):
+    "A pattern's matches in the title or the text: group `value`, else group 1, else"
+
+    kind: Required[Literal["capture"]]
+    pattern: Required[str]
+    input: NotRequired[Literal["text", "title"]]
+    first: NotRequired[bool]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -26953,6 +27105,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     links_invalid: NotRequired[int]
     links_capped: NotRequired[int]
     links_refused: NotRequired[dict[str, int]]
+    facets_written: NotRequired[int]
+    facets_dropped: NotRequired[int]
+    facet_rules: NotRequired[dict[str, dict[str, int]]]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -28066,6 +28221,7 @@ class PreviewItem(TypedDict, total=False):
     matches_total: NotRequired[Optional[int]]
     keys: NotRequired[Optional[list["PreviewKey"]]]
     keys_total: NotRequired[Optional[int]]
+    facets: NotRequired[Optional[list["PreviewFacet"]]]
 
 
 PreviewLink = TypedDict(
@@ -28102,6 +28258,16 @@ class PreviewKey(TypedDict, total=False):
     kind: Required[str]
     value: Required[str]
     span: Required[tuple[int, int]]
+
+
+class PreviewFacet(TypedDict, total=False):
+    "One facet value a profile change would give, take from or keep on an item."
+
+    field: Required[str]
+    value: Required[str]
+    type: Required[str]
+    rule_id: Required[str]
+    change: Required[Literal["added", "removed", "unchanged"]]
 
 
 class RuleChanges(TypedDict, total=False):
@@ -31582,6 +31748,7 @@ class MemoryGetOutput(TypedDict, total=False):
     withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
     next: NotRequired[str]
+    searched: NotRequired[str]
     namespace: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
@@ -31968,24 +32135,29 @@ class MemoryChangeRequestDecideOutput(TypedDict, total=False):
 class MemoryChangeRequestsInput(TypedDict, total=False):
     "What agents ask a person to change on the namespace's pinned and protected memories:"
 
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChangeRequestsBody(TypedDict, total=False):
     "What agents ask a person to change on the namespace's pinned and protected memories:"
 
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChangeRequestsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     cards: NotRequired[list["ChangeRequestCard"]]
     total: NotRequired[int]
     next_cursor: NotRequired[str]
@@ -36301,6 +36473,7 @@ class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
     taken_up_results: NotRequired[list["MemorySearchHit"]]
     private_results: NotRequired[list["MemorySearchHit"]]
+    searched: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]
@@ -43220,6 +43393,7 @@ class SearchQueryOutput(TypedDict, total=False):
     namespaces_unread_count: NotRequired[Optional[int]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
+    searched: NotRequired[str]
     applied: NotRequired[list["Applied"]]
     abstain_code: NotRequired[Optional[str]]
     set_changed: NotRequired[Optional[bool]]

@@ -33,7 +33,7 @@ from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.recheck import MAX_RECHECK_SECONDS
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN, GrantRoleStr
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyResume
 
 VisibilityStr = Literal["private", "public"]
@@ -1056,8 +1056,9 @@ class NamespaceRestoreInput(BaseModel):
     # in `~derived`); created (with the caller as admin) when absent, and reactivated when
     # soft-deleted.
     target_namespace: str
-    # A `namespace.snapshot` output, unchanged.
-    payload: NamespaceSnapshotOutput
+    # A `namespace.snapshot` output, unchanged. It holds `high` rows' values, which a
+    # snapshot reads with an audit row each, so the ledger row keeps only its length.
+    payload: Annotated[NamespaceSnapshotOutput, LEDGER_WITHHELD]
     # Rebind every memory row's `agent` to this when set; default preserves source.
     rebind_agent: str | None = None
 

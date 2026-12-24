@@ -410,7 +410,8 @@ for:
   readers derive "stale" from the pair. `confirmed_at`, when somebody last said that the
   bytes are still true, goes with the bytes: a revision that changes them clears it.
 - **Audit.** Every write that creates or changes memory leaves one hash-only
-  `audit_log` row (key, id, hash, actor, source class, verdict; never the value).
+  `audit_log` row (key, id, hash, actor, source class, verdict; never the value, and no
+  hash of a `high` row's value).
 
 A code chunk's id is a UUIDv5 over its path, scope and content hash, so an unchanged chunk
 re-ingests to the same row.
