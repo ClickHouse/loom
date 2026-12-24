@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz
+from server.auth import audience_label, authz
 from server.auth import reach as auth_reach
 from server.auth.context import set_current_auth
 from server.auth.fail_closed import answered_unverified
@@ -842,6 +842,30 @@ async def test_fields_project_every_item_and_keep_the_address(world: dict[str, A
     assert raised.value.extra["reason"] == "unknown_field" and not world["reads"]
 
 
+async def test_each_found_item_carries_its_label_from_one_lookup(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an item of a read of several documents carries no label, when a missing
+    one carries one, or when the items' namespaces cost a lookup each: one lookup of every
+    item's namespace answers each item's read."""
+    lookups: list[set[str]] = []
+
+    async def lookup(org: str, namespaces: Any) -> Any:
+        lookups.append(set(namespaces))
+        return audience_label._Lookup(
+            {ns: "public" if ns == OTHER else "internal" for ns in namespaces}
+        )
+
+    monkeypatch.setattr(audience_label, "_labels", lookup)
+    with request_work.bind(request_work.begin()):
+        out = _dumped(await _get(_items("docs/1.md", (OTHER, "docs/2.md"), "docs/404.md")))
+    own, other, missing = out["items"]
+    assert lookups == [{NS, OTHER}]
+    assert (own["audience_label"], other["audience_label"]) == ("internal", "public")
+    assert other["_meta"]["ifc"]["audience_label"] == "public"
+    assert not {"audience_label", "machine_authored", "_meta"} & missing.keys()
+
+
 def test_receipts_name_only_served_items() -> None:
     """A served document at its revision, a served copy where its mirror stores it and a
     served card by its key; a deferred item, read or not, and a missing one, none."""
@@ -903,6 +927,8 @@ async def test_the_queued_receipts_hold_the_served_items_alone(
     where its mirror stores it and the card; none for a missing item, nor for one the
     batch read and noted but deferred."""
     stored, card, deferred = "drive:plan#s", f"catalog://{NS}/ledger", "docs/long.md"
+    # Room for the four labelled items before the long one, which never fits.
+    budget = 2 * BUDGET
 
     async def read_one(one: KnowledgeGetInput) -> KnowledgeGetOutput:
         if one.source_uri == "docs/404.md":
@@ -917,13 +943,13 @@ async def test_the_queued_receipts_hold_the_served_items_alone(
             out._card = rr.card_item(one.namespace, "source", "ledger")
         else:
             rr.note_document(one.namespace, one.source_uri, revision=3)
-            out.content = "x" * (BUDGET if one.source_uri == deferred else 10)
+            out.content = "x" * (budget if one.source_uri == deferred else 10)
         return out
 
     # The read of one document, which the read of several calls for each item.
     monkeypatch.setattr(document_reads, "handle_knowledge_get", read_one)
-    asked = _items("docs/1.md", "drive:plan", card, "docs/404.md", deferred, reply_chars=BUDGET)
-    with bind_budget(ReplyBudget(BUDGET, "call")), rr.deferring():
+    asked = _items("docs/1.md", "drive:plan", card, "docs/404.md", deferred, reply_chars=budget)
+    with bind_budget(ReplyBudget(budget, "call")), rr.deferring():
         out = await receipted_knowledge_get(asked)
         assert queued == []  # held until the reply is fitted
         await rr.flush_deferred(_dumped(out))

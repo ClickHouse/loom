@@ -18424,12 +18424,13 @@ in ClickHouse as before.
      form): N lists each key of an error's `loc` whole, in the `detail.errors` of a 422
      `VALIDATION_FAILED`, the `structuredContent.errors` of the MCP tool error of the
      same call and the `detail` of a route's own 422. A key that cannot be listed (an
-     empty key, or one past 2,046 bytes as an answer lists it) ends `loc` at its parent,
-     and `msg` then ends with ` (at a key whose name is not shown)`. N-1 cuts a key past
-     64 characters to its first 63 and `…`, and lists an empty key as `""`. N lists the
-     errors after the first only while the `loc`s listed take at most 16,384 bytes
-     together as JSON with ASCII escapes, so it can list fewer than 20 errors and count
-     the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
+     empty key, one past 2,046 bytes as an answer lists it, or one that holds U+FFFD,
+     which the validation writes for a key that is not valid UTF-8) ends `loc` at its
+     parent, and `msg` then ends with ` (at a key whose name is not shown)`. N-1 cuts a
+     key past 64 characters to its first 63 and `…`, and lists an empty key as `""`. N
+     lists the errors after the first only while the `loc`s listed take at most 16,384
+     bytes together as JSON with ASCII escapes, so it can list fewer than 20 errors and
+     count the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
      of segments and `errors_more` as the count left out on both builds, and a client
      that compares a `loc` with the keys it sent finds a long key whole on N and cut on
      N-1. N's rows write `<field>: <message>`: a key or name segment that would take the

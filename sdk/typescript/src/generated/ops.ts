@@ -10381,6 +10381,16 @@ export interface KnowledgeFacetExplain {
   snapshot?: string | null;
 }
 
+export interface ItemMeta {
+  ifc: IfcLabel;
+}
+
+export interface IfcLabel {
+  source_class: string;
+  audience_label: string;
+  machine_authored: boolean;
+}
+
 export interface FetchItemOut {
   namespace?: string | null;
   body_total?: number | null;
@@ -10452,6 +10462,9 @@ export interface FetchItemOut {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
   deferred?: boolean;
 }
 
@@ -10590,6 +10603,9 @@ export interface KnowledgeGetOutput {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
   items?: FetchItemOut[] | null;
   graph?: Graph | null;
   applied?: Applied[];
@@ -12471,6 +12487,9 @@ export interface SearchHit {
   linked?: LinkedItem[] | null;
   linked_cut?: NodeCut | null;
   facets?: Record<string, string[]> | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
 }
 
 export interface Alternate {

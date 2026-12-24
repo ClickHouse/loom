@@ -452,9 +452,9 @@ _TOO_LONG = "String should have at most 64 characters"
     [
         ("p" * 65, f"request.params.{'p' * 65}.[key]", _TOO_LONG),
         ("p" * 3000, "request.params", _TOO_LONG + KEY_NOT_SHOWN),
-        # A lone surrogate: the input's place holds it as three replacement characters,
-        # a name an answer can repeat.
-        ("\ud800", "request.params.\ufffd\ufffd\ufffd.[key]", _NOT_UTF8),
+        # A lone surrogate: the input's place writes it as replacement characters, a key
+        # the caller never sent, so the place ends at its parent.
+        ("\ud800", "request.params", _NOT_UTF8 + KEY_NOT_SHOWN),
     ],
     ids=["listed", "past_the_bound", "lone_surrogate"],
 )
@@ -463,7 +463,7 @@ async def test_a_live_parts_params_key_is_named_whole_or_not_at_all(
 ) -> None:
     """Fails when the error of a live part's `params` key, at `calls.0.params.<key>.[key]`
     of `live.query`'s input, is not placed in the part's request (`request_loc`), cuts
-    the key, or names one no answer can repeat."""
+    the key, or names one no answer can repeat or the caller did not send."""
     raw = composite_decl(live=True)
     raw["parts"][-1]["request"]["params"] = {key: "x"}
     out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))

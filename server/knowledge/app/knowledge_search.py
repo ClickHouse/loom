@@ -71,6 +71,7 @@ from server.knowledge.app import (
     hit_evidence,
     hit_marks,
     hit_priors,
+    item_labels,
     lexical_leg,
     lifecycle,
     link_filters,
@@ -536,7 +537,8 @@ async def dressed_hits(
     `recheck` (`recheck_permissions`) then rechecks the caller's access to the first that
     many per-item hits of the page in served order live (`permission_recheck.recheck_page`),
     so a render a stale proof discards asks no source. With `documents` and `fields`
-    naming `facets`, each hit also gets its item's facet values (`fill_hit_facets`)."""
+    naming `facets`, each hit also gets its item's facet values (`fill_hit_facets`), and
+    with `documents` each served hit its information-flow label (`item_labels`)."""
     found: dict[Key, PageDocument] = {}
     marked: hit_marks.ServedPage | None = None
     rules: dict[str, ReviewRules] | None = None
@@ -598,6 +600,7 @@ async def dressed_hits(
             lifecycle.label(top, lmap)
         hit_evidence.fill(top, found, lmap)
         hit_evidence.snip(top)
+        await item_labels.label_hits(input.org, top)
     return top
 
 

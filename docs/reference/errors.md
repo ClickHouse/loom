@@ -160,7 +160,9 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   longer `loc` is its first 15 segments and `"…"`. A key the caller chose is never cut:
   one that cannot be listed by the rule for a name above (an empty key, or one past 2,046
   bytes as an answer lists it) ends `loc` at its parent, and `msg` ends with
-  ` (at a key whose name is not shown)`. Each key is judged alone, so the error of a
+  ` (at a key whose name is not shown)`. So does a key that holds U+FFFD: the validation
+  writes a key that is not valid UTF-8, such as a lone surrogate, with that character, so
+  the key it names may not be the one sent. Each key is judged alone, so the error of a
   sibling key that can be listed still names it. The first error is listed whatever the
   size of its `loc`. The `loc`s of the errors after the first take, with the first's, at
   most 16,384 bytes as JSON with ASCII escapes: the list ends before the first error
