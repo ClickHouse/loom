@@ -516,11 +516,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     repair = _is_repair(args)
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
-    head = await _run_head(repo, cfg, args, org, ns, live=not (repair or suffix))
+    head, listed = await _run_head(repo, cfg, args, org, ns, live=not (repair or suffix))
     if not head:
         return 1
     prefixes = cfg.path_prefixes
-    paths, tree = await _backfill_paths(cfg, args, head)
+    paths, tree = listed or await _backfill_paths(cfg, args, head)
     print(
         f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
         f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
@@ -852,9 +852,10 @@ def _is_repair(args: argparse.Namespace) -> bool:
     )
 
 
-async def _backfill_paths(
-    cfg: Any, args: argparse.Namespace, head: str
-) -> tuple[list[str], list[str] | None]:
+_Listing = tuple[list[str], list[str] | None]  # the run's paths, and the commit's whole tree
+
+
+async def _backfill_paths(cfg: Any, args: argparse.Namespace, head: str) -> _Listing:
     """The paths the run indexes, headers first, and the commit's whole listing when
     the run walks all of it: None for a `--paths-file`, `--languages` or
     `--contract-facets` repair and a `--limit` sample, which say nothing about the files
@@ -1285,7 +1286,7 @@ async def _backfill_batch_rounds(
 
 async def _first_index_commit(
     repo: Any, cfg: Any, org: str, ns: str, head: str, args: argparse.Namespace
-) -> str:
+) -> tuple[str, _Listing | None]:
     """The commit a live run indexes, pinned so that its cursor names the tree it
     counted: a worker, or a rerun at that commit, resumes it there. Before the
     watermark, a cursor beside another pin resumes at that commit while the branch
@@ -1300,8 +1301,9 @@ async def _first_index_commit(
     index nothing and retire the files added since, so it is dropped and the run indexes
     every file of `head`; a cursor short of it is the re-index that run started, and is
     resumed. The watermark is read with the pin and the cursor. A run git cannot answer for, about
-    the pin's place on the branch or behind the watermark, prints why and returns "":
-    it indexes nothing."""
+    the pin's place on the branch or behind the watermark or its files, prints why and returns
+    "": it indexes nothing. The files listed to size the cursor are returned with `head`, so
+    the run indexes that listing."""
     from server.code.app.index import gitrepo
     from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
@@ -1309,57 +1311,51 @@ async def _first_index_commit(
         indexed = str(await repo.get_state(org, ns, "git_head") or "")
         pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    listed = None
     if pinned == head and cursor and indexed and indexed != head:
         try:
             passed = await gitrepo.is_ancestor(cfg.git_dir, head, indexed)
             held = passed is None and await gitrepo.has_commit(cfg.git_dir, indexed)
+            # the walk passed the pin, or a force-push dropped the watermark
+            if passed is not False and not held and cursor.isdigit():
+                listed = await _backfill_paths(cfg, args, head)
         except gitrepo.GitError as e:  # a timeout or an unreadable mirror answers nothing
             print(f"backfill refused: {e}", file=sys.stderr)
-            return ""
+            return "", None
         if held:
             print(
                 f"backfill refused: cannot tell whether {indexed[:12]} contains {head[:12]}",
                 file=sys.stderr,
             )
-            return ""
-        # the walk passed the pin, or a force-push dropped the watermark
-        if passed is not False and not await _cursor_short_of_total(cfg, args, head, cursor):
+            return "", None
+        # a finished run leaves the cursor at the file total
+        if passed is not False and not (listed and int(cursor) < len(listed[0])):
             await repo.set_state(org, ns, CURSOR_KEY, "")
     if pinned != head and cursor:
         if pinned and not getattr(args, "commit", "") and not indexed:
             # the run's own namespace, which a fallback entry's config does not name
             addressed = replace(cfg, org=org, namespace=ns)
             try:
-                return await first_index_head(addressed, repo, head)
+                return await first_index_head(addressed, repo, head), None
             except RuntimeError as e:  # git could not answer; the worker's pass asks again
                 print(f"backfill refused: {e}", file=sys.stderr)
-                return ""
+                return "", None
         await repo.set_state(org, ns, CURSOR_KEY, "")
     if pinned != head:
         await repo.set_state(org, ns, HEAD_KEY, head)
-    return head
+    return head, listed
 
 
 async def _run_head(
     repo: Any, cfg: Any, args: argparse.Namespace, org: str, ns: str, *, live: bool
-) -> str:
-    """The commit the run indexes; a run that builds the `live` index, not a repair or a
-    twin label, pins it and resumes only the cursor of that pin; "" refuses the run."""
+) -> tuple[str, _Listing | None]:
+    """The commit the run indexes, with its files when they were listed on the way; a run
+    that builds the `live` index, not a repair or a twin label, pins it and resumes only
+    the cursor of that pin; "" refuses the run."""
     head = await _backfill_head(cfg.git_dir, cfg, args)
     if not live:
-        return head
+        return head, None
     return await _first_index_commit(repo, cfg, org, ns, head, args)
-
-
-async def _cursor_short_of_total(
-    cfg: Any, args: argparse.Namespace, head: str, cursor: str
-) -> bool:
-    """Whether `cursor` stops before the last of the files this run indexes at `head`:
-    a finished run leaves it at the total."""
-    if not cursor.isdigit():
-        return False
-    paths, _tree = await _backfill_paths(cfg, args, head)
-    return int(cursor) < len(paths)
 
 
 async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> str:

@@ -732,6 +732,53 @@ def test_a_rerun_given_a_pin_the_walk_passed_resumes_its_own_reindex(
     assert store.state["backfill_cursor:index"] == ""
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["listed", "listing-git-error"])
+def test_a_rerun_given_a_pin_the_walk_passed_lists_the_tree_once(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    fails: bool,
+) -> None:
+    """The listing that sizes the pin's cursor is the one the run indexes: the commit is
+    listed once, and the files the prefixes leave out are named once. A listing git
+    fails on refuses the run."""
+    from dataclasses import replace
+
+    from server.code.app.index import gitrepo
+
+    store, plan = _harness(monkeypatch, tmp_path, [])
+    cfg = replace(code_backfill._repo_cfg(None), path_prefixes=("src/",))
+    pinned, watermark = "f" * 40, "c" * 40
+    store.state |= {
+        "git_head": watermark,
+        "backfill_head:index": pinned,
+        "backfill_cursor:index": "450",
+    }
+    listings: list[str] = []
+
+    async def _ls_tree(_dir: str, sha: str) -> list[str]:
+        listings.append(sha)
+        if fails:
+            raise gitrepo.GitError("ls-tree failed")
+        return ["src/a.py", "docs/b.md"]
+
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool:
+        return (ancestor, head) == (pinned, watermark)
+
+    monkeypatch.setattr(code_backfill, "_repo_cfg", lambda _a: cfg)
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _BACKFILL_PATHS)
+    monkeypatch.setattr(gitrepo, "ls_tree", _ls_tree)
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    assert _backfill(commit=pinned) == int(fails)
+    assert listings == [pinned]
+    if fails:
+        assert "backfill refused: ls-tree failed" in capsys.readouterr().err
+        assert plan["batches"] == [] and store.state["backfill_cursor:index"] == "450"
+        return
+    assert capsys.readouterr().out.count("prefixes leave 1 of 2 files") == 1
+    assert plan["batches"] == ["src/a.py"]
+
+
 def test_a_run_restarts_a_first_index_in_the_namespace_it_addresses(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
