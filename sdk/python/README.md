@@ -199,9 +199,9 @@ holds in `code_changed_since`, `upstream_changed`, `names_replaced`,
 are placed among the memories by similarity, each with `private: true`; `abstain` judges
 the team's memories alone. `searched` says where a search that found nothing looked.
 `retrieval_risk` and `retrieval_confidence` score non-governed hits; `governed` identifies
-authoritative definitions and `term_leg` reports the definition lookup status. A missing attestation
-is not verification. Memory results remain valid JSON: whole memories that do not fit are
-counted in `omitted`; metadata that cannot fit returns `insufficient` and
+authoritative definitions and `term_leg` reports the definition lookup status. A missing
+attestation is not verification. Memory results remain valid JSON: whole memories that do
+not fit are counted in `omitted`; metadata that cannot fit returns `insufficient` and
 `metadata_omitted`. A budget too small for that marker is rejected before the call.
 
 For a durable fact about code, the application can use `agent.memory.set(...,

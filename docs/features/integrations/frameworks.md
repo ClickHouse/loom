@@ -160,11 +160,11 @@ These fields say how far a memory holds, each present only when set:
 | `fact_scope_ended`     | That session ended or that branch merged                                                                                                                                                    |
 | `private`              | It is the caller's own [private note](../namespaces-and-sharing.md#private-notes), which the model is told not to copy into a team note                                                     |
 
-The caller's private notes are placed among the other memories by `similarity`, after a
-team memory of equal similarity and after a governed definition. They count toward
-`max_result_chars`, and `omitted` counts those left out. `abstain` judges the team's
-memories alone, so a private note can come with `abstain: true`. When nothing was found,
-`searched` says where the search looked.
+Up to three of the caller's private notes come in addition to `top_k`, placed among the
+other memories by `similarity`, after a team memory of equal similarity and after a
+governed definition. They count toward `max_result_chars`, and `omitted` counts those left
+out. `abstain` judges the team's memories alone, so a private note can come with
+`abstain: true`. When nothing was found, `searched` says where the search looked.
 
 ## LangChain
 

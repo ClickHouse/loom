@@ -197,8 +197,8 @@ impl RunFinishOptions {
     /// Keys of memories that sent the run the wrong way. Each is charged whatever the
     /// outcome, delivered or not, and a key that is also used counts as misled only.
     /// No key sends no field. A server that predates the field refuses the whole completion
-    /// (422 `UNKNOWN_ARGUMENT`) and closes nothing: send the input that
-    /// [`RunFinishError::Call`] returns again without `memories_misled`.
+    /// (422 `UNKNOWN_ARGUMENT`) and closes nothing: the handle stays active, so finish
+    /// again without it.
     pub fn memories_misled(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.input.memories_misled = Some(keys.into_iter().map(Into::into).collect());
         self

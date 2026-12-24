@@ -446,7 +446,7 @@ that say how far it holds, and the caller's private notes are among the memories
 used, and `RunFinishOptions::memories_misled(keys)` those that sent it the wrong way, both
 sent in the one completion ([served is not used](../features/runs.md#served-is-not-used)).
 A server that predates `memories_misled` refuses a completion that carries it with 422
-`UNKNOWN_ARGUMENT`; send the input the error returns again without it.
+`UNKNOWN_ARGUMENT` and closes nothing: the handle stays active, so finish again without it.
 
 The [examples guide](https://github.com/ClickHouse/loom/blob/main/sdk/rust/examples/README.md)
 covers async and blocking memory, document search, code lookup and multi-agent

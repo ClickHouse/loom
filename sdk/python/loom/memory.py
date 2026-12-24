@@ -1269,11 +1269,12 @@ class MemoryClient:
         serves it with that label and automatic recall leaves it out. None stores
         it decided. `only_for` keeps a one-off ("for now") to the `"session"` the
         call names or to its `"branch"` (tag it `branch:<name>`), under a key no
-        rule has; None applies it everywhere. It never limits who can read the
-        memory. A call that names no branch and repository keeps it for the
-        session, and one that names no session either is refused (422,
-        `SCOPE_UNKNOWN`). A set with `stage` or `only_for` is sent and checked as
-        one with `labels` is.
+        rule has; None applies a new memory everywhere, and the text of a scoped
+        memory said again keeps its scope (`memory.apply_everywhere` lifts it).
+        It never limits who can read the memory. A call that names no branch and
+        repository keeps it for the session, and one that names no session either
+        is refused (422, `SCOPE_UNKNOWN`). A set with `stage` or `only_for` is
+        sent and checked as one with `labels` is.
         """
         payload = self._set_payload(
             memory_key,
