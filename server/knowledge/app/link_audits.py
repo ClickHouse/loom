@@ -8,9 +8,10 @@ as a lead.
 
 The serving index (`serving_index`) is every current extractor version of an org's active
 sources with its audit, kept 30 s per replica: a label drops this replica's entry, and the
-others follow within that time. A miss reads the sources, their profiles and the labels,
+others follow within that time. A read takes the sources, their profiles and the labels,
 the profiles in one statement for each batch of sources `source_profile.read_org` takes,
-so its cost grows with the org's sources.
+so its cost grows with the org's sources; an index half its life old is read again
+behind the links reads that still take it, so only a missing one is read on their path.
 Namespace admins are listed the lead-serving versions in their worklist (`due_versions`)
 and in the source list (`fill_serving`), and the governance worker counts the versions
 below the floor across the deployment (`below_floor_count`).
@@ -19,6 +20,7 @@ below the floor across the deployment (`below_floor_count`).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import logging
 import math
@@ -26,13 +28,13 @@ import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import batched, islice
 from typing import Any, Final
 
-from server.auth.context import current_auth
+from server.auth.context import current_auth, org_quota_key
 from server.core import ch_params
-from server.core.ch import query_tag
+from server.core.ch import query_tag, set_quota_key
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
@@ -101,10 +103,15 @@ _TITLE_GAP: Final = "\n\n"
 _EPOCH: Final = datetime(1970, 1, 1)
 _NOT_FOUND: Final = "the source's profile has no extractor of that id and version"
 
+# not a setting: how long an org's serving index answers on a replica, from the start of
+# the read it comes from, so the other replicas take a label within it
+SERVING_LIFE_S: Final = 30.0
+# not a setting: how old an index is when a links read starts its next read, behind it
+SERVING_REFRESH_S: Final = 15.0
 _serving: TtlCache[str, ServingIndex] = TtlCache(
-    30, name="knowledge.extractor_serving", maxsize=1_024
+    SERVING_LIFE_S, name="knowledge.extractor_serving", maxsize=1_024
 )
-# One read of an org's index for every links read that misses it at once.
+# One read of an org's index for every links read that misses it, or finds it due, at once.
 _serving_reads: SingleFlight[str, ServingIndex] = SingleFlight()
 # The orgs whose index read failed in the last minute: logged once.
 _failed: TtlCache[str, bool] = TtlCache(
@@ -166,6 +173,8 @@ class ServingIndex:
     versions: tuple[Audited, ...]
     # (owner namespace, asserter) of the versions that serve strong links.
     strong: frozenset[tuple[str, str]]
+    # When the read it comes from started (`time.monotonic`).
+    read_at: float
 
     @cached_property
     def widths(self) -> Mapping[tuple[str, str], int]:
@@ -178,10 +187,11 @@ def _audits(
     sources: Iterable[KnowledgeSource],
     stored: Mapping[str, StoredProfile],
     labels: Mapping[tuple[str, str, str, int], tuple[int, int]],
+    read_at: float,
 ) -> ServingIndex:
     """The index of `sources` from their profiles (by source id) and labels (by
-    registration namespace, source name, extractor id and version). A source whose
-    profile could not be decoded, or whose links are off, lists nothing."""
+    registration namespace, source name, extractor id and version), read from `read_at`.
+    A source whose profile could not be decoded, or whose links are off, lists nothing."""
     floor = settings.knowledge_extractor_precision_floor
     min_labels = settings.knowledge_extractor_audit_min_labels
     shipped = reference_rules.default_rules()
@@ -214,35 +224,47 @@ def _audits(
     strong = frozenset(
         (a.owner_namespace, a.asserter) for a in out if a.serving.serving == "strong"
     )
-    return ServingIndex(tuple(out), strong)
+    return ServingIndex(tuple(out), strong, read_at)
 
 
 async def read_index(org: str) -> ServingIndex:
-    """`serving_index`, raising as its reads raise: one read for the callers that miss
-    the org's entry at once."""
-    if (hit := _serving.get(org)) is not None:
-        return hit
-    return await _serving_reads.run(org, lambda: _read_index(org))
+    """`serving_index`, raising as its reads raise. An index `SERVING_REFRESH_S` old
+    still answers while one read replaces it behind the caller, so a caller waits on a
+    read only for an org whose index is missing (none read within its life, or a label
+    dropped it): one read for the callers that miss it at once."""
+    index = _serving.get(org)
+    if index is None:
+        return await _serving_reads.run(org, lambda: _read_index(org))
+    if time.monotonic() - index.read_at >= SERVING_REFRESH_S:
+        # Every links read of the org shares it: no caller's context.
+        _serving_reads.start(org, partial(_refresh, org), context=contextvars.Context())
+    return index
 
 
-# The index of an org with no active source that holds links.
-_NO_VERSIONS: Final = ServingIndex((), frozenset())
+async def _refresh(org: str) -> ServingIndex:
+    """The org's index read again behind the reads that found it due, charged to the org
+    rather than to the caller that started it. A failed read leaves the held index to
+    expire, and the next read after that reads on its caller's path."""
+    set_quota_key(org_quota_key(org))
+    return await _read_index(org)
 
 
 async def _read_index(org: str) -> ServingIndex:
-    generation = _serving.generation
+    generation, began = _serving.generation, time.monotonic()
     with query_tag("knowledge.extractor_serving"):
         found = await sources_store.index_sources_of(org)
         homed = await mirrors.homed_all(org, [s for s in found if not domain.is_worker_source(s)])
         sources = [s for s in homed if domain.has_home(s)]
-        index = await _index_of(org, sources) if sources else _NO_VERSIONS
-    _serving.put(org, index, generation=generation)
+        index = await _index_of(org, sources, began)
+    _serving.put(org, index, started=began, generation=generation)
     return index
 
 
-async def _index_of(org: str, sources: Sequence[KnowledgeSource]) -> ServingIndex:
+async def _index_of(org: str, sources: Sequence[KnowledgeSource], read_at: float) -> ServingIndex:
     """The index of `sources`, the org's active sources that hold links: their profiles
-    and the org's labels, read."""
+    and the org's labels, read; no read when there is no such source."""
+    if not sources:
+        return ServingIndex((), frozenset(), read_at)
     stored = await source_profile.read_org(org, sources)
     labels = {
         (
@@ -253,16 +275,16 @@ async def _index_of(org: str, sources: Sequence[KnowledgeSource]) -> ServingInde
         ): (int(r["correct"]), int(r["incorrect"]))
         for r in await store.org_label_counts(org)
     }
-    return _audits(sources, stored, labels)
+    return _audits(sources, stored, labels, read_at)
 
 
 async def serving_index(org: str) -> ServingIndex | None:
-    """Every current extractor version of the org's active sources and its audit: one
-    statement for the sources, one for each batch of them whose profiles
-    `source_profile.read_org` reads (`source_rules._PROFILE_NAMES` sources), one for the
-    labels and one for the mirrors when a source is mirrored; the first alone when no
-    source can hold links. None when it cannot be read, which a link read takes as every
-    extractor row a lead."""
+    """Every current extractor version of the org's active sources and its audit, read
+    on the caller's path only when the org has none held (`read_index`): one statement
+    for the sources, one for each batch of them whose profiles `source_profile.read_org`
+    reads (`source_rules._PROFILE_NAMES` sources), one for the labels and one for the
+    mirrors when a source is mirrored; the first alone when no source can hold links.
+    None when it cannot be read, which a link read takes as every extractor row a lead."""
     try:
         return await read_index(org)
     except Exception as e:  # noqa: BLE001 — an unread index serves every extractor as a lead
@@ -632,14 +654,18 @@ async def _draw(
     context_chars: int,
 ) -> list[LinkAuditSample]:
     """Up to `want` new samples, stored unlabelled, each above the version of a retired
-    sample of its link in `retired`: live links of the version not drawn yet, read by
-    arms from the first `want` starts with links left, each the caller may read and with
-    the match that asserts it in its owner's text now. Each link an arm examines moves
-    the arm past it, kept or left out (an owner or end the caller cannot read, an end
-    Loom does not store, a match no longer in the text), so a round reads on past the
-    round before, until `want` are kept, the arms run out or DRAW_ROUNDS have read, and
-    the next call within the hour from the first draw reads on from there. The arms move
-    once the samples kept are stored, so a failed insert leaves them where they were."""
+    sample of its link in `retired`: live links of the version not drawn yet, each the
+    caller may read and with the match that asserts it in its owner's text now. A round
+    opens one arm for each sample still wanted, from the starts with links left in turn:
+    the first round from the start whose place is the number of samples the version
+    holds, each later one past the last arm of the round before, so successive draws
+    spread their samples over every start before one gives a second. An arm keeps one
+    sample a round and stops at it; each link it examines before that moves it past the
+    link, left out (an owner or end the caller cannot read, an end Loom does not store, a
+    match no longer in the text). The rounds run until `want` are kept, the arms run out
+    or DRAW_ROUNDS have read, and the next call within the hour from the first draw reads
+    on from there. The arms move once the samples kept are stored, so a failed insert
+    leaves them where they were."""
     org, owner_namespace, asserter = cut.src.org, cut.owner_namespace, cut.asserter
     starts = await _draw_starts(cut.src, owner_namespace, tag)
     arms_key = (org, owner_namespace, asserter)
@@ -649,13 +675,15 @@ async def _draw(
     seen = set(drawn)
     rows: list[dict[str, Any]] = []
     out: list[LinkAuditSample] = []
+    turn = len(drawn) + len(retired)  # the place of the start the first round opens
     for _ in range(DRAW_ROUNDS):
-        open_arms = [(s, p) for s in starts if (p := _position(at, s)) is not None]
-        open_arms = open_arms[: want - len(out)]
-        if not open_arms:
+        ring = ((turn + j) % len(starts) for j in range(len(starts)))
+        arms = [(i, p) for i in ring if (p := _position(at, starts[i])) is not None]
+        arms = arms[: want - len(out)]
+        if not arms:
             break
         found = await store.candidates(
-            org, owner_namespace, asserter, [p for _, p in open_arms], sorted(seen), per=PER_START
+            org, owner_namespace, asserter, [p for _, p in arms], sorted(seen), per=PER_START
         )
         uris = {str(r["owner_uri"]) for r in found}
         live = await store.live_samples(org, owner_namespace, asserter, sorted(uris))
@@ -664,11 +692,10 @@ async def _draw(
         by_arm: dict[int, list[dict[str, Any]]] = {}
         for r in found:
             by_arm.setdefault(int(r["arm"]), []).append(r)
-        for i, (start, _) in enumerate(open_arms):
-            examined = by_arm.get(i, [])
+        for arm, (i, _) in enumerate(arms):
+            start = starts[i]
+            examined = by_arm.get(arm, [])
             for link in examined:
-                if len(out) == want:
-                    break
                 at[start] = Position(
                     str(link["owner_uri"]),
                     str(link["relation"]),
@@ -699,11 +726,11 @@ async def _draw(
                 )
                 rows.append(row)
                 out.append(_sample_of(cut, row, read, context_chars))
+                break  # one sample an arm a round: it reads on from this link
             else:
                 if len(examined) < PER_START:  # the arm read to the end of the links
                     at[start] = None
-        if len(out) == want:
-            break
+        turn = arms[-1][0] + 1
     await store.insert_samples(rows)
     # Kept for the hour from the first draw that moved them, however often they move.
     _arms.put(arms_key, _Arms(started, at), started=started)
@@ -868,6 +895,13 @@ def _end(r: item_links_read.Resolved) -> LinkAuditEnd:
     )
 
 
+def _joined(doc: documents_store.DocumentRow, start: int, end: int) -> str:
+    """Characters `start` to `end` of the owner's title and body joined by `_TITLE_GAP`,
+    the text a span counts in, cut from each without copying the body whole."""
+    head = doc.title + _TITLE_GAP
+    return head[start:end] + doc.content[max(0, start - len(head)) : max(0, end - len(head))]
+
+
 def _sample_of(
     cut: _Cut, row: Mapping[str, Any], read: _Read, context_chars: int
 ) -> LinkAuditSample:
@@ -879,14 +913,13 @@ def _sample_of(
     span = None
     if read.cut_now(row):
         doc = read.texts[uri]
-        whole = doc.title + _TITLE_GAP + doc.content
         start, end = int(row["span_start"]), int(row["span_end"])
         span = LinkAuditSpan(
             start=start,
             end=end,
-            text=whole[start:end],
-            before=whole[max(0, start - context_chars) : start],
-            after=whole[end : end + context_chars],
+            text=_joined(doc, start, end),
+            before=_joined(doc, max(0, start - context_chars), start),
+            after=_joined(doc, end, end + context_chars),
         )
         note_document(cut.owner_namespace, uri, revision=revision)
     owner = LinkAuditEnd(

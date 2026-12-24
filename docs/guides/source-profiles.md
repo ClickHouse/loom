@@ -102,8 +102,9 @@ A shipped rule runs at the version this server ships, so an upgrade that ships a
 version derives the items again with it; `knowledge.source.list` names the shipped
 rules in `extractor_defaults`. An inline rule names its own `version`: raise it when
 you change the rule, so its counts and its audit labels start again. An apply that stops
-running an inline rule's version removes that version's audit samples and labels. A dry
-run or an apply that changes a rule and keeps its version is refused
+running an inline rule's version retires that version's audit samples and labels: they
+no longer count, and an erasure of the namespace, or of the person who labelled them,
+deletes them. A dry run or an apply that changes a rule and keeps its version is refused
 (`extractor_version_reused`, 422), and so is an inline rule added at a version whose audit
 samples are still stored, such as a shipped rule's. To put a shipped rule in place of an
 inline rule of its id at the same version, apply the profile without the inline rule
@@ -421,7 +422,7 @@ default) and the lower bound of their 95% Wilson interval reaches
 labels and both that bound and its share of correct labels are under the floor. At the
 defaults, 73 correct labels and none incorrect pass a version. A new version, which you
 make by raising an inline rule's `version`, starts with no labels. Removing a source
-removes its samples and labels, so a source added again under its name is audited from
+retires its samples and labels, so a source added again under its name is audited from
 the start.
 
 Open Review queue → **Link audits**, pick the extractor and label each sample. A sample

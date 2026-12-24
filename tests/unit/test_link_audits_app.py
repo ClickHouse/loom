@@ -9,9 +9,11 @@ read answered otherwise than a missing one, a label of a sample whose text chang
 sample or label of a version the profile no longer runs, a mirrored source left out of
 its audit, waiting samples read past those a call answers, a sample whose owner or match
 is gone read again by every call, a link of a retired sample that a later draw cannot take
-again, draw positions kept past the hour from the first draw or moved by a draw whose
-samples were not stored, a serving index read per source or with no source to list, an
-index that cannot be read serving extractor rows strong or saying
+again, a draw that keeps two samples of one arm in a round or opens the same starts
+first in every call, draw positions kept past the hour from the first draw or moved by a
+draw whose samples were not stored, a serving index read per source or with no source to
+list, a due index read on a links read's path or answering past its life, an index that
+cannot be read serving extractor rows strong or saying
 nothing of it, a downgrade bound past what one parameter holds as it is rendered, and a
 source list or worklist that names a version's audit wrongly."""
 
@@ -448,13 +450,20 @@ async def test_sample_skips_drawn_and_invisible(world: World) -> None:
     ]
     answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
 
-    # Two arms, then the next start's in place of the two that read to the end; a link
-    # drawn already, or examined in the round before, is not read again.
+    # The version holds one sample, so the draw opens the second start and the third,
+    # then the first in place of the two that read to the end, then the first again past
+    # the link it kept; a link drawn already, or examined in a round before, is not read
+    # again.
     assert world.candidate_calls == [
-        {"asserter": ASSERTER, "arms": [Position(A), Position(B)], "drawn": ["00000000000000aa"]},
+        {"asserter": ASSERTER, "arms": [Position(B), Position(C)], "drawn": ["00000000000000aa"]},
         {
             "asserter": ASSERTER,
-            "arms": [Position(C)],
+            "arms": [Position(A)],
+            "drawn": ["00000000000000aa", "00000000000000b1"],
+        },
+        {
+            "asserter": ASSERTER,
+            "arms": [Position(*_key(world.candidates[0]))],
             "drawn": ["00000000000000a1", "00000000000000aa", "00000000000000b1"],
         },
     ]
@@ -482,6 +491,40 @@ async def test_sample_skips_drawn_and_invisible(world: World) -> None:
     assert (answer.correct, answer.unlabelled) == (1, 1)
     # One scope for the call, and each round's owners' text read once.
     assert (world.scopes, world.text_reads) == (1, 1)
+
+
+def test_a_span_is_cut_from_the_title_and_body_as_one_text() -> None:
+    """Every window of the text a span counts in, the title, a blank line and the body, is
+    cut from the title and the body as from the three joined."""
+    doc = _doc(A, "OPS-7 fails", "Blocked by OPS-7.")
+    whole = "OPS-7 fails\n\nBlocked by OPS-7."
+    windows = [(i, j) for i in range(len(whole) + 2) for j in range(i, len(whole) + 3)]
+    assert [w for w in windows if link_audits._joined(doc, *w) != whole[w[0] : w[1]]] == []
+
+
+async def test_a_draw_spreads_its_samples_over_the_starts(world: World) -> None:
+    """Each start's owner holds four readable links. A draw keeps one sample from each
+    start it opens, and the next draw, the first one's samples labelled, opens the starts
+    past them, so every start gives a sample before one gives a second."""
+    owners = [f"https://tracker.example.com/OPS/{100 + i}" for i in range(6)]
+    refs = [f"OPS-{200 + j}" for j in range(4)]
+    world.docs = {u: _doc(u, "Ticket", f"Blocked by {', '.join(refs)}.") for u in owners}
+    world.candidates = [
+        _link(u, f"https://tracker.example.com/OPS/{200 + j}", f"{i:08x}{j:08x}")
+        for i, u in enumerate(owners)
+        for j in range(len(refs))
+    ]
+    world.starts = owners
+
+    first = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=4))
+    for row in world.rows.values():
+        row["label"] = "correct"
+    second = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=4))
+
+    assert [s.owner.address for s in first.samples] == owners[:4]
+    assert [s.owner.address for s in second.samples] == [*owners[4:], *owners[:2]]
+    # One arm a sample, in one statement a draw.
+    assert [len(c["arms"]) for c in world.candidate_calls] == [4, 4]
 
 
 async def test_a_draw_reads_on_past_the_links_it_left_out(world: World) -> None:
@@ -808,7 +851,7 @@ async def test_a_label_writes_a_later_version_with_the_caller(world: World) -> N
     world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
     world.candidates = [_link(A, sample_id="00000000000000a1")]
     await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
-    link_audits._serving.put(ORG, link_audits.ServingIndex((), frozenset()))
+    link_audits._serving.put(ORG, link_audits.ServingIndex((), frozenset(), time.monotonic()))
 
     answer = await link_audits.handle_knowledge_links_audit(
         _input(action="label", sample_id="00000000000000a1", label="correct")
@@ -1040,6 +1083,30 @@ async def test_callers_that_miss_the_index_at_once_share_one_read(
     assert first is second and reads.calls == ["sources", "profiles", "labels"]
 
 
+async def test_a_due_index_answers_while_one_read_replaces_it_behind(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """Half its life old, an org's index still answers every links read at once while one
+    read behind them replaces it; past its life, a read waits on its own read."""
+    reads = IndexReads(monkeypatch, [])
+    now = [time.monotonic()]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    held = await link_audits.serving_index(ORG)
+    now[0] += link_audits.SERVING_REFRESH_S
+
+    due = await link_audits.serving_index(ORG)
+    again = await link_audits.serving_index(ORG)
+    refresh = link_audits._serving_reads.running(ORG)
+
+    assert due is held and again is held and refresh is not None
+    replaced = await refresh
+    assert await link_audits.serving_index(ORG) is replaced is not held
+    assert reads.calls == ["sources", "profiles", "labels"] * 2
+    now[0] += link_audits.SERVING_LIFE_S
+    assert await link_audits.serving_index(ORG) is not replaced
+    assert len(reads.calls) == 9
+
+
 async def test_serving_index_unreadable_fails_closed(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
@@ -1078,7 +1145,7 @@ async def test_downgrade_binds_what_one_parameter_carries(fresh: None) -> None:
     while size + ch_params.rendered_width(_mirrored_pair(len(pairs))) <= ch_params.FIELD_BYTES:
         size += ch_params.rendered_width(_mirrored_pair(len(pairs)))
         pairs.append(_mirrored_pair(len(pairs)))
-    link_audits._serving.put(ORG, link_audits.ServingIndex((), frozenset(pairs)))
+    link_audits._serving.put(ORG, link_audits.ServingIndex((), frozenset(pairs), time.monotonic()))
 
     down = await link_audits.downgrade_for(ORG, ["platform-eng"])
 
@@ -1092,7 +1159,10 @@ async def test_downgrade_binds_what_one_parameter_carries(fresh: None) -> None:
     assert await link_audits.downgrade_for(ORG, [NS]) == StrongOnly(frozenset())
 
     link_audits._serving.put(
-        ORG, link_audits.ServingIndex((), frozenset([*pairs, _mirrored_pair(len(pairs))]))
+        ORG,
+        link_audits.ServingIndex(
+            (), frozenset([*pairs, _mirrored_pair(len(pairs))]), time.monotonic()
+        ),
     )
     assert await link_audits.downgrade_for(ORG, ["platform-eng"]) is EVERY_EXTRACTOR
     assert degradations.current() == ["knowledge: extractor_links_lead (serving_over_bound)"]

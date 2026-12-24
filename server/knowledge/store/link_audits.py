@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.item_links import AUDIT_TABLE, LINK_TABLE
@@ -404,9 +404,10 @@ async def retire_sources(
 ) -> None:
     """Every sample and label of the sources `names` of `namespace`, which were removed or
     retired with their namespace, retired: a source added again under one of the names is
-    audited from no label. One statement for each list of names a parameter carries."""
+    audited from no label. One statement for each list of names a parameter carries, a
+    decision statement: what it lists is what stops counting."""
     client = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         for part in ch_params.chunks(sorted(set(names))):
             await client.execute(
                 _RETIRE_SOURCES, {"org": org, "ns": namespace, "names": part}, dedup=False
@@ -424,9 +425,10 @@ async def retire_versions(
     """Every sample and label of the source's extractor `versions`, (id, version) pairs a
     profile apply stops running, retired: a rule that later takes one of them, a shipped
     rule of a later release included, is audited from no label. One statement for each
-    list of pairs a parameter carries; none for no pair."""
+    list of pairs a parameter carries, a decision statement as `retire_sources`' is;
+    none for no pair."""
     client = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         for part in ch_params.chunks(sorted(set(versions))):
             await client.execute(
                 _RETIRE_VERSIONS,

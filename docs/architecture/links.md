@@ -1103,16 +1103,19 @@ asserters are the old one's, starts from no label.
 active sources with its labels: the sources in one statement over the org's whole
 registry (their addresses, kinds and access, no secret, config or item), their profiles
 (`source_profile.read_org`, one statement for each `_PROFILE_NAMES` sources of
-`server/knowledge/store/source_rules.py`, so a miss costs one more statement for each such
+`server/knowledge/store/source_rules.py`, so a read costs one more statement for each such
 batch of the org's sources), the label counts in one, and one more for the namespaces'
 live mirrors when a source is mirrored, whose versions are listed under the mirror that
 holds their copies; an org with no source that can hold links reads the first alone. The
 profile row's version, which the profile read holds, is when the source's profile was
-last applied, what a worklist entry waits since. It is kept
-30 s per replica, the reads that miss an org's entry at once
-share one read, and a label drops the labelling replica's entry: the label counts are read
-on every replica's writes, so the next read holds the label. A source whose links are
-off, a worker's source and a mirrored source in a namespace with no mirror list nothing.
+last applied, what a worklist entry waits since. The index is kept 30 s per replica from
+the start of its read. Once it is 15 s old, the next links read starts its next read
+behind it and takes the held one, so a links read waits on the read only when the org's
+index is missing: none was read within its life, or a label dropped it. The reads that
+miss an org's entry at once share one read, and a label drops the labelling replica's
+entry: the label counts are read on every replica's writes, so the next read holds the
+label. A source whose links are off, a worker's source and a mirrored source in a
+namespace with no mirror list nothing.
 `item_links_read.scope_for` binds the pairs of owner namespace and asserter that serve
 strong, within the reader's namespaces, as `StrongOnly`, in one parameter. Past what one
 form field carries (64 KiB as the driver renders the pairs: about 700 to 1,500 pairs, by
@@ -1125,13 +1128,16 @@ namespace and name, the extractor id and version, and the link's key hashed (16 
 digits). A draw starts from 100 of the source's item addresses in hash order, read once an
 hour per source and replica: one read of the source's live documents, which took 20 to
 35 ms over 1,000,000 documents of one source in eleven parts on clickhouse-local, paid by
-the first draw of the hour. As many arms as samples are wanted, one from each start that has links left,
-each read up to four of the version's links past their position, in key order, past the
-samples already drawn (their ids bound once for every arm, in as many parameters as they
-fill), in one `UNION ALL` statement sorted by arm, then by key. An arm is
-read without FINAL, which would read its whole key range, so it stops once it holds its
-links: what it reads follows how densely the version asserts the namespace's links, not
-how many links the namespace holds. Where the version asserts most of them an arm reads
+the first draw of the hour. A round opens one arm for each sample still wanted, from the
+starts that have links left in turn: the first round from the start whose place is the
+number of samples the version holds, each later round past the last arm of the round
+before, so successive draws spread their samples over every start before one gives a
+second. Each arm reads up to four of the version's links past its position, in key order,
+past the samples already drawn (their ids bound once for every arm, in as many parameters
+as they fill), in one `UNION ALL` statement sorted by arm, then by key. An arm is read
+without FINAL, which would read its whole key range, so it stops once it holds its links:
+what it reads follows how densely the version asserts the namespace's links, not how many
+links the namespace holds. Where the version asserts most of them an arm reads
 about two granules of `item_links` in each part that holds its range; where it asserts one
 in a hundred, up to about thirteen; sparser links take more, read ahead on the statement's
 threads, and the asserter's bloom filter skips the granules that hold none
@@ -1144,14 +1150,15 @@ the title and on the body as the derive runs it, the span counts characters in t
 joined by a blank line, and a match's output is compared with the stored row as the write
 path stores it, its addresses in their stored form, its relation under its registered name
 and its ends swapped for an inverse spelling. The matching of a round's owners runs in one
-worker thread once their text passes 16,384 characters, as the derive's does. Each link an arm
-examines moves it past that link, kept or left out (an owner or end the caller cannot
-read, an end Loom does not store, a match no longer in the text), so a draw reads on for
-up to three rounds until it has the samples wanted, and the next draw reads on from
-there; an arm that reads to the end of the version's links is not read again until the
-positions expire. The positions are kept per replica, by owner namespace and asserter, for
-the hour from the draw that first moved them, however often later draws move them, so a
-link one admin's draw left out waits at most that hour for another admin. They move once
+worker thread once their text passes 16,384 characters, as the derive's does. An arm keeps
+one sample a round and stops at it, and each link it examines before that moves it past
+the link, left out (an owner or end the caller cannot read, an end Loom does not store, a
+match no longer in the text), so a draw reads on for up to three rounds until it has the
+samples wanted, and the next draw reads on from there; an arm that reads to the end of
+the version's links is not read again until the positions expire. The positions are kept
+per replica, by owner namespace and asserter, for the hour from the draw that first moved
+them, however often later draws move them, so a link one admin's draw left out waits at
+most that hour for another admin. They move once
 the draw's samples are stored, so a failed insert leaves them where they were. A mirrored
 source's links are drawn from its namespace's live mirror, and none while it has none.
 
@@ -2026,10 +2033,11 @@ build writes is erased by this one.
 - `server/knowledge/domain/link_audits.py`: `wilson`, `Verdict`, `verdict`,
   `labels_to_pass`, `Serving`, `serving_of`.
 - `server/knowledge/store/link_audits.py`: `candidates`, `live_samples`, `sample_row`,
-  `recut_row`, `insert_samples`, `samples`, `sample`, `label_row`, `insert_label`,
-  `label_counts`, `org_label_counts`, `labelled_orgs`.
+  `recut_row`, `retired_row`, `insert_samples`, `samples`, `sample`, `label_row`,
+  `insert_label`, `label_counts`, `org_label_counts`, `audited_versions`,
+  `retire_sources`, `retire_versions`, `labelled_orgs`.
 - `server/knowledge/app/link_audits.py`: `handle_knowledge_links_audit`, `serving_index`,
-  `downgrade_for`, `due_versions`, `applied_at`, `fill_serving`, `below_floor_count`.
+  `downgrade_for`, `due_versions`, `fill_serving`, `below_floor_count`.
 - `server/knowledge/app/links_expand.py`: `prepare`, `following`, `decorate` and
   `shed_linked`, a search's `expand.links`.
 - `server/knowledge/api/models_links.py`: `LinksRequest`, `ExpandRequest`, the `graph`
