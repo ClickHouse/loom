@@ -33,6 +33,7 @@ from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import SYNC_FIELDS
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import sources as source_store
+from server.settings import settings
 from tests.fixtures.recording_store import RecordingStore
 from tests.unit.source_governance_fake import GovWorld
 from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
@@ -255,7 +256,7 @@ def test_a_trashed_meeting_only_its_summary_lists_is_recorded_and_never_written(
         store.trash[ADA] = store.meetings.pop(ADA)  # the summary stays listed
     else:
         world.sources = [_scoped()]
-        store.trash[ADA] = [store.meeting("m-1", started, transcript=False)]
+        store.trash[ADA] = [store.meeting("m-1", started)]
         store.add_summary(ADA, "m-1", started, MARKDOWN)
         store.meeting_transcripts["m-1"] = store.ready("m-1", _ago(29))
     written = len(world.upserts)
@@ -264,6 +265,61 @@ def test_a_trashed_meeting_only_its_summary_lists_is_recorded_and_never_written(
     assert len(world.upserts) == written and store.downloads() == []
     expected = [(FOLLOW, sorted([M1, summary_address(M1)]))] if stored else []
     assert [(c, u) for c, u, _ in follow.recorded] == expected
+
+
+# Fails when the trash of a recording with no transcript file takes a copy read from the
+# meeting's transcript, which Zoom may keep apart from the recording.
+def test_a_trashed_recording_with_no_transcript_file_is_no_evidence(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    world.sources = [_scoped()]
+    store.add_meeting(ADA, store.meeting("m-1", _ago(30), transcript=False))
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _ago(29))
+    asyncio.run(source_sync.run_sync(full=True))
+    assert M1 in world.docs
+    store.trash_meeting(ADA, "m-1")
+    asyncio.run(source_sync.run_sync(full=True))
+    assert store.trash_listings() and follow.recorded == [] and M1 in world.docs
+    assert _detail(world, "team-calls")["store_deleted"] == 0
+
+
+# Fails when a person's trash is recorded and counted for a window the turn did not finish,
+# so the next turn, listing that window again, counts the same meeting a second time.
+def test_a_window_cut_by_the_pass_bound_counts_its_trash_once_it_is_written(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _written_and_summarised(world, store)
+    store.trash_meeting(ADA, "m-1")
+    for uuid, days in (("m-2", 20), ("m-3", 10)):
+        store.add_meeting(ADA, store.meeting(uuid, _ago(days)))
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert "pass bound reached" in _detail(world, "team-calls")["error"]
+    assert follow.recorded == [] and _detail(world, "team-calls")["store_deleted"] == 0
+    asyncio.run(source_sync.run_sync())  # the full listing goes on, past the window
+    assert [c for c, *_ in follow.recorded] == [FOLLOW]
+    assert _detail(world, "team-calls")["store_deleted"] == 1
+
+
+# Fails when a meeting the trash of one person named twice (by id and by email) lists is
+# recorded and counted once for each name.
+def test_a_person_named_twice_counts_a_trashed_meeting_once(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    _written_and_summarised(world, store, users=[ADA, "u-ada"])
+    store.trash_meeting(ADA, "m-1")
+    store.meetings["u-ada"], store.trash["u-ada"] = list(store.meetings[ADA]), store.trash[ADA]
+    asyncio.run(source_sync.run_sync(full=True))
+    assert {u for u, *_ in store.trash_listings()} == {ADA, "u-ada"}
+    assert [(c, u) for c, u, _ in follow.recorded] == [(FOLLOW, sorted([M1, summary_address(M1)]))]
+    assert _detail(world, "team-calls")["store_deleted"] == 1
 
 
 # Fails when a meeting a full listing shows again, as after a person restores it from the

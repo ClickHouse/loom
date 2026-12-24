@@ -512,14 +512,29 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
 
 
 async def cancel_candidates_at(
-    org: str, namespace: str, uris: Sequence[str], *, cause: str, change_id: str
+    org: str, namespace: str, uris: Collection[str], *, cause: str, change_id: str
 ) -> int:
-    """The open `candidate` of `cause` under `change_id` at each address written
-    `cancelled`; a record of another change or in another state stays. One read by
-    address, and `set_state` only when one is open. Answers the records cancelled."""
-    found = await store.records_of_cause(org, namespace, [address_sha256(u) for u in uris], cause)
-    open_ = [r for r in found.values() if r.state == "candidate" and r.change_id == change_id]
-    return len(await set_state(org, namespace, open_, "cancelled"))
+    """The open `candidate` of `cause` under `change_id` at any of `uris` written
+    `cancelled`; a record of another change or in another state stays. Pages the change's
+    open candidates, which are bounded and usually none, rather than reading every
+    address. Answers the records cancelled."""
+    cancelled = 0
+    after = ("", "")
+    while page := await store.removals_where(
+        org,
+        namespace,
+        state="candidate",
+        cause=cause,
+        change_id=change_id,
+        after=after,
+        limit=store.WHERE_MAX,
+    ):
+        at = [r for r in page if r.source_uri in uris]
+        cancelled += len(await set_state(org, namespace, at, "cancelled"))
+        if len(page) < store.WHERE_MAX:
+            break
+        after = (page[-1].address_sha256, page[-1].removal_id)
+    return cancelled
 
 
 async def removal_of(org: str, namespace: str, source_uri: str) -> Removal | None:

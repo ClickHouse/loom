@@ -361,9 +361,9 @@ async def _store_deleted(src: Any, uris: list[str]) -> int:
 
     from server.knowledge.app.source_sync_recording import record_store_deleted
 
-    source = SimpleNamespace(deleted=set(uris), follows_store=True, store_deleted=0)
+    source = SimpleNamespace(deleted_to_record=set(uris), follows_store=True, store_deleted_count=0)
     await record_store_deleted(src, source)
-    return int(source.store_deleted)
+    return int(source.store_deleted_count)
 
 
 def _open_follow_candidates(ch_client: Any, ns: str, source_id: str) -> int:

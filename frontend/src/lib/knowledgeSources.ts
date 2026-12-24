@@ -2284,7 +2284,7 @@ export const STORE_WORDS = {
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
   heldSteps:
     "To remove them, turn off Delete transcripts Zoom has deleted, check Zoom, then turn it on again and confirm what the check found.",
-  heldAction: "Open Privacy and retention…",
+  heldAction: `Open ${PRIVACY_AND_RETENTION}`,
 } as const;
 
 /** Copies Zoom deleted that Loom holds, more than it removes at once, as two lines: the

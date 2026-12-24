@@ -426,8 +426,9 @@ def test_only_the_store_saying_so_with_the_series_shown_is_missing(
     [
         (recording.Ready("https://files.zoom.us/rec/download/t1", None), "present"),
         (recording.Gone(), "deleted"),
-        (recording.NoData("not_found"), "not_found"),
-        (recording.NoData("no_transcript_data"), "no_transcript"),
+        # A 404 or no data may mean the store does not know the meeting: no evidence.
+        (recording.NoData("not_found"), "unknown"),
+        (recording.NoData("no_transcript_data"), "unknown"),
         (recording.NoData("unsupported"), "unknown"),
         (recording.NotReady(), "unknown"),
     ],
@@ -624,16 +625,15 @@ def test_a_meeting_transcript_copy_is_judged_by_its_meeting_transcript(world: Wo
     world.people["bo@example.com"] = False  # the store no longer knows bo
     world.transcript(src, "zoom://calls/1", host="bo@example.com", meeting=True, answer="deleted")
     world.transcript(src, "zoom://calls/2", host="ada@example.com", meeting=True, answer="present")
-    world.transcript(
-        src, "zoom://calls/3", host="ada@example.com", meeting=True, answer="not_found"
-    )
-    world.transcript(src, "zoom://calls/4", host="bo@example.com", meeting=True, answer="not_found")
+    world.transcript(src, "zoom://calls/3", host="ada@example.com", meeting=True, answer="unknown")
     world.running(src)
     state, _ = world.check_slice(src)
-    # Deleted or trashed is evidence on its own; a 404 only while the store knows the person.
-    assert world.missing("sc_1") == ["zoom://calls/1", "zoom://calls/3"]
-    assert (state.state, state.missing_at_store) == ("done", 2)
-    assert [r[2].split(":")[0] for r in world.asked()] == ["meeting"] * 4
+    # Deleted or trashed is evidence on its own, whoever the store still knows; any other
+    # answer about a meeting transcript is none.
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "present"), ("check", "unknown")]
+    assert (state.state, state.missing_at_store) == ("done", 1)
+    assert [r[2].split(":")[0] for r in world.asked()] == ["meeting"] * 3
 
 
 def test_a_rate_limit_on_a_user_lookup_ends_the_slice_with_a_wait(world: World) -> None:

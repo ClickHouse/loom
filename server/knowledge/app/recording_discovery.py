@@ -27,15 +27,18 @@ recordings.
 
 While the source follows the store, a full listing also lists each user's trash for the
 window, and once the user's window is written records for removal the stored copies of
-each trashed meeting no listing of the turn names live (`record_store_deleted`). A trashed
-meeting only its summary still lists is not written first. A meeting in both listings
-moved between the two requests, so it is kept and the next full listing settles it. A
-trash listing the store refuses records nothing: absence is never evidence. At the turn's
-end, the follow candidates of each meeting it listed live with a transcript file,
-transcript and summary, are cancelled (`_cancel_shown`): the store shows the meeting, as
-after a person restores it from the trash. Following turned off during the turn stops the
-trash requests at the next save of the position, or at once when the turn has a trashed
-meeting to record.
+each trashed meeting no listing of the turn names live (`record_store_deleted`), each
+meeting once a turn; a window the turn does not finish records none of its trash, which
+the next turn lists again. A trashed meeting only its summary still lists is not written
+first. A meeting in both listings moved between the two requests, so it is kept and the
+next full listing settles it. A trashed recording with no transcript file says nothing of
+the meeting transcript a copy may have been read from, and a trash listing the store
+refuses says nothing at all: neither records anything, since absence is never evidence.
+At the turn's end, the follow candidates of each meeting it listed live with a transcript
+file, transcript and summary, are cancelled (`_cancel_shown`): the store shows the
+meeting, as after a person restores it from the trash. Following turned off during the
+turn stops the trash requests at the next save of the position, or at once when the turn
+has a trashed meeting to record.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -163,6 +166,11 @@ class _Walk:
         # The addresses of the meetings a listing that read the trash too named live with a
         # transcript file, whose follow candidates the turn's end cancels.
         self.shown: set[str] = set()
+        # The addresses of each user's trashed meetings, by the user's key, until their
+        # window is written, and those handed to be recorded this turn: a window cut short
+        # records none, and a meeting two users list (one person named twice) is handed once.
+        self.trashed: dict[str, set[str]] = {}
+        self.trash_handed: set[str] = set()
         self.digest = recording_scope.config_sha256(rs)
         changed = detail.get("config_sha256") != self.digest
         window: tuple[date, date] | None = None
@@ -225,9 +233,14 @@ class _Walk:
             state["days_listed"] = sum(map(window_days, self.windows[: self.cursor.window]))
 
     def user_done(self, key: str) -> None:
+        """The user's window is written: the position moves past them, and their trashed
+        meetings are handed to be recorded (`record_store_deleted`)."""
         self.cursor = replace(self.cursor, user_key=key)
         self.result.kind_state["window_advanced_at"] = _iso(_now())
         self.advance()
+        if trashed := self.trashed.pop(key, None):
+            self.source.deleted_to_record |= trashed - self.trash_handed
+            self.trash_handed |= trashed
 
     def user_gone(self, key: str) -> None:
         """A user the store no longer knows, counted once a full listing."""
@@ -535,11 +548,12 @@ async def _trash_listed(
     w: int,
     entries: list[dict[str, Any]],
 ) -> bool:
-    """One user's trash of a window, each meeting it holds that no recordings listing of
-    the turn names, `entries` among them, added to what the store deleted and taken out of
-    `entries`, so a meeting only its summary still lists is not written first; the meetings
-    `entries` lists live with a transcript file added to `walk.shown`. False when the
-    store's rate limit ends the turn. Any other refusal adds none."""
+    """One user's trash of a window: each trashed meeting with a transcript file that no
+    recordings listing of the turn names, `entries` among them, kept in `walk.trashed`
+    until the user's window is written and taken out of `entries`, so a meeting only its
+    summary still lists is not written first; the meetings `entries` lists live with a
+    transcript file added to `walk.shown`. False when the store's rate limit ends the
+    turn. Any other refusal keeps none."""
     try:
         listing = await _walk_window(
             functools.partial(recording.user_recordings, trash=True),
@@ -560,18 +574,28 @@ async def _trash_listed(
         return True
     live = [f for f in entries if SUMMARY_ONLY not in f]
     listed = {f["id"] for f in live}
-    trashed: set[str] = set()
+    trashed: dict[str, str] = {}
     for entry in listing.meetings:
         f = listing_entry(entry, user_key=key)
-        if f is not None and f["id"] not in listed and walk.seen.get(f["id"]) is not True:
-            trashed.add(f["id"])
-            walk.source.deleted.add(f["uri"])
+        if (
+            f is not None
+            and _with_transcript_file(f)
+            and f["id"] not in listed
+            and walk.seen.get(f["id"]) is not True
+        ):
+            trashed[f["id"]] = f["uri"]
     if trashed:
         entries[:] = [f for f in entries if f["id"] not in trashed]
-    # A listing with no transcript file says nothing of the meeting transcript a copy may
-    # have been read from, which the store may have deleted.
-    walk.shown.update(f["uri"] for f in live if not f["modifiedTime"].endswith(MEETING_REVISION))
+        walk.trashed[key] = set(trashed.values())
+    walk.shown.update(f["uri"] for f in live if _with_transcript_file(f))
     return True
+
+
+def _with_transcript_file(f: dict[str, Any]) -> bool:
+    """Whether a listed meeting has a transcript file: a listing, live or of the trash, of
+    one with none says nothing of the meeting transcript a copy may have been read from,
+    which the store may keep or delete apart from the recording."""
+    return not f["modifiedTime"].endswith(MEETING_REVISION)
 
 
 async def _cancel_shown(walk: _Walk) -> None:
@@ -579,14 +603,15 @@ async def _cancel_shown(walk: _Walk) -> None:
     (`walk.shown`), transcript and summary, cancelled while the source follows the store:
     the store shows them again (a person restored a trashed meeting), so what a trash
     listing or a store check recorded of them is stale, however long the share guard held
-    it (`document_removals.cancel_candidates_at`)."""
+    it (`document_removals.cancel_candidates_at`, a read of the follow change's open
+    candidates, usually none)."""
     if not walk.shown or not walk.source.follows_store:
         return
     summaries = (a for u in walk.shown if (a := summary_address(u)) is not None)
     await document_removals.cancel_candidates_at(
         walk.src.org,
         walk.src.namespace,
-        sorted({*walk.shown, *summaries}),
+        {*walk.shown, *summaries},
         cause="store_deleted",
         change_id=follow_change_id(walk.src.source_id),
     )

@@ -456,20 +456,16 @@ async def meeting_transcript(token: str, uuid: str) -> MeetingTranscript:
 
 
 async def meeting_transcript_state(token: str, uuid: str) -> str:
-    """A meeting transcript in `recording_state`'s words: `present` when it can be
-    downloaded, `deleted` when it was deleted or is in the trash, `not_found` (a 404) or
-    `no_transcript` when the store holds none, and `unknown` while it is being made or for
-    a meeting the store makes none for. Every other answer raises as `meeting_transcript`
-    does."""
+    """A meeting transcript as a store check judges it: `present` when it can be
+    downloaded, `deleted` when it was deleted or is in the trash, and `unknown` for any
+    other answer: a 404 or no transcript data may mean the store does not know the
+    meeting, and one being made or unsupported is no deletion. Every other answer raises
+    as `meeting_transcript` does."""
     match await meeting_transcript(token, uuid):
         case Ready():
             return "present"
         case Gone():
             return "deleted"
-        case NoData(reason="not_found"):
-            return "not_found"
-        case NoData(reason="no_transcript_data"):
-            return "no_transcript"
         case _:
             return "unknown"
 

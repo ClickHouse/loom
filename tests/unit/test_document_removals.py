@@ -110,11 +110,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {k: dict(w.rows[k]) for k in keys if k in w.rows}
 
     async def removals_where(org: str, ns: str, *, state: str, limit: int, **kw: Any):
+        after = kw.get("after", ("", ""))
         rows = sorted(
-            (r for r in w.rows.values() if r["state"] == state),
+            (
+                r
+                for r in w.rows.values()
+                if r["state"] == state
+                and (r["address_sha256"], r["removal_id"]) > after
+                and all(not kw.get(k) or r[k] == kw[k] for k in ("cause", "change_id"))
+            ),
             key=lambda r: (r["address_sha256"], r["removal_id"]),
         )
-        rows = [r for r in rows if not kw.get("change_id") or r["change_id"] == kw["change_id"]]
         return [store.removal(r) for r in rows[:limit]]
 
     async def bulk_delete(input: Any, *, review_route: str) -> None:
@@ -329,10 +335,16 @@ async def test_candidates_are_counted_once_and_cancelled_with_their_change(
 
 
 async def test_candidates_at_addresses_are_cancelled_for_their_change_alone(
-    world: _World,
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.heads = {u: _head() for u in ("doc://a", "doc://b", "doc://c")}
-    for uris, change_id in ((["doc://a", "doc://b"], "follow"), (["doc://c"], "check")):
+    """The change's open candidates are read a page at a time, and only those at an asked
+    address are cancelled."""
+    monkeypatch.setattr(store, "WHERE_MAX", 1)
+    world.heads = {u: _head() for u in ("doc://a", "doc://b", "doc://c", "doc://d")}
+    for uris, change_id in (
+        (["doc://a", "doc://b", "doc://d"], "follow"),
+        (["doc://c"], "check"),
+    ):
         await app.record_candidates(
             ORG,
             NS,
@@ -351,6 +363,7 @@ async def test_candidates_at_addresses_are_cancelled_for_their_change_alone(
         "doc://a": "cancelled",
         "doc://b": "removed",
         "doc://c": "candidate",
+        "doc://d": "candidate",
     }
 
 

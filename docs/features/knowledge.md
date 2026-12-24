@@ -4964,9 +4964,9 @@ gone while the meeting's series is still visible to the source's credential, or,
 source that reads people's meetings, while Zoom still knows the person it was listed for.
 A refused request, a rate limit, a server error, a meeting the credential no longer sees
 or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
-transcript made without a cloud recording is asked about as one, and Zoom answering that
-it deleted it or holds it in the trash is enough. A meeting's summary is not asked about:
-it goes with its transcript.
+transcript made without a cloud recording is asked about as one: Zoom answering that it
+deleted it or holds it in the trash is enough, and any other answer about it is no
+evidence. A meeting's summary is not asked about: it goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -4986,13 +4986,15 @@ it is on at once. While it is on, Loom asks Zoom about the transcripts of the la
 every day and about every stored transcript every week, and the governance pass removes
 those Zoom deleted, with no further confirm. Its sync counts Zoom's word too: a meeting
 whose meeting transcript Zoom answers deleted or in the trash, and, for a source that
-reads people's meetings, each meeting a full listing finds in a person's trash and in
-none of the turn's listings. Loom removes such a meeting's transcript and its summary;
-`sync.store_deleted` counts the meetings recorded since the last full listing began. A
-meeting missing from a listing is never counted, and one a later full listing shows again
-with its transcript, as after a person restores it from the trash, is kept. Turning it off is in force at once and
-stops the removals not yet made, except for held transcripts the confirmed check found:
-those are deleted when their hold is released.
+reads people's meetings, each meeting a full listing finds in a person's trash with a
+transcript file and in none of the turn's listings. Loom removes such a meeting's
+transcript and its summary; `sync.store_deleted` counts the meetings recorded since the
+last full listing began. A meeting missing from a listing is never counted, nor is a
+recording in the trash with no transcript file, which says nothing of the meeting
+transcript its copy may have been read from. A meeting a later full listing shows again
+with its transcript, as after a person restores it from the trash, is kept. Turning it
+off is in force at once and stops the removals not yet made, except for held transcripts
+the confirmed check found: those are deleted when their hold is released.
 
 When Zoom's deletions waiting to be removed are more than
 `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of a source's copies, Loom

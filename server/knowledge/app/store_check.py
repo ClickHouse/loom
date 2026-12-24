@@ -6,7 +6,7 @@ Only positive evidence counts: a transcript is missing at the store when Zoom an
 has no transcript or no recording for the instance while it still shows the meeting
 series to the source's credential, or for a source that reads people's meetings, still
 knows the user it was listed for. A copy read from a meeting transcript is asked about as
-one, and is missing too when Zoom answers it deleted or in the trash. A refusal, a rate
+one, and is missing only when Zoom answers it deleted or in the trash. A refusal, a rate
 limit, a server error or absence from a listing window is never a deletion.
 
 A check writes a `candidate` removal record (cause `store_deleted`) for each missing
@@ -37,7 +37,7 @@ import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, assert_never
 
 from server.clients import recording
 from server.core import leases, org_registry
@@ -49,6 +49,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check
+from server.knowledge.domain.recording_scope import RecordingScope
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.store_check import (
     FOLLOW_ALL_EVERY,
@@ -560,21 +561,38 @@ async def _user_known(lane: Lane, token: str, user: str, until: float) -> bool:
 
 
 async def _series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:
-    """Of a source that lists meeting ids, one instance listing per configured id; every
-    id answered not shown → NOTHING. Of one read by user, its users in walk order looked
-    up until the store knows one, OPEN_HOSTS at most; none known → NOTHING. A config this
-    build does not read → NOTHING."""
+    """Which meetings the store shows, by the source's scope: its meeting ids
+    (`_meeting_series`) or the users it reads (`_user_series`). A config this build does
+    not read → NOTHING."""
     rs = recording_scope.stored_or_none(src.config)
     if rs is None:
         raise _Stop(NOTHING)
-    if rs.scope != "ids":
-        users = dict(recording_scope.walk_order(src.source_id, rs.users, rs.exclude_users))
-        series = _Series(ids=(), visible={}, by_uuid={}, users=users)
-        for key in itertools.islice(users, OPEN_HOSTS):
-            series.hosts[key] = await _user_known(lane, token, users[key], until)
-            if series.hosts[key]:
-                return series
-        raise _Stop(NOTHING)
+    match rs.scope:
+        case "ids":
+            return await _meeting_series(src, lane, token, until)
+        case "users":
+            return await _user_series(src, rs, lane, token, until)
+        case _:  # a scope added later has its own series here before it type-checks
+            assert_never(rs.scope)
+
+
+async def _user_series(
+    src: KnowledgeSource, rs: RecordingScope, lane: Lane, token: str, until: float
+) -> _Series:
+    """The users a source reads, in walk order, looked up until the store knows one,
+    OPEN_HOSTS at most; none known → NOTHING."""
+    users = dict(recording_scope.walk_order(src.source_id, rs.users, rs.exclude_users))
+    series = _Series(ids=(), visible={}, by_uuid={}, users=users)
+    for key in itertools.islice(users, OPEN_HOSTS):
+        series.hosts[key] = await _user_known(lane, token, users[key], until)
+        if series.hosts[key]:
+            return series
+    raise _Stop(NOTHING)
+
+
+async def _meeting_series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:
+    """One instance listing per configured meeting id; every id answered not shown →
+    NOTHING."""
     ids = tuple(str(i) for i in src.config.get("ids") or [])
     visible: dict[str, bool] = {}
     by_uuid: dict[str, str] = {}
@@ -652,7 +670,7 @@ class _Run:
         except recording.VendorError:
             return RETRY
         # Only an absence needs the series: a meeting outside the configured ones is listed
-        # for it alone.
+        # for it alone. A meeting transcript's answer is never an absence.
         shown = answer in check.ABSENT and await self.shows(t)
         return check.verdict(answer, series_visible=shown)
 

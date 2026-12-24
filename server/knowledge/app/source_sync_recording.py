@@ -382,10 +382,10 @@ class ZoomDiscussionSource:
         self.recording_links = recording_links
         # While the source follows the store (off once a re-read finds it turned off), the
         # addresses of the instances the store answered deleted or trashed this turn, until
-        # `record_store_deleted` records them, and the meetings it recorded.
+        # `record_store_deleted` records them, and how many meetings it recorded.
         self.follows_store = follows_store
-        self.deleted: set[str] = set()
-        self.store_deleted = 0
+        self.deleted_to_record: set[str] = set()
+        self.store_deleted_count = 0
         # The source's options; a config this build does not read (one the turn backfill
         # reads a stored transcript of) takes the defaults.
         self.scope = recording_scope.stored_or_none(src.config) or recording_scope.RecordingScope(
@@ -652,7 +652,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         from server.knowledge.app import recording_discovery  # it builds on this module
 
         await recording_discovery.turn(src, detail, run, rs, result, source)
-    # What the store deleted that the turn found and has not recorded yet.
+    # The meeting transcripts the store answered deleted that the turn has not recorded
+    # yet: a scope records a user's trash once their window is written.
     await record_store_deleted(src, source)
     result.kind_state |= _store_deleted(detail, source)
     # This turn's counts: the instances written from their first transcript file alone,
@@ -770,12 +771,12 @@ async def _links_first(
 async def record_store_deleted(src: KnowledgeSource, source: ZoomDiscussionSource) -> None:
     """A `store_deleted` candidate under the source's follow change id for each live copy,
     transcript and summary, of the instances the store answered deleted or trashed since
-    the last call (`source.deleted`), for the governance pass to remove. Following is read
-    again first, so a switch turned off during the turn records nothing and the rest of
-    the turn finds nothing more, and once more after, written or failed, so candidates
-    written as it went off are cancelled. A meeting with a copy recorded while the source
-    still follows counts once in `source.store_deleted`."""
-    deleted, source.deleted = source.deleted, set()
+    the last call (`source.deleted_to_record`), for the governance pass to remove.
+    Following is read again first, so a switch turned off during the turn records nothing
+    and the rest of the turn finds nothing more, and once more after, written or failed,
+    so candidates written as it went off are cancelled. A meeting with a copy recorded
+    while the source still follows counts once in `source.store_deleted_count`."""
+    deleted, source.deleted_to_record = source.deleted_to_record, set()
     if not deleted:
         return
     if not await store_check.follows(src):
@@ -801,7 +802,7 @@ async def record_store_deleted(src: KnowledgeSource, source: ZoomDiscussionSourc
     finally:
         source.follows_store = await store_check.cancel_unfollowed(src)
     if source.follows_store:
-        source.store_deleted += len({transcript_address(u) or u for u in live})
+        source.store_deleted_count += len({transcript_address(u) or u for u in live})
 
 
 def _store_deleted(detail: Mapping[str, Any], source: ZoomDiscussionSource) -> dict[str, Any]:
@@ -815,7 +816,7 @@ def _store_deleted(detail: Mapping[str, Any], source: ZoomDiscussionSource) -> d
     if source.judged_in is not None and source.judged_in != listing:
         counted, listing = 0, source.judged_in
     carried = counted if type(counted) is int else 0
-    return {"store_deleted": carried + source.store_deleted, _STORE_DELETED_IN: listing}
+    return {"store_deleted": carried + source.store_deleted_count, _STORE_DELETED_IN: listing}
 
 
 def _settled(meta: ItemMeta, now: datetime) -> bool:
@@ -865,7 +866,7 @@ async def fetch_and_write(
         item = source.render(described, rec, await source.download(rec), new=new)
     except MeetingTranscriptGone:
         if source.follows_store:
-            source.deleted.add(f["uri"])
+            source.deleted_to_record.add(f["uri"])
         return sync.give_up(f, result, "no_transcript")
     except NoTranscript as e:
         # The store saying no transcript will come gives up before the meeting settles.
