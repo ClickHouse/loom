@@ -86,9 +86,10 @@ async def test_context_pack_sections_run_under_the_pack_s_cut() -> None:
         return cut_deadline.left_s(), cut_deadline.fixed_at()
 
     until = asyncio.get_running_loop().time() + 3.0
-    cut: list[str] = []
-    [(left, fixed)] = await _sections_by(until, {"memories": _left()}, cut, unready=[], advisory=())
-    assert 2.5 < left <= 3.0 and fixed == until and cut == []
+    [(left, fixed)], stopped, timed_out = await _sections_by(
+        until, {"memories": _left()}, advisory=()
+    )
+    assert 2.5 < left <= 3.0 and fixed == until and stopped == [] and not timed_out
 
 
 @pytest.mark.asyncio

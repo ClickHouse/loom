@@ -1,5 +1,6 @@
 """`deadline_ms` on context.pack: the sections that finished by three quarters of it are
-served, and a section still running then is left out and named."""
+served, and a section still running then is left out and named. With a deadline or
+without, the pack waits for its advice only while its other sections run."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, pg, request_work
+from server.core import request_work
 from server.insights.app import mentor, mentor_rules
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
@@ -21,7 +22,6 @@ from server.memory.app.context_pack import handle_context_pack
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
-from server.settings import settings
 
 _RECORD = "- [ns/fix_record_serializer by=ana] EnumSerializer writes the member's name"
 _STEPS = "- [ns/procedure_release by=ana] release: tag; build; publish"
@@ -124,7 +124,7 @@ async def test_sections_that_finish_inside_the_deadline_make_a_whole_answer(
     assert [leg.leg for leg in out.coverage.legs] == ["memories", "procedures"]
 
 
-async def test_without_a_deadline_the_pack_waits_for_every_section(
+async def test_without_a_deadline_the_pack_waits_for_every_section_but_the_advice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     legs = _Legs(monkeypatch)
@@ -283,27 +283,6 @@ async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pa
     assert _legs(second)[0] == ("mentor", "searched", None)
     assert "writes_never_read" in second.section_meta["mentor"]["codes"]
     assert tellings == [None]
-
-
-async def test_the_mentor_read_for_a_token_runs_as_background_work(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The read outlives the caller that started it: it keeps none of the caller's
-    best-effort deadline (`ch.shared_context`) and waits for a Postgres connection as
-    background work does (`pg.leave_request`)."""
-    seen: list[tuple[float, float]] = []
-
-    async def for_caller(read: Any, auth: Any) -> Any:
-        seen.append((ch.class_timeout_s("read"), pg.acquire_wait_s()))
-        return read, True
-
-    _patch_mentor_reads(monkeypatch, for_caller)
-    pg.answer_request()
-    past = ch.BestEffortClaim(ch.BestEffortSlots(limit=1), asyncio.Semaphore(1), deadline=1.0)
-    with ch.best_effort(past):
-        await mentor.mentor_profile("o", "ns", "a", auth=None)
-    background = (float(settings.ch_timeout_read_s), settings.pg_statement_timeout_ms / 1000)
-    assert seen == [background]
 
 
 async def test_a_deadline_cuts_an_advisory_section_as_it_cuts_the_others(

@@ -2652,17 +2652,13 @@ def _sections_until(input: ContextPackInput) -> float | None:
 
 
 async def _sections_by(
-    until: float | None,
-    sections: dict[str, Awaitable[Any]],
-    cut: list[str],
-    unready: list[str],
-    advisory: Collection[str],
-) -> list[Any]:
+    until: float | None, sections: dict[str, Awaitable[Any]], advisory: Collection[str]
+) -> tuple[list[Any], list[str], bool]:
     """Each section's result, in the dict's order, once every section but the `advisory`
-    ones has finished, or at loop time `until`. A section still running then yields None
-    and its task is cancelled; an inference thread or a ClickHouse statement it started is
-    not stopped with it. It is named in `cut` when `until` came first, else in `unready`.
-    With `until`, the sections are started with that cut declared, a fixed one
+    ones has finished, or at loop time `until`; the sections still running then, and
+    whether `until` came first. A section still running yields None and its task is
+    cancelled; an inference thread or a ClickHouse statement it started is not stopped
+    with it. With `until`, the sections are started with that cut declared, a fixed one
     (`cut_deadline`): a search's wait for the local reranker's slot ends before it, and no
     wait is taken for an inference that would end past it."""
     loop = asyncio.get_running_loop()
@@ -2673,11 +2669,8 @@ async def _sections_by(
         left = None if until is None else max(0.0, until - loop.time())
         _, late = await asyncio.wait(held, timeout=left)
         stopped = [name for name, task in tasks.items() if not task.done()]
-        if late:
-            cut.extend(stopped)
-        else:
-            unready.extend(stopped)
-        return [task.result() if task.done() else None for task in tasks.values()]
+        answers = [task.result() if task.done() else None for task in tasks.values()]
+        return answers, stopped, bool(late)
     finally:
         for task in tasks.values():
             task.cancel()
@@ -2786,14 +2779,16 @@ async def _gather_sections(
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
-    cut: list[str] = []
     # A pack that runs no other section waits for the advisory ones like any section.
     runs_others = any(_runs(st.wanted, input, n) for n in _PACK_SECTIONS if n not in _ADVISORY)
     advisory = _ADVISORY if runs_others else ()
-    answers = await _sections_by(until, sections, cut, st.unready, advisory)
-    # an unfinished count leaves no section out: the pack answers no count. Nor do the
-    # private notes, whose read runs, and is cut, for a caller who has none too.
-    st.cut.extend(name for name in cut if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
+    answers, stopped, timed_out = await _sections_by(until, sections, advisory)
+    if timed_out:
+        # an unfinished count leaves no section out: the pack answers no count. Nor do the
+        # private notes, whose read runs, and is cut, for a caller who has none too.
+        st.cut.extend(name for name in stopped if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
+    else:
+        st.unready.extend(stopped)
     # the decisions section is written from the memories section's hits
     if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
         st.cut.append("decisions")

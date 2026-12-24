@@ -71,6 +71,13 @@ def cut_at(ends: float) -> Iterator[None]:
         _fixed.reset(token)
 
 
+def leave_cuts() -> None:
+    """Leave every cut for the rest of the current task: work shared beyond the caller
+    that declared the cut, which that caller never cancels."""
+    _left.set(None)
+    _fixed.set(math.inf)
+
+
 def left_s() -> float:
     """Seconds before the current task is cut (`cut_by`, `cut_at`); `math.inf` when nothing
     cuts it."""
