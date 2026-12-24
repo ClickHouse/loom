@@ -922,3 +922,16 @@ def test_record_key_is_the_table_key() -> None:
         "namespace": "team",
         "subject": "user:ada@example.com",
     }
+
+
+@pytest.mark.parametrize(("off", "on"), [(0, 1), (False, True)])
+def test_a_bot_set_to_keep_contexts_apart_widens_and_cleared_restricts(off: Any, on: Any) -> None:
+    """Its writes are then attributed to fewer per-item reads, so more readers read them."""
+    row = {"org": "acme", "name": "helper", "isolates_contexts": off, "version": 1}
+    found = classify("loom.machine_identities", row, {**row, "isolates_contexts": on, "version": 2})
+    assert set(found.widening) == {"isolates_contexts"} and not found.restrictive
+    assert found.filed_on["widening"] == "org"
+    back = classify(
+        "loom.machine_identities", {**row, "isolates_contexts": on}, {**row, "version": 2}
+    )
+    assert set(back.restrictive) == {"isolates_contexts"} and not back.widening

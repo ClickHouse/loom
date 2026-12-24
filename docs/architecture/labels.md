@@ -86,9 +86,11 @@ keys. `namespace_incarnations` and `namespace_label_settings` hold no content.
 places them.
 
 `run_reads` holds what a write's labels are computed from: each namespace a run's content
-reads served, with its incarnation, and the people the run read as or for. It is a
-`MergeTree` with a Postgres twin, its rows expire after `run_reads_retention_days`, and it
-holds no content ([run reads](../features/runs.md#run-reads-and-parent-runs)).
+reads served, with its incarnation, the people the run read as or for, and each mirrored
+document those reads served ([per-item reads](#per-item-reads-and-attribution)). It is a
+`MergeTree` with a Postgres twin, where the item reads have a table of their own
+(`run_read_items`); its rows expire after `run_reads_retention_days`, and it holds no
+content ([run reads](../features/runs.md#run-reads-and-parent-runs)).
 
 `namespace_labels` keeps one value per org that holds every settings row and every
 incarnation row, cached as the grant cache keeps an org's groups (`grant_cache.org_value`
@@ -985,6 +987,64 @@ raises no event and reads nothing for one. The pull request block (`decision.pr_
 the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling("none")`:
 their text is published to readers no check ran for.
 
+## Per-item reads and attribution
+
+A content read that serves a mirrored document records it as an item read
+(`request_work.note_served_item`, which `read_receipts.note_document` calls for a document
+of a mirror), and so does a served shadow row whose label set carries items: the record
+takes that set's items as the read loaded them. A read that only counts or checks an item
+records nothing.
+
+Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `item` its
+source URI, written in the statement that records the reply's namespaces, under each key
+that holds it:
+
+- the request's run and the MCP session's run, each when its begin row names the caller's
+  family (a bot's token run key holds no item);
+- the reader's writer identity key, `wid:<identity>`, built only by `run_reads.writer_key`:
+  `ses:<sid>` for a sign-in session (a dashboard or CLI login), `bot:<bot>` for a request
+  that follows the bot rules (a bot's own, delegated and acting-for tokens share it), and
+  `tok:<jti>` for any other token.
+
+A row names the person the read was made as (`reader_person`: the caller's own person,
+the person a delegated or strict acting-for read reads as, `''` for a bot reading under its
+own roles), the person a delegated or acting-for read was made for (`delegator`), and the
+audience; `subjects` holds both people, so a user erasure finds the row. A process writes
+an item row under a key again once an eighth of `labels_token_run_window_s` has passed, so
+the newest read a key holds is never older than that. ClickHouse keeps every row, and a
+read takes an entry's newest `first_read_at`. Under the Postgres memory authority the item
+rows go to `run_read_items`, whose primary key holds the item, the person and the
+delegator, in the transaction of the namespace rows, and a repeated read moves the row's
+read time and expiry forward.
+
+Item reads are recorded once every live process runs `label_scope.PER_ITEM_MIGRATION`,
+whose erasure steps and document purge take them. A record whose insert fails, or whose
+label state cannot be read for a reply that served an item or a shadow row, leaves an
+`item_incomplete` marker under each of those keys: a plain insert in ClickHouse, the same
+upsert in Postgres, so a later failure moves the marker's time forward. When the marker
+fails too, the read is refused 503 `run_label_unavailable`, cause `items`, for a person as
+for a bot: a later write could carry what it read.
+
+A write's run record (`run_reads.reads_of`) reads the MCP session's run and the writer
+identity key in its first statement, beside the request's run, so item reads add no
+statement to a write. A row or marker under a writer identity key counts only when it was
+written within `labels_token_run_window_s`, which both statements bind: an older one is
+not returned, not counted toward the 20,000 rows one level reads, and cannot mark the
+record incomplete. A run's rows count at any age while they are kept.
+`labels.item_evidence` gathers what attributes a write: each item entry, whether an
+`item_incomplete` marker was read, and each mirror a namespace row names that no item
+entry covers, a read a build that records no items served.
+
+A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
+field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer
+identity key attributes a write only when it was read for the write's own delegating
+person and audience, while an entry under a run attributes whatever its context. Declare
+it only for a bot whose host keeps those contexts apart, so that what it read for one
+person never reaches a write for another. It narrows which reads label the bot's writes,
+so more readers read them: the governance journal records setting it as a widening. Only
+a person may register it, and only once every live process runs `PER_ITEM_MIGRATION`;
+until then the request is refused 503 `OVERLOADED`, reason `rollout_incomplete`.
+
 ## One current version per key
 
 A memory key, a record key and a memory id are each one logical row across a target and
@@ -1090,7 +1150,11 @@ and stays stored until an erasure of the namespace that holds it. `namespace.del
 which keeps the data for a restore, moves no incarnation. A user erasure deletes the label
 sets that hold the user's person entry, plain, kept or in a bot's form, in any case, in
 both stores; a run's read of a person entry names that person among its `subjects`, so
-the same erasure reaches it.
+the same erasure reaches it. A run's item reads go with their mirror's namespace erasure,
+the user erasure of a person they were read as or for, and their session's erasure; a
+privacy removal's whole purge of a document deletes the item reads of its address, by
+`item_bloom` in ClickHouse and by `run_read_items`' namespace index in Postgres
+(`pg_run_read_items.delete` takes the other scopes there).
 
 ## Rolling upgrades
 
@@ -1130,6 +1194,11 @@ alone, so it would serve a row whose label carries items to every reader those e
 admit: `loom doctor --rollback-to` refuses a rollback below that migration while a
 shadow row's label set carries items, and under the Postgres memory authority while any
 label set carries items.
+
+A build before `label_scope.PER_ITEM_MIGRATION` records no item read: until every live
+process runs it, no process records one. A mirror that a write's run read, with no item
+entry of that mirror, is named in `mirror_without_items`. `isolates_contexts` is refused
+until then.
 
 A build that does not label working-memory blocks reads and writes a block under its
 target alone and serves no shadow row: its write over a block stored in the shadow starts

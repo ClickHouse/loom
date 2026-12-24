@@ -3,7 +3,9 @@
 receipted (its receipts note each item's namespace), when the gate addresses it to one
 namespace, when its answer's items carry their `namespace` (read from the answer), or when
 `run_reads_census.json` names the file whose handler notes them (`note_served`) or says
-why its answer holds no item of a namespace. A listed op that no longer exists fails."""
+why its answer holds no item of a namespace. A listed op that no longer exists fails. The
+census also names the file that notes each served mirrored document as an item read
+(`note_served_item`), which every path serving a mirrored document's content passes."""
 
 from __future__ import annotations
 
@@ -93,3 +95,8 @@ def test_every_listed_op_exists() -> None:
 def test_the_receipt_wrapper_marks_its_handlers() -> None:
     receipted = [op.name for op in ALL_OPERATIONS if _receipted(op.handler)]
     assert "memory.search" in receipted and "memory.get" in receipted
+
+
+def test_the_item_note_is_where_the_census_says() -> None:
+    source = (ROOT / CENSUS["item_note"]).read_text("utf-8")
+    assert "request_work.note_served_item(" in source

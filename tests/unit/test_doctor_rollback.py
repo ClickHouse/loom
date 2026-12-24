@@ -85,6 +85,7 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
         "ns_roles": [["notes", "writer"], ["docs", "viewer"]],
         "companion_writer": "",
         "declares_derivation": 0,
+        "isolates_contexts": 0,
         **cols,
     }
 
@@ -175,6 +176,7 @@ def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:
         "--namespace-role docs=viewer --replace"
     ) in detail
     assert "--companion-writer" not in detail and "--declares-derivation" not in detail
+    assert "--isolates-contexts" not in detail
     assert "rollback_label_state" not in lines
 
 
@@ -182,6 +184,12 @@ def test_the_recreate_command_keeps_the_label_flags() -> None:
     bot = _bot("x", companion_writer="y", declares_derivation=1)
     detail = _lines(BETWEEN, FakeCH(bots=[bot]))["rollback_registered_writers"][1]
     assert "--companion-writer y --declares-derivation --replace" in detail
+
+
+def test_the_recreate_command_keeps_the_context_flag() -> None:
+    bot = _bot("x", isolates_contexts=1)
+    detail = _lines(BETWEEN, FakeCH(bots=[bot]))["rollback_registered_writers"][1]
+    assert "--namespace-role docs=viewer --isolates-contexts --replace" in detail
 
 
 def test_a_ledger_writer_inside_the_quiet_period_fails_by_name() -> None:

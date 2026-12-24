@@ -21,6 +21,10 @@ revision stores the `union` of the label it replaces and its own.
 
 A worker derives only from rows `derivable` keeps, and a derived row with text of its own
 carries their removals (`carried`).
+
+A read that serves a mirrored document is recorded as item entries (`ItemEntry`) under each
+run that holds it and under the reader's writer identity; `item_evidence` keeps those that
+attribute a write.
 """
 
 from __future__ import annotations
@@ -29,11 +33,12 @@ import dataclasses
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
 from server.core import label_scope, naming, set_ids
-from server.core.label_scope import PERSON_ENTRY_PREFIX, LabelScope, RemovalRule
+from server.core.label_scope import PERSON_ENTRY_PREFIX, ItemRef, LabelScope, RemovalRule
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, SERVICE_ACCOUNT
@@ -226,6 +231,56 @@ class TargetFacts:
     mirrors: frozenset[str] = frozenset()
     personal_collection: str = ""
     label_person_writes: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ItemEntry:
+    """One per-item read a run record holds: the item, the person it was read as ('' for a
+    bot read under an audience), the person a delegated or acting-for read was made for
+    ('' for none), the audience it was read for, its newest read and the run key it is
+    recorded under."""
+
+    item: ItemRef
+    reader_person: str
+    delegator: str
+    audience: str
+    read_at: datetime
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
+class ItemEvidence:
+    """The per-item reads that attribute a write (`entries`), whether a key they were
+    gathered under lost item reads (`incomplete`), and each mirror a namespace entry of the
+    same reads names with no item entry of it (`mirror_without_items`): a read a build that
+    records no items served."""
+
+    entries: tuple[ItemEntry, ...] = ()
+    incomplete: bool = False
+    mirror_without_items: tuple[str, ...] = ()
+
+
+def item_evidence(
+    items: Iterable[ItemEntry],
+    entries: Iterable[str],
+    *,
+    incomplete: bool,
+    writer_key: str,
+    context: tuple[str, str] | None,
+) -> ItemEvidence:
+    """The item evidence of a run record's item entries and namespace `entries`. An entry
+    under the writer identity key `writer_key` attributes only when its (delegator,
+    audience) is `context`, the write's own, for a writer that keeps contexts apart (None
+    for any other); an entry under a hold key attributes whatever its context."""
+    items = tuple(items)
+    kept = tuple(
+        e
+        for e in items
+        if context is None or e.key != writer_key or (e.delegator, e.audience) == context
+    )
+    named = {ns for e in entries if naming.is_mirror_name(ns := ns_of(e))}
+    held = {e.item.mirror for e in items}
+    return ItemEvidence(kept, incomplete, tuple(sorted(named - held)))
 
 
 @dataclass(frozen=True, slots=True)

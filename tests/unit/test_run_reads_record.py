@@ -35,6 +35,7 @@ class _CH:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.reads: list[tuple[str, dict[str, Any]]] = []
+        self.params: list[tuple[str, Any]] = []
         self.fail_reads = self.fail_markers = False
         self.fail_records = False
         self.begin: list[dict[str, Any]] = []
@@ -44,7 +45,7 @@ class _CH:
     async def insert(
         self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
     ) -> None:
-        marker = all(r["kind"] == "incomplete" for r in rows)
+        marker = all(r["kind"] in ("incomplete", "item_incomplete") for r in rows)
         if self.fail_markers if marker else self.fail_records:
             raise RuntimeError("replica down")
         self.inserts.append((table, rows, dict(settings or {})))
@@ -53,6 +54,7 @@ class _CH:
         self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
         self.reads.append((sql, ch.statement_settings(sql, settings)))
+        self.params.append((sql, params))
         if self.fail_reads:
             raise RuntimeError("replica down")
         if "kind = 'begin'" in sql:
@@ -68,6 +70,12 @@ class _CH:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
+    yield from recording_store(monkeypatch)
+
+
+def recording_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
+    """A recording store with the record's gates open, auth on and no run; the label
+    state answers what FACTS, SUMMARY and SETS hold."""
     client = _CH()
     monkeypatch.setattr(ch, "get_client", lambda: client)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -236,7 +244,7 @@ async def test_reads_of_sends_the_markers_read_without_sequential_consistency(
     store.levels["run:r1"] = [
         {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 2, "audience": ""}
     ]
-    store.marked = [{"run_key": "run:r1"}]
+    store.marked = [{"run_key": "run:r1", "kind": "incomplete"}]
     got = await run_reads.reads_of(ORG, "run:r1")
     assert got.entries == frozenset({"a#2"}) and got.recorded and got.incomplete
     sequential = {
@@ -259,7 +267,7 @@ async def test_a_marker_written_before_a_restart_reads_back_incomplete(
     # A fresh process: nothing of the failed record is held in memory.
     run_reads._seen.clear()
     run_reads._families.clear()
-    store.marked = [{"run_key": marker["run_key"]}]
+    store.marked = [{"run_key": marker["run_key"], "kind": "incomplete"}]
     assert (await run_reads.reads_of(ORG, "run:s-1")).incomplete
 
 
@@ -508,3 +516,46 @@ async def test_a_target_row_without_its_removals_records_its_summary(store: _CH)
     FALLBACKS.clear()
     await _record(_bot(), _noted(("team", 0, [])))  # its columns read: no fallback
     assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_read(
+    store: _CH,
+) -> None:
+    """The keys beside the run join its first level's statement: the chain read sends as
+    many statements with them as without, and answers their item entries and markers."""
+    store.begin = [{"family": "ana@example.com", "first_read_at": datetime(2026, 1, 1)}]
+    store.levels["run:r1"] = [
+        {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 0, "audience": ""}
+    ]
+    await run_reads.reads_of(ORG, "run:r1")
+    alone = len(store.reads)
+    store.reads.clear()
+    store.params.clear()
+    read_at = datetime(2026, 1, 2, 3, 4, 5)
+    store.levels["wid:tok:jti-2"] = [
+        {
+            "run_key": "wid:tok:jti-2",
+            "kind": "item",
+            "namespace": "acl-" + "ab" * 12,
+            "incarnation": 0,
+            "audience": "",
+            "item": "https://docs.example.com/plan",
+            "reader_person": "ana@example.com",
+            "delegator": "",
+            "last_at": read_at,
+        }
+    ]
+    store.marked = [{"run_key": "wid:tok:jti-2", "kind": "item_incomplete"}]
+    got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1", "wid:tok:jti-2", ""))
+    assert len(store.reads) == alone == 3
+    assert got.chain == ("run:r1", "run:s-1", "wid:tok:jti-2")
+    (item,) = got.items
+    assert (item.item.source_uri, item.key, item.read_at) == (
+        "https://docs.example.com/plan",
+        "wid:tok:jti-2",
+        read_at,
+    )
+    assert got.items_incomplete and not got.incomplete
+    # Both reads bind the start of the writer identity window.
+    level, marker = (p for sql, p in store.params if "DISTINCT" in sql or "GROUP BY" in sql)
+    assert level["since"] == marker["since"]

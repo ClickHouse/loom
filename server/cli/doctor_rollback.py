@@ -40,7 +40,7 @@ NAMES_SHOWN = 20
 
 # Active registered bots that hold writer or admin on a namespace.
 _REGISTERED_WRITERS = """
-SELECT org, name, ns_roles, companion_writer, declares_derivation
+SELECT org, name, ns_roles, companion_writer, declares_derivation, isolates_contexts
 FROM loom.machine_identities FINAL
 WHERE active = 1 AND arrayExists(r -> r.2 IN ('writer', 'admin'), ns_roles)
 ORDER BY org, name
@@ -113,6 +113,8 @@ def _recreate(bot: dict[str, Any]) -> str:
         parts.append(f"--companion-writer {bot['companion_writer']}")
     if int(bot.get("declares_derivation") or 0):
         parts.append("--declares-derivation")
+    if int(bot.get("isolates_contexts") or 0):
+        parts.append("--isolates-contexts")
     parts.append("--replace")
     return " ".join(parts)
 

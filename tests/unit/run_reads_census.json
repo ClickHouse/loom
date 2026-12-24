@@ -11,5 +11,6 @@
     "org.model_calls": "an org's model-call switch, no item of a namespace",
     "org.set_model_calls": "an org's model-call switch, no item of a namespace",
     "tracker.contract": "a tracker source's contract: its fields and states, no item of a namespace"
-  }
+  },
+  "item_note": "server/memory/app/read_receipts.py"
 }

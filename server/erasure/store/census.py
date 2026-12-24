@@ -577,8 +577,9 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.receipts",
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
-    # namespace erasure deletes the reads of the namespace, a user's the reads the user
-    # made or that were made for them, a session's the reads of the session.
+    # namespace erasure deletes the reads of the namespace (an item's under its mirror),
+    # a user's the reads the user made or that were made for them, a session's the reads
+    # of the session. A document's purge deletes the reads of its address (`item`).
     Substrate(
         "loom.run_reads",
         RUN_READ_READER_UP_TO,

@@ -1164,6 +1164,12 @@ the Postgres authority). A write's labels are computed from it.
   when it opens, or with its first read.
 - **Token runs.** A bot's reads also go under its token's run, one per delegator and
   audience, which labels a write the bot makes outside any run.
+- **Mirrored documents.** Each mirrored document a read serves is recorded too, under the
+  run and under its reader (the sign-in session, the bot or the token), where it counts
+  for `LOOM_LABELS_TOKEN_RUN_WINDOW_S` (8 hours by default) whatever run the reader writes
+  in ([per-item reads](../architecture/labels.md#per-item-reads-and-attribution)). When
+  that record cannot be stored and no marker can say so, the read is refused for a person
+  too, cause `items`.
 - **Who records.** Every person's reads are recorded, and every bot's that can write. A
   read-only bot records nothing, unless it was registered with `--companion-writer` naming
   the bot that writes what it reads.

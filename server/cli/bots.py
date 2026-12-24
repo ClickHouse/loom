@@ -150,6 +150,12 @@ def register_bot_cli(sub: Any) -> None:
         help="The bot declares what each of its writes derives from",
     )
     p_create.add_argument(
+        "--isolates-contexts",
+        action="store_true",
+        help="The bot's host keeps the people and audiences it reads for apart: each write "
+        "is attributed to the per-item reads made for its own delegating person and audience",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -166,6 +172,13 @@ def register_bot_cli(sub: Any) -> None:
     p_disable = bot.add_parser("disable", help="Refuse its proofs and revoke the tokens it holds.")
     p_disable.add_argument("--name", required=True)
     p_disable.set_defaults(func=_cmd_disable)
+
+
+# What `--isolates-contexts` costs, printed when a bot is created with it.
+ISOLATES_CONTEXTS_COST = (
+    "Writes are attributed only within the delegating person and audience that read; "
+    "declare it only for a bot whose host keeps those contexts apart."
+)
 
 
 def _fail(message: str, code: int = 2) -> int:
@@ -208,6 +221,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             redirect_uris=args.redirect_uri,
             companion_writer=args.companion_writer,
             declares_derivation=args.declares_derivation,
+            isolates_contexts=args.isolates_contexts,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -256,6 +270,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
         if flags := bot_flags.label(bot_flags.from_row(bot)):
             print(f"  flags: {flags}")
+        if bot["isolates_contexts"]:
+            print(f"  ! isolates_contexts: {ISOLATES_CONTEXTS_COST}")
         if replaced is not None:
             # A key rotation says what it cut; a delegating bot opens new tokens itself.
             again = (

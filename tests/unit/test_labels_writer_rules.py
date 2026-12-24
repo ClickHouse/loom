@@ -9,7 +9,7 @@ in place of itself."""
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any, get_args
 
@@ -138,7 +138,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def reads_of(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
         return dataclasses.replace(w.records.get(key, _reads()), begin=w.begins.get(key))
 
     async def begin_of(org: str, key: str) -> BeginRow | None:

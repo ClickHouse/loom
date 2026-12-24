@@ -1414,7 +1414,13 @@ async def delete_pg_run_reads_by_session(org: str, namespace: str, session_id: s
     step."""
     if pg.unstorable((org, namespace, session_id)):
         return 0  # no row holds what Postgres cannot store
-    sql = _DELETE_RUN_READS.format(pred="session_id = $2")
+    return await _erase_session_pages(org, _DELETE_RUN_READS, session_id)
+
+
+async def _erase_session_pages(org: str, delete: str, session_id: str) -> int:
+    """The session's rows out of Postgres by the statement `delete`, in pages, the last of
+    which marks the step."""
+    sql = delete.format(pred="session_id = $2")
     limit = settings.pg_erasure_page_rows
     removed, deleted = 0, limit
     while deleted == limit:
@@ -1426,17 +1432,62 @@ async def delete_pg_run_reads_by_session(org: str, namespace: str, session_id: s
     return removed
 
 
-async def _session_run_reads(org: str, scope_value: str) -> int:
-    """The session's reads, of every namespace, as its step deletes them."""
+async def _session_run_reads(org: str, scope_value: str, table: str = _RUN_READS) -> int:
+    """The session's reads (or their item entries), of every namespace, as its step
+    deletes them."""
     session = parse_session_scope(scope_value)
     if pg.unstorable((org, session.session_id)):
         return 0
     n = await pg.fetchval(
-        f"SELECT count(*) FROM {_RUN_READS} WHERE org = $1 AND session_id = $2",
+        f"SELECT count(*) FROM {table} WHERE org = $1 AND session_id = $2",
         org,
         session.session_id,
     )
     return int(n or 0)
+
+
+# The item entries of a run's reads (`server.memory.store.run_reads_pg.insert_items`),
+# deleted as `loom.run_reads`: those of a namespace (an item's mirror), those whose
+# `subjects` name a user, and those of a session.
+_RUN_READ_ITEMS = "loom.run_read_items"
+_DELETE_RUN_READ_ITEMS = """
+WITH gone AS (
+    DELETE FROM loom.run_read_items
+    WHERE (org, run_key, kind, namespace, item, reader_person, delegator, incarnation,
+           audience) IN (
+        SELECT org, run_key, kind, namespace, item, reader_person, delegator, incarnation,
+               audience
+        FROM loom.run_read_items WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+
+
+async def delete_pg_run_read_items_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_in_pages(org, _DELETE_RUN_READ_ITEMS, "namespace = $2", names, None)
+
+
+async def delete_pg_run_read_items_by_user(org: str, user_id: str, spellings: Sequence[str]) -> int:
+    """The item entries whose `subjects` hold one of the user's spellings, lower-cased."""
+    names = sorted({s.lower() for s in (user_id, *spellings) if not pg.unstorable(s)})
+    if pg.unstorable((org, user_id)) or not names:
+        return 0
+    return await _erase_in_pages(
+        org, _DELETE_RUN_READ_ITEMS, _RUN_READS_OF_SPELLING, names, user_id
+    )
+
+
+async def delete_pg_run_read_items_by_session(org: str, namespace: str, session_id: str) -> int:
+    """The session's item entries of every mirror, in pages, the last of which marks the
+    step."""
+    if pg.unstorable((org, namespace, session_id)):
+        return 0
+    return await _erase_session_pages(org, _DELETE_RUN_READ_ITEMS, session_id)
 
 
 async def delete_pg_working_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -3527,6 +3578,9 @@ PG_CENSUS: dict[str, str] = {
     # A run's record of the namespaces it read: namespace names, run keys and the readers'
     # names (`subjects`).
     f"pg:{_RUN_READS}": "pg_run_reads.delete",
+    # Its item entries: a mirror's name, an item's address, run keys and the readers'
+    # names (`subjects`).
+    f"pg:{_RUN_READ_ITEMS}": "pg_run_read_items.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
@@ -3551,6 +3605,7 @@ PG_SESSION = frozenset(
         "pg:loom.conversation_states",
         "pg:loom.jobs",
         f"pg:{_RUN_READS}",
+        f"pg:{_RUN_READ_ITEMS}",
     }
 )
 
@@ -4323,6 +4378,9 @@ async def pg_residue(
             "pg:loom.conversation_states": await _session_states(org, str(scope_value)),
             "pg:loom.jobs": await _session_jobs(org, str(scope_value)),
             f"pg:{_RUN_READS}": await _session_run_reads(org, str(scope_value)),
+            f"pg:{_RUN_READ_ITEMS}": await _session_run_reads(
+                org, str(scope_value), _RUN_READ_ITEMS
+            ),
         }
     census = pg_census(scope_type)
     out = dict.fromkeys(census, 0)
@@ -4432,7 +4490,8 @@ async def pg_residue(
             tasks = len(await _person_tasks(conn, org, names or [str(scope_value).lower()]))
         out["pg:loom.tasks"] = int(tasks or 0)
         out |= await _scope_label_state(conn, org, scope_type, arg)
-        out[f"pg:{_RUN_READS}"] = await _scope_run_reads(conn, org, scope_type, arg, names)
+        for table in (_RUN_READS, _RUN_READ_ITEMS):
+            out[f"pg:{table}"] = await _scope_run_reads(conn, org, scope_type, arg, names, table)
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
                 # Answers claimed before the step last ran (a takeover restarts
@@ -4448,17 +4507,16 @@ async def pg_residue(
 
 
 async def _scope_run_reads(
-    conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str]
+    conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str], table: str
 ) -> int:
-    """A namespace's reads, or those whose `subjects` hold one of a user's spellings."""
+    """A namespace's reads (or their item entries), or those whose `subjects` hold one of a
+    user's spellings."""
     if scope_type == "namespace":
         pred, value = "namespace = ANY($2::text[])", arg
     else:
         pred = "subjects && $2::text[]"
         value = sorted({s.lower() for s in (str(arg), *spellings) if not pg.unstorable(s)})
-    n = await conn.fetchval(
-        f"SELECT count(*) FROM {_RUN_READS} WHERE org = $1 AND {pred}", org, value
-    )
+    n = await conn.fetchval(f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, value)
     return int(n or 0)
 
 
@@ -4530,6 +4588,7 @@ _WRITE_TIMES = {
     # No `loom.label_removals`: an entry is written with the rows that carry it, each
     # dated here, and the label upkeep recount moves its `counted_at` at every count.
     _RUN_READS: "first_read_at",
+    _RUN_READ_ITEMS: "first_read_at",  # a repeated read moves it forward
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or migration 137
 # copied is stamped with the copy's now(). A revision with a journal row dated by the cut
@@ -4670,6 +4729,7 @@ async def pg_written_after(
             "loom.conversation_states": _STATES_OF_USER,
             "loom.label_sets": _LABEL_SET_OF_USER,
             _RUN_READS: "lower($2) = ANY(subjects)",
+            _RUN_READ_ITEMS: "lower($2) = ANY(subjects)",
         }
     )
     # A candidate has no user column: a user scope counts its curator drafts below.

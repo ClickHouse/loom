@@ -1869,8 +1869,9 @@ class RunLabelUnavailableError(BackendUnavailableError):
     write whose record of the namespaces it read could not be stored durably, so nothing
     was served. `cause` says why: `store_unavailable` (the waited insert failed),
     `label_state` (the namespaces' label state could not be read), `served_unknown` (a
-    served item's namespace could not be read), or `store` for a person whose marker
-    could not be stored either. Retryable after `retry_after_s`."""
+    served item's namespace could not be read), `store` for a person whose marker could
+    not be stored either, or `items` for anyone whose item reads could be neither
+    recorded nor marked lost. Retryable after `retry_after_s`."""
 
     def __init__(self, message: str, *, cause: str, retry_after_s: int = 5) -> None:
         super().__init__(message, retry_after_s=retry_after_s, reason="run_label_unavailable")

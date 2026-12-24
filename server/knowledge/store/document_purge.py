@@ -167,6 +167,7 @@ PURGED_TABLES: Final = (
     "pg:loom.knowledge_jobs",
     "pg:loom.knowledge_datasets",
     "pg:loom.label_item_sets",
+    "pg:loom.run_read_items",
     "loom.chunks",
     "loom.chunk_terms",
     "loom.chunk_supersessions",
@@ -193,6 +194,7 @@ PURGED_TABLES: Final = (
     "loom.document_facet_items",
     "loom.item_derivations",
     "loom.label_item_sets",
+    "loom.run_reads",
     "loom.link_audit_labels",
     "loom.document_blobs",
     "loom.documents",
@@ -233,6 +235,9 @@ _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 # The items per-item labels carry (docs/architecture/labels.md, "Per-item entries"): one
 # row per (item set, item), keyed by the item's mirror and address.
 LABEL_ITEMS_TABLE: Final = "loom.label_item_sets"
+# A run's reads of an item (docs/architecture/labels.md, "Per-item reads and
+# attribution"): `namespace` the item's mirror, `item` its address (`item_bloom`).
+RUN_READS_TABLE: Final = "loom.run_reads"
 # Tables with no revision column (knowledge_ingestions written before revisions read 0):
 # only a whole purge deletes their rows. A purge below a live head's revision keeps the
 # live document's ingestions, marks, links and drafts, the per-item labels' references to
@@ -258,11 +263,15 @@ WHOLE_ONLY: Final = (
     FACET_ITEMS_TABLE,
     DERIVATION_TABLE,
     LABEL_ITEMS_TABLE,
+    RUN_READS_TABLE,
 )
 # The column naming a WHOLE_ONLY table's owner document where it is not source_uri: a link
-# or alias row belongs to the item that asserts it.
+# or alias row belongs to the item that asserts it, a run's read to the item read.
 _OWNER_COLUMN: Final[Mapping[str, str]] = MappingProxyType(
-    dict.fromkeys((ENDS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE), "owner_uri")
+    {
+        **dict.fromkeys((ENDS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE), "owner_uri"),
+        RUN_READS_TABLE: "item",
+    }
 )
 # The tables of WHOLE_ONLY a new write at an address reaches before any `loom.documents`
 # row (a queued ingestion, a draft of a document not yet published): a whole purge takes
@@ -365,6 +374,7 @@ _MUTATED: Final = (
     "document_facets",
     "item_derivations",
     "label_item_sets",
+    "run_reads",
     "link_audit_labels",
     "documents",
     "document_blobs",

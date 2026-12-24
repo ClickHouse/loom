@@ -4847,6 +4847,13 @@
           "type": "integer",
           "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed)."
         },
+        "labels_token_run_window_s": {
+          "default": 28800,
+          "maximum": 604800,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts."
+        },
         "langfuse_capture_io_level": {
           "default": "off",
           "enum": [

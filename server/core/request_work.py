@@ -38,6 +38,7 @@ from typing import Any
 
 from server.core import naming
 from server.core.diagnostics import codes_only
+from server.core.label_scope import ItemRef
 
 _MAX_SKIPPED = 16
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
@@ -376,7 +377,8 @@ class Served:
     (`fallback_shadows`), a target row's on its target's removals (`fallback_targets`).
     `unknown`: a served item's namespace could not be read, so the record fails closed.
     `admitted`: each shadow the request's label scopes let in, with the sets they admit
-    there; the reply names their targets."""
+    there; the reply names their targets. `items`: each mirrored document served
+    (`note_served_item`)."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
@@ -385,6 +387,7 @@ class Served:
     fallback_shadows: set[str] = field(default_factory=set)
     fallback_targets: set[str] = field(default_factory=set)
     admitted: dict[str, set[int]] = field(default_factory=dict)
+    items: set[ItemRef] = field(default_factory=set)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -434,6 +437,15 @@ def note_served_row(
         served.removals.update(str(e).rpartition(":")[0] for e in reach_removed)
     elif not shadow:
         served.fallback_targets.add(namespace)
+
+
+def note_served_item(mirror: str, source_uri: str) -> None:
+    """Note a mirrored document the running content read serves, by its mirror and source
+    URI; nothing outside `collect_served` or for an empty one. Only a served document is
+    noted: a read that counts or checks an item without serving it notes nothing."""
+    served = _served.get()
+    if served is not None and mirror and source_uri:
+        served.items.add(ItemRef(mirror, source_uri))
 
 
 def note_admitted(shadows: Mapping[str, Iterable[int]]) -> None:

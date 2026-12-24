@@ -538,6 +538,7 @@ def bot_from(
     redirect_uris: list[str] | None = None,
     companion_writer: str = "",
     declares_derivation: bool = False,
+    isolates_contexts: bool = False,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -552,7 +553,9 @@ def bot_from(
     (server/auth/consent.py), and sends each back to one of its `redirect_uris`.
     `companion_writer` names the bot that writes what this one reads, so a read-only bot's
     reads are recorded for its writes; `declares_derivation` says the bot declares what
-    each write derives from."""
+    each write derives from; `isolates_contexts` says the bot's host keeps the people and
+    audiences it reads for apart, so each write is attributed to the per-item reads of
+    its own delegating person and audience alone."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -653,6 +656,7 @@ def bot_from(
         "redirect_uris": uris,
         "companion_writer": companion_writer,
         "declares_derivation": declares_derivation,
+        "isolates_contexts": isolates_contexts,
         # The flag and attributes no input of this build sets.
         "require_audience": False,
         "public_client": False,
@@ -830,7 +834,9 @@ async def create_bot(
     A narrowing flag is set only once every replica enforces it (`bot_flags.state`). A
     replace is the one way a flag or attribute changes: one that would leave unset a
     flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
-    as `loom bot create` takes it (`bot_flags.dropped`)."""
+    as `loom bot create` takes it (`bot_flags.dropped`). A bot that keeps contexts apart
+    (`isolates_contexts`) waits until every replica records per-item reads
+    (`label_scope.PER_ITEM_MIGRATION`): 503 `rollout_incomplete` before."""
     from server.core.ch import get_client
 
     name = bot["name"]
@@ -839,6 +845,9 @@ async def create_bot(
         await machines.require_fleet(get_client(), label_scope.LABEL_MIGRATION)
         if not await _companion_held(bot):
             raise ValueError(_NO_COMPANION)
+    if bot["isolates_contexts"]:
+        # Every replica records per-item reads, and reads the flag of a token, first.
+        await machines.require_fleet(get_client(), label_scope.PER_ITEM_MIGRATION)
     if bot_flags.from_row(bot).narrowing() and await bot_flags.state() != "enforced":
         raise ValueError(
             "read-only, grants-only and strict bots wait until every replica in loom.instances "

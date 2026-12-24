@@ -4,7 +4,7 @@ stable op stores instead, and what an unreadable or unverifiable item does."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -84,7 +84,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def reads_of(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
         w.read_keys.append(key)
         if w.fail_records:
             raise run_reads.RunReadsUnavailable("down")

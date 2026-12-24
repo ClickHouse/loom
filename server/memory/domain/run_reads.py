@@ -6,6 +6,11 @@ audience the read was made for (`READ`); the family that owns the run (`BEGIN`);
 key of the run it continues (`PARENT`); or a mark that the run lost reads it could not
 record (`INCOMPLETE`). A run's reads are those of its chain: the run, then each parent,
 up to `PARENT_CHAIN_MAX` runs (`RunReads`).
+
+A served mirrored document is an item entry (`ITEM`: its mirror in `namespace`, its source
+URI in `item`), recorded under each run that holds the read and under the reader's writer
+identity key (`WRITER_KEY_PREFIX`), whose rows count only within
+`labels_token_run_window_s`; `ITEM_INCOMPLETE` marks a key that lost item reads.
 """
 
 from __future__ import annotations
@@ -15,11 +20,16 @@ from datetime import datetime
 from typing import Final
 
 from server.core.label_scope import is_person_entry, person_of
+from server.memory.domain.labels import ItemEntry
 
 READ: Final = "read"
 PARENT: Final = "parent"
 BEGIN: Final = "begin"
 INCOMPLETE: Final = "incomplete"
+ITEM: Final = "item"
+ITEM_INCOMPLETE: Final = "item_incomplete"
+# The prefix of a writer identity key: its rows and markers count only within the window.
+WRITER_KEY_PREFIX: Final = "wid:"
 # not a setting: run.begin refuses a deeper chain, and a chain read stops here
 PARENT_CHAIN_MAX: Final = 16
 # not a setting: the rows one level of a chain read returns; one more marks it truncated
@@ -50,7 +60,9 @@ class RunReads:
     `entries` the `entry_text` of every read row; `audiences` the audience of each ('' for
     none); `chain` the run keys read, the run first; `recorded` whether any read row was
     found; `incomplete` whether a run of the chain is marked incomplete; `truncated`
-    whether a level held more than `READS_MAX` rows."""
+    whether a level held more than `READS_MAX` rows; `items` the item entries of the chain
+    and of the keys read beside it; `items_incomplete` whether one of those keys lost item
+    reads."""
 
     run_key: str
     begin: BeginRow | None
@@ -60,6 +72,8 @@ class RunReads:
     recorded: bool
     incomplete: bool
     truncated: bool
+    items: tuple[ItemEntry, ...] = ()
+    items_incomplete: bool = False
 
 
 def entry_text(e: ServedEntry) -> str:
@@ -68,13 +82,21 @@ def entry_text(e: ServedEntry) -> str:
 
 
 def subjects_of(
-    *, user_id: str, actor: str, family: str, principal_set: str, namespace: str = ""
+    *,
+    user_id: str,
+    actor: str,
+    family: str,
+    principal_set: str,
+    namespace: str = "",
+    reader_person: str = "",
+    delegator: str = "",
 ) -> list[str]:
     """A row's `subjects`: the sorted distinct lower-cased values of the end user, the
-    actor, the family, each '|' part of the principal set and, for a row whose namespace
-    is a person entry (`user:<P>`, `user:<P>/<bot>`), its person; without '' and '-'. A
-    user erasure finds the row through `hasAny(subjects, spellings)` alone."""
-    named = [user_id, actor, family, *principal_set.split("|")]
+    actor, the family, each '|' part of the principal set, the person an item was read as
+    and the one it was read for, and, for a row whose namespace is a person entry
+    (`user:<P>`, `user:<P>/<bot>`), its person; without '' and '-'. A user erasure finds
+    the row through `hasAny(subjects, spellings)` alone."""
+    named = [user_id, actor, family, *principal_set.split("|"), reader_person, delegator]
     if is_person_entry(namespace):
         named.append(person_of(namespace))
     return sorted({s.lower() for s in named} - _NO_SUBJECT)

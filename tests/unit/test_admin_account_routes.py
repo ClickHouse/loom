@@ -618,3 +618,22 @@ def test_only_a_person_rebinds_how_an_account_signs_in(
     dry = c.post("/v1/admin/sso.adopt", json={"domain": "acme.io"}, headers=auth)
     assert dry.status_code == (200 if admin else 403), dry.text
     assert dry.json().get("applied") is (False if admin else None)
+
+
+def test_only_a_person_registers_a_bot_that_keeps_contexts_apart(calls, monkeypatch) -> None:
+    """The flag narrows which reads label the bot's writes, so more readers read them: a
+    bot's own token is refused it, as it is refused a platform-admin bot."""
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    token = mint_token("sa:cp", "acme", ["*"], ["platform_admin"], is_service_account=True)
+    body = {"name": "helper", "org": "acme", "namespace_roles": [], "generate_key": True}
+    r = _client().post(
+        "/v1/admin/bots.create",
+        json={**body, "isolates_contexts": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert "keeps contexts apart" in r.json()["detail"]["message"]
+    assert calls == []

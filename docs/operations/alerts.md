@@ -1194,6 +1194,8 @@ meanwhile, their runs marked incomplete. `loom.run.label_refusals` counts the re
 - `label_state`: the namespaces' label state could not be read.
 - `served_unknown`: the namespaces an answer served from could not be read.
 - `store`: a person's read whose incomplete marker failed too: the store took no write.
+- `items`: a read of mirrored documents whose item reads could be neither recorded nor
+  marked lost; refused for a person too, since a later write could carry what it read.
 
 First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
 stored, and `clickhouse_reachable` whether ClickHouse answers.
