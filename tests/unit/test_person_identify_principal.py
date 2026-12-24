@@ -45,7 +45,7 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def _keys(*emails: str) -> tuple[str, ...]:
-    return tuple(email_keys(ORG, emails))
+    return email_keys(ORG, emails)
 
 
 @pytest.mark.usefixtures("entity_hash_key")

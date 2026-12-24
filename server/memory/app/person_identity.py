@@ -84,7 +84,7 @@ async def identify(
         for i in asked:
             r = refs[i]
             links = r.linkable and scope is not None
-            own = email_keys(org, [r.email]) if r.email_verified else []
+            own = email_keys(org, [r.email]) if r.email_verified else ()
             found = linked.get(r.store_id, ()) if links else ()
             keys, cut = identity_keys(own, found)
             basis = frozenset(b for b, by in (("email", own), ("upstream_id", found)) if by)
@@ -165,9 +165,7 @@ async def identify_principal(
     if not known:
         return PersonIdentity()
     await entity_key.ensure()
-    return PersonIdentity(
-        tuple(email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)]))
-    )
+    return PersonIdentity(email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)]))
 
 
 __all__ = ["identify", "identify_principal", "identities_open"]

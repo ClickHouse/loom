@@ -167,7 +167,7 @@ async def test_a_chat_thread_and_a_meeting_store_the_keys_of_the_email_they_shar
         chat, chat_keys = await _stored(ch_client, org, await _chat_thread(org))
         meeting, meeting_keys = await _stored(ch_client, org, await _meeting(org))
     [shared] = email_keys(org, ["ada@example.com"])
-    ada = tuple(email_keys(org, ["ada@example.com", "ada.ruiz@example.org"]))
+    ada = email_keys(org, ["ada@example.com", "ada.ruiz@example.org"])
     # The directory's email and the member's own stream record; a record with names only
     # and another origin's record of the same id give nothing.
     assert [_keys(p) for p in chat.participants] == [
