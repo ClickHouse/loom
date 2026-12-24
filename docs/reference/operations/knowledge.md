@@ -1981,12 +1981,14 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
+| `unresolved` | `bool` | `False` | Add each source's unresolved-reference report (`unresolved`): links whose target no document or entity you can read holds, by relation, scheme and container, with sample addresses, and links to schemes the source declares unresolvable… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
+| `applied` | `list[Applied]` | Request fields this answer did not apply, each with why. |
 | `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespace with none. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |

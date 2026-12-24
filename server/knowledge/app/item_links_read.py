@@ -565,6 +565,14 @@ def _shown(scope: LinkScope, namespace: str, uri: str, tags: Sequence[str]) -> s
     return label_scope.present(namespace)
 
 
+def shown_item(scope: LinkScope, head: HeadRow) -> tuple[str, str]:
+    """The namespace and address a reply names for an item `visible` admitted, from its
+    head row, as a links read names a node: a copy's registration and its address
+    without the mirror's suffix."""
+    uri, tags = str(head["source_uri"]), list(head.get("tags") or ())
+    return _shown(scope, str(head["namespace"]), uri, tags), strip_mirror(uri, tags)
+
+
 def _source_tags(tags: Sequence[str], actor: str) -> tuple[str, ...]:
     """The tags of an item, written by `actor`, that name the source that wrote it: a
     mirrored copy's `source-id:` tag (`source_id` holds it only where its address agrees),
@@ -765,7 +773,7 @@ class NodeLinks:
     # rows ended
     last_key: LinkKey | None
     # what each link's other end names, by the link (`LogicalLink.link`): one item per
-    # address (`_one_item_per_address`)
+    # address (`_one_item_per_address`); empty for a read of stored ends
     resolved: Mapping[LinkKey, Resolved]
     # the items asserting the links of every seed of the call the reader may read, each
     # mirrored copy with its admission (`visible`)
@@ -825,6 +833,7 @@ async def node_links(
     after: LinkPosition | None = None,
     at: datetime | None = None,
     valid_at: datetime | None = None,
+    ends: Literal["resolved", "stored"] = "resolved",
 ) -> dict[SeedRef, NodeLinks]:
     """Each seed's visible logical links: pages of `max(want, hub_degree) + 1` rows per key
     (`hub_degree` as the read's `WalkLimits` holds it), each past the furthest row the
@@ -839,7 +848,11 @@ async def node_links(
     (`_one_item_per_address`). From the start, or after a position in the sorted block
     (rank 0 or 1), the links come in `hub_order` with each position up to `after`
     dropped; after a rank-2 position they come in key order past it. With `at`, the rows
-    live then, with `valid_at` the links that hold then (`store.end_rows`)."""
+    live then, with `valid_at` the links that hold then (`store.end_rows`).
+    `ends="stored"` keeps the owner check, the authority rule and `collapse`, resolves no
+    other end and leaves checking it to the caller: each link's `other_address` is its
+    end as stored, and `resolved` is empty."""
+    stored = ends == "stored"
     per_end = max(want, hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
     seed_of = {k: s for s in reversed(seeds) for k in s.keys}
@@ -869,19 +882,28 @@ async def node_links(
         for r in rows:
             got.setdefault(r.end_key, []).append(r)
         whole = [read.page(got, per_end) for read in pending]
-        ends = {
-            (i, link): end
-            for i, (read, mine) in enumerate(zip(pending, whole, strict=True))
-            for link, end in _ends(mine, read.seed).items()
-        }
+        others = (
+            {}
+            if stored
+            else {
+                (i, link): end
+                for i, (read, mine) in enumerate(zip(pending, whole, strict=True))
+                for link, end in _ends(mine, read.seed).items()
+            }
+        )
         owners = {(r.namespace, r.owner_uri) for mine in whole for r in mine} - checked
-        found, seen = await resolve(scope, ends, owners, readable=readable)
+        found, seen = await resolve(scope, others, owners, readable=readable)
         checked |= owners
         readable |= seen
         for i, (read, mine) in enumerate(zip(pending, whole, strict=True)):
             kept = [
-                r for r in mine if (r.namespace, r.owner_uri) in readable and (i, r.link) in found
+                r
+                for r in mine
+                if (r.namespace, r.owner_uri) in readable and (stored or (i, r.link) in found)
             ]
+            if stored:
+                read.links += collapse(kept)
+                continue
             read.resolved |= {r.link: found[(i, r.link)] for r in kept}
             read.links = merge_forms([*read.links, *collapse(kept)], read.nodes)
         pending = [read for read in pending if read.unended and len(read.links) <= want]

@@ -312,17 +312,23 @@ def reads_namespace(org: str) -> Callable[[str], Awaitable[bool]]:
     return lambda ns: row_in_scope(org, ns, Role.VIEWER, hides_answer=False)
 
 
+def _hinted(warnings: Iterable[LinkWarning]) -> list[str]:
+    """The keys a namespace hint is read for: the first HINTED_KEYS_MAX unknown bare keys
+    `warnings` name."""
+    return [
+        key
+        for w in warnings
+        if w.code == "unknown" and w.detail != UNVERIFIED and (key := _bare(w.declared))
+    ][:HINTED_KEYS_MAX]
+
+
 async def namespace_hints(
     org: str, warnings: Iterable[LinkWarning], *, doc_namespace: str
 ) -> Hints | None:
     """The namespaces the reader may name each of the first HINTED_KEYS_MAX unknown bare
     keys `warnings` name in (`decision_targets.namespace_hints`); None, after a
     degradation note, when they could not be read."""
-    keys = [
-        key
-        for w in warnings
-        if w.code == "unknown" and w.detail != UNVERIFIED and (key := _bare(w.declared))
-    ][:HINTED_KEYS_MAX]
+    keys = _hinted(warnings)
     if not keys:
         return {}
     try:
@@ -332,6 +338,20 @@ async def namespace_hints(
     except Exception as e:  # noqa: BLE001 — a hint read failure leaves the generic hint, never the get
         degradations.partial("knowledge", "decision_hints_unread", error_summary(e))
         return None
+
+
+async def served_hints(
+    org: str, read: RestsOnRead, entries: Sequence[str], hints: Hints | None, *, doc_namespace: str
+) -> Hints | None:
+    """The namespace hints of `read` as far as `entries` declare it (`RestsOnRead.served`),
+    given `hints`, those read for the whole record's warnings: read again for the keys the
+    list serves when one of them is not among the keys `hints` were read for, as when an
+    entry it leaves out took one of the HINTED_KEYS_MAX; else `hints`, and None when that
+    read failed, which noted it."""
+    served = read.served(entries, doc_namespace).warnings
+    if hints is None or set(_hinted(served)) <= set(_hinted(read.warnings)):
+        return hints
+    return await namespace_hints(org, served, doc_namespace=doc_namespace)
 
 
 def rests_on_out(

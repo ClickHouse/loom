@@ -2230,6 +2230,93 @@ async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_o
     assert not [s for s in internal if s in r.text]
 
 
+def _check_row(
+    org: str, ns: str, owner: str, to: str, state: str, holders: list[str]
+) -> dict[str, Any]:
+    """A check row of the link `owner` of the source `tracker` in `ns` states to `to`, as
+    the link target check worker writes it."""
+    from server.knowledge.domain.addresses import key
+    from server.knowledge.domain.item_links import field_asserter
+    from server.knowledge.domain.link_checks import LinkEnd, check_row
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+
+    end = LinkEnd(
+        org=org,
+        namespace=ns,
+        owner_uri=owner,
+        asserter=field_asserter("refs"),
+        relation="references",
+        to_key=key(org, to),
+        from_key=key(org, owner),
+        to_address=to,
+        link_version=1,
+        removed=False,
+        agent="-",
+        user_id="sync@example.com",
+        session_id="-",
+        actor=SYNC_WORKER_ACTOR,
+        source_class="imported",
+    )
+    at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = check_row(end, source_name="tracker", state=state, holders=holders, mirrored=False, at=at)
+    return row | {"version": time.time_ns()}
+
+
+def test_knowledge_source_list_unresolved(control_plane_url, mint_test_token, ch_client) -> None:
+    """`knowledge.source.list` with `unresolved`. An admin of another org naming this org's
+    namespace, or naming none, gets the answer a namespace nobody configured gets, so none
+    confirms the namespace or its report. An admin of `eng` is shown eng's source's links
+    whose target it cannot read: a target only `ops` holds counts unresolved under the
+    link's own address, and no address a link of `ops` names (one under the same source
+    name), no holder namespace and no title is in the answer. An admin who reads both
+    namespaces is shown that target resolved, so the report is no empty read."""
+    from tests.integration._sources import seed_source
+
+    base, tag, nonce = control_plane_url, uuid.uuid4().hex[:6], _canary()
+    org = unique_org("leak-unresolved")
+    eng, ops = f"eng-{tag}", f"ops-{tag}"
+    seed_source(ch_client, org, eng, "tracker")
+    held, missing = f"https://wiki.example.com/{tag}/runbook", f"issue://example/{tag}/404"
+    rows = [
+        _check_row(org, eng, f"kb://{tag}/a.md", held, "resolved", [ops]),
+        _check_row(org, eng, f"kb://{tag}/a.md", missing, "unresolved", []),
+        _check_row(org, ops, f"kb://{tag}/b.md", f"issue://example/{nonce}", "unresolved", []),
+    ]
+    ch_client.insert(
+        "loom.link_target_checks", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    at = {"org": org, "namespace": eng, "unresolved": True}
+
+    def report(token: str) -> tuple[dict[str, Any], str]:
+        r = _post(base, token, "knowledge.source.list", at)
+        assert r.status_code == 200, r.text[:300]
+        (entry,) = r.json()["sources"]
+        return entry["unresolved"], r.text
+
+    admin = mint_test_token(org=org, namespaces=[eng], roles=["admin"], subject="ada")
+    shown, text = report(admin)
+    assert (shown["links"], shown["unresolved"]) == (2, 2), shown
+    assert sorted(a for g in shown["groups"] for a in g["samples"]) == sorted([held, missing])
+    assert nonce not in text and ops not in text, text[:300]
+    both = mint_test_token(org=org, namespaces=[eng, ops], roles=["admin"], subject="ivy")
+    inside, _ = report(both)
+    assert inside["unresolved"] == 1, inside
+    assert [a for g in inside["groups"] for a in g["samples"]] == [missing]
+
+    other = mint_test_token(
+        org=f"{org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+    )
+    nobody = f"nobody-{tag}"
+
+    def answered(body: dict[str, Any], namespace: str) -> tuple[int, Any]:
+        r = _post(base, other, "knowledge.source.list", {**body, "namespace": namespace})
+        assert nonce not in r.text and held not in r.text and missing not in r.text
+        return r.status_code, json.loads(r.text.replace(namespace, "NS"))
+
+    for named in ({"org": org, "unresolved": True}, {"unresolved": True}):
+        assert answered(named, eng) == answered(named, nobody)
+
+
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
 def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str
@@ -2463,6 +2550,27 @@ def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
     for op, body in reads.items():
         for named in ({"org": seed.org}, {}):
             assert shown(op, {**named, **body}, seed.ns_a) == shown(op, {**named, **body}, nobody)
+
+
+@pytest.mark.usefixtures("ch_target_required")
+@pytest.mark.lite_differs("creates ClickHouse users; chDB runs every statement as its one user")
+async def test_a_cause_link_owned_where_the_caller_cannot_read_leaves_its_bisect_as_with_none(
+    bisect_world: Any,
+) -> None:
+    """A strong `caused_by` link from a tracker issue to a pull request, owned by a
+    document in namespace `restricted`, leaves the bisect of a caller who reads `pub`, the
+    code namespace and the tracker namespace, but not `restricted`, equal to its answer
+    without the link, field for field: no culprit named, no lead marked, nothing counted.
+    The same link names the culprit for a reader of `restricted`, so the equal answer is
+    not vacuous. In this process (`tests/integration/_bisect_links.py`)."""
+    from tests.integration._bisect_links import PR, answer, blame
+
+    db = bisect_world
+    plain = await answer(db)
+    await blame(db, "restricted")
+    assert await answer(db) == plain and plain["verdict"] != "graph_named"
+    named = await answer(db, "restricted")
+    assert named["verdict"] == "graph_named" and named["named_by_graph"] == [PR]
 
 
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
@@ -21433,3 +21541,172 @@ async def test_a_person_changes_it_over_http_and_an_agent_with_their_token_does_
         assert row.held() == before
         space.ask("memory.update", memory_key=row.key, value=_REWORDED)
         assert row.held()["value"] == _REWORDED
+
+
+def test_entity_suggestions_out_of_reach_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Namespace A holds an open entity suggestion and a decision on two entity addresses.
+    The admin of namespace B lists A's suggestions, reads the history of one of A's
+    addresses in A and revokes A's decision by its id in B. Fails when an answer about A
+    differs from the one about a namespace nobody has but the name and the request's id,
+    when the revoke by id in B answers anything but what a random id answers but the id,
+    or when any names the addresses; A's admin lists the suggestion (the positive
+    control)."""
+    from tests.integration.test_entity_suggestions import (
+        decision,
+        seed_pairs,
+        suggestion,
+        token,
+    )
+
+    org, tag = unique_org("leak-entity-sugg"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, nobody = f"sug-a-{tag}", f"sug-b-{tag}", f"sug-x-{tag}"
+    mention = f"entity:service/secret-{tag}"
+    made = decision(org, ns_a, mention)
+    seed_pairs(ch_client, org, ns_a, [suggestion(org, ns_a, mention, 1), made])
+
+    def ask(tok: str, op: str, body: dict[str, Any], ns: str, *hidden: str) -> tuple[int, str]:
+        r = _post(control_plane_url, tok, op, {"org": org, "namespace": ns, **body})
+        text = r.text
+        for value in (r.headers.get("X-Request-ID", ""), *hidden):
+            text = text.replace(value, "<id>") if value else text
+        return r.status_code, text.replace(ns, "<ns>")
+
+    seen = ask(token(mint_test_token, org, ns_a, "admin"), "entity.suggestions", {}, ns_a)
+    assert seen[0] == 200 and mention in seen[1], seen
+    admin_b = token(mint_test_token, org, ns_b, "admin")
+    for op, body in (
+        ("entity.suggestions", {}),
+        ("entity.history", {"entity": mention}),
+    ):
+        theirs, absent = ask(admin_b, op, body, ns_a), ask(admin_b, op, body, nobody)
+        assert theirs[0] == 403, theirs
+        assert theirs == absent, op
+    revoke = {"decision": "revoke", "dry_run": True}
+    held, random = made["decision_id"], str(uuid.uuid4())
+    by_id = ask(admin_b, "entity.decide", {**revoke, "decision_id": held}, ns_b, held)
+    unknown = ask(admin_b, "entity.decide", {**revoke, "decision_id": random}, ns_b, random)
+    assert by_id[0] in (403, 404), by_id
+    assert by_id == unknown
+    assert mention not in by_id[1]
+
+
+def test_entity_decide_reads_a_record_of_another_namespace_as_none(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Namespace A holds the records `secret-*` and `hidden-*`; namespace B holds
+    `billing`. B's admin decides in B on one of A's records and B's own, and on A's two
+    records. Fails when the first answers anything but what an address naming no record
+    answers with the same record of B, dry run and commit alike (a `mention_record`
+    decision that shows `billing`), or when the second answers anything but the
+    `pair_invalid` two addresses naming no record get: either would tell B's admin that
+    A's record exists."""
+    from tests.integration.test_entity_suggestions import BILLING, seed_record, token
+
+    org, tag = unique_org("leak-entity-decide"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"dec-a-{tag}", f"dec-b-{tag}"
+    secret, hidden = f"entity:service/secret-{tag}", f"entity:service/hidden-{tag}"
+    seed_record(ch_client, org, ns_a, f"secret-{tag}", f"hidden-{tag}")
+    seed_record(ch_client, org, ns_b)
+    admin_b = token(mint_test_token, org, ns_b, "admin")
+
+    def decide(entity: str, other: str, **body: Any) -> tuple[int, str, dict[str, Any]]:
+        r = _post(
+            control_plane_url,
+            admin_b,
+            "entity.decide",
+            {
+                "org": org,
+                "namespace": ns_b,
+                "decision": "same",
+                "entity": entity,
+                "other": other,
+                **body,
+            },
+        )
+        text = r.text
+        for value in (r.headers.get("X-Request-ID", ""), entity, other):
+            text = text.replace(value, "<id>")
+        return r.status_code, text, r.json()
+
+    none = f"entity:service/none-{tag}"
+    theirs, absent = decide(secret, BILLING), decide(none, BILLING)
+    assert theirs[0] == 200, theirs
+    assert theirs[:2] == absent[:2]
+    commit = {"dry_run": False, "reason": "one service"}
+    made = [decide(a, BILLING, **commit)[2]["address_decision"] for a in (secret, none)]
+    assert [(d["decision"], d["pair_kind"], d["keep"]) for d in made] == [
+        ("same", "mention_record", BILLING)
+    ] * 2
+    both, neither = decide(secret, hidden), decide(none, f"entity:service/none2-{tag}")
+    assert both[0] == 422 and both[2]["detail"]["reason"] == "pair_invalid", both
+    assert both[:2] == neither[:2]
+
+
+async def test_an_entity_dry_run_counts_only_the_mentions_the_admin_reads(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Three items of namespace B and 1,001 items of namespace A mention one entity
+    address; A's links come first in the link table's key order. B's admin dry-runs a
+    `same` of the address and B's record in B. Fails when the read lets A's mentions in,
+    where they would fill it, hide B's and move the count, or when the answer says the
+    read was cut: it must count B's three mentions and say nothing of A's."""
+    from server.knowledge.domain.addresses import key
+    from server.knowledge.domain.item_links import LINK_TABLE
+    from server.memory.app.entity_address_decide import MENTIONS_READ
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+    from tests.integration.test_entity_suggestions import (
+        BILLING,
+        mention_rows,
+        seed_record,
+        token,
+    )
+
+    org, tag = unique_org("leak-entity-dry"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"dry-a-{tag}", f"dry-b-{tag}"
+    pay = f"entity:service/pay-{tag}"
+    half = 1 << 63
+
+    def owners(prefix: str, n: int, *, upper: bool) -> list[str]:
+        """`n` item addresses whose keys sit in the upper or the lower half of the key
+        space, so every one of the lower half sorts before every one of the upper."""
+        found: list[str] = []
+        for i in range(100_000):
+            uri = f"https://docs.example.com/acme/{prefix}-{tag}-{i}"
+            if (key(org, uri) >= half) is upper:
+                found.append(uri)
+                if len(found) == n:
+                    return found
+        raise AssertionError("no addresses in that half")
+
+    readable, unreadable = owners("b", 3, upper=True), owners("a", MENTIONS_READ, upper=False)
+    seed_record(ch_client, org, ns_a)
+    seed_record(ch_client, org, ns_b)
+    async with process_stores(control_plane_url) as ch:
+        for uri in readable:
+            await _mirrored_copy.document(org, ns_b, uri, f"notes {tag}", title="notes")
+        await ch.insert(
+            LINK_TABLE,
+            mention_rows(org, ns_b, pay, readable) + mention_rows(org, ns_a, pay, unreadable),
+        )
+    admin_b = token(mint_test_token, org, ns_b, "admin")
+
+    def dry_run() -> dict[str, Any] | None:
+        r = _post(
+            control_plane_url,
+            admin_b,
+            "entity.decide",
+            {"org": org, "namespace": ns_b, "decision": "same", "entity": pay, "other": BILLING},
+        )
+        assert r.status_code == 200, r.text[:300]
+        body = dict(r.json())
+        return body if body["re_resolved_total"] == 3 else None
+
+    got = wait_until(dry_run, description="the dry run counting B's three mentions")
+    assert got["re_resolved_capped"] is False, got
+    assert sorted((m["namespace"], m["item"]) for m in got["re_resolved"]) == [
+        (ns_b, uri) for uri in sorted(readable)
+    ]
+    assert ns_a not in json.dumps(got)

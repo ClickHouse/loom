@@ -10,8 +10,9 @@ namespace; the [tables](#tables-and-keys) a link, an alias, a facet value and a
 derivation record are stored in; the [addresses](#addresses) and address keys they name;
 how `knowledge.get` [reads an item's links](#reading-links); the typed
 [facets](#facets) a source profile reads of its items; the
-[target checks](#target-checks) that record whether each link's target resolves; and how
-[erasure](#erasure) and a privacy purge remove them.
+[target checks](#target-checks) that record whether each link's target resolves, and the
+[report of unresolved references](#coverage-unresolved-references) a namespace admin reads
+of them; and how [erasure](#erasure) and a privacy purge remove them.
 
 Reference rules are pure code with no I/O and no settings: a caller hands
 `server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
@@ -1586,6 +1587,65 @@ the pure document-set filter cannot import that module. Every statement of a req
 binds the same lists, so their terms are rendered once and kept for the last few
 requests.
 
+### Authority in cause ranking
+
+`code.bisect_candidates` with an `issue_number` takes the issue's causes from its
+`caused_by` links (`server/code/app/bisect_causes.py`), read at the keys of the issue's
+address: the address, its lookup forms and the aliases of the item stored at it in the
+tracker namespace. The scope is that of a links read addressed to the tracker namespace,
+whose row names the issue. A `node_links` read with `authority_terms(scope, "all")`, in
+which a downgraded row counts as a lead, as a fetch with `authority: all` shows it, pages
+through the rows until it holds more than 64 links or the rows end. A read cut short
+keeps its first 65 links in key order, so leads at the issue could cut a strong link
+out of it: only then does a second read take the strong links alone, with
+`authority_terms(scope, "strong")`. The issue seeds the reads as an address, not as a
+served item, so the owner of every link is checked: a link whose owner the caller cannot
+read is dropped and counted nowhere. The reads share the bisect's budget
+(`LOOM_TRACKER_LIVE_BISECT_BUDGET_MS`, or less when the call's deadline is nearer, and
+none when too little of it is left); past it, or on an error, the causes are the
+tracker's edges alone, and a cut by the deadline is named `cause_links` in
+`partial_reason`. A record that already names the introducing commit is answered
+without them, unless the call re-scans.
+
+The reads keep each other end as stored (`ends="stored"`): a pull request usually lives
+in the tracker and need not be a stored document, which a resolved read would drop. An
+end counts when its path is `/<owner>/<repo>/pull/<n>` for one of the tracker's
+repositories, at the strongest authority of its links, and only once the tracker
+answers its `repo#number` as a pull request row under the authorized tracker namespace,
+so another repository's row of the same number neither stands in for it nor drops it.
+The tracker's edges are those of the issue's own `repo#number`, not of another
+repository's item of the same number. One row read asks at most 64 refs, strong links'
+first, then the tracker's edges', then the leads of links; any other end is used
+nowhere. The causes are keyed by number: of two repositories' pull requests of one
+number, the first asked is kept. A scanned candidate is a cause's pull request when it
+has the web address of the cause's tracker row, compared ignoring case, so another
+repository's pull request of the same number in the scanned pool is neither marked nor
+taken for it.
+
+- **A strong link** names the culprit: its pull requests, at most 8, are the candidates,
+  scored 3.0, the scan is not run and the verdict is `graph_named`. On a re-scan the scan
+  runs, and a pull request a strong link names is marked `named_by: caused_by_edge`
+  where it ranks or, when the scan did not reach it, appended at 0.0 whatever its merge
+  time: it is the record's claim the re-scan checks. As no scan hit, it never turns
+  `no_candidates` into `candidates`.
+- **A lead**, a link no trusted asserter wrote or a tracker `caused_by` edge, which
+  carries no provenance, names no culprit and does not stop the fix candidate's read.
+  The scan runs, and once its ranking stages have ordered the pool, each pull request a
+  lead names, at most 8, is marked `named_by: caused_by_lead`. It keeps its scan score
+  and is placed below the candidates the pool's order ties it with: its neighbours of
+  the same demotion tier and the same fused score or, unfused, the same score with the
+  symbol bonus. A place a later stage gave on other evidence (a later pull request's
+  cause statement, the fix's blame, the rerank) is kept. A lead the scan did not reach
+  is appended at 0.0 only when the tracker holds it as merged at a known time no later
+  than the report and inside the bounds the scan holds its own candidates to: a release
+  of the scanned range or, with none, a merge inside the scan's time window. With
+  neither, as when no failing version is known and no scan runs, the report alone
+  bounds it. As no scan hit, it never turns `no_candidates` into `candidates`.
+
+A machine block's `caused_by` link is strong only when its author is listed and a trust
+entry matches ([machine blocks](#machine-blocks-and-boilerplate)), so a block by any
+other account is a lead, and it never skips the scan.
+
 ### Re-deriving after a profile change
 
 The `knowledge_item_derive` worker (`server/knowledge/app/item_derive.py`) derives a
@@ -2150,6 +2210,60 @@ erasure or an unreadable profile held back, the rows the fence withdrew and the 
 used in its outcome, and the metrics `loom.link_target_checks` and
 `loom.links.unresolved_ratio` ([telemetry](../features/observability/telemetry.md)).
 
+## Coverage: unresolved references
+
+`knowledge.source.list` with `unresolved: true` gives a namespace admin each source's
+report of the links its items assert whose target the admin cannot read
+(`link_checks.fill_unresolved`, statements in `server/knowledge/store/link_checks.py`):
+
+| Field          | Meaning                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `links`        | the source's links the worker has checked                                                                                       |
+| `unresolved`   | those whose target no namespace the admin reads holds                                                                           |
+| `unresolvable` | those in a scheme the source declares unresolvable, counted apart and never looked up                                           |
+| `groups`       | by relation, scheme and container, the most unresolved first, 50 at most, each with its counts                                  |
+| `truncated`    | the source has more groups than `groups` lists; the totals count them all                                                       |
+| `checked_at`   | when the worker last ended a recheck lap of the namespace; null before its first lap ends and for a source with no checked link |
+| `complete`     | false while the worker's first walk of the namespace's links runs                                                               |
+
+**Reach.** A target counts as resolved only when a namespace the admin reads holds it. The
+holder namespaces any check row of the namespace names, 1,000 at most, and the admin's
+own namespace are each judged once with the admin's viewer grant; a grant that cannot be
+verified counts as unread and is noted `identity: unresolved_reach_unverified`. A target
+held only outside the admin's reach counts as unresolved, and so does one only a mirror
+or another reserved namespace holds, since a check row never names those. The report
+names nothing of the holding item: no title, no namespace, no address but the link's own.
+
+**Samples.** A group lists up to `knowledge_unresolved_samples_max` distinct target
+addresses of its unresolved links (20 by default, 0 to 200, 0 for none), sorted. Five
+links to one missing item count 5 and give one sample. Each sample is an address a link
+in the admin's own namespace names. A group with more than 200 distinct unresolved
+addresses lists some of them, sorted, and can list others on the next read.
+
+**Freshness.** The report reads the check rows as the worker last wrote them: an
+unresolved target found later leaves the report when the recheck rotation next reaches
+it, and a link written after the first walk appears within a pass or so. A target removed
+after its link resolved counts again only when that link is next written. `complete` and
+`checked_at` read the worker's cursor of the namespace on every list, so `complete` turns
+true on the first list after the first walk ends; while it is false, links not checked
+yet are in no count and an empty report does not mean every link resolves. `checked_at`
+is the end of the rotation's last lap, the same for every source and every caller: the
+check time of a row moves only when the row is looked up again, which happens to a target
+no namespace holds and never to one held only outside the admin's reach, so the report
+reads no row's own. The holder namespaces are cached a minute per namespace for every
+caller. The report is cached a minute per namespace, set of sources, set of readable
+namespaces, sample count, `complete` and `checked_at`, each read before the report: two
+admins with different reach never share an answer, and counts read before the first walk
+or a lap ended are never served as complete or with that lap's time. Lists that miss the
+cache with the same key at once share one read.
+
+**Who sees it.** A caller who is not a namespace admin gets the plain list, with no
+`unresolved` key on any entry, and the answer's `applied` names the field
+(`{field: "unresolved", requested: true, served: false, reason: "admin_only"}`); that
+costs one admin check. A mirrored source has no check rows and no report. A server a
+release behind answers the plain list and names `unresolved` in `ignored_args`, which the
+SDKs raise as their not-applied error.
+
 ## Erasure
 
 The census lists all nine tables, so the residue check reads each one
@@ -2409,6 +2523,8 @@ build writes is erased by this one.
 - A walk goes on only through items the reader reads, and serves each node and each
   link once across the pages of one read.
 - Every link read takes its authority from `authority_terms`, in the statement.
+- An unresolved-reference report counts a target resolved only where the admin reads a
+  namespace that holds it, and names nothing of the holding item.
 
 ## Related
 

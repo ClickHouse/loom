@@ -13,10 +13,11 @@ command says so on standard error.
 
 Without `--kind` the command prints each kind `namespace.worklist` read for you that has
 something waiting, in the server's fixed order, on three lines: its name, how many things
-of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,
-on how many changed upstream keys, for `names_replaced`, on how many replaced decisions
-or, for `conflict`, in how many open conflicts, and the role and the operation that settle
-it; why its rows wait; and the command to run next.
+of it wait (`at least N` when the read stopped at a scan cap; for `entity_suggestion`,
+`N open in K kinds`, its open suggestions across the entity kinds that hold them) and,
+for `upstream_changed`, on how many changed upstream keys, for `names_replaced`, on how
+many replaced decisions or, for `conflict`, in how many open conflicts, and the role and
+the operation that settle it; why its rows wait; and the command to run next.
 That is the command that reads one row of the kind (for `duplicate`, the listing that
 holds the ids its settling operation takes; for `link_suggestion`, the listing that holds
 the hash an accept takes; for `misleading_memory`, the listing that gives each memory's
@@ -173,6 +174,8 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "correction": ("corrections show REF --namespace {ns}", ""),
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace {ns}", ""),
+    # One entry an entity kind: its suggestions, each pair with its evidence.
+    "entity_suggestion": ("call entity.suggestions kind=REF --namespace {ns}", ""),
     "stale_term": (
         "ontology show REF --namespace {ns}",
         "; it prints what changed and the `loom ontology confirm` command with the commit to"
@@ -325,15 +328,19 @@ def _upstreams(count: object) -> str:
 def _kind_lines(
     kind: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
 ) -> list[str]:
-    """One kind: its name, its total and, under `upstream_changed`, on how many changed
-    upstream keys, under `names_replaced`, on how many replaced decisions or, under
-    `conflict`, in how many open conflicts, who settles it with
-    which operation, why its rows wait, then the command that reads one of them or, with
-    none, settles one (its own command, else `loom call` on its settling op), and why no
-    new suggestions are made when the kind says so."""
+    """One kind: its name, its total (under `entity_suggestion`, its open suggestions in how
+    many entity kinds) and, under `upstream_changed`, on how many changed upstream keys,
+    under `names_replaced`, on how many replaced decisions or, under `conflict`, in how many
+    open conflicts, who settles it with which operation, why its rows wait, then the
+    command that reads one of them or, with none, settles one (its own command, else
+    `loom call` on its settling op), and why no new suggestions are made when the kind says
+    so."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
+    if (suggested := kind.get("open_total")) is not None:
+        kinds = kind.get("total", 0)
+        total = f"{floor}{_line(suggested)} open in {_line(kinds)} kind{'' if kinds == 1 else 's'}"
     if (groups := kind.get("groups_total")) is not None:
         on = _plural(groups, "decision") if name == NAMES_REPLACED else _upstreams(groups)
         total += f" on {floor}{on}"
@@ -475,7 +482,10 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
         _reference(entry),
         # A label that repeats the reference or the target's key says nothing more.
         _line(label) if label not in (None, "", entry.get("ref"), entry.get("target_key")) else "",
-        _line(entry.get("state") or "-"),
+        # An entity kind's entry counts its open suggestions.
+        f"{_line(opened)} open"
+        if (opened := entry.get("open_count")) is not None
+        else _line(entry.get("state") or "-"),
         target,
         f"waiting {_age(entry.get('waiting_since'))}",
         _steward_cell(entry),
