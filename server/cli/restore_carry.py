@@ -351,7 +351,8 @@ _REDACTIONS = (
     "v.redaction_reason AS redaction_reason, v.redacted_at AS redacted_at, "
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
     "h.head_served AS head_served, h.head_quotes AS head_quotes, h.head_terms AS head_terms, "
-    "e.ended AS ended, e.ended_at AS ended_at, t.moved_to AS moved_to, "
+    "e.ended AS ended, e.ended_at AS ended_at, e.asked_through AS asked_through, "
+    "t.moved_to AS moved_to, "
     "t.moved_at AS moved_at "
     "FROM loom.memory_versions AS v LEFT JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
@@ -388,13 +389,17 @@ _REDACTIONS = (
 # once the handler returned. A call marks its version and the copies on the key it
 # scrubs with one time: the first row from that time on naming a version of the key
 # that holds the mark ends each of them. A row names its memory id as its caller spelled
-# it. A profile version a redaction of another memory marked has no row of its own.
+# it. A profile version a redaction of another memory marked has no row of its own. An
+# apply's row names when the record's last redaction of the key ended (`_redacted`), the
+# bound of the change requests it deleted; the store's names none.
 _REDACTION_ENDS = (
     "SELECT w.namespace AS namespace, w.agent AS agent, w.user_id AS user_id, "
     "w.session_id AS session_id, w.memory_key AS memory_key, w.memory_id AS memory_id, "
-    "w.mark AS mark, 1 AS ended, min(a.ts) AS ended_at FROM (SELECT "
+    "w.mark AS mark, 1 AS ended, min(a.ts) AS ended_at, "
+    "argMin(a.asked, a.ts) AS asked_through FROM (SELECT "
     "toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
-    "JSONExtractUInt(subject, 'version') AS v, ts FROM loom.audit_log "
+    "JSONExtractUInt(subject, 'version') AS v, ts, "
+    "JSONExtractString(subject, 'asked_through') AS asked FROM loom.audit_log "
     "WHERE org = {org:String} AND event_type = 'memory.redact') AS a INNER JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "any(redacted_at) AS mark FROM loom.memory_versions WHERE org = {org:String} "
@@ -414,10 +419,12 @@ _KEPT_HEADS = (
     "h.agent AS agent, h.user_id AS user_id, h.session_id AS session_id, "
     "h.memory_key AS memory_key, "
     "concat({{reason:String}}, '|', a.redactor) AS redaction_reason, a.at AS redacted_at, "
+    "a.asked AS asked_through, "
     "h.sha AS sha, h.served AS head_served, h.quotes AS head_quotes, h.terms AS head_terms "
     "FROM (SELECT namespace, toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
     "JSONExtractUInt(subject, 'version') AS v, max(ts) AS at, "
-    "argMax(JSONExtractString(subject, 'redacted_by'), ts) AS redactor FROM loom.audit_log "
+    "argMax(JSONExtractString(subject, 'redacted_by'), ts) AS redactor, "
+    "argMax(JSONExtractString(subject, 'asked_through'), ts) AS asked FROM loom.audit_log "
     "WHERE org = {{org:String}} AND event_type = 'memory.redact' "
     "AND JSONExtractBool(subject, 'restore_carry') GROUP BY namespace, mid, v) AS a "
     "INNER JOIN (SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
@@ -3347,7 +3354,7 @@ def _key_carries(path: Path) -> dict[str, Any]:
             histories[key] = [Version(int(v), str(sha)) for v, sha in e["key_history"]]
         if "shared" in e:
             shared[key] = [(str(k), int(v), int(after)) for k, v, after in e["shared"]]
-        ended = _naive(e["ended_at"] or e["at"])
+        ended = _naive(e.get("asked_through") or e["ended_at"] or e["at"])
         asked[key] = max(asked.get(key, ended), ended)
     return {"histories": histories, "shared": shared, "asked_through": asked}
 
@@ -3355,19 +3362,22 @@ def _key_carries(path: Path) -> dict[str, Any]:
 def _asked_through(run: _Apply, e: dict[str, Any]) -> datetime:
     """The change requests on the entry's key the store's redactions of it deleted
     (`change_requests.purge_keys`) were asked by the end of the record's last redaction of
-    the key, within the ledger's bound on the clocks' skew and a second, as the record
-    dates a redaction to the second. One asked since holds none of the removed text
-    (`change_requests.put` refuses it), and the store keeps it."""
+    the key, within `_asked_margin`. One asked since the store keeps, and so does the copy."""
+    return run.asked_through[_entry_key(e)] + _asked_margin()
+
+
+def _asked_margin() -> timedelta:
+    """The ledger's bound on the clocks' skew, and a second: the record dates a redaction
+    to the second."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
-    ended = run.asked_through.get(_entry_key(e)) or _naive(e["ended_at"] or e["at"])
-    return ended + timedelta(seconds=LEDGER_CLOCK_MARGIN_S + 1)
+    return timedelta(seconds=LEDGER_CLOCK_MARGIN_S + 1)
 
 
-def _requests_left(run: _Apply, e: dict[str, Any]) -> bool:
-    """Whether the change requests on the entry's key are its to delete: the first entry
-    of the key takes them all (`_asked_through` bounds them by the key's last redaction),
-    in the dry run as in the apply."""
+def _take_requests(run: _Apply, e: dict[str, Any]) -> bool:
+    """Take the change requests on the entry's key, and say whether they were still free:
+    the first entry of the key takes them all (`_asked_through` bounds them by the key's
+    last redaction), in the dry run as in the apply."""
     taken = ("requests", *_entry_key(e))
     left = taken not in run.taken
     run.taken.add(taken)
@@ -3840,7 +3850,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     # Scrubbed by an earlier entry's call in this run, read in a later batch, and not
     # ended by an apply's row yet.
     if redacted and not held["done"] and (org, memory_id, version) in run.scrubbed:
-        return await _scrubbed_with_earlier(e)
+        return await _scrubbed_with_earlier(run, e)
     again = _scrub_again(run, e, held)
     if not again and redacted:
         await _keep_history(run, e, held)
@@ -3862,7 +3872,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         run.redactions.add(_call(e))
         run.cleared_keys.add((org, str(e["memory_key"])))  # the call deletes its caches
         run.taken.update(_taken_by(e))  # and scrubs what its key and text select
-        _requests_left(run, e)  # and the change requests on the key
+        _take_requests(run, e)  # and the change requests on the key
         await _call_takes(run, e, held)  # and the records and shared copies it reaches
         return WOULD
     # Read again: a redaction an earlier entry ran scrubbed its copies on the key too. The
@@ -3872,7 +3882,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if target is None:
         return _NOT_HELD
     if target.redacted_at is not None and not again and (org, memory_id, version) in run.scrubbed:
-        return await _scrubbed_with_earlier(e)
+        return await _scrubbed_with_earlier(run, e)
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
     used: set[tuple[str, int]] = set()  # the shared copies the call takes
     out, copies = await redact_version_with_copies(
@@ -3892,7 +3902,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         shared_used=used,
         requests_through=_asked_through(run, e),
     )
-    _requests_left(run, e)  # the call deleted the key's
+    _take_requests(run, e)  # the call deleted the key's
     _take_shared(run, used, e)
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
@@ -3904,7 +3914,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     run.cleared_keys.add((org, target.memory_key))  # the call deleted its caches
     run.taken.update(_taken_by(e))  # and scrubbed what its key and text select
     await _keep_history(run, e, held, target)
-    await _redacted(e, run.shared.get(_entry_key(e), []))
+    await _redacted(run, e, run.shared.get(_entry_key(e), []))
     return ISSUED
 
 
@@ -3943,8 +3953,8 @@ async def _scrub_beside(
     key the record names as the store's redaction scrubbed are scrubbed whatever the head
     keeps (`scrub_recorded_shared`): the store's head is no promotion. The cached answers
     and precedents of the key and of those copies' keys, and the change requests on the
-    key the store's redactions of it deleted (`_asked_through`), which `memory.redact`
-    deleted, are deleted with none of those left: a copy holds those of its backup. The version's
+    key the store's redactions of it deleted (`_asked_through`), go with none of those
+    left: a copy holds those of its backup. The version's
     `memory.redact` row, naming those shared copies, is written before the head's rows,
     which a run again reads: a repeated row is harmless, a missing one is not, and a later
     export carries the head and the copies by it (`_KEPT_HEADS`, `_APPLY_SHARED`). A run
@@ -3981,7 +3991,7 @@ async def _scrub_beside(
     for cache_key in cached:
         removed = await _key_caches(run, org, cache_key, count=True) or removed
     through = _asked_through(run, e)
-    asked = _requests_left(run, e) and await purge_change_requests(
+    asked = _take_requests(run, e) and await purge_change_requests(
         key, apply=False, through=through, ch=run.ch
     )
     if held["applied"] and not (quotes or terms or records or removed or shared or asked):
@@ -3992,7 +4002,7 @@ async def _scrub_beside(
     async with redaction_removal(org, target, memory_id, version):
         for cache_key in cached:
             await _key_caches(run, org, cache_key)
-        await _redacted(e, bounds)
+        await _redacted(run, e, bounds)
         if shared:
             await scrub_recorded_shared(entry, sha, apply=True, carried=shared_left, bounds=bounds)
         if asked:
@@ -4055,7 +4065,7 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
             run.taken.update(_taken_by(e))
             _take_shared(run, used, e)
         found = await _absent_records(run, e) or found
-        if _requests_left(run, e):
+        if _take_requests(run, e):
             through = _asked_through(run, e)
             asked = await purge_change_requests(
                 _entry_key(e), apply=run.apply, through=through, ch=run.ch
@@ -4064,7 +4074,7 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
         for key in [memory_key, *sorted(keys - {memory_key})]:
             found = await _key_caches(run, org, key) or found
     if run.apply:
-        await _redacted(e)  # the redaction ended: a later run finds the version redacted
+        await _redacted(run, e)  # the redaction ended: a later run finds it redacted
     return f"{ISSUED if run.apply else WOULD}, {_KEY_ROWS if found else _ROW_ONLY}"
 
 
@@ -4289,32 +4299,38 @@ def _listed_as_copy(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> boo
     return not held["head"] and is_content_hash(str(e["sha"])) and _call(e) in run.redactions
 
 
-async def _scrubbed_with_earlier(e: dict[str, Any]) -> str:
+async def _scrubbed_with_earlier(run: _Apply, e: dict[str, Any]) -> str:
     """A version an earlier entry's call in this run marked, a copy on its key or a
     profile version built from its memory: its row ends it, as a call's own does. A call
     that failed once it marked is run again for its own entry, which reaches the rows it
     marked again."""
-    await _redacted(e)
+    await _redacted(run, e)
     return SCRUBBED_WITH
 
 
-async def _redacted(e: dict[str, Any], shared: Sequence[Sequence[Any]] = ()) -> None:
+async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[Any]] = ()) -> None:
     """The `memory.redact` row of the entry's version. Strict: the row says the
     redaction ended, and a second apply trusts it. With the `shared` copies the record
     carried for its key, and the key they were promoted from, which an export of the copy
     reads (`_APPLY_SHARED`): a backup that copied the shared tables before the promotion
-    holds no row of them, and the version's own history row names none. The audit log
-    keeps the row for its retention, forever by default."""
+    holds no row of them, and the version's own history row names none. And when the
+    record's last redaction of the key ended (`asked_through`), which bounds the change
+    requests the apply deleted: an export of the copy dates the entry by the row, and
+    reads that time from it (`_REDACTION_ENDS`, `_KEPT_HEADS`). The audit log keeps the
+    row for its retention, forever by default."""
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.domain.promotion_source import promotion_source
 
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
     where = {c: e[c] for c in ("org", "memory_id", "version")}
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
-    more = None
+    more: dict[str, Any] = {"asked_through": _when(run.asked_through[_entry_key(e)])}
     if shared:
         source = promotion_source(*_entry_key(e))
-        more = {"shared_source": source, "shared": [[str(k), int(v), int(n)] for k, v, n in shared]}
+        more |= {
+            "shared_source": source,
+            "shared": [[str(k), int(v), int(n)] for k, v, n in shared],
+        }
     org, namespace = str(e["org"]), str(e["namespace"])
     await _audit("memory.redact", org, namespace, input_obj, strict=True, more=more)
 

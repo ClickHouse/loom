@@ -1981,8 +1981,9 @@ answers and precedents of the key and of those copies' keys. When the copy's hea
 same text, the head stays, and so do the suggestions and the shared copies of that text,
 but those the file names, which go. Every path takes the change requests on the key that
 the store's redactions of it deleted: those asked by the end of the file's last redaction
-of the key, within a minute's bound on the clocks' skew. A request asked since holds none
-of the removed text, and the store keeps it. Before it scrubs them, the apply writes the version's history
+of the key, within a minute's bound on the clocks' skew. The store keeps a request asked
+since, and so does the copy. An apply's own `memory.redact` row names that end, so a file
+exported from the copy bounds them by it, not by the apply's time. Before it scrubs them, the apply writes the version's history
 row as the redaction leaves it, with the version's hash and the redaction's time and
 reason, naming in its trace the record schemas of the version's typed records and the
 shared copies of its key the file names, with the store's next shared version of each,

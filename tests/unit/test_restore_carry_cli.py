@@ -667,12 +667,14 @@ class _Copy:
         self.tombstones: list[tuple[Any, ...]] = []
         self.swept: list[str] = []
         self.redacted: list[tuple[Any, ...]] = []
-        # The (agent, user_id, session_id, memory_key) whose change requests the copy holds.
-        self.requests: set[tuple[str, ...]] = set()
+        # When each change request the copy holds was asked, by the (agent, user_id,
+        # session_id, memory_key) it is on.
+        self.requests: dict[tuple[str, ...], list[datetime]] = {}
 
         def requests_held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            asked = {tuple(map(str, k)) for k in params["keys"]}
-            return [{"held": 1}] if asked & self.requests else []
+            keys = {tuple(map(str, k)) for k in params["keys"]}
+            held = (at for k in keys for at in self.requests.get(k, []))
+            return [{"held": 1}] if any(at <= params["through"] for at in held) else []
 
         ch.on("SELECT 1 AS held FROM loom.memory_change_requests", requests_held)
 
@@ -3218,7 +3220,7 @@ def test_the_copy_s_head_kept_loses_the_change_requests_the_store_s_redaction_de
 
     ch = RecordingCH().on("FROM loom.memory FINAL", heads)
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
-    copy.requests = {("a", "u1", "-", "k")}
+    copy.requests = {("a", "u1", "-", "k"): [AFTER.replace(tzinfo=None)]}
     entry = _redaction(AFTER) | {"head_keeps": 1}
     target = SimpleNamespace(
         memory_id=entry["memory_id"],
@@ -3725,6 +3727,53 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     # This copy's reads do not see the rows it kept: each apply keeps them again.
     assert len(copy.absent) == 4 and len(copy.audits) == 4 and copy.issued == []
     assert len(copy.redacted) == 4
+
+
+def test_a_version_the_copy_lacks_takes_the_key_s_change_requests_once_by_its_last_redaction(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two redactions of versions the copy lacks, of one key: the first entry takes the
+    key's change requests, those asked by the end of the later redaction within the clocks'
+    bound, and the second finds them taken, in the dry run as in the apply. One asked past
+    the bound stays, as the store keeps it. Each `memory.redact` row the apply writes names
+    the later end, which an export of the copy bounds the requests by."""
+    import server.memory.store as memory_repo
+
+    async def none(*_: Any, **__: Any) -> int:
+        return 0
+
+    for name in (
+        "delete_llm_response_cache_by_key",
+        "delete_code_answers_by_key",
+        "delete_ask_precedents_by_key",
+    ):
+        monkeypatch.setattr(memory_repo, name, none)
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND (memory_id, version) IN", [])))
+    later = AFTER + timedelta(seconds=30)
+    through = later.replace(tzinfo=None) + _ASKED_MARGIN
+    asked = [AFTER.replace(tzinfo=None), through + timedelta(seconds=1)]
+    copy.requests = {("a", "u1", "-", "k"): asked}
+    entry = _redaction(AFTER)
+    path = _record(tmp_path, entry, entry | {"version": 5, "at": _iso(later)})
+    first, second = f"v4 at {_iso(AFTER)}: ", f"v5 at {_iso(later)}: "
+
+    def requests(kind: str) -> list[dict[str, Any]]:
+        return [
+            c.params
+            for c in copy.ch.calls
+            if c.kind == kind and "loom.memory_change_requests" in c.sql
+        ]
+
+    for apply in (False, True):
+        assert _run(path, apply=apply, ch=copy.ch) == 0
+        out = capsys.readouterr().out
+        status = "issued" if apply else "would issue"
+        assert f"{first}{status}, {restore_carry._KEY_ROWS}\n" in out
+        assert f"{second}{status}, {restore_carry._ROW_ONLY}\n" in out
+    assert [p["through"] for p in requests("query_all")] == [through] * 2
+    ((deleted),) = requests("execute")
+    assert (deleted["keys"], deleted["through"]) == ([("a", "u1", "-", "k")], through)
+    assert [a["subject"]["asked_through"] for op, a in copy.audits] == [_iso(later)] * 2
 
 
 def test_a_record_of_a_copy_carries_a_redaction_an_apply_kept_of_a_version_it_lacked(

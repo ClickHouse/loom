@@ -2546,9 +2546,14 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     if case == "rewritten":  # the store's head holds the version's text again, unshared
         await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     assert not shared_held() and not asked_held()  # the store's scrub
-    # Asked well past the redaction's end, of other text: the store keeps it, and so does a
-    # backup that copied the table after the redaction, as this one did too.
-    later = request("a fresh text", "later", naive_utc_now() + timedelta(minutes=5))
+    # Asked past the redaction's end and its clocks' bound, cut to a second here, and
+    # before the first apply: the store keeps it, and a backup that copied the table after
+    # the redaction holds it, as this one does too. A record of the applied copy bounds
+    # the requests by the store's redaction, which its `memory.redact` row names, not by
+    # the apply's time.
+    monkeypatch.setattr(restore_carry, "_asked_margin", lambda: timedelta(seconds=1))
+    await asyncio.sleep(2.1)
+    later = request("a fresh text", "later", naive_utc_now())
     await change_requests.put([later], ch=store)
     asked_late = _rows(ch_client, o.org, "memory_change_requests")
     asked_early = backup["memory_change_requests"]

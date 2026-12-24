@@ -261,11 +261,11 @@ async def held_on_keys(
     namespace: str,
     keys: Collection[KeyInNamespace],
     *,
-    through: datetime | None = None,
+    through: datetime,
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether a request or a decision on the memories at `keys` is stored, which
-    `purge_keys` deletes, asked by `through` when given."""
+    """Whether a request or a decision on the memories at `keys` asked by `through` is
+    stored, which `purge_keys` with that bound deletes."""
     where, params = _keys_where(org, namespace, keys, through)
     rows = await (ch or _default_client()).query_all(
         f"SELECT 1 AS held FROM loom.memory_change_requests WHERE {where} LIMIT 1", params=params
@@ -285,7 +285,7 @@ async def purge_keys(
     replica: a request may quote the text that was removed. By key and not by id: a key
     written again after a delete takes a new id. With `through`, those asked by then alone
     (a decision is dated by its change's last ask): `loom restore-carry` deletes what a
-    redaction deleted, and a request asked since holds none of the removed text (`put`)."""
+    redaction deleted, and the store keeps a request asked since."""
     where, params = _keys_where(org, namespace, keys, through)
     await (ch or _default_client()).execute(
         f"DELETE FROM loom.memory_change_requests WHERE {where}"
