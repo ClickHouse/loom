@@ -792,6 +792,9 @@ in ClickHouse as before.
     restore the applied reconcile runs with N and ends before an N-1 process starts, and
     a delivery parked with that text is removed, not retried
     ([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
+    N's publication also parks again, whatever the records hold, a delivery that carries
+    that text, and the holds of N's reconcile leave it as it is, so the reconcile of a
+    ClickHouse restore runs with N too.
     N
     refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
     authority (unset it first, step 2) and puts no namespace retention TTL on
@@ -19265,7 +19268,53 @@ in ClickHouse as before.
      `tests/unit/test_memory_expiry.py` and `tests/unit/test_projection_repair_jobs.py`
      check N's side; the mixed-version gate does not check this rule.
 
-805. **The class of the text the graph, digest, trace and write answers serve** (migration
+805. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
+     `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
+     echo in both answers, `source_class` on `memory.clean_up`'s rows). N classes as
+     content the free text a writer sent that each serves, `memory.changes`'
+     `source_trace` and `memory.clean_up`'s `source_ref`, as `memory.get` and
+     `memory.history` class their `source_trace`. So on N each op reads for the audience
+     its field, the `X-Loom-Audience` header or the token's `aud_principal` claim names,
+     serves under it only the rows of no one user, and echoes it (rule 660); it records
+     the namespace among its run's reads, refuses a bot that must name an audience and
+     names none (rule 666), and refuses a grants-only bot in the words of a namespace
+     that does not exist. N binds a `memory.changes` cursor to the audience its page was
+     read for, and binds none for a read for the caller alone, as N-1 binds none: a
+     paged read for an audience whose pages land on different builds is refused 422 as a
+     cursor the op did not issue, and one for the caller alone pages across both. N's
+     `memory.changes` also leaves out of its pages and its `counts`, and N's
+     `namespace.history_coverage` out of its `changes`, a key whose head a read by key
+     would not serve (`past_time.head_verdict`, joined into the change statement) and,
+     under a speaker erasure's fence, the extractor's keys; N-1 lists and counts both. A
+     caller-alone read whose pages land on both builds takes the first page's counts on
+     a later page, so the counts can be the other build's, and a later N-1 page can list
+     a key N left out; a page cut short still names at least one key in its `cut` gap
+     whichever build counted. For a key with a head in the namespace and one in a shadow
+     the request reads, N's `bounds_and_heads` keeps the head a read by key serves
+     (`past_time._HEAD_BY_KEY`), and under the Postgres authority reads the shadow's
+     heads as well (`pg_memory.served_key_heads`), so every past-time read by key,
+     `memory.history` and N's check of a `memory.changes` page judge such a key by that
+     head. N-1 judges it by whichever head it read last, and under the Postgres
+     authority by the namespace's head alone, so on N-1 a past-time read answers a key
+     whose only head is in the shadow as one that never existed. N's `memory.clean_up`
+     rows name the copied class of their memory's head
+     (`ifc.copied_class(provenance.fenced_class(...))`, from the head the page reads
+     already), so over MCP a copied memory's `source_ref` is fenced; N-1's rows name no
+     class and serve it unfenced. N-1 answers as before: it names the new input fields
+     in `ignored_args`, reads neither the header nor the claim, and answers for the
+     caller alone with no echo, which the SDKs and `loom call` read as not applied when
+     they sent an audience; it serves a bot that names no audience, records no run read
+     for the call, and refuses a grants-only bot by the op's name. Each replica answers
+     by its own rule, and neither stores anything N-1 cannot read, so a rollback needs
+     no step. `tests/unit/test_memory_changes.py`,
+     `tests/unit/test_past_time_label_sql.py`, `tests/unit/test_past_time_read.py`,
+     `tests/unit/test_clean_up_cache.py`, `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_returns_content_audience_models.py`,
+     `tests/unit/test_applied_fields.py` and
+     `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+806. **The class of the text the graph, digest, trace and write answers serve** (migration
      `405_search_trace_query_class.sql`). N adds `loom.search_trace_log.source_class`
      (`LowCardinality(String) DEFAULT ''`) and writes there the class of each search's
      query: `asserted` for a caller's query, and for a query Loom composed from memories

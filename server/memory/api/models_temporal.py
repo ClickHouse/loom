@@ -298,7 +298,7 @@ class MemoryHistoryOutput(AudienceEcho):
 # ============================================================
 
 
-class MemoryChangesInput(ReplyResume, PerItemInput):
+class MemoryChangesInput(ReplyResume, PerItemInput, AudienceInput):
     """List the keys of a namespace that changed between two record times and how each
     changed. Each entry names the writer its newest version stores: for a `deleted`
     change that is the writer of the removed version, and the audit log names who
@@ -325,7 +325,8 @@ class MemoryChangesInput(ReplyResume, PerItemInput):
     # At most this many changes a page, in key order.
     limit: int = Field(default=500, ge=1, le=5000)
     # `next_cursor` of the page before, sent with the same `since`, `until`, `agent`,
-    # `user_id`, `session_id` and `kinds`; `limit` may differ.
+    # `user_id`, `session_id`, `kinds` and audience; `limit` may differ. One sent for
+    # another audience, or for none, is refused as not issued.
     cursor: str | None = None
 
 
@@ -358,7 +359,7 @@ class MemoryChange(BaseModel):
     # (`audit.list`) names who removed it.
     actor: str = ""
     source_class: str = ""
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     # The texts of the two versions differ. False for a change of state alone, and for a
     # row stored again with the text and status it had (by `memory.touch`, `memory.lock`
     # or `memory.verify`, for example), which is listed as `revised`.
@@ -374,15 +375,18 @@ class MemoryChange(BaseModel):
         return self
 
 
-class MemoryChangesOutput(BaseModel):
+class MemoryChangesOutput(AudienceEcho):
     # The two record times used; `until` is the first page's now when it was not sent.
     since: datetime
     until: datetime
-    # One entry a changed key, in key order.
+    # One entry a changed key, in key order. A key a read by key would not serve has
+    # none: its head is gone or hidden from the caller, stamped by an erasure, past its
+    # retention, ahead of the history or, for a `high` key, past its expiry.
     changes: list[MemoryChange]
     # How many keys changed, by kind, over the whole window, whatever `kinds` and
     # `limit` say: the same on every page, except under a retention window, where each
-    # page counts again without the keys that have passed their deadline.
+    # page counts again without the keys that have passed their deadline. A key a read
+    # by key would not serve is not counted.
     counts: dict[str, int]
     # True when more changes of the asked kinds follow this page.
     truncated: bool = False
