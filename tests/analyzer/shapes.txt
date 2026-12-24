@@ -986,6 +986,7 @@
 27a2d1797f26	DELETE FROM loom.document_drafts WHERE ((org = {org:String} AND namespace = {ns:String}) AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)})) AND ({erasure_mutation_tag:String} = {erasure_
 27a4694c4770	SELECT toString(memory_id) AS id, memory_key, version, content_sha256 FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status = ? AND user
 27aaf1ec7ff5	ALTER TABLE loom.document_blobs DELETE WHERE ((org = {org:String} AND namespace = {ns:String}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:Str
+27ad1584833c	SELECT DISTINCT namespace, sha FROM (SELECT namespace, toString(sha256) AS sha FROM loom.knowledge_uploads WHERE org = {org:String} AND user_id = {uid:String} AND namespace = {ns:String} AND expires_a
 27b43b99d5ff	SELECT pattern_id, org, namespace, scope, pattern, pattern_type FROM loom.blacklist FINAL WHERE pattern_id = {pid:UUID} AND tombstoned_at IS NULL LIMIT ?
 27b4b0aec938	SELECT count() AS n FROM loom.chunk_vector_state WHERE org = {org:String} AND namespace = {ns:String}
 27bd3bd392cc	SELECT agent, user_id, session_id, memory_key, before, rows_before, after, versions_in_window, multiIf(after.?, ?, rows_before = ?, ?, has({live:Array(String)}, after.?) AND (before.? OR last_delete >
@@ -6148,6 +6149,7 @@ f0e2041137a5	SELECT org, agent, count() AS calls, countIf(if(consumer = ?, args[
 f0f27b0a552a	DELETE FROM loom.run_state WHERE (org = {org:String} AND (user_id = {uid:String} OR actor IN {label_actors:Array(String)})) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS
 f0f828d1e6c6	SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND created_at >= now() - INTERVAL ? DAY
 f1073362f2e1	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone
+f112b7205edb	SELECT org, namespace, toString(address_sha256) AS address_sha256, toString(doc_id) AS doc_id, max(changed_at) AS purged_at FROM loom.document_removals FINAL WHERE (org, namespace, address_sha256) IN
 f11bb39c02c6	SELECT n, said, ts, [writer] AS writers, turn_text, total FROM (SELECT *, max(n) OVER () AS total FROM ( SELECT namespace, session_id, said, sha, ts, writer, turn_text, row_number() OVER (PARTITION BY
 f1524ff224eb	SELECT toString(evidence_id) AS eid, session_id, said, actor, toString(observed_at) AS observed, content, matched FROM ( WITH splitByNonAlpha(content_lc) AS words, length(arrayFilter(t -> length(t) >=
 f156cbf8d736	ALTER TABLE loom.knowledge_held_items DELETE WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)})) AND ({erasure_mutation_tag

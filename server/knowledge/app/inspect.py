@@ -13,8 +13,7 @@ documents (`inspect_living`), and the document check's findings on anchors, link
 built-from sources, near-duplicate sections and size budgets, each naming its documents
 and sections (`document_checks`; `finding` pages one of them). Nothing parses a stored
 document (`check_texts` parses the texts it is sent and answers nothing else), nothing
-calls an extractor, and nothing is written but what `knowledge.get`'s read repairs under
-the Postgres authority (below).
+calls an extractor, and nothing is written.
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -29,10 +28,10 @@ its own section too).
 Under the Postgres authority the document rows ClickHouse holds can trail the heads
 Postgres commits: `skipped` counts the namespace's commits ClickHouse does not have yet
 (owed and parked), and a listed document is kept only while `knowledge.get` serves it at
-the version read (that read drops a head an older build purged, as `knowledge.get`
-does). Either makes `listed_complete` false. The job rows can trail Postgres's jobs too:
-`skipped` counts the compared jobs ClickHouse holds older or not at all
-(`ingestions.projection`).
+the version read (that read leaves out a head whose row ClickHouse lacks, as
+`knowledge.get` does). Either makes `listed_complete` false. The job rows can trail
+Postgres's jobs too: `skipped` counts the compared jobs ClickHouse holds older or not at
+all (`ingestions.projection`).
 """
 
 from __future__ import annotations
@@ -1386,8 +1385,8 @@ class _Inspect:
         i = self.inp
         uris = [str(r["source_uri"]) for r in rows]
         # knowledge.get's own read, whole documents included (at most `sample_limit`): its
-        # newer-of rule, with the head an older build purged, is what a reader is served,
-        # and a version-only copy of that rule could drift from it.
+        # newer-of rule, which leaves out a head whose row ClickHouse lacks, is what a
+        # reader is served, and a version-only copy of that rule could drift from it.
         try:
             got = await documents_repo.get_many_by_uris(i.org, i.namespace, uris)
         except _PG_NOT_NOW as e:

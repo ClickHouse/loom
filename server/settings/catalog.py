@@ -8668,9 +8668,7 @@ class StorageSettings(BaseModel):
     # erasure holding one answers it 503 at once. It is also how long a read that judges a
     # head once it settles (a write whose commit answer was lost, a sensitivity relabel's
     # close of its owed facts, by the sweep or the projection repair) waits on each head's
-    # lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits
-    # for each lock it takes (its namespace's, its org's rows) before it leaves the head to
-    # a later read.
+    # lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering

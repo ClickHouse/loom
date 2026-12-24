@@ -292,6 +292,24 @@ async def _retire_orphans(
     return old
 
 
+async def _unpublished_head(org: str, namespace: str, read: dict[str, int]) -> str | None:
+    """Under the Postgres authority, the first source of `read` whose head, live or
+    deleted, is above the version the full read answered. `read` holds each source with
+    the version of the row the full read answered, 0 with no row: the source a single
+    delete found no live document of, and every source of a list. Such a head is one
+    ClickHouse does not hold at its version, which the full read leaves out until the
+    reconcile after a ClickHouse restore publishes it. A delete of a source with no live
+    row commits no tombstone that would refuse it, and a list retires chunks and writes
+    its record before its tombstones commit, so the delete is refused here (`HeadMoved`,
+    409) before any record or retirement. One read of the heads for the list."""
+    if not read or not pg.enabled():
+        return None
+    heads = await documents_repo.document_heads(
+        org, namespace, list(read), deleted=True, own_write=True
+    )
+    return min((u for u, head in heads.items() if head.version > read[u]), default=None)
+
+
 async def _retire_leftovers(
     org: str, namespace: str, source_uri: str, *, below: int | None = None
 ) -> int | None:
@@ -916,9 +934,11 @@ def settle_text(
 async def _settled_after_head_moved(
     org: str, namespace: str, source_uri: str
 ) -> write_outcome.Settled:
-    """The conflict of a guarded write a Postgres commit refused (`HeadMoved`): only a
-    writer that takes no claim, an older build's during a rolling upgrade, moves a head
-    under a claim holder. It names the head read now, sequentially consistent."""
+    """The conflict of a guarded write a Postgres commit refused (`HeadMoved`). A head
+    moves under a claim holder through a writer that takes no claim, an older build's
+    during a rolling upgrade; the commit also refuses a write over a head ClickHouse does
+    not hold at its version, which the full read left out. It names the head read now,
+    sequentially consistent."""
     # not served: a write's prior row; the write serves no text
     with own_write_reads():
         head = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
@@ -2372,6 +2392,13 @@ async def _delete(input: KnowledgeDeleteInput, review_route: str) -> KnowledgeDe
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
+    if not live.exists and await _unpublished_head(
+        input.org, input.namespace, {input.source_uri: doc.version if doc else 0}
+    ):
+        # A head the full read leaves out: nothing of the source is deleted or recorded.
+        if input.expected_revision is None:
+            raise HeadMoved(input.source_uri)
+        return _delete_conflict(live.current())
     if doc is None and active == 0:
         return _delete_answer(doc, deleted=False, chunks=0)
     if doc is not None and doc.superseded_at is None:
@@ -4051,6 +4078,12 @@ async def _bulk_delete(
         input.org, input.namespace, uris, include_superseded=True
     )
     existing_docs = [d for d in latest if d.superseded_at is None]
+    # Every source of the call, live ones too: a head over an older live row would
+    # refuse the tombstones only after the retirements and the record below.
+    read = dict.fromkeys(uris, 0) | {d.source_uri: d.version for d in latest}
+    if kept := await _unpublished_head(input.org, input.namespace, read):
+        # A head the full read leaves out: the call deletes and records nothing.
+        raise HeadMoved(kept)
     await document_rules.judge_all(
         review_route,
         org=input.org,

@@ -1552,7 +1552,10 @@ Upgrading to the first release after 1.4 does not roll: it is
     text stays in `loom.knowledge_heads` until the erasure runs again, and a delivery it
     left is published again by the delivery worker
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). Do it before
-    retrying a parked delivery.
+    retrying a parked delivery or running
+    `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
+    head ClickHouse holds no row of except that of a document whose privacy removal is
+    purged.
 12. A deployment of the Postgres authority that moves to a build keeping knowledge
     ingestion jobs (`005_knowledge_jobs.sql`) or the dataset catalog
     (`007_knowledge_datasets.sql`) in Postgres, a roll forward after a rollback
