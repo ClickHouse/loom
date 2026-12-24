@@ -1728,6 +1728,35 @@ pull request that changes the gate runs `--self-check` on each profile, which pl
 violation of each invariant and of the store comparison the profile checks, and passes only
 when the gate names each of them and nothing else.
 
+### Hosted rungs
+
+`--target hosted --rung <name>` runs the timeline against a Postgres-authority cell on
+hosted services, from a Job in the cell's namespace
+(`.github/workflows/fault-gate-hosted.yml`, dispatch only). The rung's row in
+`scripts/gates/testsupport/fault_gate/rungs.py` holds the load it offers, each figure with
+its source: a cell's design peak, 694 searches, 694 gets and 347 writes a second over 500
+orgs ([sizing a cell's web
+tier](../operations/cell-administration.md#size-a-cells-web-tier)). It also holds the
+oracle's budget and the job timeout, each from a timed run of the rung; the gate refuses a
+rung without them. Setup waits until the deliveries owed stop growing at that load, and each
+quiesce is bounded by 600 s plus twice the time the rung's write rate takes to produce what
+was owed when the writers stopped.
+
+The faults are the cell's own where it has them: F1 is the provider's failover call, F5 and
+F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
+embedding base URL names. The others set the fault proxy sidecars the chart's `faultProxy`
+block adds to the web and workers pods ([fault
+proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its mode.
+The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request of one
+pod stands in for a stopped process. Org deletion, compaction and the leakage file stay with
+the local profiles.
+
+At a rung's volume the oracle cannot read every row, so each check narrows. I1 reads back
+the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal.
+I2 scans only the scopes the erasures covered. For R both stores sum, per org and namespace,
+the first 64 bits of the MD5 of each head's canonical text (Postgres has no `cityHash64`),
+and the keys are compared only in the partitions whose sums differ.
+
 ## Invariants
 
 - A successful write has committed its primary rows; a failure of either fails the request.

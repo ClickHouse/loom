@@ -247,6 +247,8 @@ class Deployment:
     profile = ""
     # Postgres beside ClickHouse: the oracle reconciles the two (oracle.reconcile).
     two_stores = False
+    # A local deployment shares the runner, whose memory the run samples.
+    samples_host = True
 
     def __init__(self, run_id: str, out: Path) -> None:
         self.run_id = run_id
@@ -254,7 +256,7 @@ class Deployment:
         self.logs = out / "logs"
         self.logs.mkdir(parents=True, exist_ok=True)
         self.proxies = ProxyHost()
-        self.embedder = StubEmbedder()
+        self.embedder = self.stub_embedder()
         self.servers: dict[str, Server] = {}
         self.extras: list[Proc] = []
         self.plan_env: dict[str, str] = {}
@@ -269,8 +271,12 @@ class Deployment:
             "window_s": 0.0,
         }
         self.peak_gb = 0.0
-        self._sampling = True
-        threading.Thread(target=self._sample_memory, daemon=True).start()
+        self._sampling = self.samples_host
+        if self.samples_host:
+            threading.Thread(target=self._sample_memory, daemon=True).start()
+
+    def stub_embedder(self) -> StubEmbedder:
+        return StubEmbedder()
 
     # -- environment ----------------------------------------------------------------------
 

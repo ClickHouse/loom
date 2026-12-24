@@ -1,6 +1,7 @@
 """The fault gate's workload: four orgs that share namespace names, user ids, session ids
-and memory keys, writers and readers at about 20 requests a second each, the preload, the
-erasures and the reads after a quiesce. Every request lands in the ledger with its send
+and memory keys, writers and readers at about 20 requests a second each (a hosted rung's
+orgs and rates instead, rungs.py), the preload, the erasures and the reads after a
+quiesce. Every request lands in the ledger with its send
 and answer times, which the oracle judges.
 
 Every written text carries its own sentinel `fg:<org>:<write id>`. The ledger's times are
@@ -60,14 +61,14 @@ class Answer:
         return f"{said} ({self.error})" if self.error else said
 
 
-def sign_as_the_servers() -> None:
+def sign_as_the_servers(root: str = schedule.JWT_SECRET) -> None:
     """This process signs as kid `default` under the root the servers verify that kid with
-    (schedule.JWT_SECRET), not under its own settings' secret. The gate calls it once, at
-    its start."""
+    (schedule.JWT_SECRET locally, the cell's at a hosted rung), not under its own settings'
+    secret. The gate calls it once, at its start."""
     from server.auth import keyring
     from server.settings import settings
 
-    settings.jwt_secret = schedule.JWT_SECRET
+    settings.jwt_secret = root
     keyring.sign_with_root_only()
 
 
@@ -196,10 +197,22 @@ def _short(body: Any) -> bool:
 class Workload:
     """The writers, readers, erasures and admin changes, over servers A, B and C."""
 
-    def __init__(self, seed: int, urls: Mapping[str, str], out: Path) -> None:
+    def __init__(
+        self,
+        seed: int,
+        urls: Mapping[str, str],
+        out: Path,
+        *,
+        orgs: tuple[str, ...] = schedule.ORGS,
+        rates: Mapping[str, Mapping[str, float]] | None = None,
+    ) -> None:
         self.seed = seed
         self.urls = dict(urls)
         self.out = out
+        self.orgs = orgs
+        # "write" and "read" -> op -> requests a second over every org; None for the local
+        # rung's shares at WRITES_PER_S and READS_PER_S.
+        self.rates = rates
         self.ledger = Ledger()
         self.client = Client(Tokens())
         self.rng = random.Random(seed)
@@ -579,11 +592,9 @@ class Workload:
 
     def start(self) -> None:
         self.running = True
-        for org in schedule.ORGS:
-            self._tasks.append(
-                asyncio.create_task(self._loop(org, "write", WRITES_PER_S, self.write))
-            )
-            self._tasks.append(asyncio.create_task(self._loop(org, "read", READS_PER_S, self.read)))
+        for org in self.orgs:
+            self._tasks.append(asyncio.create_task(self._loop(org, "write", self.write)))
+            self._tasks.append(asyncio.create_task(self._loop(org, "read", self.read)))
         self._tasks.append(asyncio.create_task(self._probe()))
         self._tasks.append(asyncio.create_task(self._churn()))
 
@@ -598,10 +609,17 @@ class Workload:
                 break
             await asyncio.sleep(0.2)
 
+    def rate(self, kind: str) -> float:
+        """Requests a second of `kind` over every org."""
+        if self.rates is None:
+            return WRITES_PER_S if kind == "write" else READS_PER_S
+        return sum(self.rates[kind].values())
+
     async def _loop(
-        self, org: str, kind: str, rate: float, send: Callable[[schedule.Op], Awaitable[None]]
+        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[None]]
     ) -> None:
-        period = len(schedule.ORGS) / rate
+        period = len(self.orgs) / self.rate(kind)
+        rates = self.rates[kind] if self.rates is not None else None
         gate = asyncio.Semaphore(IN_FLIGHT)
         pending: set[asyncio.Task[None]] = set()
 
@@ -609,7 +627,7 @@ class Workload:
             async with gate:
                 await send(op)
 
-        for op in schedule.ops(self.seed, org, kind):
+        for op in schedule.ops(self.seed, org, kind, rates):
             if not self.running:
                 break
             if not gate.locked():
@@ -691,7 +709,7 @@ class Workload:
         """`memories` through memory.bulk_set, documents until `chunks` chunks, `turns` raw
         turns over the sessions, and two meetings an org."""
         gate = asyncio.Semaphore(8)
-        per_ns = max(1, memories // (len(schedule.ORGS) * len(schedule.NAMESPACES)))
+        per_ns = max(1, memories // (len(self.orgs) * len(schedule.NAMESPACES)))
 
         async def bulk(org: str, ns: str, start: int) -> None:
             async with gate:
@@ -702,7 +720,7 @@ class Workload:
         await asyncio.gather(
             *(
                 bulk(o, ns, s)
-                for o in schedule.ORGS
+                for o in self.orgs
                 for ns in schedule.NAMESPACES
                 for s in range(0, per_ns, 500)
             )
@@ -711,7 +729,7 @@ class Workload:
         n = 0
         while made < chunks:
             batch = []
-            for org in schedule.ORGS:
+            for org in self.orgs:
                 n += 1
                 batch.append(self._doc(org, schedule.NAMESPACES[n % 4], f"doc-{n}", gate))
             made += sum(await asyncio.gather(*batch))
@@ -729,8 +747,8 @@ class Workload:
                         "t",
                     )
                 )
-                for org in schedule.ORGS
-                for i in range(turns // len(schedule.ORGS))
+                for org in self.orgs
+                for i in range(max(1, turns // len(self.orgs)))
             )
         )
         plan = self._meetings()
@@ -751,7 +769,8 @@ class Workload:
                         answered=time.time(),
                     )
                 )
-        return {"memories": per_ns * 16, "chunks": made, "documents": n, "meetings": len(uris)}
+        memories = per_ns * len(self.orgs) * len(schedule.NAMESPACES)
+        return {"memories": memories, "chunks": made, "documents": n, "meetings": len(uris)}
 
     async def _doc(self, org: str, ns: str, key: str, gate: asyncio.Semaphore) -> int:
         async with gate:
@@ -797,13 +816,13 @@ class Workload:
     # -- reads after a quiesce --------------------------------------------------------------
 
     async def readback(
-        self, deleted: set[str]
+        self, deleted: set[str], writes: list[Write] | None = None
     ) -> tuple[dict[Ident, ReadBack], dict[tuple[str, str, str], ReadBack]]:
-        """Every memory key the ledger wrote through memory.bulk_get (1,000 a call), and
-        every document through knowledge.get, through server A."""
+        """Every memory key `writes` (default: the ledger's) wrote through memory.bulk_get
+        (1,000 a call), and every document through knowledge.get, through server A."""
         by_scope: dict[tuple[str, str, str, str, str], set[str]] = defaultdict(set)
         docs: set[tuple[str, str, str]] = set()
-        for w in self.ledger.writes:
+        for w in self.ledger.writes if writes is None else writes:
             if w.org in deleted:
                 continue
             if w.op in oracle.MEMORY_WRITES:

@@ -106,14 +106,22 @@ class Runner:
                 await getattr(self, f"until_{step.after}")()
             if step.opens:
                 self.marks.append((step.opens, "open", time.time()))
+                await self.opened(step.opens)
             await getattr(self, step.name)(**step.args)
             if step.closes:
                 self.marks.append((step.closes, "heal", time.time()))
+                await self.healed(step.closes)
         self.wl.churn = False
         took = (time.monotonic() - start) / 60
         self.report.setdefault("phases", {})[phase.name] = round(took, 2)
         if phase.budget_min and took > phase.budget_min:
             self.report["overruns"].append(f"{phase.name}: {took:.1f} min of {phase.budget_min}")
+
+    async def opened(self, fault: str) -> None:
+        """Called as `fault` opens, before the step that starts it."""
+
+    async def healed(self, fault: str) -> None:
+        """Called once the step that heals `fault` ended."""
 
     # -- events -----------------------------------------------------------------------------
 

@@ -1,5 +1,8 @@
 """The fault proxy's `delay` and `switch` modes over loopback sockets, and its Postgres
-tap, which the fault gate's F2, F1 and F6 use (tests/integration/_fault_proxy.py).
+tap, which the fault gate's F2, F1 and F6 use (tests/integration/_fault_proxy.py); its
+resolver, which a sidecar in a hosted cell's pod dials the store's name through; and the
+sidecar (scripts/gates/fault_proxy_sidecar.py): its token, its own control port and its
+poll of the gate's control endpoint.
 
 The delays are scaled down from the gate's (requests 5 s apart under an 8 s hold) to keep
 the suite fast; what is checked is the same: each held request goes upstream its hold
@@ -8,9 +11,18 @@ after its own arrival."""
 from __future__ import annotations
 
 import asyncio
+import json
+import socket
 import struct
+import threading
 import time
+from pathlib import Path
+from typing import Any
 
+import pytest
+
+from scripts.gates import fault_proxy_sidecar
+from scripts.gates.testsupport.fault_gate.control import Control
 from tests.integration._fault_proxy import FaultProxy, _PgTap
 
 # Slack for the loop's scheduling on a busy runner.
@@ -20,14 +32,15 @@ _SLACK = 0.3
 class _Upstream:
     """A loopback server that records when each chunk arrived, and answers `ok`."""
 
-    def __init__(self) -> None:
+    def __init__(self, host: str = "127.0.0.1") -> None:
+        self.host = host
         self.arrivals: list[tuple[float, bytes]] = []
         self.connections = 0
         self.port = 0
         self._server: asyncio.AbstractServer | None = None
 
-    async def start(self) -> None:
-        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+    async def start(self, port: int = 0) -> None:
+        self._server = await asyncio.start_server(self._serve, self.host, port)
         self.port = self._server.sockets[0].getsockname()[1]
 
     async def _serve(self, r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
@@ -206,3 +219,174 @@ def test_the_postgres_tap_records_each_held_statement_with_its_outcome() -> None
     )
     assert tap.backend(answers[:7]) == []  # a message split across reads waits for the rest
     assert tap.backend(answers[7:]) == [(fenced.decode(), "UPDATE 0")]
+
+
+class _Nameserver:
+    """A loopback DNS server answering one A record for every name, which the test can
+    change, and counting the queries it got."""
+
+    def __init__(self, address: str) -> None:
+        self.address = address
+        self.queries: list[str] = []
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.bind(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                data, peer = self._sock.recvfrom(512)
+            except OSError:
+                return
+            labels, i = [], 12
+            while data[i]:
+                labels.append(data[i + 1 : i + 1 + data[i]].decode())
+                i += 1 + data[i]
+            question = data[12 : i + 5]
+            self.queries.append(".".join(labels))
+            header = data[:2] + struct.pack("!HHHHH", 0x8180, 1, 1, 0, 0)
+            answer = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 30, 4)
+            self._sock.sendto(header + question + answer + socket.inet_aton(self.address), peer)
+
+    def close(self) -> None:
+        self._sock.close()
+
+
+async def test_an_upstream_name_is_dialled_where_the_resolver_answers_at_each_connection() -> None:
+    """The hosts file maps `localhost` to 127.0.0.1; the resolver's answer wins, and is
+    asked again for each new connection, as a failover that moves the name needs."""
+    first = _Upstream("127.0.0.2")
+    await first.start()
+    second = _Upstream("127.0.0.3")
+    await second.start(first.port)
+    dns = _Nameserver("127.0.0.2")
+    proxy = FaultProxy("localhost", first.port, resolver=f"127.0.0.1:{dns.port}")
+    await proxy.start()
+    try:
+        w1, _ = await _send(proxy, b"one")
+        await _until(lambda: first.arrivals)
+        dns.address = "127.0.0.3"
+        w2, _ = await _send(proxy, b"two")
+        await _until(lambda: second.arrivals)
+        assert first.arrival(b"one") and all(b"two" not in d for _, d in first.arrivals)
+        assert second.arrival(b"two")
+        assert dns.queries == ["localhost", "localhost"]
+        for w in (w1, w2):
+            w.close()
+    finally:
+        await proxy.stop()
+        await first.stop()
+        await second.stop()
+        dns.close()
+
+
+def _sidecar_env(tmp_path: Path, upstream: int, **extra: str) -> dict[str, str]:
+    token = tmp_path / "token"
+    token.write_text("s3cret-token\n")
+    return {
+        "FAULT_PROXY_GROUP": "ch",
+        "FAULT_PROXY_LISTEN_PORT": "0",
+        "FAULT_PROXY_UPSTREAM": f"127.0.0.1:{upstream}",
+        "FAULT_PROXY_CONTROL_PORT": "0",
+        "FAULT_PROXY_TOKEN_FILE": str(token),
+        "POD_NAME": "loom-web-0",
+        **extra,
+    }
+
+
+def test_the_sidecar_refuses_to_start_without_a_token(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _sidecar_env(tmp_path, 1)
+    (tmp_path / "token").write_text("  \n")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert fault_proxy_sidecar.main() == 2
+    assert "token" in capsys.readouterr().err
+    monkeypatch.delenv("FAULT_PROXY_TOKEN_FILE")
+    assert fault_proxy_sidecar.main() == 2
+
+
+async def _http(
+    port: int, method: str, path: str, token: str = "", body: Any = None
+) -> tuple[int, Any]:
+    r, w = await asyncio.open_connection("127.0.0.1", port)
+    raw = json.dumps(body).encode() if body is not None else b""
+    auth = f"Authorization: Bearer {token}\r\n" if token else ""
+    w.write(
+        f"{method} {path} HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {len(raw)}\r\n\r\n".encode()
+        + raw
+    )
+    await w.drain()
+    answer = await r.read()
+    w.close()
+    head, _, payload = answer.partition(b"\r\n\r\n")
+    return int(head.split()[1]), json.loads(payload)
+
+
+async def test_the_sidecar_control_port_answers_401_without_the_token(tmp_path: Path) -> None:
+    upstream = _Upstream()
+    await upstream.start()
+    sidecar = fault_proxy_sidecar.Sidecar(_sidecar_env(tmp_path, upstream.port))
+    server = await asyncio.start_server(sidecar.control, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        assert (await _http(port, "GET", "/state"))[0] == 401
+        assert (await _http(port, "GET", "/state", "wrong-token"))[0] == 401
+        assert (await _http(port, "PUT", "/mode", "", {"mode": "cut"}))[0] == 401
+        assert sidecar.proxy.mode == "pass"
+        status, state = await _http(port, "GET", "/state", "s3cret-token")
+        assert status == 200 and state["mode"] == "pass"
+        mode = {"mode": "delay", "match": "INSERT", "delay_s": 8}
+        status, state = await _http(port, "PUT", "/mode", "s3cret-token", mode)
+        assert status == 200 and state["mode"] == "delay"
+        assert (sidecar.proxy.match, sidecar.proxy.delay_s) == (b"INSERT", 8.0)
+        assert (await _http(port, "PUT", "/mode", "s3cret-token", {"mode": "nap"}))[0] == 400
+    finally:
+        server.close()
+        await server.wait_closed()
+        await upstream.stop()
+
+
+async def test_the_sidecar_takes_the_gates_mode_by_poll_and_acknowledges_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate's control endpoint holds each group's mode under a generation; a sidecar
+    applies a generation it has not, and its next poll acknowledges it with its state. A
+    poll without the token is refused, and a sidecar that loses the gate goes back to
+    pass."""
+    control = Control("s3cret-token")
+    control.start()
+    url = f"http://127.0.0.1:{control.port}"
+    sidecar = fault_proxy_sidecar.Sidecar(_sidecar_env(tmp_path, 1, FAULT_PROXY_POLL_URL=url))
+    try:
+        generation = control.set("ch", "cut", match="DELETE FROM")
+        control.set("pg", "delay", delay_s=20.0)
+        assert control.missing("ch", generation, ["loom-web-0"]) == ["loom-web-0"]
+        await sidecar.poll()
+        assert (sidecar.proxy.mode, sidecar.proxy.match) == ("cut", b"DELETE FROM")
+        await sidecar.poll()
+        assert control.missing("ch", generation, ["loom-web-0"]) == []
+        assert control.states("ch")["loom-web-0"]["mode"] == "cut"
+        # A pod's own mode wins over its group's until the group is set again.
+        generation = control.set("ch", "hold", pod="loom-web-0", match="x", hold_s=3.0)
+        await sidecar.poll()
+        assert (sidecar.proxy.mode, sidecar.proxy.hold_s) == ("hold", 3.0)
+        control.set("ch", "pass")
+        await sidecar.poll()
+        assert sidecar.proxy.mode == "pass"
+        stranger = fault_proxy_sidecar.Sidecar(
+            _sidecar_env(tmp_path, 1, FAULT_PROXY_POLL_URL=url, POD_NAME="stranger")
+        )
+        stranger.token = "not-the-token"
+        await stranger.poll()
+        assert ("ch", "stranger") not in control.seen and stranger.generation == 0
+        control.set("ch", "cut")
+        await sidecar.poll()
+        assert sidecar.proxy.mode == "cut"
+    finally:
+        control.stop()
+    monkeypatch.setattr(fault_proxy_sidecar, "POLL_GRACE_S", 0.0)
+    await sidecar.poll()
+    assert sidecar.proxy.mode == "pass"

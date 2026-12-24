@@ -37,7 +37,11 @@ def vector(text: str, ngram: FakeNGramEmbedder) -> list[float]:
 
 
 class StubEmbedder:
-    def __init__(self) -> None:
+    """Listens on loopback for a local deployment; at a hosted rung on every address at a
+    fixed port, behind the gate's Service, which the cell's embedding base URL names."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
+        self.host = host
         self.mode = "ok"
         ngram = FakeNGramEmbedder(dim=DIM)
         stub = self
@@ -70,7 +74,7 @@ class StubEmbedder:
             def log_message(self, *args: Any) -> None:
                 pass
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = ThreadingHTTPServer((host, port), Handler)
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 

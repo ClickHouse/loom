@@ -2,16 +2,19 @@
 gives one op sequence and one timeline per profile, every fault heals before the next
 starts, the phases keep the order the faults depend on, the budgets fit the job, each
 profile runs only the faults its mode has, and setup's worker rule holds every enabled
-worker's pass deadline at 900 s under each profile's settings."""
+worker's pass deadline at 900 s under each profile's settings. A hosted rung offers its
+row's load (rungs.py) and is refused without a row or its timed budgets, and the hosted
+timeline heals every fault in turn."""
 
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 
 import pytest
 import yaml
 
-from scripts.gates.testsupport.fault_gate import schedule
+from scripts.gates.testsupport.fault_gate import oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
     PostgresDeployment,
@@ -22,6 +25,8 @@ from server.workers import registry
 
 
 def _steps(profile: str = "postgres", seed: int = 7) -> list[tuple[str, schedule.Step]]:
+    if profile == "hosted":
+        return [(p.name, s) for p in schedule.hosted(seed, 30.0, 30) for s in p.steps]
     return [(p.name, s) for p in schedule.timeline(seed, profile) for s in p.steps]
 
 
@@ -42,7 +47,7 @@ def test_one_seed_gives_one_op_sequence_and_one_timeline() -> None:
     )
 
 
-@pytest.mark.parametrize("profile", schedule.PROFILES)
+@pytest.mark.parametrize("profile", [*schedule.PROFILES, "hosted"])
 def test_every_fault_heals_and_no_two_overlap(profile: str) -> None:
     open_fault = ""
     for phase, step in _steps(profile):
@@ -280,3 +285,56 @@ def test_a_worker_with_no_switch_past_the_deadline_refuses_setup(
     monkeypatch.setattr(schedule, "_within", lambda info, value: False)
     with pytest.raises(schedule.SetupRefused, match="instance_transfers"):
         schedule.worker_plan(registry, settings)
+
+
+def _timed(row: rungs.Rung) -> rungs.Rung:
+    return replace(
+        row,
+        oracle_budget_min=rungs.Figure(30, "a timed run"),
+        job_timeout_min=rungs.Figure(300, "a timed run"),
+    )
+
+
+@pytest.mark.parametrize("name", sorted(rungs.RUNGS))
+def test_a_rung_offers_its_rows_load_over_its_orgs(name: str) -> None:
+    row = rungs.rung(name, {name: _timed(rungs.RUNGS[name])})
+    orgs = row.org_names()
+    assert len(set(orgs)) == len(orgs) == row.orgs.value == 500
+    assert orgs[:4] == schedule.ORGS and schedule.ADMIN_ORG not in orgs
+    assert all(oracle.sentinel_org(f"fg:{org}:1") == org for org in orgs)
+    writes, reads = row.write_rates(), row.read_rates()
+    assert writes.keys() == {op for op, _ in schedule.WRITE_OPS}
+    assert reads.keys() == {op for op, _ in schedule.READ_OPS}
+    assert sum(writes.values()) == pytest.approx(347)
+    assert sum(v for op, v in reads.items() if op.endswith(".search")) == pytest.approx(694)
+    assert sum(v for op, v in reads.items() if not op.endswith(".search")) == pytest.approx(694)
+    assert row.quiesce_bound_s(0) == rungs.QUIESCE_FLOOR_S
+    assert row.quiesce_bound_s(347 * 60) == pytest.approx(rungs.QUIESCE_FLOOR_S + 120)
+
+
+def test_a_rung_with_no_row_or_no_timed_budget_is_refused() -> None:
+    with pytest.raises(rungs.RungRefused, match="no row"):
+        rungs.rung("1e10")
+    for name in rungs.RUNGS:
+        with pytest.raises(rungs.RungRefused, match="oracle_budget_min or job_timeout_min"):
+            rungs.rung(name)
+    half = replace(rungs.RUNGS["1e8"], oracle_budget_min=rungs.Figure(30, "a timed run"))
+    with pytest.raises(rungs.RungRefused, match="no job_timeout_min"):
+        rungs.rung("1e8", {"1e8": half})
+
+
+def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -> None:
+    phases = schedule.hosted(7, 30.0, 30)
+    assert phases == schedule.hosted(7, 30.0, 30)
+    assert schedule.total_budget_min(phases) == 125 + 2 * 30
+    (f1b,) = [p for p in phases if p.name == "F1b"]
+    names = [s.name for s in f1b.steps]
+    order = ["stop_loom", "wait_two_terms", "read_replay_point", "wait_sync_standby", "reconcile"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+    assert names[-1] == "start_loom"
+    for phase in phases:
+        times = [s.at_s for s in phase.steps if s.at_s]
+        assert times == sorted(times), phase.name
+    # Org deletion, compaction and the leakage file are the local rung's.
+    steps = {s.name for p in phases for s in p.steps}
+    assert not {"leakage", "suspend_and_delete_d", "restart_bc_reclaim"} & steps

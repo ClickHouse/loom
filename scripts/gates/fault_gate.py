@@ -3,6 +3,7 @@
 
     python -m scripts.gates.fault_gate --profile postgres|clickhouse|lite --out <dir>
         [--seed N] [--self-check]
+    python -m scripts.gates.fault_gate --target hosted --rung <name> --out <dir> [--seed N]
 
 The profile picks the deployment (deployment.py) and the faults its mode has: the Postgres
 authority beside two ClickHouse replicas, ClickHouse-only on the same two replicas, or Loom
@@ -14,12 +15,19 @@ changes the gate. A full run takes about one hour on Lite and up to three on the
 within its job's timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the
 ledger, the timeline, the phase times, the logs and the report (report.json); the exit code
 is 0 on a pass, 1 on a violation or an overrun, 2 when setup or the harness failed.
+
+`--target hosted` runs the fault timeline against a Postgres-authority cell on hosted
+services at a rung of the validation ladder, at the load of its row in rungs.py, from a Job
+in the cell's namespace (hosted.py, .github/workflows/fault-gate-hosted.yml). It refuses a
+rung with no row or without its timed budgets, and starts only with every endpoint and
+credential hosted.REQUIRED names in its environment.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import secrets
@@ -29,7 +37,7 @@ import time
 import traceback
 from pathlib import Path
 
-from scripts.gates.testsupport.fault_gate import census, oracle, schedule
+from scripts.gates.testsupport.fault_gate import census, hosted, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
 from scripts.gates.testsupport.fault_gate.deployment import PEAK_GB, PROFILES, ROOT, GateError
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
@@ -37,9 +45,65 @@ from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload, sign_
 
 
 def _sha() -> str:
-    return subprocess.run(
+    """The checkout's commit, or in the gate image (no checkout) the commit the Loom image
+    was built at."""
+    sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
     ).stdout.strip()
+    return sha or os.environ.get("LOOM_BUILD_COMMIT", "")
+
+
+async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
+    """The timeline at a hosted rung, held to the rung's job timeout."""
+    from server.settings import settings
+
+    assert rung.oracle_budget_min is not None and rung.job_timeout_min is not None
+    phases = schedule.hosted(
+        seed, rung.oracle_budget_min.value, int(settings.supervisor_lease_ttl_s)
+    )
+    if schedule.total_budget_min(phases) >= rung.job_timeout_min.value:
+        print(f"fault gate: rung {rung.name}'s phases outlast its job timeout", file=sys.stderr)
+        return 2
+    _timeline(out, f"hosted:{rung.name}", seed, run_id, phases)
+    env = dict(os.environ)
+    d = hosted.HostedDeployment(run_id, out, env)
+    wl = Workload(
+        seed,
+        {"A": d.url},
+        out,
+        orgs=rung.org_names(),
+        rates={"write": rung.write_rates(), "read": rung.read_rates()},
+    )
+    runner = hosted.HostedRunner(d, wl, seed, rung)
+    runner.report["rung"] = dataclasses.asdict(rung)
+    code = 0
+    try:
+        start = time.monotonic()
+        runner.report["setup"] = {
+            k: round(v, 1) for k, v in (await asyncio.to_thread(d.setup)).items()
+        }
+        await hosted.create_orgs(wl, d.url, rung.org_names(), schedule.ADMIN_ORG)
+        budget_s = rung.job_timeout_min.value * 60 - (time.monotonic() - start)
+        await asyncio.wait_for(_phases(runner, phases), timeout=budget_s)
+        violations = [v for o in runner.report["oracles"] for v in o["violations"]]
+        code = 1 if violations or runner.report["overruns"] else 0
+        runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
+    except TimeoutError:
+        runner.report["overruns"].append(f"the run passed its {rung.job_timeout_min.value} min")
+        code = 1
+    except (GateError, subprocess.TimeoutExpired) as e:
+        print(f"fault gate: {e}", file=sys.stderr)
+        runner.report["error"] = str(e)
+        code = 2
+    finally:
+        await wl.stop()
+        await wl.client.close()
+        wl.ledger.dump(out / "ledger.jsonl")
+        d.teardown()
+        runner.report["stop_times"] = stop_times(runner.marks, wl.ledger.writes)
+        write_artifact(out / "report.json", runner)
+    print(json.dumps({"exit": code, "report": str(out / "report.json")}))
+    return code
 
 
 async def _orgs(runner: Runner) -> None:
@@ -62,6 +126,10 @@ async def _orgs(runner: Runner) -> None:
 
 async def _run(runner: Runner, phases: tuple[schedule.Phase, ...]) -> None:
     await _orgs(runner)
+    await _phases(runner, phases)
+
+
+async def _phases(runner: Runner, phases: tuple[schedule.Phase, ...]) -> None:
     for phase in phases:
         if phase.name in ("setup", "teardown"):
             continue
@@ -251,9 +319,9 @@ def main() -> int:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument(
-        "--profile", choices=schedule.PROFILES, required=True, help="The storage profile to run"
-    )
+    p.add_argument("--target", choices=("local", "hosted"), default="local")
+    p.add_argument("--profile", choices=schedule.PROFILES, help="The storage profile, locally")
+    p.add_argument("--rung", help="The hosted rung (rungs.py) to run at, with --target hosted")
     p.add_argument("--out", required=True, help="The artifact directory")
     p.add_argument("--seed", type=int, help="The workload's seed (default: random, recorded)")
     p.add_argument("--run-id", default="", help="The id every container and process carries")
@@ -265,13 +333,26 @@ def main() -> int:
     args = p.parse_args()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    run_id = args.run_id or secrets.token_hex(4)
+    seed = args.seed if args.seed is not None else int.from_bytes(os.urandom(4), "big")
+    if args.target == "hosted":
+        problems = [] if not args.self_check else ["--self-check runs locally only"]
+        try:
+            rung = rungs.rung(args.rung or "")
+        except rungs.RungRefused as e:
+            problems.append(str(e))
+        problems += [f"{name} is unset" for name in hosted.missing(os.environ)]
+        if problems:
+            print("fault gate refuses to start:\n  " + "\n  ".join(problems), file=sys.stderr)
+            return 2
+        return asyncio.run(_hosted(out, run_id, seed, rung))
+    if args.profile is None:
+        p.error("--profile is required with --target local")
     problems = census.check(ROOT)
     if problems:
         print("fault gate census:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 2
     sign_as_the_servers()
-    run_id = args.run_id or secrets.token_hex(4)
-    seed = args.seed if args.seed is not None else int.from_bytes(os.urandom(4), "big")
     phases = schedule.timeline(seed, args.profile)
     _timeline(out, args.profile, seed, run_id, phases)
     return asyncio.run(_main(args, out, run_id, seed, phases))

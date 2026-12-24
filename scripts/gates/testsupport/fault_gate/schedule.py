@@ -393,6 +393,117 @@ def _f4(*, registry: bool) -> Phase:
 _TIMELINES = {"postgres": _postgres, "clickhouse": _clickhouse, "lite": _lite}
 
 
+def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
+    """The timeline at a hosted rung (rungs.py), on a Postgres-authority cell whose Loom
+    pods carry fault proxy sidecars (docs/operations/kubernetes.md, "Fault proxy"). F1
+    goes through the provider's failover call, F5 and F4's kill delete a pod, F7 takes
+    down the gate's own embedder, which the cell calls, and the others set the sidecars.
+    A sidecar that delays every Postgres request stands in for SIGSTOP (F3, F6). The setup
+    waits until the owed deliveries stop growing at the offered rate. Org deletion and
+    compaction follow the cell's own intervals and deadlines, so the local rung checks
+    them, and I3 is the gate's own cross-org check, since the leakage file needs the fake
+    providers. Each quiesce holds the rung's own bound (rungs.Rung.quiesce_bound_s), so
+    its phase has no budget of its own; `oracle_min` is the rung's timed oracle budget.
+    `seed` picks which web pod F5 deletes."""
+    victim = random.Random(seed).randrange(2)
+    stall_s = 2.0 * LANE_TTL_S
+    return (
+        Phase("setup", 15),
+        Phase("preload", 10, (Step("preload"),)),
+        Phase("steady", 12, (Step("workload_start"), Step("wait_steady"))),
+        Phase(
+            "F1a",
+            10,
+            (
+                _erase(10, "F1a"),
+                Step("failover", 15, opens="F1a"),
+                Step("wait_resumed"),
+                Step("wait_sync_standby", closes="F1a"),
+            ),
+        ),
+        Phase(
+            "F1b",
+            20,
+            (
+                Step("failover", 15, opens="F1b"),
+                Step("stop_loom"),
+                Step("wait_two_terms", args={"lease_ttl_s": lease_ttl_s}),
+                Step("read_replay_point"),
+                Step("wait_sync_standby"),
+                Step("reconcile"),
+                Step("start_loom", closes="F1b"),
+            ),
+        ),
+        _f2(),
+        Phase(
+            "F3",
+            3,
+            (
+                Step("hold_publication_response", 0, opens="F3"),
+                Step("delay_sender", after="held", args={"delay_s": stall_s}),
+                _erase(1, "F3"),
+                Step("release_sender", stall_s, closes="F3"),
+            ),
+        ),
+        Phase(
+            "F5",
+            8,
+            (
+                Step("bulk_burst", 0),
+                Step("delete_web_pod", 5, opens="F5.web", args={"index": victim}),
+                Step("wait_pods_ready", closes="F5.web"),
+                Step("delete_holder_pod", 120, opens="F5.holder", after="delivery_pass"),
+                Step("wait_pods_ready", closes="F5.holder"),
+            ),
+        ),
+        Phase(
+            "F6",
+            4,
+            (
+                Step("delay_holder", 0, opens="F6", args={"delay_s": 2.0 * lease_ttl_s}),
+                Step("wait_new_term", args={"lease_ttl_s": lease_ttl_s}),
+                Step("pass_holder"),
+                Step("wait_released", closes="F6", args={"delay_s": 2.0 * lease_ttl_s}),
+            ),
+        ),
+        Phase(
+            "F7",
+            3,
+            (
+                Step("embedder_down", 0, opens="F7"),
+                Step("embedder_slow", 60),
+                Step("embedder_ok", 120, closes="F7"),
+            ),
+        ),
+        Phase(
+            "F8",
+            3,
+            (
+                Step("cut_clickhouse", 0, opens="F8"),
+                _erase(5, "F8a"),
+                Step("ch_pass", 30, closes="F8"),
+            ),
+        ),
+        Phase("quiesce 1", 0, (Step("quiesce"),)),
+        Phase("oracle 1", oracle_min, (Step("oracle"),)),
+        Phase(
+            "F4",
+            30,
+            (
+                Step("workload_start"),
+                Step("erase_f4", opens="F4.kill"),
+                Step("cut_erasure_statement"),
+                Step("delete_eraser_pod", 20),
+                Step("wait_pods_ready", closes="F4.kill"),
+                Step("wait_f4_done"),
+            ),
+        ),
+        Phase("quiesce 2", 0, (Step("quiesce"),)),
+        Phase("oracle 2", oracle_min, (Step("oracle"),)),
+        Phase("teardown", 2),
+    )
+
+
 def total_budget_min(phases: tuple[Phase, ...]) -> float:
     return sum(p.budget_min for p in phases)
 
@@ -468,10 +579,11 @@ READ_OPS = (
 )
 
 
-def ops(seed: int, org: str, kind: str) -> Iterator[Op]:
-    """The seeded sequence of `kind` ("write" or "read") ops for `org`, without end."""
+def ops(seed: int, org: str, kind: str, rates: Mapping[str, float] | None = None) -> Iterator[Op]:
+    """The seeded sequence of `kind` ("write" or "read") ops for `org`, without end, drawn
+    by the local rung's shares or by `rates` (op -> requests a second, a hosted rung's)."""
     rng = random.Random(f"{seed}:{org}:{kind}")
-    table = WRITE_OPS if kind == "write" else READ_OPS
+    table = tuple((rates or dict(WRITE_OPS if kind == "write" else READ_OPS)).items())
     names = [name for name, _ in table]
     weights = [weight for _, weight in table]
     written = namespaces(org)

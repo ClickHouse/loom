@@ -26,6 +26,8 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     VectorRow,
     Write,
     judge,
+    judge_rung,
+    rung_writes,
     settle,
 )
 
@@ -742,3 +744,43 @@ def test_rows_the_workload_did_not_write_are_not_compared() -> None:
     world.snapshot.ch_heads[0][_ident("extracted")] = ("m-9", 900, False)
     world.snapshot.ch_docs[0][(A, NS, "summary")] = 2
     _passes(world)
+
+
+def test_a_rung_judges_the_seeded_keys_and_the_writes_acknowledged_near_a_fault() -> None:
+    """Seeded by 10 s, a fault at 200 s: a key written outside both is not judged, and a
+    later write of a judged key or of the key a near write merged into is."""
+    seeded = _set(1, "k-1", at=5.0)
+    near = _set(2, "k-2", at=150.0)
+    far = _set(3, "k-3", at=500.0)
+    refused = _set(4, "k-4", at=199.0, status=503, code="OVERLOADED")
+    merged = _set(5, "k-5", at=210.0, verdict="merge", merged_into="k-9")
+    later = _set(6, "k-1", at=900.0)
+    target = _set(7, "k-9", at=950.0)
+    writes = [seeded, near, far, refused, merged, later, target]
+    judged = rung_writes(writes, seeded_until=10.0, marks=[200.0])
+    assert [w.id for w in judged] == [1, 2, 5, 6, 7]
+
+
+def test_a_rung_fails_a_judged_key_missing_and_passes_one_it_does_not_judge() -> None:
+    world = _world()
+    far = _set(3, "k-3", at=500.0)
+    world.writes.append(far)
+    judged = rung_writes(world.writes, seeded_until=20.0, marks=[])
+    assert far not in judged
+
+    def report() -> Report:
+        return judge_rung(
+            world.writes,
+            judged,
+            world.reads,
+            world.erasures,
+            world.readback,
+            world.docs,
+            world.snapshot,
+        )
+
+    assert not report().violations, [str(v) for v in report().violations]
+    world.snapshot.keyed = ["fg-a/ns-1"]
+    assert report().notes == ["read by key: fg-a/ns-1"]
+    del world.readback[world.writes[0].ident()]
+    assert any(v.invariant == "I1" and "k-1" in v.ref for v in report().violations)
