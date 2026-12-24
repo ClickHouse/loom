@@ -4316,37 +4316,46 @@ class _Costs:
         return {"rows": rows, "total_ops": 1, "total_unpriced_ops": 1}
 
 
+# What a base tree's models_cost.py holds: BudgetStatusOutput with or without
+# `partial`, no such class, or no file.
+_STATUS_MODELS = {
+    "declared": "class BudgetStatusOutput(BaseModel):\n    over_cap: bool = False\n"
+    "    partial: bool = False\n",
+    "undeclared": "class BudgetStatusOutput(BaseModel):\n    over_cap: bool = False\n",
+    "no-class": "class BudgetStatusInput(ReplyResume):\n    namespace: str\n",
+    "no-file": None,
+}
+
+
 @pytest.mark.parametrize(
-    ("declares", "says", "failures"),
+    ("models", "says", "failures"),
     [
-        pytest.param(True, True, 0, id="declared-and-partial"),
-        pytest.param(False, False, 0, id="undeclared-and-absent"),
-        pytest.param(True, False, 1, id="declared-but-absent"),
-        pytest.param(False, True, 1, id="undeclared-but-partial"),
-        pytest.param(None, False, 0, id="moved-models-and-absent"),
+        pytest.param("declared", True, 0, id="declared-and-partial"),
+        pytest.param("undeclared", False, 0, id="undeclared-and-absent"),
+        pytest.param("declared", False, 1, id="declared-but-absent"),
+        pytest.param("undeclared", True, 1, id="undeclared-but-partial"),
+        pytest.param("no-class", False, 0, id="no-status-class-and-absent"),
+        pytest.param("no-file", False, 0, id="moved-models-and-absent"),
     ],
 )
 def test_the_cost_check_polls_its_operation_and_reads_partial_as_the_base_declares_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    declares: bool | None,
+    models: str,
     says: bool,
     failures: int,
 ) -> None:
-    """Fails when a poll leaves out `operation`, which then counts the summaries' own
-    rows, or when a base build's budget status is not judged by whether its
-    `BudgetStatusOutput` declares `partial`. A base whose models file is elsewhere
-    (`declares` None) is read as one that does not."""
+    """Fails when a poll leaves out `operation`: the fake answers it with the one row it
+    gives any other operation, which has no `cost_usd`, so the gate's read raises
+    KeyError. Fails too when a base build's budget status is not judged by whether its
+    `BudgetStatusOutput` declares `partial`; a base whose models file holds no such
+    class, or is elsewhere, is read as one that does not."""
     monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
     monkeypatch.setattr(mixed_version, "sql", lambda *_args, **_kwargs: "")
-    models = tmp_path / "server" / "insights" / "api" / "models_cost.py"
-    models.parent.mkdir(parents=True)
-    if declares is not None:
-        partial = "    partial: bool = False\n" if declares else ""
-        models.write_text(
-            "class BudgetStatusInput(ReplyResume):\n    namespace: str\n\n\n"
-            f"class BudgetStatusOutput(BaseModel):\n    over_cap: bool = False\n{partial}"
-        )
+    path = tmp_path / "server" / "insights" / "api" / "models_cost.py"
+    path.parent.mkdir(parents=True)
+    if (text := _STATUS_MODELS[models]) is not None:
+        path.write_text(text)
     old = _Costs(tmp_path, base=True, says_partial=says)
     new = _Costs(tmp_path, base=False, says_partial=True)
     scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
