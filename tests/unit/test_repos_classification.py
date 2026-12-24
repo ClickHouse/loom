@@ -56,7 +56,6 @@ def test_unknown_classification_fails_closed(cfg) -> None:
         "code repo p: classification is not standard|restricted — treated as restricted "
         "(fail closed)"
     )
-    assert "secretish" not in reason
 
 
 def test_scalar_config_is_standard(cfg, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -474,7 +474,9 @@ def _held_error(
 def _retry_after(response: httpx.Response) -> float:
     """The answer's Retry-After in seconds (delta-seconds or an HTTP date), at most
     `_WAIT_MAX_S`; `_WAIT_S` without a usable one. Delta-seconds are ASCII digits, which
-    `float` reads at any length: `str.isdigit` alone passes digits that `float` refuses."""
+    `float` reads at any length: `str.isdigit` alone passes digits that `float` refuses.
+    A date whose year or zone offset is too large for a datetime raises OverflowError,
+    and is no usable one either."""
     value = (response.headers.get("retry-after") or "").strip()
     seconds = _WAIT_S
     if value.isascii() and value.isdigit():
@@ -482,7 +484,7 @@ def _retry_after(response: httpx.Response) -> float:
     elif value:
         try:
             seconds = parsedate_to_datetime(value).timestamp() - time.time()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             seconds = _WAIT_S
     return min(max(seconds, 0.0), _WAIT_MAX_S)
 

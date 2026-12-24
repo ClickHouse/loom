@@ -1255,13 +1255,13 @@ def _entry_audience(
         grants = parse_audience_grants(raw)
     except AudienceGrantsError as err:
         errors[f"audience_grants:{ns}"] = (
-            f"code repo {ns}: audience_grants {err.reason}: served with no audience grants"
+            f"code repo {ns}: audience_grants {err.reason}: its audience_grants are not used"
         )
         return ()
     if PUBLIC in grants and classification == "restricted":
         errors[f"audience_public_restricted:{ns}"] = (
-            f"code repo {ns}: audience_grants names public on a restricted entry: served "
-            "with no audience grants"
+            f"code repo {ns}: audience_grants names public on a restricted entry: its "
+            "audience_grants are not used"
         )
         return ()
     return grants

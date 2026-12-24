@@ -11,6 +11,7 @@ import json
 import re
 import time
 from dataclasses import replace
+from email.utils import formatdate
 from typing import Any
 
 import httpx
@@ -847,7 +848,7 @@ async def test_a_rate_limit_naming_only_its_reset_is_observed_as_a_429_with_its_
 
 
 async def test_a_retry_after_the_client_cannot_read_still_pauses_the_budget(
-    fake: FakeGitHub, upstream_budgets: FakeBudgets
+    fake: FakeGitHub, events: Events, upstream_budgets: FakeBudgets
 ) -> None:
     """Fails when a rate limit whose Retry-After is no number of seconds is observed with
     that header: the budget then learns no pause while the caller is told to wait."""
@@ -855,7 +856,43 @@ async def test_a_retry_after_the_client_cannot_read_still_pauses_the_budget(
     with pytest.raises(github_issues.RateLimited) as limited:
         await github_issues.issue_page(_inst(), REPO, since="")
     assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
-    assert upstream_budgets.paused(KEY) is not None
+    # The budget is told the caller's wait, and pauses that long on its store's clock.
+    [report] = [e for e in events if e[0] == "report"]
+    assert report[1:] == (True, github_issues.DEFAULT_RETRY_AFTER_S)
+    assert upstream_budgets.paused(KEY) == pytest.approx(github_issues.DEFAULT_RETRY_AFTER_S)
+
+
+# The time the client's clock is stopped at (`wall`), in epoch seconds.
+WALL = 1_800_000_000
+
+
+@pytest.fixture
+def wall(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The clock the client reads a reset time and a dated Retry-After against, stopped."""
+    found = ManualClock(t=float(WALL))
+    monkeypatch.setattr(github_issues, "time", found)
+    return found
+
+
+@pytest.mark.parametrize("dated", [True, False], ids=["from its Date", "from the clock"])
+async def test_a_retry_after_that_is_a_date_is_the_wait_the_caller_and_the_budget_are_told(
+    fake: FakeGitHub, events: Events, upstream_budgets: FakeBudgets, wall: ManualClock, dated: bool
+) -> None:
+    """Fails when a rate limit whose Retry-After is an HTTP date pauses the budget for
+    another wait than the caller is told, or either for the default in place of the
+    time to that date."""
+    headers = {"retry-after": formatdate(WALL + 1800, usegmt=True)}
+    if dated:
+        # An answer's own Date is what its Retry-After counts from, not the clock.
+        headers["date"] = formatdate(WALL, usegmt=True)
+        wall.advance(600)
+    fake.queue(f"/repos/{REPO}/issues", httpx.Response(429, headers=headers))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert limited.value.retry_after_s == 1800
+    [report] = [e for e in events if e[0] == "report"]
+    assert report[1:] == (True, 1800.0)
+    assert upstream_budgets.paused(KEY) == pytest.approx(1800)
 
 
 async def test_a_retry_after_names_the_wait(fake: FakeGitHub) -> None:
@@ -878,14 +915,14 @@ OTHER_DIGITS = {"superscript": "\u00b2", "arabic-indic": "\u0663"}
 
 @pytest.mark.parametrize("digit", OTHER_DIGITS.values(), ids=OTHER_DIGITS)
 async def test_a_retry_after_in_digits_outside_ascii_leaves_the_wait_to_the_reset(
-    fake: FakeGitHub, digit: str
+    fake: FakeGitHub, wall: ManualClock, digit: str
 ) -> None:
     assert digit.isdigit() and not digit.isascii()
-    reset = str(int(time.time()) + 120)
+    reset = str(WALL + 120)
     fake.queue("/graphql", _answer(429, {"retry-after": digit, "x-ratelimit-reset": reset}))
     with pytest.raises(github_issues.RateLimited) as limited:
         await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
-    assert 110 <= limited.value.retry_after_s <= 120
+    assert limited.value.retry_after_s == 120
 
 
 @pytest.mark.parametrize("digit", OTHER_DIGITS.values(), ids=OTHER_DIGITS)

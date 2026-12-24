@@ -321,7 +321,6 @@ def test_repo_cfg_refuses_the_default_namespace_whose_entry_another_check_skippe
         "(configured: code-other). code repo code-clickhouse skipped: indexer is not "
         "local|external."
     )
-    assert "remote" not in str(ex.value)
 
 
 def test_an_entry_index_is_not_read_as_a_namespace(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -258,6 +258,21 @@ def test_a_refusals_wait_is_read_from_ascii_digits(header: bytes, seconds: float
     assert gateway._retry_after(response) == seconds
 
 
+@pytest.mark.parametrize(
+    "date",
+    [
+        "Mon, 01 Jan 2024 00:00:00 +99999999999999999999",
+        "Mon, 01 Jan 999999999999999999999 00:00:00 GMT",
+    ],
+    ids=["zone offset", "year"],
+)
+def test_a_refusals_date_too_large_for_a_datetime_is_no_usable_wait(date: str) -> None:
+    """Fails when a Retry-After date whose zone offset or year no datetime holds raises
+    out of the exchange: the common default stands."""
+    response = httpx.Response(429, headers={"retry-after": date})
+    assert gateway._retry_after(response) == gateway._WAIT_S
+
+
 def test_a_token_that_is_already_spent_counts_as_no_token(gw: _Gateway) -> None:
     gw.life = 0
     with pytest.raises(gateway.GatewayUnavailable):

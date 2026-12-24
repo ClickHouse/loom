@@ -138,16 +138,19 @@ async def _bearer_auth(request: Request) -> Any:
 
 # The digits of the longest sequence number: every 19-digit number fits a UInt64.
 _SEQ_DIGITS = 19
+# not a setting: the largest UInt64, the type of the cursor read's parameter
+_SEQ_MAX = 2**64 - 1
 
 
 def _cursor_from(request: Request, since_seq: int) -> int:
     """``Last-Event-ID`` (what the browser or a reconnecting client sends)
     wins over the query parameter; a header that is not a sequence number in ASCII
-    digits is ignored."""
+    digits is ignored. A cursor past `_SEQ_MAX` reads as it: no event is after
+    either, and the cursor read takes no larger one."""
     header = request.headers.get("Last-Event-ID", "").strip()
     if header.isascii() and header.isdigit() and len(header) <= _SEQ_DIGITS:
-        return int(header)
-    return max(0, int(since_seq))
+        since_seq = int(header)
+    return _clamp(since_seq, low=0, high=_SEQ_MAX)
 
 
 def _clamp(value: int, *, low: int, high: int) -> int:

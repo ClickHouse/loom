@@ -134,7 +134,6 @@ def test_an_entry_names_its_indexer(monkeypatch: pytest.MonkeyPatch) -> None:
     (reason,) = repos.config_errors_for("code-d")
     # The field and what it takes, never the value read: the reason is logged.
     assert reason == "code repo code-d skipped: indexer is not local|external"
-    assert "elsewhere" not in reason
     assert repos.config_error_count() == 1
 
 
@@ -167,7 +166,6 @@ def test_an_externally_indexed_entry_shares_a_directory_only_with_its_own_reposi
             "code repo code-fork skipped: its clone directory is held by code-up with another "
             "git_remote; use one spelling of the remote, or set a separate git_dir"
         )
-        assert held.git_dir and held.git_dir not in reason
     for first, second in (
         (upstream % "", release % external),
         (upstream % external, release % ""),

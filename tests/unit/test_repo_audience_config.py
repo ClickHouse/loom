@@ -331,6 +331,15 @@ _UNUSABLE = (
 )
 
 
+def _publish(monkeypatch: pytest.MonkeyPatch, errors: dict[str, str]) -> None:
+    """Publish `errors` as the loader does, in a process that recorded and logged none:
+    the test's end puts back what the module held."""
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(repos, "_config_evaluated", False)
+    repos._publish_config_errors(errors)
+
+
 def test_public_on_a_restricted_entry_serves_none_and_says_so(
     monkeypatch: pytest.MonkeyPatch, world: _World
 ) -> None:
@@ -355,8 +364,7 @@ def test_public_on_a_restricted_entry_serves_none_and_says_so(
         c for c in repos._configured_from_env(settings, errors) if c.namespace == "code-vault"
     ]
     assert cfg.audience_grants == ()
-    monkeypatch.setattr(repos, "_config_errors", {})
-    repos._publish_config_errors(errors)
+    _publish(monkeypatch, errors)
     assert "public" in repos._config_errors["audience_public_restricted:code-vault"]
     check = ac.readiness_check()
     ok, why = check.ok, check.reason
@@ -390,8 +398,12 @@ def test_an_entry_the_loader_skips_is_counted_for_its_unusable_audience_grants(
     served = repos._configured_from_env(settings, errors)
     assert [c.namespace for c in served] == ["code-up"]
     assert set(errors) == {"audience_grants:code-fork", "git_dir:code-fork"}
-    monkeypatch.setattr(repos, "_config_errors", {})
-    repos._publish_config_errors(errors)
+    # True of an entry that is not served: the line says only what becomes of the value.
+    assert errors["audience_grants:code-fork"] == (
+        "code repo code-fork: audience_grants audience_grants_spelling: its audience_grants "
+        "are not used"
+    )
+    _publish(monkeypatch, errors)
     check = ac.readiness_check()
     assert not check.ok
     assert check.reason == _UNUSABLE
