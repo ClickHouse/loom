@@ -5,8 +5,9 @@ same key, so an op whose answer must not be stored declares `replays=False`: a r
 runs it again. These are the writes whose answer carries an invite link, a consent's
 code, a token, a pending challenge, a source worker's work or budget share, a read under
 the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
-or a status that asks the caller to retry, and the admin reads that are idempotent but
-keep no replay for the same reasons. An op whose answer is such a read only when it is
+or a status that asks the caller to retry, and the admin reads and the audited viewer
+read that are idempotent but keep no replay for the same reasons. An op whose answer is
+such a read only when it is
 sent with `dry_run` declares `dry_run_replays=False`: its dry run runs again and its
 other calls keep their replay.
 """
@@ -18,6 +19,7 @@ from typing import Any, Literal, get_args, get_origin
 
 import pytest
 
+from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 # The answer statuses that ask the caller to send the call again.
@@ -86,6 +88,23 @@ def test_a_read_whose_answer_must_not_be_stored_is_safe_to_resend(name: str) -> 
     op = OPERATIONS_BY_NAME[name]
     assert op.idempotent and not op.read_only and not op.audit
     assert not op.replays, f"{name} answers {NO_REPLAY_READS[name]}"
+
+
+# Viewer reads that leave an audit row, so are not read-only, and keep no replay, and what
+# each answer holds.
+NO_REPLAY_AUDITED_READS = {
+    "knowledge.synthesize": "a read under the caller's access now",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NO_REPLAY_AUDITED_READS))
+def test_an_audited_read_whose_answer_must_not_be_stored_is_safe_to_resend(name: str) -> None:
+    """It only reads, so it is idempotent: its 5xx answers stay retryable and SDKs retry it.
+    A keyed call stores no answer. The audit row keeps it from being read-only."""
+    op = OPERATIONS_BY_NAME[name]
+    assert op.idempotent and op.audit and op.required_role is Role.VIEWER
+    assert not op.read_only
+    assert not op.replays, f"{name} answers {NO_REPLAY_AUDITED_READS[name]}"
 
 
 # Each op whose dry run keeps no replay while its other calls keep one, and what the dry

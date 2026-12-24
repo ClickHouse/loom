@@ -6719,7 +6719,8 @@ Search finds a passage; three other reads cover the rest of the work with a long
   holding anything else, or naming a source with a blank, comma or semicolon, is prose
   and stays as written (of nested brackets, the innermost is read). An answer that is
   empty (no letter or digit) as written or once those citations are removed abstains
-  with `abstain_reason="empty_answer"`.
+  with `abstain_reason="empty_answer"`. A call sent again with the same idempotency key
+  runs again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas and proposes a `knowledge.query` plan, which the
@@ -7168,7 +7169,9 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   masked. Only the values of each document's live revision are listed. One call reads at
   most five pages of stored rows, so a source whose rows are mostly left out can answer
   fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
-  no document.
+  no document. On a mirrored source the list holds what the admin may read when it is
+  sent, and a list that held a document's values, sent again with the same idempotency
+  key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
   as any other, so a search finds its words, and a later copy of the same value in the

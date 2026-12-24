@@ -309,7 +309,7 @@ module ClickHouse
         "knowledge.suites.publish" => OpSpec.new("knowledge.suites.publish", "knowledge", "suites_publish", true, false, "admin", "experimental", %w[org namespace suite expected_revision memory_keys memory_key_prefixes source_uris source_uri_prefixes cases required].freeze, %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze),
         "knowledge.suites.results" => OpSpec.new("knowledge.suites.results", "knowledge", "suites_results", true, false, "admin", "experimental", %w[org namespace memory_key source_uri content_sha256].freeze, %w[org namespace content_sha256].freeze),
         "knowledge.suites.submit_results" => OpSpec.new("knowledge.suites.submit_results", "knowledge", "suites_submit_results", true, false, "admin", "experimental", %w[org namespace suite revision memory_key source_uri content_sha256 outcomes config].freeze, %w[org namespace suite revision content_sha256 outcomes config].freeze),
-        "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[audience org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows include_turns include_hidden include_per_item].freeze, %w[org namespace task].freeze),
+        "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[audience org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows include_turns include_hidden include_per_item].freeze, %w[org namespace task].freeze, false),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[audience org namespace source_uri title description tags auto_anchors replaces check reindex expected_revision confirm note client_channel hidden_visible protected include_per_item].freeze, %w[org namespace source_uri].freeze),
         "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[audience org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class author_kind evidence_class expected_revision derived_from replaces decisions change_note expected_draft_sha256 derived_from_run labels derived_from_complete include_per_item].freeze, %w[org namespace source_uri content].freeze),
         "knowledge.vector_search_set" => OpSpec.new("knowledge.vector_search_set", "knowledge", "vector_search_set", true, false, "admin", "experimental", %w[org namespace vector_class scope method dry_run].freeze, %w[org namespace method].freeze),
@@ -3114,7 +3114,7 @@ module ClickHouse
           call_op("knowledge.suites.submit_results", body, fields, request_options)
         end
 
-        # `knowledge.synthesize` (viewer, Idempotency-Key, experimental).
+        # `knowledge.synthesize` (viewer, Idempotency-Key, no replay, experimental).
         # Complete a task over WHOLE documents, not a search slice:
         # Required: org, namespace, task.
         def synthesize(body = nil, request_options: nil, **fields)

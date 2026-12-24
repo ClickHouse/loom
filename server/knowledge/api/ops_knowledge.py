@@ -274,6 +274,8 @@ knowledge_synthesize = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=True,
+    # The answer is a read under the caller's access at the time of the call.
+    replays=False,
 )
 
 knowledge_outline = Operation(

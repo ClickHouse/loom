@@ -4863,6 +4863,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.update_metadata": OpSpec(
         "knowledge.update_metadata",

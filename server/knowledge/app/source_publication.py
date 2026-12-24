@@ -23,6 +23,9 @@ class PublicationProof(Protocol):
 
 
 def retain(proof: PublicationProof | None) -> None:
+    """Keep `proof` for the check before the answer is sent. A call that retains one
+    keeps no stored answer, so a handler that writes reads with no proof and serves
+    nothing of the copy."""
     if proof is not None and proof.mirrored:
         request_tail.retain_publication(proof, proof.check, proof.fresh)
 

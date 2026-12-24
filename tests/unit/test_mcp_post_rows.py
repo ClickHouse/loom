@@ -1,6 +1,6 @@
 """An MCP call's post-handler rows (budget violation, audit,
-idempotency) go out in one concurrent round, and a failing one never fails
-the call."""
+idempotency) go out in one concurrent round, a failing one never fails
+the call, and a call that kept a publication proof stores no answer."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ import pytest
 
 import server.observability.budgets as budgets
 import server.transport._common as common
-from server.core import idempotency, request_work
+from server.core import idempotency, request_tail, request_work
+from server.knowledge.app import source_publication
 from server.transport import post_rows
 
 
@@ -212,3 +213,102 @@ def test_an_audit_subject_that_raises_never_fails_the_call(
         )
     )
     assert subjects == [{}]
+
+
+def _proof() -> SimpleNamespace:
+    """A stand-in proof of one mirrored copy."""
+
+    async def check() -> None:
+        return None
+
+    return SimpleNamespace(mirrored=True, check=check, fresh=lambda: True)
+
+
+async def _on_the_tail(rows: Any) -> None:
+    source_publication.retain(_proof())
+    await rows()
+
+
+async def _in_an_open_group(rows: Any) -> None:
+    with request_tail.publication_group():
+        source_publication.retain(_proof())
+        await rows()
+
+
+async def _committed_into_an_open_group(rows: Any) -> None:
+    with request_tail.publication_group():
+        with request_tail.publication_group() as handler:
+            source_publication.retain(_proof())
+            handler.commit()
+        await rows()
+
+
+async def _in_an_abandoned_group(rows: Any) -> None:
+    with request_tail.publication_group():
+        source_publication.retain(_proof())
+    await rows()
+
+
+async def _discarded(rows: Any) -> None:
+    proof = _proof()
+    source_publication.retain(proof)
+    source_publication.discard(proof)
+    await rows()
+
+
+async def _in_an_earlier_entry(rows: Any) -> None:
+    with request_tail.publication_group() as earlier:
+        source_publication.retain(_proof())
+        earlier.commit()
+    with request_tail.publication_group():
+        await rows()
+
+
+async def _none(rows: Any) -> None:
+    await rows()
+
+
+@pytest.mark.parametrize(
+    ("shape", "stored"),
+    [
+        (_on_the_tail, False),
+        (_in_an_open_group, False),
+        (_committed_into_an_open_group, False),
+        (_in_an_abandoned_group, True),
+        (_discarded, True),
+        (_in_an_earlier_entry, True),
+        (_none, True),
+    ],
+)
+def test_a_call_that_kept_a_publication_proof_stores_no_answer(
+    writes: SimpleNamespace, shape: Any, stored: bool
+) -> None:
+    """Fails when a keyed call stores its answer while a proof of a mirrored copy stands
+    in its open publication group or, with none open, on the request's tail; or when a
+    proof of a group left without a commit, a discarded proof or an earlier batch entry's
+    committed proof stops the store. The audit row is written in every shape."""
+
+    async def rows() -> None:
+        await post_rows.post_handler_rows(
+            _op(),
+            transport="mcp",
+            request_id="r",
+            org="o",
+            namespace="n",
+            agent="a",
+            actor="human:x",
+            input_obj=SimpleNamespace(model_dump=lambda mode: {"org": "o"}),
+            elapsed_ms=1,
+            response_body={"ok": True},
+            idem=(idempotency.Scope(key="k", org="o", subject="x"), "h"),
+            replay_headers={},
+        )
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        await shape(rows)
+
+    async def send(message: Any) -> None:
+        return None
+
+    asyncio.run(request_tail.RequestTailMiddleware(app)({"type": "http"}, None, send))
+    assert sorted(writes.rows) == (["audit", "idem"] if stored else ["audit"])

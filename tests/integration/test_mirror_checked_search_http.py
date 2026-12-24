@@ -5,15 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import httpx
 import pytest
 
+from tests.integration import _mirrored_copy
+from tests.integration._consolidation import process_stores
 from tests.integration._eventually import overrides_adopted
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on, unique_org
 
 
 def _without_held(answer: dict) -> dict:
@@ -508,3 +512,57 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
                 await ch.disconnect()
             finally:
                 await pg.close_pool()
+
+
+async def test_a_keyed_synthesis_sent_again_reads_what_its_caller_may_read_then(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """A synthesis over a mirrored copy is sent with an idempotency key by the person the
+    copy's access list names, and answers from the copy. The access list then names someone
+    else, and the same call with the same key runs again: it is not a replay, and it
+    answers from no document. A mirrored copy is served only to a signed-in caller, so the
+    case needs a server that enforces auth."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    from server.knowledge.domain.access_list import AccessList
+
+    org = unique_org("synthesis-key")
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, "a", f"The launch word is {uuid4().hex}.", AccessList(owner="u1")
+        )
+    reader = mint_test_token(
+        org=org,
+        namespaces=["a"],
+        roles=["viewer"],
+        subject="u1",
+        is_service_account=False,
+        session_id=str(uuid4()),
+    )
+    body = {
+        "org": org,
+        "namespace": "a",
+        "source_uris": [copy.public_uri],
+        "task": "Summarize this document",
+    }
+    headers = {"Authorization": f"Bearer {reader}", "Idempotency-Key": str(uuid4())}
+
+    def synthesized() -> httpx.Response:
+        url = f"{control_plane_url}/v1/knowledge.synthesize"
+        r = httpx.post(url, json=body, headers=headers, timeout=90)
+        assert r.status_code == 200, f"{r.status_code} {r.text[:500]}"
+        return r
+
+    first = synthesized().json()
+    assert first["documents"] == 1 and not first["abstain"] and first["answer"], first
+    # ClickHouse authority; under Postgres the row is in Postgres and the header below is
+    # the evidence.
+    sql = "SELECT count() FROM loom.idempotency WHERE org = {org:String}"
+    assert ch_client.query(sql, parameters={"org": org}).result_rows == [(0,)]
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.set_access(copy, AccessList(owner="u2"))
+    again = synthesized()
+    assert "X-Idempotent-Replay" not in again.headers
+    answer = again.json()
+    assert answer["abstain"] and answer["documents"] == 0, answer
+    assert first["answer"] not in again.text

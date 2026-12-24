@@ -17893,6 +17893,28 @@ in ClickHouse as before.
      clears the rule; so the rules are tombstoned before the rollback.
      `tests/unit/test_namespace_ontology_derived.py` checks the gate; the mixed-version
      gate checks the wire fields (`derived_relations_across`).
+762. **A synthesis keeps no stored answer** (no migration; wire change: `replays` of
+     `knowledge.synthesize` in `GET /v1/operations` and `ops.capabilities`). N declares
+     `knowledge.synthesize` `replays=False`: it neither stores the answer of a keyed call
+     nor reads one, so a repeat of the key runs the handler, which answers from the
+     documents its caller may read at that time. N-1 stores the answer for 24 hours and
+     serves it to the same caller with `X-Idempotent-Replay: true`. A call is answered by
+     the build of the replica it reaches: while both serve, a repeat that reaches an N-1
+     replica is served the answer N-1 stored for the key, and one that reaches N runs. N
+     takes no in-progress claim for the op, so a duplicate that reaches N while the first
+     call runs is answered by the handler, where N-1 answers 503
+     `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs on N and is 409
+     `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key whose first call
+     reached N-1: a first call on N leaves no claim and no answer, so a duplicate or a
+     repeat of it that reaches N-1 runs the handler there, and N-1 stores that call's
+     answer for 24 hours when it succeeds. The op is idempotent, so an SDK resends it
+     after a timeout: N runs the synthesis again, and where the first attempt reached
+     N-1, N-1 answers a resend that carries the call's key 503 `IDEMPOTENT_IN_PROGRESS`
+     or the stored answer. An answer N-1 stored expires unread once every replica runs
+     N, and a rollback needs no step.
+     `tests/unit/test_idempotency_no_replay_ops.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

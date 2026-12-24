@@ -26,6 +26,7 @@ import server.main  # noqa: F401
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
+from server.core import request_tail
 from server.core.ratelimit import CallerCharge
 from server.operations.base import Operation, Role
 from server.settings import settings
@@ -101,7 +102,8 @@ class Transports:
 
     http: TestClient
     auth: AuthInfo
-    app: FastAPI
+    # The FastAPI app, or the request tail around it (`wire(tail=True)`).
+    app: Any
     hashed: list[Any] = field(default_factory=list)
     stored: dict[str, Any] = field(default_factory=dict)
     # The namespace each stored answer records, by its row key: "" records none.
@@ -149,11 +151,17 @@ class Transports:
 
 
 def wire(
-    monkeypatch: pytest.MonkeyPatch, ops: list[Operation], rows: list[Any] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    ops: list[Operation],
+    rows: list[Any] | None = None,
+    *,
+    tail: bool = False,
 ) -> Transports:
     """The probe `ops` served by the real router and MCP, with auth, admission, the
     ledger and the idempotency store replaced by stand-ins. With `rows`, the transports
-    build their ledger rows as they do in service and each row is appended to it."""
+    build their ledger rows as they do in service and each row is appended to it. With
+    `tail`, the app is served under the request tail, as the server serves it, so a
+    handler's publication proofs are retained and checked before each send."""
     import server.code.app.member_writes as member_writes
     from server.observability import ledger
     from server.transport import http as http_mod
@@ -233,10 +241,11 @@ def wire(
     app = FastAPI()
     app.include_router(http_mod.build_router())
     mcp.attach(app)
+    served: Any = request_tail.RequestTailMiddleware(app) if tail else app
     return Transports(
-        http=TestClient(app),
+        http=TestClient(served),
         auth=alice,
-        app=app,
+        app=served,
         hashed=hashed,
         stored=stored,
         recorded=recorded,

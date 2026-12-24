@@ -15784,7 +15784,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.suites.publish":               {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.results":               {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.submit_results":        {idempotent: true, readOnly: false, replays: true},
-	"knowledge.synthesize":                   {idempotent: true, readOnly: false, replays: true},
+	"knowledge.synthesize":                   {idempotent: true, readOnly: false, replays: false},
 	"knowledge.update_metadata":              {idempotent: true, readOnly: false, replays: true},
 	"knowledge.upsert":                       {idempotent: true, readOnly: false, replays: true},
 	"knowledge.vector_search_set":            {idempotent: true, readOnly: false, replays: true},

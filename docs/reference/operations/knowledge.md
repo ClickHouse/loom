@@ -3156,7 +3156,7 @@ Record how every case of a suite's current revision went for one exact content o
 
 Complete a task over WHOLE documents, not a search slice: every active chunk of the named documents is read in order, in windows that respect section boundaries, each window is noted once, and the…
 
-`POST /v1/knowledge.synthesize` · MCP `loom_knowledge_synthesize` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.synthesize` · MCP `loom_knowledge_synthesize` · role `viewer` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -46,11 +46,13 @@ from server.knowledge.app import (
     screening,
     source_access,
     source_documents,
+    source_publication,
     speaker_documents,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app.source_corpus import Proofs
 from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
@@ -187,7 +189,7 @@ async def _listable(
     and so is a head the label condition leaves out."""
     uris = await copy_freshness.served(src.org, home, sorted({str(r["source_uri"]) for r in rows}))
     heads = await documents_repo.admitted_heads(src.org, home, uris)
-    readable = await _readable(src, plan, home, sorted(heads))
+    readable = await _readable(src, plan, home, sorted(heads), publish=True)
     out: list[tuple[tuple[str, str], HeldItemOut]] = []
     for r in rows:
         uri = str(r["source_uri"])
@@ -248,10 +250,17 @@ async def _plan(src: KnowledgeSource) -> ReadPlan | None:
 
 
 async def _readable(
-    src: KnowledgeSource, plan: ReadPlan | None, home: str, uris: Sequence[str]
+    src: KnowledgeSource,
+    plan: ReadPlan | None,
+    home: str,
+    uris: Sequence[str],
+    *,
+    publish: bool = False,
 ) -> set[str]:
     """The addresses among `uris` the caller may read now. On a mirror, a check that
-    could not run refuses: nothing is listed or changed on an unverified read."""
+    could not run refuses: nothing is listed or changed on an unverified read. With
+    `publish`, the read of an answer that serves the copies, their proof is retained
+    for the check before the answer is sent; a write's read retains none."""
     if plan is None:
         return set(uris)
     if not uris:
@@ -265,6 +274,8 @@ async def _readable(
             "listed or changed. Send the call again.",
             retry_after_s=30,
         )
+    if publish:
+        source_publication.retain(Proofs(plan, tuple(admitted)))
     return {str(a.candidate["source_uri"]) for a in admitted}
 
 
