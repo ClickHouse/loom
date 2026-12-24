@@ -6531,8 +6531,10 @@ they say. Agents never read a marked passage:
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
 - A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
-  without it: no match, link, key, facet value or count comes from it, so the dry run
-  may list fewer links and facet values than a write under the change adds.
+  without it: no match, link, key, facet value or count comes from it. A write still
+  derives links from it, so the dry run may list fewer links than the write adds, and a
+  match across the place it was cut can show a link, key or facet value the write does
+  not give.
 
 A hidden PowerPoint slide or Excel sheet is not hidden text: it is served, and a hit or a
 passage from it is labelled (`hidden: "hidden_slide"`, `"hidden_sheet"`; `loom_search`

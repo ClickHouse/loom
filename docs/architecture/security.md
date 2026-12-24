@@ -3595,15 +3595,16 @@ white text, an element styled `display:none`, invisible PDF text) is a way to pu
 in front of an agent that no person who read the file saw. The extractor marks it by
 formatting alone ([hidden text](living-documents.md#hidden-text)), and the server leaves
 those passages out of every agent read: search, `knowledge.get`, the outline, synthesis,
-grep, citation checks, list previews, a source profile's dry run (so it may list fewer
-links than a write adds), the context pack and the text download. An agent is refused the
-original file of a document that holds them. Nothing judges what a passage says: a hidden
-passage is left out whatever it holds, and a visible one is served whatever it holds.
-Only a person's call over HTTP may read them, with `include_hidden` on the read; the
-server refuses it to an agent's token and to any call over MCP, where the answer reaches
-a model (403 `include_hidden_person_only`). That opt-in does not stop a person from
-pasting what they read into an agent's context. A hidden slide or sheet is served,
-labelled. Text an extractor did not check, or could not judge, is served as written.
+grep, citation checks, list previews, a source profile's dry run (whose links, keys and
+facet values can therefore differ from a write's), the context pack and the text
+download. An agent is refused the original file of a document that holds them. Nothing
+judges what a passage says: a hidden passage is left out whatever it holds, and a visible
+one is served whatever it holds. Only a person's call over HTTP may read them, with
+`include_hidden` on the read; the server refuses it to an agent's token and to any call
+over MCP, where the answer reaches a model (403 `include_hidden_person_only`). That
+opt-in does not stop a person from pasting what they read into an agent's context. A
+hidden slide or sheet is served, labelled. Text an extractor did not check, or could not
+judge, is served as written.
 
 The curator's [draft step](curator.md#the-draft-step) sends a model a question people
 keep asking, or the first 600 characters of an open missing-knowledge report, and

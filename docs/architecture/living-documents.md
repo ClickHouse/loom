@@ -1962,7 +1962,8 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
 - **Profile dry run.** A source profile's preview plans each item over the text a read serves
   (`source_profile._as_served`): a passage a read leaves out gives no match, link, key or count. The write still derives
-  links over the stored text, so the preview may list fewer links than the write adds.
+  links over the stored text, so the preview may list fewer links than the write adds, and a match across the place a
+  passage was cut can show a link, key or facet value the write does not give.
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).

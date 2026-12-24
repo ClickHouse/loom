@@ -520,6 +520,7 @@ class _Page:
             at = {k.source_uri: k.revision for k in batch}
             # not served: the text keys each item's chunks or is written again as stored;
             # only revisions and digests leave
+
             # A copy written since the page's read was derived by that write.
             docs = [
                 r

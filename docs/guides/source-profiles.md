@@ -343,9 +343,11 @@ dropped by reason, and the totals count `facets_added`, `facets_removed`,
 it: a [hidden passage](../features/knowledge.md#hidden-text) no person showed to agents
 gives no match, link, key, facet value or count, and the characters a match or key names
 count in that text. Applying the change still derives links from the whole stored text,
-so the preview may list fewer links and facet values than a write under the change adds.
-A range check in a preview reads the highest number among the sampled items you can read.
-A dry run leaves a [read receipt](../architecture/read-receipts.md) of each item it
+so the preview may list fewer links than a write under the change adds. The text a read
+serves joins the text either side of a passage it leaves out, so the preview can also
+show a link, key or facet value from a match across that place, which the write does not
+give. A range check in a preview reads the highest number among the sampled items you can
+read. A dry run leaves a [read receipt](../architecture/read-receipts.md) of each item it
 lists, as a read of the item would. A writer of the namespace may preview a change, and a
 namespace administrator applies it. A refused rule names its place, such as
 `profile.links[1].relation`. A change that sends neither `extractors` nor `container`

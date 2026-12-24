@@ -892,13 +892,16 @@ and the sums gain `matched`, `read_in_part` (the items an extractor read in part
 `match_<reason>` for each drop reason. The plan, its matches and keys run over the text a
 read serves (`source_profile._as_served`, through `hidden_text.served`): a passage a read
 leaves out gives no match, link, key or count, and every span is an offset into that
-text. The write derives over the stored text, passages included, so for an item with such
-a passage the dry run may list fewer links than the write adds, and list as removed a
-stored link only the passage states, which the write keeps. A range check reads the
-highest number among the drawn items the caller may read, never the stored highest, which
-would count the items hidden from the caller. The answer carries the titles and match
-context of the items it lists, so the dry run is receipted as a read of each listed item
-at the revision it read ([read receipts](read-receipts.md#what-gets-a-receipt)).
+text. The write derives links over the stored text, passages included, so for an item
+with such a passage the dry run may list fewer links than the write adds, and list as
+removed a stored link only the passage states, which the write keeps. The served text
+joins the text either side of a cut, so a match across that place can show a link, key or
+facet value the write does not give; it is kept, since leaving it out would show where a
+passage was cut. A range check reads the highest number among the drawn items the caller
+may read, never the stored highest, which would count the items hidden from the caller.
+The answer carries the titles and match context of the items it lists, so the dry run is
+receipted as a read of each listed item at the revision it read
+([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved

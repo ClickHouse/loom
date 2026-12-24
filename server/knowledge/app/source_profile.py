@@ -998,9 +998,10 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     add, remove and keep, with the values its facet rules drop. All of it is planned over
     the text a read serves (`_as_served`), spans being offsets into that text: a passage
     a read leaves out gives no match, link, key, facet value or count. The write derives
-    over the stored text, so for an item with such a passage the preview may list fewer
-    links and facet values than the write adds, and list as removed a stored link or
-    value only the passage states, which the write keeps. An item the caller may not
+    links over the stored text, so for an item with such a passage the preview may list
+    fewer links than the write adds, and list as removed a stored link only the passage
+    states, which the write keeps; and a match across the place a passage was cut can
+    show a link, key or facet value the write does not give. An item the caller may not
     read is neither listed nor counted, nor read by a range check, and a stored row this
     build cannot read refuses the preview (`_stored`). Each listed item is noted at the
     revision read (`note_document`), for the receipts of the update op's dry run. A
