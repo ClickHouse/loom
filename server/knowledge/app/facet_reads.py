@@ -7,14 +7,15 @@ part of the text out serves no value read from that part."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from server.core.ch import sequential_reads
 from server.knowledge.api.models_knowledge import KnowledgeFacetExplain
 from server.knowledge.domain.facets import (
     COUNT_PREFIX,
+    EXPLAIN_SOURCES,
     INPUT_DERIVED,
     INPUT_TEXT,
     INPUT_TITLE,
@@ -106,48 +107,47 @@ def _kept(
     read from the text is kept only when it was read from the revision served at a span
     no cut overlaps: a value of another revision, which a derive of the served one did
     not confirm, may come from text that revision leaves out. One from an input this
-    build does not know is never kept. A derived value is kept only when every field it
-    was derived from holds a row here and none lost a value, followed through derived
-    inputs: a field with no row may have been cut off by the read's limit, or capped
-    after the derive copied it, and a value whose inputs are not named cannot be judged."""
-    held = {f.field for f in found}
-    derived = [(i, f) for i, f in enumerate(found) if f.explain.get("input") == INPUT_DERIVED]
-    withheld = {
-        i
-        for i, f in enumerate(found)
-        if f.explain.get("input") != INPUT_DERIVED and not _shown(f, row, cuts, whole=whole)
-    }
-    lost = {found[i].field for i in withheld}
-    grew = True
-    while grew:  # a derived field can be derived from another
-        grew = False
-        for i, f in derived:
-            inputs = _inputs(f)
-            if i not in withheld and (
-                not inputs or lost.intersection(inputs) or not held.issuperset(inputs)
-            ):
-                withheld.add(i)
-                lost.add(f.field)
-                grew = True
-    return [f for i, f in enumerate(found) if i not in withheld]
+    build does not know is never kept. A derived value is kept only when each value it
+    was computed from would be, as its `sources` name them (`EXPLAIN_SOURCES`), judged at
+    its own revision: a derive reads both from one text, and rewrites the derived value
+    when a source's explain changes. One that names none, written by an earlier build,
+    cannot be judged and is not kept."""
+    return [f for f in found if _shown(f, row, cuts, whole=whole)]
 
 
 def _shown(f: ItemFacet, row: DocumentRow, cuts: Sequence[tuple[int, int]], *, whole: bool) -> bool:
-    """Whether `f`, a value not derived from other facets, was read from what the answer
-    serves (`_kept`)."""
-    source = str(f.explain.get("input") or "")
+    """Whether `f` was read from what the answer serves (`_kept`)."""
+    if f.explain.get("input") != INPUT_DERIVED:
+        return _read_from_served(f.explain, f, row, cuts, whole=whole)
+    sources = f.explain.get(EXPLAIN_SOURCES)
+    return (
+        isinstance(sources, list)
+        and bool(sources)
+        and all(
+            isinstance(s, Mapping) and _read_from_served(s, f, row, cuts, whole=whole)
+            for s in sources
+        )
+    )
+
+
+def _read_from_served(
+    ex: Mapping[str, Any],
+    f: ItemFacet,
+    row: DocumentRow,
+    cuts: Sequence[tuple[int, int]],
+    *,
+    whole: bool,
+) -> bool:
+    """Whether the explain `ex` of `f`, or of one of its sources, names something the
+    answer serves: the title, a metadata path, or a text span of the revision served that
+    no cut overlaps."""
+    source = str(ex.get("input") or "")
     if source == INPUT_TITLE or source.startswith(METADATA_INPUT):
         return True
     if source != INPUT_TEXT or not _read_here(f, row, whole=whole):
         return False
-    span = _span(f.explain.get("span"))
+    span = _span(ex.get("span"))
     return span is not None and _served(span, cuts) is not None
-
-
-def _inputs(f: ItemFacet) -> list[str] | None:
-    """The fields a derived value was computed from; None when its explain names none."""
-    inputs = f.explain.get("inputs")
-    return [str(i) for i in inputs] if isinstance(inputs, list) else None
 
 
 def _read_here(f: ItemFacet, row: DocumentRow, *, whole: bool) -> bool:

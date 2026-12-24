@@ -1489,8 +1489,10 @@ async def _facets(
     row's text: with `exclude`, a meeting's or chat's turns, or a machine's whole text
     (`facet_reads.read_facets`). A failed read answers without them, and `degraded` names
     `facets_unread`."""
-    machine = discussion_hits.kind_of(row) or ifc.machine_authored(row.author_kind)
-    cut = bool(output._hidden_cuts) or (input.machine_authored == "exclude" and bool(machine))
+    cut = bool(output._hidden_cuts) or (
+        input.machine_authored == "exclude"
+        and bool(discussion_hits.kind_of(row) or ifc.machine_authored(row.author_kind))
+    )
     try:
         return await facet_reads.read_facets(
             row, explain=input.explain == "facets", leaves_text_out=cut

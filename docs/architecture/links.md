@@ -1603,7 +1603,10 @@ module holds no label, heading or taxonomy. A value is never read from a passage
 stored text hides, nor by a `capture` rule from a fenced block or an inline code span of
 the text, and a heading inside a hidden passage opens no section. A derive reads the
 text, its sections and its code only for the rules that read them, so a profile of
-metadata and title rules makes no pass over the text.
+metadata and title rules makes no pass over the text. A derived value's explain names
+the explain of each value it was computed from (`sources`): the one value `first_of`
+copied, or the two a `duration` spans, and for a derived input the sources it names, so
+each source is a title, a metadata path or a text span.
 
 **Drops.** A raw value that is not stored is counted under its rule and reason:
 `empty`, `too_long` (a keyword, person or address past 256 characters), `enum_unknown`,
@@ -1669,13 +1672,16 @@ whole text of a document a machine wrote) serves no value read from that part, i
 `facets` or in `facet_explain`. A value read from the text is served only when it was
 read from the revision served at a span that no left-out passage overlaps, so a value
 of an earlier revision that no derive of the served one gave is left out, as after a
-failed derive that waits for the sync's catch-up. A derived value is served only when
-every field it was derived from holds a row in the read and none lost a value: a field
-with no row may have been cut off by the read's limit, or capped after the derive copied
-it, and a derived value that names no inputs cannot be judged. A value read from the
-title or the metadata is served, as the title and the metadata are, and an input this
-build does not know is left out. A read that leaves nothing out serves every live
-value, one of an earlier revision too until the derive of the served one replaces it.
+failed derive that waits for the sync's catch-up. A value read from the title or the
+metadata is served, as the title and the metadata are, and an input this build does not
+know is left out. A derived value is served only when each of its `sources` would be,
+judged at the derived value's revision: a derive reads both from one text and writes
+the derived value again when a source's explain changes. So a copy is judged by the
+value it copied, whether or not the read holds that value's row (the read's limit, or
+the cap applied after the derive copied it, can leave it out). A derived value that
+names no sources, written by an earlier build, is left out. A read that leaves nothing
+out serves every live value, one of an earlier revision too until the derive of the
+served one replaces it.
 
 An explaining read reads the item's derivation record first, then the values, each with
 sequential consistency: a derive writes its facet rows before its record, so the values

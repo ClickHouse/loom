@@ -8,12 +8,14 @@ the record or without the writes before them, a span that counts the passages or
 machine-written text the answer leaves out, a value served from text the answer leaves
 out (a hidden passage, a machine-written turn or document under `exclude`, a value of a
 revision no derive of the served one gave), of an input the build does not know, or
-derived from such a value, from a field the read holds no row of or from inputs it does
-not name, an explain entry sent without `explain`, a failed facet read failing the get,
-and an answer that carries empty facet keys."""
+derived from such a value (as its recorded sources name it, whatever the read or the
+derive's cap left of its input field) or from sources it does not name, an explain entry
+sent without `explain`, a failed facet read failing the get, and an answer that carries
+empty facet keys."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -25,12 +27,14 @@ from server.core import ch
 from server.knowledge.api.models_knowledge import KnowledgeFacetExplain, KnowledgeGetInput
 from server.knowledge.app import document_reads, drafts, facet_reads, item_links_write
 from server.knowledge.app import source_access as access
+from server.knowledge.domain import facets
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import document_facets, documents
 from server.knowledge.store.document_facets import FacetsRecord, ItemFacet
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.test_facets import item, rule, run
 
 URI = "https://tracker.example.com/acme/41"
 TEXT = "Severity: SEV-2 and more."
@@ -58,6 +62,7 @@ SEV = ItemFacet("severity", "SEV-2", "keyword", "sev", 3, {"input": "text", "spa
 PRI = ItemFacet(
     "priority", "High", "enum", "pri", 3, {"input": "title", "span": [1, 3], "entry": 0}
 )
+# A derived value an earlier build wrote: its explain names no sources to judge it by.
 TOOK = ItemFacet(
     "took", "86400", "duration", "took", 3, {"input": "derived", "inputs": ["opened", "closed"]}
 )
@@ -147,7 +152,7 @@ async def test_no_value_of_a_passage_the_answer_leaves_out(
 ) -> None:
     """A passage over SEV's text is left out: SEV is not served, in `facets` or in an
     entry. Fails when the value comes back without its span or excerpt. TOOK goes too:
-    the read holds no row of the fields it was derived from."""
+    it names no sources to judge it by."""
     by_field, hidden = await _item_facets(_row(), explain=True, cuts=[(12, 20)])
     assert by_field == {"priority": ["High"]}
     assert [(e.field, e.span, e.excerpt) for e in hidden or ()] == [
@@ -161,56 +166,137 @@ async def test_no_value_of_a_passage_the_answer_leaves_out(
     assert [e.span for e in explained or ()][1] == (6, 11)
 
 
-async def test_a_value_derived_from_one_left_out_is_left_out_too(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`first` copies `severity`, `copy` copies `first`, and `area` copies `component`,
-    read from the metadata. Fails when a derived value serves the text its input was left
-    out for, or when a value of the metadata, which the answer serves whole, goes with it
-    or with what is derived from it alone."""
-    area = ItemFacet(
-        "area", "A", "keyword", "area", 3, {"input": "derived", "inputs": ["component"]}
-    )
-    first = ItemFacet(
-        "first", "SEV-2", "keyword", "first", 3, {"input": "derived", "inputs": ["severity"]}
-    )
-    copy = ItemFacet(
-        "copy", "SEV-2", "keyword", "copy", 3, {"input": "derived", "inputs": ["first"]}
-    )
-    component = ItemFacet(
-        "component", "A", "keyword", "comp", 3, {"input": "metadata.labels", "entry": 0}
-    )
-    found = [area, component, copy, first, PRI, SEV, TOOK]  # by field, then value
-    monkeypatch.setattr(item_links_write, "links_open", AsyncMock(return_value=True))
-    monkeypatch.setattr(document_facets, "item_facets", AsyncMock(return_value=found))
-    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=None))
-    by_field, _ = await _item_facets(_row(), explain=False)
-    assert by_field is not None and set(by_field) == {f.field for f in found}
-    by_field, explained = await _item_facets(_row(), explain=True, cuts=[(10, 15)])
-    assert by_field == {"area": ["A"], "component": ["A"], "priority": ["High"]}
-    assert [e.field for e in explained or ()] == ["area", "component", "priority"]
+def _stored(res: facets.FacetResult) -> list[ItemFacet]:
+    """`res`'s values as the item-keyed read returns them once a derive of revision 3 wrote
+    them: by field, then value, each explain through its stored JSON."""
+    rows = [
+        ItemFacet(
+            v.field, v.value, v.type, v.rule_id, 3, json.loads(facets.explain_text(v.explain))
+        )
+        for v in res.values
+    ]
+    return sorted(rows, key=lambda r: (r.field, r.value))
 
 
-async def test_a_value_derived_from_a_field_with_no_row_or_unnamed_inputs_is_left_out(
+def _holding(monkeypatch: pytest.MonkeyPatch, rows: list[ItemFacet]) -> None:
+    """The writers run and the item holds `rows`, which the read returns up to its limit."""
+
+    async def item_facets(org: str, ns: str, uri: str, *, limit: int) -> list[ItemFacet]:
+        return rows[:limit]
+
+    monkeypatch.setattr(item_links_write, "links_open", AsyncMock(return_value=True))
+    monkeypatch.setattr(document_facets, "item_facets", item_facets)
+    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=None))
+
+
+# Five people's severities and a bot's last; the bot's turn is the one `exclude` cuts.
+FIVE = "Ana: SEV-1\n\nBen: SEV-2\n\nCal: SEV-3\n\nDee: SEV-4\n\nBot: SEV-5"
+BOT_TURN = (FIVE.index("Bot:"), len(FIVE))
+FIRST = rule("first", "first", "keyword", {"kind": "derived", "op": "first_of", "inputs": ["sev"]})
+SEVERITY = rule("sev", "sev", "keyword", {"kind": "capture", "pattern": r"SEV-\d", "first": False})
+
+
+async def test_a_copy_of_a_value_the_derive_capped_is_judged_by_its_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`sev_copy` copies `severity`, of which the read holds no row: the read's limit cut it
-    off, or the derive copied a bot's SEV-1 and then capped `severity` behind a `multi`
-    rule. `took` names its inputs as no list. Fails when either is served beside a cut,
-    where what it was derived from cannot be judged; with nothing cut both are served."""
-    copy = ItemFacet(
-        "sev_copy", "SEV-1", "keyword", "sev_copy", 3, {"input": "derived", "inputs": ["severity"]}
+    """`first` copies all five severities, then the item's cap of 8, in profile order,
+    keeps `first`'s five and `sev`'s first three: the bot's SEV-5 is stored only as a
+    copy. Fails when the copy is served under the cut of the bot's turn because `sev`'s
+    rows are all served, rather than judged by the span it was copied from."""
+    res = run(item(text=FIVE), FIRST, SEVERITY, limit=8)
+    assert [v.value for v in res.values if v.field == "sev"] == ["SEV-1", "SEV-2", "SEV-3"]
+    _holding(monkeypatch, _stored(res))
+    row = _row(content=FIVE)
+    by_field, _ = await _item_facets(row, explain=False, cuts=[BOT_TURN])
+    assert by_field == {
+        "first": ["SEV-1", "SEV-2", "SEV-3", "SEV-4"],
+        "sev": ["SEV-1", "SEV-2", "SEV-3"],
+    }
+    by_field, _ = await _item_facets(row, explain=False)
+    assert by_field is not None and by_field["first"][-1] == "SEV-5"
+
+
+async def test_a_copy_of_a_value_the_read_cut_off_is_judged_by_its_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The item holds all ten values, and a read limit of 8, by field then value, cuts
+    `sev` off after SEV-3. Fails when the bot's SEV-5, read only as `first`'s copy, is
+    served under the cut of the bot's turn."""
+    _holding(monkeypatch, _stored(run(item(text=FIVE), FIRST, SEVERITY, limit=64)))
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 8)
+    by_field, _ = await _item_facets(_row(content=FIVE), explain=False, cuts=[BOT_TURN])
+    assert by_field == {
+        "first": ["SEV-1", "SEV-2", "SEV-3", "SEV-4"],
+        "sev": ["SEV-1", "SEV-2", "SEV-3"],
+    }
+
+
+async def test_a_derived_value_is_judged_by_the_values_it_was_computed_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`first` copies `severity`, `copy` copies `first`, `owner` takes `team` from the
+    metadata when no `assignee` is set, and `took` spans `opened` in the metadata and
+    `closed` in the text. With a cut over the text's SEV-2 and date: fails when a derived
+    value serves the text its source was left out for (through a chain too), or when one
+    whose sources the answer serves goes, an empty first input of `first_of` included."""
+    text = "Severity: SEV-2, closed 2026-12-02."
+    rules = (
+        rule("sev", "severity", "keyword", {"kind": "capture", "pattern": r"SEV-\d"}),
+        rule("closed", "closed", "datetime", {"kind": "capture", "pattern": r"\d{4}-\d\d-\d\d"}),
+        rule("opened", "opened", "datetime", {"kind": "field", "path": "opened"}),
+        rule("team", "team", "keyword", {"kind": "field", "path": "team"}),
+        rule(
+            "first",
+            "first",
+            "keyword",
+            {"kind": "derived", "op": "first_of", "inputs": ["severity"]},
+        ),
+        rule("copy", "copy", "keyword", {"kind": "derived", "op": "first_of", "inputs": ["first"]}),
+        rule(
+            "owner",
+            "owner",
+            "keyword",
+            {"kind": "derived", "op": "first_of", "inputs": ["assignee", "team"]},
+        ),
+        rule(
+            "took",
+            "took",
+            "duration",
+            {"kind": "derived", "op": "duration", "inputs": ["opened", "closed"]},
+        ),
     )
-    unnamed = TOOK._replace(explain={"input": "derived", "inputs": "opened"})
-    found = [PRI, copy, unnamed]  # by field, then value
-    monkeypatch.setattr(item_links_write, "links_open", AsyncMock(return_value=True))
-    monkeypatch.setattr(document_facets, "item_facets", AsyncMock(return_value=found))
-    monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=None))
-    by_field, explained = await _item_facets(_row(), explain=True, cuts=[(20, 25)])
-    assert by_field == {"priority": ["High"]}
-    assert [e.field for e in explained or ()] == ["priority"]
+    res = run(item(text=text, opened="2026-12-01", team="billing"), *rules)
+    _holding(monkeypatch, _stored(res))
+    row = _row(content=text)
+    whole, _ = await _item_facets(row, explain=False)
+    assert whole is not None and set(whole) == {r.field for r in rules}
+    at, on = text.index("SEV-2"), text.index("2026")
+    sev, date = (at, at + 5), (on, on + 10)
+    by_field, _ = await _item_facets(row, explain=False, cuts=[sev, date])
+    assert by_field == {
+        "opened": ["2026-12-01T00:00:00.000Z"],
+        "owner": ["billing"],
+        "team": ["billing"],
+    }
+    by_field, _ = await _item_facets(row, explain=False, cuts=[sev])  # the date served
+    assert by_field is not None and by_field["took"] == ["86400"] and "copy" not in by_field
+
+
+async def test_a_derived_value_that_names_no_sources_is_left_out_beside_a_cut(
+    stored: list[tuple[str, str, str, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TOOK was written by an earlier build, before its item's next derive records where
+    it came from. Fails when it is served beside a cut, or left out with nothing cut;
+    sources that are no list are judged as none."""
+    by_field, _ = await _item_facets(_row(), explain=False, cuts=[(20, 25)])
+    assert by_field == {"priority": ["High"], "severity": ["SEV-2"]}
     by_field, _ = await _item_facets(_row(), explain=False)
-    assert by_field == {"priority": ["High"], "sev_copy": ["SEV-1"], "took": ["86400"]}
+    assert by_field is not None and by_field["took"] == ["86400"]
+    named = {**TOOK.explain, "sources": [{"input": "metadata.opened"}]}
+    for explain, kept in ((named, True), ({**named, "sources": named["sources"][0]}, False)):
+        _holding(monkeypatch, [PRI, SEV, TOOK._replace(explain=explain)])
+        by_field, _ = await _item_facets(_row(), explain=False, cuts=[(20, 25)])
+        assert (by_field is not None and "took" in by_field) is kept, explain
 
 
 async def test_a_value_of_an_input_the_build_does_not_know_is_left_out_beside_a_cut(
@@ -337,7 +423,7 @@ async def test_a_text_span_indexes_the_text_the_answer_serves(
 ) -> None:
     cuts = [(0, 4), (6, 9), (20, 25)]  # two passages left out before the value, one after
     _, explained = await _item_facets(_row(), explain=True, cuts=cuts)
-    pri, sev = explained or ()  # TOOK goes: the read holds no row of its inputs
+    pri, sev = explained or ()  # TOOK goes: it names no sources to judge it by
     served = "".join(TEXT[a:b] for a, b in [(4, 6), (9, 20)])
     assert sev.span is not None and (sev.span, sev.excerpt) == ((3, 8), "SEV-2")
     assert served[slice(*sev.span)] == "SEV-2"
@@ -445,13 +531,13 @@ async def test_a_chat_serves_no_value_of_a_bot_turn_under_exclude(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A person's turn says SEV-2 and a bot's SEV-1. Fails when a read that cuts the bot's
-    turn serves SEV-1, or `first`, derived from the field it lost a value of, or when it
-    serves a value whose span it cannot judge: one of revision 2, which no derive of 3
-    confirmed."""
-    first = ItemFacet(
-        "first", "SEV-1", "keyword", "first", 3, {"input": "derived", "inputs": ["severity"]}
-    )
-    found = [first, _said("SEV-1"), _said("SEV-2")]
+    turn serves SEV-1, or `first`, copied from it; or when its plain read does not read
+    the record that confirms a value of revision 2 for revision 3, or serves that value
+    without it."""
+    bot = _said("SEV-1")
+    derived = {"input": "derived", "inputs": ["severity"], "sources": [bot.explain]}
+    first = ItemFacet("first", "SEV-1", "keyword", "first", 3, derived)
+    found = [first, bot, _said("SEV-2")]
 
     async def discussion(*_: Any) -> tuple[None, TurnMap]:
         return None, CHAT_MAP
@@ -472,9 +558,15 @@ async def test_a_chat_serves_no_value_of_a_bot_turn_under_exclude(
     ]
     out = await document_reads.handle_knowledge_get(KnowledgeGetInput(**inp))  # demote
     assert out.facets == {"first": ["SEV-1"], "severity": ["SEV-1", "SEV-2"]}
+    # SEV-2 was written at revision 2 and the derive of 3 gave it again: only the record,
+    # which the plain read reads for the cut, says so.
     older = [_said("SEV-2", revision=2)]
-    pending = CURRENT._replace(state="pending")
     monkeypatch.setattr(document_facets, "item_facets", AsyncMock(return_value=older))
+    out = await document_reads.handle_knowledge_get(
+        KnowledgeGetInput(**inp, machine_authored="exclude")
+    )
+    assert out.facets == {"severity": ["SEV-2"]}
+    pending = CURRENT._replace(state="pending")
     monkeypatch.setattr(document_facets, "facets_record", AsyncMock(return_value=pending))
     out = await document_reads.handle_knowledge_get(
         KnowledgeGetInput(**inp, machine_authored="exclude")
