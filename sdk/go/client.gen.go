@@ -6635,6 +6635,9 @@ type SyncedFrom = wire.SyncedFrom
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
 
+// TaggedEvents is a model used by Loom operations.
+type TaggedEvents = wire.TaggedEvents
+
 // TargetCoverage is a model used by Loom operations.
 type TargetCoverage = wire.TargetCoverage
 

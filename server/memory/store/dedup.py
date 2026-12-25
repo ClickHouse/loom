@@ -559,7 +559,11 @@ async def superseded_successors(
     still live, and the retirement instant (`invalid_at`, else the row's own `updated_at`).
     The pooled rows only, a slice of them per statement. Both the superseded row and its
     successor are read inside `scope` and the request's label scope: a successor outside
-    them is unnamed ('')."""
+    them is unnamed ('').
+
+    The successors are read keys first, as in `canonical_rows_by_ids` and with its settings:
+    `FINAL` merges only the keys that hold, in any version, an id that a version of a pooled
+    row names. The join then keeps only a link between two newest versions."""
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
         return []
@@ -567,10 +571,21 @@ async def superseded_successors(
         return await _successors_from_heads(org, wanted, scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
-    in_label = await label_scope.where(
+    in_label, in_names = await label_scope.terms(
         params, org=org, targets={target_of(r.namespace) for r in wanted}
     )
     in_scope = scope_and(scope, params)
+    pooled = (
+        "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key) "
+        "IN {rows:Array(Tuple(String, String, String, String, String))}"
+    )
+    # A key's versions from before it was replaced name nothing: '' would add the zero id.
+    in_keys = final_reads.keys_holding(
+        "loom.memory",
+        "namespace, agent, user_id, session_id, memory_key",
+        f"org = {{org:String}} AND {in_names} AND memory_id IN (SELECT "
+        f"toUUIDOrZero(superseded_by) FROM loom.memory WHERE {pooled} AND superseded_by != '')",
+    )
     found = await query_all_sliced(
         ch,
         f"""
@@ -582,9 +597,7 @@ async def superseded_successors(
             SELECT namespace, agent, user_id, session_id, memory_key, superseded_by,
                    invalid_at, updated_at, created_at
             FROM loom.memory FINAL
-            WHERE org = {{org:String}}
-              AND (namespace, agent, user_id, session_id, memory_key)
-                  IN {{rows:Array(Tuple(String, String, String, String, String))}}
+            WHERE {pooled}
               AND {in_label}
               AND status = 'superseded'
               AND tombstoned_at IS NULL{in_scope}
@@ -592,11 +605,12 @@ async def superseded_successors(
         LEFT JOIN (
             SELECT namespace, toString(memory_id) AS mid, memory_key
             FROM loom.memory FINAL
-            WHERE org = {{org:String}}
-              AND {in_label}
+            PREWHERE org = {{org:String}} AND {in_keys}
+            WHERE {in_label}
               AND tombstoned_at IS NULL{in_scope}
         ) AS s ON s.namespace = m.namespace AND s.mid = m.superseded_by
-        SETTINGS select_sequential_consistency = 0
+        SETTINGS select_sequential_consistency = 0, enable_shared_storage_snapshot_in_query = 1,
+            use_query_condition_cache = 0
         """,
         params,
         "rows",

@@ -20580,7 +20580,19 @@ in ClickHouse as before.
      `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
      gate checks N's refusal and its dry run, N-1's `not_governable` and that neither
      build lists a window while N-1 serves.
-851. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+
+851. **A webhook limited to one tag** (`422_memory_webhook_tag.sql`): the new columns
+     `required_tag` and `tagged_events` default to the empty string and an empty list.
+     A registration without a tag uses `events` as before. One with a tag leaves
+     `events` empty, so an older writer cannot announce an unrelated memory to it.
+     N-1 rejects the object form of `events` on registration. N waits for every live
+     replica to run migration 422 before accepting that form (`machines.require_fleet`).
+     Until then a registration with a tag returns 503 `rollout_incomplete`. An older
+     server could replace a subscription at the same URL without its tag. Remove
+     filtered registrations before rolling back.
+     `tests/unit/test_memory_webhooks.py` checks both the empty `events` list and
+     the refusal during an upgrade. The mixed-version gate does not check this rule.
+852. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
      migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
      gains `pending`). N answers the write of a new key that `set_after_answer` takes once
      its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges
