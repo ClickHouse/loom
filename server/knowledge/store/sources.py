@@ -170,7 +170,7 @@ _HISTORY_COLUMNS = (
     "options_json, registrant_subject, approval_enc, crawl_generation, "
     "crawl_customer_id, crawl_credential_hash, worker_subject, "
     "created_by, active, pending_delete, created_at, "
-    "updated_at"
+    "updated_at, tier, tier_override"
 )
 _COLUMNS = f"{_HISTORY_COLUMNS}, version"
 # What a read's coverage judges and lists a source by (`coverage_state.source_state`):
@@ -495,6 +495,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         created_at=created if isinstance(created, datetime) else None,
         updated_at=updated if isinstance(updated, datetime) else None,
         version=int(row.get("version") or 0),
+        tier=str(row.get("tier") or ""),
+        tier_override=str(row.get("tier_override") or ""),
     )
 
 
@@ -1693,6 +1695,8 @@ def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
         "pending_delete": src.pending_delete,
         "created_at": src.created_at or now,
         "updated_at": now,
+        "tier": src.tier,
+        "tier_override": src.tier_override,
     }
 
 

@@ -8888,6 +8888,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
         "profile": "",
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
         "audience": "audience",
     },
     "knowledge.source.list": {"unresolved": "", "reply_offset": "", "audience": "audience"},
@@ -8918,6 +8920,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reads_as": "reads_as",
         "profile": "",
         "dry_run": "",
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
         "audience": "audience",
     },
     "knowledge.source.list_org": {"kinds": "", "states": ""},
@@ -27522,6 +27526,8 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     discover_org_wide: NotRequired[Optional[bool]]
     profile: NotRequired[Optional["SourceProfile"]]
+    tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -27985,6 +27991,8 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     discover_org_wide: NotRequired[Optional[bool]]
     profile: NotRequired[Optional["SourceProfile"]]
+    tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -28012,6 +28020,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     profile: NotRequired[Optional["ProfileAnswer"]]
     transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
     transcription_unread: NotRequired[bool]
+    tier_check: NotRequired[Optional["TierCheckView"]]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -28125,6 +28134,25 @@ class KnowledgeSourceTranscription(TypedDict, total=False):
     backfill_cost_usd: NotRequired[Optional[float]]
     route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
     meeting_transcripts: NotRequired[bool]
+
+
+class TierCheckView(TypedDict, total=False):
+    "A source's tier check. `unchecked`: this deployment sets no tier; `inherited`: the"
+
+    state: Required[Literal["unchecked", "inherited", "match", "override", "mismatch"]]
+    tier: Required[str]
+    deployment_tier: Required[str]
+    override: NotRequired[Optional["TierOverrideView"]]
+
+
+class TierOverrideView(TypedDict, total=False):
+    "An override as a read shows it."
+
+    tier: Required[str]
+    deployment_tier: Required[str]
+    by: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    reason: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -28469,6 +28497,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     profile_version: NotRequired[Optional[int]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
+    tier: NotRequired[Optional[str]]
+    tier_check: NotRequired[Optional["TierCheckView"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -29049,6 +29079,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     extractors: NotRequired[list["SourceExtractor"]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
     unresolved: NotRequired[Optional["KnowledgeSourceUnresolved"]]
+    tier: NotRequired[Optional[str]]
+    tier_check: NotRequired[Optional["TierCheckView"]]
 
 
 class SourceExtractor(TypedDict, total=False):
@@ -29661,6 +29693,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
+    tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -29749,6 +29783,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
+    tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -29787,6 +29823,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     preview: NotRequired[Optional["ProfilePreview"]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidencePreview"]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
+    tier_check: NotRequired[Optional["TierCheckView"]]
 
 
 class ReadsAsLabel(TypedDict, total=False):

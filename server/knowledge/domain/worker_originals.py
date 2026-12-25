@@ -13,7 +13,7 @@ from typing import Final, Literal
 from server.core.document_formats import MEDIA_FORMATS, SERVER_FORMATS
 
 # The migration whose build first takes a worker's original; the number is the file's.
-WORKER_ORIGINALS_MIGRATION: Final = 424
+WORKER_ORIGINALS_MIGRATION: Final = 425
 # The word the claim answer's `server_features` lists once every live process runs it.
 ORIGINALS: Final = "originals"
 # The header a claim upload carries its turn's claim in: never the query, which an access

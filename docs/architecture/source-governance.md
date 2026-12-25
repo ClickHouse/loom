@@ -1029,7 +1029,9 @@ Both need a namespace admin.
 A served source whose governed state cannot be read is `blocked`: its sync state's
 `blocked` key lists the reasons, and `sync.status` reads `blocked` with the first reason
 as `sync.reason`. Nothing is listed, fetched, written or deleted for it until the state
-reads again.
+reads again. A source of any kind whose environment tier differs from the deployment's
+is blocked the same way, first among the reasons
+([environment tiers](security.md#environment-tiers)).
 
 | Reason                       | Cause                                                                                | Remedy                                                               |
 | ---------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
@@ -1038,6 +1040,7 @@ reads again.
 | `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read                           | remove the unreadable rules, named with `confirm`; check again       |
 | `suppression_unreadable`     | reserved for the words kept out after erasures                                       | —                                                                    |
 | `optout_unreadable`          | a recording or Drive source's namespace's attribution opt-out list could not be read | check again (a sync request)                                         |
+| `tier_mismatch`              | the source's environment tier differs from the deployment's with no override         | set its tier, or a namespace admin records an override               |
 
 A sync turn and a pass both write the reasons they checked and found, so a reason clears
 at the first turn or pass that reads the state.
