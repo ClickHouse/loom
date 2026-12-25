@@ -343,8 +343,8 @@ none. So `true` takes the `recall_per_item` limit, and the sections the scope le
 are counted in one line that ends the profile, which points at `profile.render`. On the
 assistant's connection the URL's value is the answer's: `assistant.ask` sends the value
 its scope was resolved from on the URL of the in-process connection its tool calls use,
-where each call reads it in place of its own field, and in the body of each read the
-answer makes for itself, such as its catalogue.
+where each call of an op that takes the field reads it in place of its own, and in the
+body of each read the answer makes for itself, such as its catalogue.
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts apart from the profile they inline, a worker), a read serves no

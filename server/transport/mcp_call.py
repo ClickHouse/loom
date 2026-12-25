@@ -1821,7 +1821,8 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
     # Every call on the assistant's connection serves the one answer that opened it, whose
-    # `include_per_item` the connection's URL carries: each call reads it in place of its own.
+    # `include_per_item` the connection's URL carries: each call of an op that takes the field
+    # reads it in place of its own.
     asked = per_item_scope.connection() if assistant_call() else None
     gates.per_item(op, auth, call.input_obj, transport="mcp", asked=asked)
 

@@ -1401,9 +1401,10 @@ that serves it, and give it a `viewer` token in any case. On it:
   a `memory.ask` consistency row under deferred consistency; and the model response
   cache. An assistant call opens no MCP session run, and its `initialize` and `loom`
   prompt write no profile-read row: its primer inlines no profile.
-- **Per-item content follows the connection's `?include_per_item=`.** Every call reads the
-  URL's value in place of its own `include_per_item`, since each serves the one answer the
-  connection was opened for, and with none named a call reads its own field. An
+- **Per-item content follows the connection's `?include_per_item=`.** Every call of an op
+  that takes `include_per_item` reads the URL's value in place of its own, since each
+  serves the one answer the connection was opened for, and with none named a call reads
+  its own field. An op that takes no `include_per_item` reads as it does elsewhere. An
   `assistant.ask` that sends `include_per_item` sends it on the URL of the connection its
   tool calls use, and in the body of each read it makes for itself, such as the
   catalogue a corpus answer lists, so an answer asked with `false` reads no per-item
