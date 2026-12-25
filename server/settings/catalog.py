@@ -3005,8 +3005,9 @@ class ErasureSettings(BaseModel):
     # Seconds erasure waits for this replica's buffered events before deleting them;
     # a timeout leaves the saga retryable. Must be positive and finite.
     erasure_event_drain_timeout_s: float = Field(default=5.0, gt=0, allow_inf_nan=False)
-    # Bytes of conversation text after which `erasure.export` stops its `conversations`
-    # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
+    # Bytes of text after which an `erasure.export` page ends its `conversations`, `items`,
+    # `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that
+    # crosses it.
     erasure_export_conversation_max_bytes: Annotated[int, LIVE] = Field(default=67108864, ge=1)
     # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority:
     # the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's
@@ -8813,8 +8814,9 @@ class StorageSettings(BaseModel):
     # Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is
     # never under it plus 60.
     ch_backup_interval_minutes: Annotated[int, LIVE] = Field(default=1440, ge=1)
-    # Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60;
-    # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
+    # Minutes the memory journal keeps a revision and a published document's text is kept:
+    # 0 is twice the backup interval plus 60; under the interval plus 60 or the insert
+    # bound plus 60, it is raised to the larger.
     pg_payload_restore_horizon_minutes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Memories one Postgres commit of a `namespace.restore` writes; each batch commits
     # within a writer's lease (`pg_publish_lease_seconds`).

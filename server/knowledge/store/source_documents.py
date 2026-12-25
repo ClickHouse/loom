@@ -8,17 +8,13 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import get_client, set_query_tag
+from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.knowledge.domain.sealed_documents import (
-    CONTENT_FIELDS,
-    LISTED,
-    key_sql,
-    open_document,
-    open_listed,
-)
+from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import json_object
+from server.knowledge.store import document_text
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, DocumentRow, _hydrate
 from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
@@ -312,12 +308,11 @@ async def list_projection(
                 "revision": revision,
             },
         )
-    # The plain list fields, and the preview and description sealed apart from the text
-    # (`LISTED`), so the text is not read.
-    plain = [c for c in (*_LIST_COLUMNS, "metadata") if c not in CONTENT_FIELDS]
-    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in (*plain, LISTED))
+    # The head's list fields, then the text ones of its version (`document_text.text_at`).
+    plain = [c for c in (*_LIST_COLUMNS, "metadata") if c not in TEXT_FIELDS]
+    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in plain)
     saved = await pg.fetchrow(
-        f"SELECT jsonb_build_object({fields}) AS row, {key_sql('h')} AS content_key "
+        f"SELECT jsonb_build_object({fields}) AS row, {_OWED} AS owed "
         "FROM loom.knowledge_heads h "
         "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
         "AND NOT h.deleted AND h.row ->> 'version' = $4 AND h.revision = $5 "
@@ -331,9 +326,35 @@ async def list_projection(
     )
     if saved is None:
         return None
-    row = decode_row(open_listed(saved["row"], saved["content_key"]))
+    texts = tuple(c for c in (*_LIST_COLUMNS, "content_preview") if c in document_text.TEXT_COLUMNS)
+    text = await _text(org, namespace, source_uri, version, bool(saved["owed"]), texts)
+    if text is None:
+        return None
+    row = {**decode_row(saved["row"]), **text}
     row.update(_metadata_fields(row.pop("metadata", None)))
     return row
+
+
+# Whether the delivery of the head `h`'s version is owed, read as `pg_documents.heads` reads
+# it: one row by its primary key, `settled` never a condition of its scan.
+_OWED = (
+    "COALESCE((SELECT NOT d.settled FROM loom.knowledge_deliveries d "
+    "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
+    "(h.org, h.namespace, h.source_uri, h.version)), false)"
+)
+
+
+async def _text(
+    org: str, namespace: str, source_uri: str, version: int, owed: bool, columns: tuple[str, ...]
+) -> dict[str, Any] | None:
+    """The text `columns` of the admitted head's version (`document_text.text_at`). None
+    when the read left it out: a head read as owed was published and moved on, or taken
+    back, since its read; one that owed nothing is one ClickHouse holds no row of at its
+    version, which the read leaves in place."""
+    got = await document_text.text_at(
+        org, namespace, {source_uri: (version, owed)}, columns=columns
+    )
+    return got.get(source_uri)
 
 
 def _metadata_fields(metadata: object) -> dict[str, str]:
@@ -371,7 +392,7 @@ async def contents(
 ) -> DocumentRow | None:
     if pg.enabled():
         saved = await pg.fetchrow(
-            f"SELECT h.row, {key_sql('h')} AS content_key FROM loom.knowledge_heads h "
+            f"SELECT h.row - $7::text AS row, {_OWED} AS owed FROM loom.knowledge_heads h "
             "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
             "AND NOT h.deleted AND h.row ->> 'version' = $4 AND h.revision = $5 "
             "AND h.row ->> 'revision' = $6 LIMIT 1",
@@ -381,8 +402,14 @@ async def contents(
             str(version),
             revision,
             str(revision),
+            CONTENT_BYTES,
         )
-        row = decode_row(open_document(saved["row"], saved["content_key"])) if saved else None
+        text = (
+            await _text(org, namespace, source_uri, version, bool(saved["owed"]), TEXT_FIELDS)
+            if saved
+            else None
+        )
+        row = None if text is None else {**decode_row(saved["row"]), **text}
     else:
         columns = ", ".join(
             f"toString({col}) AS {col}"

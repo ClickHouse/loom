@@ -364,7 +364,8 @@ class MemoryGetOutput(
     # imported | external).
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when not found.
+    # imported | external; `imported` for a row that stores no class or an unknown one
+    # (`provenance.fenced_class`); '' when not found.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.
@@ -1507,7 +1508,8 @@ class _MemoryListEntry(
     # (`valid_to`), only on an entry of a list at another time; how its content came to
     # be held (`source_class`, `server.core.ifc`) there, and on an entry of today's list
     # when the row was copied from outside Loom (`imported`, `external`), by which the
-    # prompt fence tells its text.
+    # prompt fence tells its text. A row that stores no class, or one this build does not
+    # know, names `imported` (`provenance.fenced_class`).
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
@@ -1719,7 +1721,8 @@ class MemoryGetByIdOutput(
     # Who wrote the live version and how it entered memory.
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when not found.
+    # imported | external; `imported` for a row that stores no class or an unknown one
+    # (`provenance.fenced_class`); '' when not found.
     source_class: str = ""
     # Lock in force and expiry post-action.
     lock_mode: str = ""

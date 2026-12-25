@@ -2648,21 +2648,30 @@ def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> N
     handler, which refuses a deployment that takes no registrations, a host it cannot
     reach, or a source nobody registered in the org, none of them as a missing role."""
     source = {"org": seed.org, "name": "no-such-source"}
-    writes = {
-        "tracker.source.add": {
-            **source,
-            "host": "tracker.example.com",
-            "database": "qa",
-            "user": "reader",
-            "password": "not-a-credential",
-            "namespaces": [{"namespace": "tracker-none"}],
-        },
-        "tracker.source.set_mapping": {**source, "mapping": None},
-        "tracker.source.set_audience": {**source, "namespace": "tracker-none", "audience": None},
-        "tracker.source.rotate": {**source, "user": "reader", "password": "not-a-credential"},
-        "tracker.source.remove": {**source, "confirm": "no-such-source"},
-    }
-    for op, body in writes.items():
+    writes = [
+        (
+            "tracker.source.add",
+            {
+                **source,
+                "host": "tracker.example.com",
+                "database": "qa",
+                "user": "reader",
+                "password": "not-a-credential",
+                "namespaces": [{"namespace": "tracker-none"}],
+            },
+        ),
+        ("tracker.source.set_mapping", {**source, "mapping": None}),
+        # a store switch
+        ("tracker.source.set_mapping", {**source, "store": "external"}),
+        (
+            "tracker.source.set_mapping",
+            {**source, "store": "loom", "store_spec": {"read_namespaces": [seed.ns_a]}},
+        ),
+        ("tracker.source.set_audience", {**source, "namespace": "tracker-none", "audience": None}),
+        ("tracker.source.rotate", {**source, "user": "reader", "password": "not-a-credential"}),
+        ("tracker.source.remove", {**source, "confirm": "no-such-source"}),
+    ]
+    for op, body in writes:
         for who in ("b_viewer", "other_org"):
             r = _post(control_plane_url, tokens[who], op, body)
             assert r.status_code == 403, f"{who} {op}: {r.text[:200]}"

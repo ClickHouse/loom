@@ -379,9 +379,9 @@ it, after the last of them it prints, and names `memory.definitions.disputes` be
 yet. Another definition that is itself a hit is printed once, in its own place, and its text starts with the lead. A
 definition whose other definition is already printed under an earlier hit starts with the lead that names it. In the
 block each line of an item's text is indented under the item, so a line of it starts neither an item nor a paragraph;
-on the plain hit lines of a later page the text is on one line, cut at 200 characters. A token narrowed to one user or
-session is served no dispute object and so no item, and a definition whose dispute was not read (`dispute: unknown`)
-has none. The structured result keeps the object on the hit.
+on the plain hit lines of a later page the text is on one line of at most 200 characters, and a text that was cut ends
+with `…`. A token narrowed to one user or session is served no dispute object and so no item, and a definition whose
+dispute was not read (`dispute: unknown`) has none. The structured result keeps the object on the hit.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client that
 sends no session id). A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
@@ -1179,13 +1179,14 @@ working memory, profile, pins or a guide change.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
-- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`) is
-  fenced in `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>`
-  ([copied text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret
-  and the section's text, so the same section is the same bytes in every pack and the stable prefix holds. The
-  section's budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says
-  what the markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is
-  true for a fenced section.
+- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`), or
+  another claim of a disputed definition whose row stores no class or one Loom does not know, is fenced in
+  `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>` ([copied
+  text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret and the
+  section's text, so the same section is the same bytes in every pack and the stable prefix holds. The section's
+  budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says what the
+  markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is true for a
+  fenced section.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
@@ -1238,8 +1239,20 @@ working memory, profile, pins or a guide change.
   entry for it. Under a memory search that keeps reviewed rows only, a definition whose current text no person other
   than its writer attested is listed without its text and the object reads `incomplete`
   ([reviewed rows only](./memory/search-and-ask.md#reviewed-rows-only)). The startup pack with no `query` runs no
-  search and prints no such line; the `memory_stack`, `procedures`, `decisions` and `knowledge` sections print none
-  either.
+  search: its `memories` section, and the `memory_stack` section of every pack, list rows. Each prints the other
+  definitions of a `suspected` or `confirmed` definition as items of their own after that definition's item,
+  `- [<other key> by=<writer>] <lead> <text>`, with the later lines of the text indented under the item; the
+  `memories` section labels the item `memory:<namespace>/<other key>`, as it does with a query, and with no `by=` on
+  the caller's own write. Such an item is no row of the listing: the section's citations name it as
+  `memory:<namespace>/<other key>`, its served rows and `use_guidance` entries stay one for each listed row, and the
+  pack's receipts name the other definition through the definition's guidance, printed or not. The rows are chosen
+  first: these items are printed in the room the rows left of the section's budget, and one that does not fit is left
+  out with the same closing note. The lead and the note are part of a line the section prints anyway; when the rows
+  left less room than they need, the section holds the rest past its budget, and the pack's budget grows by as much
+  ([what a listing prints](./memory/history-and-provenance.md#using-retrieved-guidance)). In every section, a pack cut
+  to its budget keeps no definition without the other definitions printed after it, unless the definition's own line
+  starts with a lead: the cut falls before the definition. The `procedures`, `decisions` and `knowledge` sections
+  print no such line.
 - A section that fails is empty; the pack still answers.
 - With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
   the token check and the request's admission come out of their share. A section still running then is left out,

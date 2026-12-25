@@ -6,8 +6,9 @@ label `labelled` (docs/architecture/security.md#result-labels). A later write th
 cites it carries its label on; a citation spelled with the shadow's name is refused; a
 parked page withholds it once its reader loses one of the namespaces it came from; another
 org with the same names reads none of it; a key the target holds locked takes no labelled
-write; and `memory.copy_to` and `memory.cross_promote` refuse to copy it into another
-namespace, whose reads check no label (docs/architecture/labels.md).
+write; `memory.copy_to` and `memory.cross_promote` refuse to copy it into another
+namespace, whose reads check no label; and `memory.promote` refuses to copy it to the
+shared layer, which carries no label (docs/architecture/labels.md).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse reads of where a row is
 stored skip under the Postgres authority, whose heads live in Postgres.
@@ -215,6 +216,27 @@ def test_a_read_or_citation_of_a_labelled_row_carries_its_label(world: World) ->
     )
     assert refused.status_code == 422 and "label_shadow" in refused.text, refused.text[:300]
     assert w.get(y, w.d, "refused")["found"] is False
+
+
+@pytest.mark.slow
+def test_a_labelled_row_is_not_promoted_to_the_shared_layer(world: World) -> None:
+    """The shared layer carries no label, so a promoted copy would serve the row to every
+    reader of the target: the promotion answers the copy paths' code and the shared layer
+    holds no copy."""
+    w = world
+    _summary(w)
+    admin = w.token(w.c, w.r1, role="admin")
+    refused = w.post(
+        admin, "memory.promote", {"namespace": w.c, "agent": "x", "memory_key": "summary"}
+    )
+    assert refused.status_code == 422, refused.text[:300]
+    assert refused.json()["detail"]["code"] == "LABELLED_COPY_REFUSED"
+    shared = w.ok(
+        w.token(w.c, role="viewer"),
+        "memory.search",
+        {"namespace": w.c, "query": "incident review follow-ups", "scope": "shared"},
+    )
+    assert all(h.get("memory_key") != "summary" for h in shared.get("results", []))
 
 
 @pytest.mark.slow

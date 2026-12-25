@@ -100,9 +100,11 @@ def _anchor_pool_where(input: Any, params: dict[str, Any], label: LabelScope) ->
 
 def anchor_pool_sql(where_sql: str, limit: int) -> str:
     """The entity / temporal anchor pool's statement: tags selected, plus the row's identity
-    and scope so the post-fusion belt can judge the row in process. `where_sql` is
-    `_anchor_pool_where` plus the anchor terms; `limit` is the pool's size, the value the
-    caller binds to `{limit}`, which sets the shortlist a codes-first read rescores.
+    and scope so the post-fusion belt can judge the row in process, and its class and
+    attestation, which the hit names for the fence and for memory.ask's probation.
+    `where_sql` is `_anchor_pool_where` plus the anchor terms; `limit` is the pool's size,
+    the value the caller binds to `{limit}`, which sets the shortlist a codes-first read
+    rescores.
 
     Exact, one sort takes the pool: by distance, then in row order, so rows that hold one
     value, which tie on distance, are taken in row order, and the sort keeps no more rows
@@ -124,6 +126,8 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                        toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
                        e.session_id AS session_id,
                        ifNull(e.source_resource_id, '') AS source_resource_id,
+                       e.source_class AS source_class,
+                       e.verified AS verified,
                        e.tags AS tags,
                        e.agent AS agent,
                        e.user_id AS user_id,
@@ -152,6 +156,8 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                            toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
                            e.session_id AS session_id,
                            ifNull(e.source_resource_id, '') AS source_resource_id,
+                           e.source_class AS source_class,
+                           e.verified AS verified,
                            e.tags AS tags,
                            e.agent AS agent,
                            e.user_id AS user_id,
@@ -246,6 +252,8 @@ def key_match_sql(where_sql: str, names: str) -> str:
                e.status AS status,
                e.content_sha256 AS content_sha256,
                ifNull(e.source_resource_id, '') AS source_resource_id,
+               e.source_class AS source_class,
+               e.verified AS verified,
                toString(e.created_at) AS created_at,
                e.tags AS tags,
                matched, key_parts,
@@ -385,7 +393,7 @@ def _digest_descent_where(input: Any, params: dict[str, Any], label: LabelScope)
 
 def digest_descent_sql(where_sql: str) -> str:
     """The descent's statement: one session's facts nearest the query, one row per writer and
-    key, tags selected."""
+    key, tags, class and attestation selected."""
     return f"""
                 SELECT memory_key, memory_type, content_excerpt,
                        1.0 - cosineDistance(embedding, {{qv:Array(Float32)}}) AS similarity,
@@ -393,6 +401,8 @@ def digest_descent_sql(where_sql: str) -> str:
                        temporal_confidence,
                        toString(coalesce(valid_at, toDateTime(0))) AS valid_at,
                        ifNull(source_resource_id, '') AS source_resource_id,
+                       source_class,
+                       verified,
                        toString(created_at) AS created_at,
                        tags, agent, user_id, session_id, version, content_sha256
                 FROM loom.memory_embeddings FINAL
