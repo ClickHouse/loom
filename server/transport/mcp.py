@@ -403,6 +403,9 @@ async def _dispatch_request(
 
     ``modern`` is a stateless (2026-07-28) request: the session methods are unknown
     to it, and a resource that is not there answers in its revision's code.
+
+    A method answered here is listed in `mcp_modern._SERVED_METHODS` too, the methods a
+    refusal's log line may name.
     """
     if not isinstance(payload, dict):
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, "Request must be a JSON object")

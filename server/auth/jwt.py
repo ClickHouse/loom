@@ -1258,10 +1258,12 @@ def _check_revoked_in_org(decoded: dict[str, Any], org: str) -> None:
 
 def no_longer_holds(auth: AuthorizationClaims) -> bool:
     """Whether a token verified earlier would be refused now: past its `exp`, or revoked
-    as verification judges it, by its id, its sign-in session, its holders or its org; an
-    end user's by its id and its user in its org alone (`_verify_end_user`). A revocation
-    list that is not loaded or is stale refuses, as it does there. For an answer that
-    outlives the request that verified its token."""
+    as verification judges it, by its id, its sign-in session, its holders or its org. An
+    end user's is judged by its id and its user in its org alone: its AuthInfo keeps no
+    `sid` or parent chain, which `_verify_end_user` also checks, so a revocation of either
+    refuses the token at its next verification and not here. A revocation list that is
+    not loaded or is stale refuses, as it does there. For an answer that outlives the
+    request that verified its token."""
     from server.core.principals import USER, end_user_revocation_subject, principal_id
 
     if auth.expires_at is not None and time.time() >= auth.expires_at:

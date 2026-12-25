@@ -5,11 +5,13 @@ The suite fails a run on a failure its baseline leaves out and on a listed entry
 passes (`tests/conformance/mcp/`). The scenarios of the session lifecycle, the stateless
 revision, the standard headers, caching and `tools-list` are never listed whole; a check
 of one is listed only when it is pinned here with its reason. The list is pinned beside
-the suite's commit, so moving the commit means reading it again.
+the suite's version, which the workflow installs from the lockfile the source worker's
+qualification also runs, so moving the version means reading it again.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -18,9 +20,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 BASELINES = ROOT / "tests/conformance/mcp"
 WORKFLOW = ROOT / ".github/workflows/mcp-conformance.yml"
+SUITE = "source_worker/conformance-suite"
 REVISIONS = ("2025-11-25", "2026-07-28")
 
-SUITE_COMMIT = "42652fa94e5797dab97380c765564ecb2d4ccbbe"
+SUITE_PACKAGE = "@modelcontextprotocol/conformance"
+SUITE_VERSION = "0.2.0"
 NEVER_BASELINED = frozenset(
     {
         "server-initialize",
@@ -58,8 +62,12 @@ def _entries(revision: str) -> list[str]:
 
 
 def test_the_workflow_runs_the_pinned_suite_at_each_revision_with_its_baseline() -> None:
+    package = json.loads((ROOT / SUITE / "package.json").read_text())
+    locked = json.loads((ROOT / SUITE / "package-lock.json").read_text())
+    assert package["devDependencies"] == {SUITE_PACKAGE: SUITE_VERSION}
+    assert locked["packages"][f"node_modules/{SUITE_PACKAGE}"]["version"] == SUITE_VERSION
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    assert workflow["env"]["CONFORMANCE_SHA"] == SUITE_COMMIT
+    assert workflow["env"]["CONFORMANCE"] == f"{SUITE}/node_modules/.bin/conformance"
     assert tuple(workflow["jobs"]["server"]["strategy"]["matrix"]["revision"]) == REVISIONS
     for revision in REVISIONS:
         assert _baseline(revision).is_file()

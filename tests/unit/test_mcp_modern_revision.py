@@ -224,6 +224,7 @@ def test_a_header_outside_visible_ascii_is_malformed() -> None:
         ("tools/list", "tools/list"),
         ("server/discover", "server/discover"),
         ("subscriptions/listen", "subscriptions/listen"),
+        ("logging/setLevel", "stateless"),
         ("acme/secret", "stateless"),
         (["tools/list"], "stateless"),
     ],

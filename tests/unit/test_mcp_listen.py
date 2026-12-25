@@ -26,7 +26,9 @@ import server.auth.revocation as rev
 import server.transport.mcp as mcp
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import admission
+from server.core.hashing import sha256_value
 from server.operations.base import Role
+from server.operations.toolsets import resolve_toolset
 from server.settings import settings
 from server.transport import mcp_listen
 from server.transport.mcp_config import (
@@ -43,7 +45,6 @@ from server.transport.mcp_listen import (
     KEEPALIVE_S,
     LISTEN_BODY_MAX,
     LISTEN_MAX_S,
-    list_digest,
     listen_frames,
     listing_digest,
     open_stream,
@@ -161,7 +162,7 @@ async def _tools_digest(name: str) -> str:
     """The digest the stream takes of a connection that names no toolset."""
     assert name == "toolsListChanged"
     listed = await mcp._list_result("tools/list", None, None, record=False)
-    return list_digest(listed["tools"])
+    return sha256_value(listed["tools"])
 
 
 def _notice(method: str) -> dict[str, Any]:
@@ -372,11 +373,34 @@ def test_streams_on_one_public_listing_build_it_once_a_tick_and_a_private_one_ea
     # The deployment's compact profile lists `coding` alike for every caller; a URL that
     # asks for `compact` lists by its own request and reads no shared digest.
     assert digest("coding") == digest("coding") != digest("coding", "compact")
-    assert digest("coding", "compact") == list_digest([{"name": "coding:compact"}])
+    assert digest("coding", "compact") == sha256_value([{"name": "coding:compact"}])
     assert built[1:] == [("coding", None), ("coding", "compact"), ("coding", "compact")]
     clock.advance(10)
     digest("core")
     assert built[-1] == ("core", None) and len(built) == 5
+
+
+def test_a_listing_read_across_a_toolset_change_is_not_shared_under_the_old_toolset(
+    settings_override: Any,
+) -> None:
+    """A settings adopt between the shared-digest check and the read moves the listing a
+    URL with no toolset reads; its digest is not kept under the toolset the check saw, so a
+    URL that names that toolset reads its own listing."""
+    settings_override(mcp_toolset="core")
+
+    async def lists(_method: str, toolset: str | None, _profile: str | None) -> dict[str, Any]:
+        if toolset is None:
+            settings_override(mcp_toolset="coding")  # the adopt lands during the read
+        tools = [{"name": resolve_toolset(toolset, settings.mcp_toolset)}]
+        return {"tools": tools, "ttlMs": LIST_TTL_MS, "cacheScope": "public"}
+
+    def digest(toolset: str | None) -> str:
+        listing = {"toolset": toolset, "schema_profile": None}
+        opened = contextvars.copy_context()
+        return asyncio.run(listing_digest("tools/list", listing, lists, opened))
+
+    assert digest(None) == sha256_value([{"name": "coding"}])
+    assert digest("core") == sha256_value([{"name": "core"}])
 
 
 # ---------------------------------------------------------------- the token

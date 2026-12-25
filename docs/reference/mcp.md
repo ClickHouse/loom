@@ -263,9 +263,10 @@ batched: a batch entry whose `_meta` names a revision is refused `-32600`.
 - **Answers.** Every result carries `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`. `server/discover` declares `listChanged`
   for tools, prompts and resources, which a [listen stream](#listen-streams) reports.
-  The session methods `initialize`, `ping` and `logging/setLevel` were removed from the
-  revision and answer `-32601` at HTTP 404. A `notifications/initialized` notification
-  is accepted and ignored, as every notification is: HTTP 202 with no body.
+  The session methods `initialize` and `ping` were removed from the revision and answer
+  `-32601` at HTTP 404, like `logging/setLevel` and any other method Loom does not serve.
+  A `notifications/initialized` notification is accepted and ignored, as every
+  notification is: HTTP 202 with no body.
 - **Who writes.** The agent a request writes as is the `clientInfo` name, read as
   `initialize` reads it, or `unknown` without one. Its ledger row carries the revision
   and the client's version in `args` (`mcp_revision`, `mcp_client_version`), and the
@@ -299,8 +300,8 @@ error `-32602`. The answer is a `text/event-stream`:
 3. A `: keepalive` comment after 15 seconds without a frame.
 4. The final result, `{"resultType": "complete"}` with the subscription id and the
    server identity in its `_meta` as every stateless result, after 600 seconds, or once
-   the token has expired, is revoked, or cannot be judged because the revocation list is
-   not loaded or is stale.
+   the token has expired, is revoked (an end user's by its id or its user), or cannot be
+   judged because the revocation list is not loaded or is stale.
 
 A stream holds one of the process's held slots and one of its org's until its last
 frame; with either pool full the request is HTTP 429 with `Retry-After` and error
