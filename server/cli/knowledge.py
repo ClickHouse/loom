@@ -1,6 +1,7 @@
 """`loom knowledge sync`: one sync pass over a repository namespace's document
 sources and the decisions mined from them, in-process with no token (operator only), the pass the
-knowledge_source_sync worker runs (server/knowledge/app/source_sync.py). `loom knowledge
+knowledge_source_sync worker runs (server/knowledge/app/source_sync.py), on the revocation
+list and the signing keyring the command reads before it and keeps current. `loom knowledge
 migrate-originals`: the originals held in ClickHouse moved to the document bucket
 (server/knowledge/app/originals.py). `loom knowledge source`: the sources over a running
 server (server/cli/knowledge_source.py). `loom knowledge vector-search`: a namespace's
@@ -85,6 +86,8 @@ def register_knowledge_cli(sub: Any) -> None:
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
+    from server import boot
+    from server.core import retirement
     from server.embedding.embedder import served_refusal
     from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
@@ -97,6 +100,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         # where the pass would hold each write as through an embedder outage.
         if (refused := served_refusal()) is not None:
             raise refused
+        # A crawl source's turn judges its registration on this process's revocation list
+        # and signing keyring: both are read before the pass and kept current by their
+        # loops, which the command's shutdown stops with every producer it tracks.
+        for task in await boot.start_token_snapshots():
+            retirement.get_gate().track(task)
         started = time.monotonic()
         # A worker source's copy reads through the provisioned source workers.
         async with source_worker_runtime(settings.knowledge_source_worker_routes_file):

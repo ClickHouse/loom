@@ -2540,6 +2540,9 @@ type InstanceTransferListInput = wire.InstanceTransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = wire.InstanceTransferListOutput
 
+// InstructionCopied is a model used by Loom operations.
+type InstructionCopied = wire.InstructionCopied
+
 // InstructionEdit is a model used by Loom operations.
 type InstructionEdit = wire.InstructionEdit
 
