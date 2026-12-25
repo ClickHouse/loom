@@ -155,6 +155,29 @@ async def test_a_later_page_notes_the_copy_its_check_read(store: dict[str, Any])
     assert notes == {(MEMORY, "n", "definition/arr"): {43: stored}}
 
 
+@pytest.mark.parametrize(
+    ("parked", "now"),
+    [(("", False), ("external", True)), (("external", True), ("external", False))],
+    ids=["copied_and_attested_since", "attestation_lapsed_since"],
+)
+async def test_a_parked_governed_hit_names_its_source_s_class_and_attestation_now(
+    store: dict[str, Any], parked: tuple[str, bool], now: tuple[str, bool]
+) -> None:
+    """A governed hit parked for a later page names its source's class and attestation as
+    the page's check reads them, not as the first page did: the fence reads the copy by its
+    source's class now, and memory.ask's probation holds it once no attestation binds its
+    source's text. Fails when the refresh keeps the parked page's class and attestation."""
+    store["rows"] = [_row("definition/arr", "ARR")]
+    store["classes"] = {"definition/arr": parked[0]}
+    store["attested"] = {"definition/arr"} if parked[1] else set()
+    [hit] = (await term_leg._read("o", "n", "what is ARR", set(), None, "m")).hits
+    assert (hit.source_class, hit.verified) == parked
+    store["classes"] = {"definition/arr": now[0]}
+    store["attested"] = {"definition/arr"} if now[1] else set()
+    [served] = await term_leg.refresh_parked("o", "n", "what is ARR", [hit], whole=False)
+    assert served is hit and (served.source_class, served.verified) == now
+
+
 async def test_a_query_naming_no_term_reads_no_source(store: dict[str, Any]) -> None:
     store["rows"] = [_row("definition/arr", "ARR")]
     assert await _keys("what did we ship") == ("complete", [])

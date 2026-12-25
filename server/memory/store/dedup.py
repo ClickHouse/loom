@@ -124,7 +124,7 @@ class DuplicateStatus:
 
 @dataclass(frozen=True, slots=True)
 class CanonicalRow:
-    """The live active row behind a `duplicate_of` id."""
+    """The live active row behind a `duplicate_of` id, with its attestation columns."""
 
     namespace: str
     canonical_id: str
@@ -141,6 +141,8 @@ class CanonicalRow:
     agent: str = ""
     sensitivity: str = ""
     content_sha256: str = ""
+    verified_by: str = ""
+    verified_sha256: str = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -160,6 +162,8 @@ class CanonicalRow:
             agent=_s(r, "agent"),
             sensitivity=_s(r, "sensitivity"),
             content_sha256=hash_text(r.get("content_sha256")),
+            verified_by=_s(r, "verified_by"),
+            verified_sha256=hash_text(r.get("verified_sha256")),
         )
 
 
@@ -461,7 +465,7 @@ async def canonical_rows_by_ids(
         f"""
         SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type,
                value, tags, version, agent, session_id, user_id, source_class, sensitivity,
-               content_sha256, toString(created_at) AS created_at,
+               content_sha256, verified_by, verified_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}

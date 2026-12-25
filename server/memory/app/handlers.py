@@ -2755,10 +2755,10 @@ async def _memory_get_by_id_at(
         return MemoryGetByIdOutput(
             found=False, verdict=answer.verdict, status=status, coverage=read.coverage
         )
-    fields = item_fields(answer)
-    omit_value = answer.high and input.omit_high_value
     if not answer.serves_value:
         return _by_id_marker(row, answer, read.coverage)
+    fields = item_fields(answer)
+    omit_value = answer.high and input.omit_high_value
     from server.memory.app.read_receipts import note_row
 
     note_row(row, high=answer.high)

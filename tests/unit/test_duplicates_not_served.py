@@ -22,6 +22,7 @@ from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.dedup import CanonicalRow, DuplicatePair, DuplicateStatus
 from server.memory.store.rows import MemoryRow
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 # ---------------------------------------------------------------- predicate
 
@@ -256,6 +257,34 @@ async def test_a_seated_canonical_carries_its_own_content_hash(
     assert seen == [[("o", "ns", "a", "-", "s1", "canon_a")]]
     assert [h.memory_key for h in kept] == ["canon_a"]
     assert kept[0].use_guidance is not None and kept[0].use_guidance.review == "human"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_canonical_read_carries_the_attestation_of_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under ClickHouse the canonical read selects the row's attestation with its content
+    hash, the FixedString one read as the text the attested String hash is, so the seat
+    names whether the attestation binds the canonical's text. Fails when the statement
+    leaves the attestation out: every seated canonical is then named unattested."""
+    from server.core import pg
+    from server.memory.domain.trust import attests
+    from server.memory.store import dedup
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    sha, mid = "a" * 64, "00000000-0000-4000-8000-000000000001"
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, status, source_class, content_sha256, "
+        f"verified_by, verified_sha256) VALUES ('o', 'n', 'a', '-', 's1', 'canon_a', '{mid}', "
+        f"'semantic', 'the canonical text', 3, 'active', 'external', '{sha}', 'human:r', "
+        f"'{sha}')",
+    )
+    (row,) = await dedup.canonical_rows_by_ids("o", ["n"], [mid], scope=WHOLE_NAMESPACE, ch=ch)
+    assert (row.verified_by, row.verified_sha256, row.content_sha256) == ("human:r", sha, sha)
+    assert attests(row.verified_by, row.verified_sha256, row.content_sha256)
 
 
 @pytest.mark.asyncio

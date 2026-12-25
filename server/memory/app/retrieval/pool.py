@@ -158,17 +158,20 @@ def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
 
 
 class SetChunkRow(NamedTuple):
-    """The row a memory.set chunk was cut from, its vector's version, tags and class."""
+    """The row a memory.set chunk was cut from, its vector's version, tags, class and
+    whether an attestation binds its text."""
 
     identity: RowIdentity
     version: int
     tags: tuple[str, ...]
     source_class: str
+    verified: bool
 
 
 # the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class
-# unknown, so a chunk made its hit is fenced as copied text (`provenance.fenced_class`)
-_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, (), "")
+# and attestation unknown, so a chunk made its hit is fenced as copied text
+# (`provenance.fenced_class`) and named unattested
+_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, (), "", False)
 
 
 class ChunkId(NamedTuple):
@@ -239,6 +242,7 @@ def _fold(
             version=row.version,
             tags=list(row.tags),
             source_class=row.source_class,
+            verified=row.verified,
             chunk=_chunk_of(h),
             score_components={
                 **dict(h.score_components or {}),
@@ -299,7 +303,8 @@ async def _set_chunk_rows(
             SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                    e.memory_key AS memory_key, max(e.version) AS version,
                    argMax(e.tags, e.version) AS tags,
-                   argMax(e.source_class, e.version) AS source_class
+                   argMax(e.source_class, e.version) AS source_class,
+                   argMax(e.verified, e.version) AS verified
             FROM loom.memory_embeddings AS e FINAL
             WHERE e.org = {{org:String}}
               AND {names}
@@ -345,6 +350,7 @@ async def _set_chunk_rows(
                         int(r["version"]),
                         tuple(r["tags"]),
                         str(r.get("source_class") or ""),
+                        bool(int(r.get("verified") or 0)),
                     ),
                 )
     return out

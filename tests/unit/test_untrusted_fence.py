@@ -3270,11 +3270,11 @@ def test_a_memory_read_names_imported_for_a_row_that_names_no_class(
 ) -> None:
     """`memory.get` (and each `memory.bulk_get` entry, which it builds), its answer and its
     marker for another time, `memory.get_by_id` and its marker for another time, and an
-    entry of `memory.list` at another time name the class a row stores, and `imported` for one that stores none or a class
-    Loom does not know (`provenance.fenced_class`), so the fence reads the row's value and
-    redaction reason as copied. A row written in Loom keeps its class and is served as it
-    is. Fails when an unclassed row names `""` or its stored value: its text then reaches a
-    model unfenced."""
+    entry of `memory.list` at another time name the class a row stores, and `imported` for
+    one that stores none or a class Loom does not know (`provenance.fenced_class`), so the
+    fence reads the row's value and redaction reason as copied. A row written in Loom keeps
+    its class and is served as it is. Fails when an unclassed row names `""` or its stored
+    value: its text then reaches a model unfenced."""
     from server.memory.app.get_output import past_output, row_output
     from server.memory.app.handlers import _by_id_marker, _by_id_output
     from server.memory.app.past_time import KeyAnswer
@@ -3350,6 +3350,26 @@ def test_a_search_hit_at_another_time_names_imported_for_a_row_that_names_no_cla
     _fences(shared_sent, "imported", "content_excerpt", shared_sent["content_excerpt"])
 
 
+_SET_CHUNK_SHA = "5" * 64
+
+
+def _set_chunk() -> Any:
+    """Chunk 0 of a long `memory.set` value of key `deploy/order`, as the chunk leg pools it."""
+    from server.memory.domain.search_types import SearchHit
+
+    return SearchHit(
+        "chunk:memory.set:deploy/order:0",
+        "semantic",
+        _SAID,
+        0.2,
+        source="chunk",
+        parent_memory_key="deploy/order",
+        identity=("a", "u", "memory.set:deploy/order"),
+        session_id="memory.set:deploy/order",
+        chunk_sha256=_SET_CHUNK_SHA,
+    )
+
+
 @_UNCLASSED
 def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named: str) -> None:
     """A `memory.set` chunk whose row is not pooled becomes that row's hit
@@ -3364,22 +3384,11 @@ def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named
         fold_set_chunks,
         fold_shared_set_chunks,
     )
-    from server.memory.domain.search_types import SearchHit
 
-    sha = "5" * 64
-    chunk = SearchHit(
-        "chunk:memory.set:deploy/order:0",
-        "semantic",
-        _SAID,
-        0.2,
-        source="chunk",
-        parent_memory_key="deploy/order",
-        identity=("a", "u", "memory.set:deploy/order"),
-        session_id="memory.set:deploy/order",
-        chunk_sha256=sha,
-    )
-    row = SetChunkRow(("a", "u", "s1"), 7, (), stored)
-    (hit,) = fold_set_chunks([chunk], {ChunkId("a", "u", "deploy/order", 0, sha): row})
+    chunk = _set_chunk()
+    row = SetChunkRow(("a", "u", "s1"), 7, (), stored, False)
+    named_row = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA): row}
+    (hit,) = fold_set_chunks([chunk], named_row)
     sent = _wired(hit)
     assert (sent["memory_key"], sent["source"], sent["source_class"]) == (
         "deploy/order",
@@ -3389,6 +3398,27 @@ def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named
     _fences(sent, named, "content_excerpt", _SAID)
     (shared,) = fold_shared_set_chunks([chunk])
     assert _wired(shared)["source_class"] == "imported"
+
+
+@pytest.mark.parametrize("attested", [True, False], ids=["attested", "unattested"])
+def test_an_external_set_chunk_made_its_row_s_hit_speaks_in_memory_ask_only_when_attested(
+    attested: bool,
+) -> None:
+    """A `memory.set` chunk made its row's hit names the row's class and whether an
+    attestation binds the row's text, both read with the row (`_set_chunk_rows`), so
+    memory.ask's probation keeps an attested external row only its chunk found and holds an
+    unattested one out. Fails when the fold drops the row's attestation: an attested long
+    external row is then held out of the answer."""
+    from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
+    from server.memory.domain.probation import exclude_unverified_external
+
+    chunk = _set_chunk()
+    row = SetChunkRow(("a", "u", "s1"), 7, (), "external", attested)
+    named_row = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA): row}
+    (hit,) = fold_set_chunks([chunk], named_row)
+    assert (hit.source, hit.source_class, hit.verified) == ("fact", "external", attested)
+    kept, held = exclude_unverified_external([hit])
+    assert (len(kept), held) == ((1, 0) if attested else (0, 1))
 
 
 @pytest.mark.asyncio
@@ -3565,6 +3595,70 @@ async def test_an_external_tier_row_speaks_in_memory_ask_only_when_attested(
     monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
     inp = SimpleNamespace(org="o", namespace="n", top_k=5, run_id="", recent_first=1)
     (hit,), _ = await tiers._prepend_tier([], inp, "recent_first", {}, work={})
+    assert (hit.source_class, hit.verified) == ("external", attested)
+    kept, held = exclude_unverified_external([hit])
+    assert (len(kept), held) == ((1, 0) if attested else (0, 1))
+
+
+def _seated(stored: str, **over: Any) -> Any:
+    """A duplicate's hit (stored `asserted`) with its canonical, of class `stored`, seated
+    in its slot (`served_duplicates._substitute`)."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.served_duplicates import _substitute
+    from server.memory.store.dedup import CanonicalRow
+
+    duplicate = _MemorySearchHit(
+        memory_key="deploy/order-copy",
+        memory_type="semantic",
+        content_excerpt="the duplicate's words",
+        distance=0.2,
+        similarity=0.8,
+        rank_score=0.8,
+        source_class="asserted",
+    )
+    canonical = CanonicalRow(
+        namespace="n",
+        canonical_id="00000000-0000-4000-8000-000000000001",
+        memory_key="deploy/order",
+        memory_type="semantic",
+        value=_SAID,
+        tags=(),
+        version=3,
+        session_id="s1",
+        user_id="-",
+        source_class=stored,
+        created_at="2026-01-01 00:00:00",
+        valid_at="1970-01-01 00:00:00",
+        agent="a",
+        **over,
+    )
+    return _substitute(duplicate, canonical, "n")
+
+
+@_UNCLASSED
+def test_a_canonical_seated_for_a_duplicate_names_its_own_class(stored: str, named: str) -> None:
+    """A search hides a duplicate and seats its canonical in its slot with the canonical's
+    class, `imported` for one that stores none or a class Loom does not know, so a copied
+    or unclassed canonical's excerpt is fenced. Fails when the seat serves the stored value
+    as it is: an unclassed canonical's text then reaches a model unfenced."""
+    sent = _seated(stored).model_dump(mode="json")
+    assert (sent["memory_key"], sent["source_class"]) == ("deploy/order", named)
+    _fences(sent, named, "content_excerpt", sent["content_excerpt"])
+
+
+@pytest.mark.parametrize("attested", [True, False], ids=["attested", "unattested"])
+def test_an_external_canonical_seated_for_a_duplicate_speaks_in_memory_ask_only_when_attested(
+    attested: bool,
+) -> None:
+    """A seated canonical names whether an attestation binds its text (`trust.attests` of
+    the columns `canonical_rows_by_ids` reads with it), so memory.ask's probation keeps an
+    attested external canonical and holds an unattested one out. Fails when the seat names
+    no attestation: an attested external canonical is then held."""
+    from server.memory.domain.probation import exclude_unverified_external
+
+    sha = "a" * 64
+    attestation = {"verified_by": "human:r", "verified_sha256": sha} if attested else {}
+    hit = _seated("external", content_sha256=sha, **attestation)
     assert (hit.source_class, hit.verified) == ("external", attested)
     kept, held = exclude_unverified_external([hit])
     assert (len(kept), held) == ((1, 0) if attested else (0, 1))
