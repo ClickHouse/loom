@@ -196,9 +196,20 @@ async def admits(auth: AuthorizationClaims | None, org: str, namespace: str) -> 
     """Whether the label step admits `namespace` to `auth`'s request, judged as
     `hidden_names` judges each name: True for a namespace with no default label and with
     auth off, None where the caller's reach of a namespace the label names could not be
-    verified and none is refused for sure, else False. Raises `LabelStateUnavailable`
-    when unread."""
+    verified and none is refused for sure, else False. A True verdict for the request's
+    principal on a namespace with a default label notes its read of each namespace the
+    label names at viewer (`authz.note_admitted`): the stored answer of a call this
+    verdict let through (`namespace.join`, an org admin's erasure) records them, so a
+    repeat of its key is served that answer only while the caller reads each. Raises
+    `LabelStateUnavailable` when unread."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
     holding = (await _holdings(auth, org, [namespace])).get(namespace, "yes")
+    if holding == "yes" and isinstance(auth, AuthInfo):
+        for label in sorted(await default_label(org, namespace)):
+            authz.note_admitted(auth, org, label, Role.VIEWER)
     return None if holding == "unverified" else holding == "yes"
 
 

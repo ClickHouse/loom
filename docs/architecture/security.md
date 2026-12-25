@@ -1220,8 +1220,15 @@ any token of the same org, subject and pinned end user through the same parties 
 passes the role gate and the checks the answer records: a token whose role map does not
 reach the namespace reads the answer the first call was given, and so does a repeat of a
 join once its grant is revoked or the namespace closed; nothing is written for either.
-`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
-stored answer (`replays=False`): its handler answers every repeat. A dry run of
+`namespace.join` and an org admin's erasure of a namespace, a session or a namespace list
+take the label step outside the gate (`namespace_labels.admits`). Where the namespace has
+a default label, the stored answer records the caller's read of each namespace the label
+names, at viewer, so a repeat by a caller who stopped reading one has the call run, and
+its handler answers as for a name that does not exist. A default label the namespace
+takes after the call is not asked, and the repeat is served. An org admin's speaker
+erasure, whose answer holds the saga's id alone, records nothing of the labels its view
+reads. `grants.accept_invite`, which the link's secret and its maker's standing admit,
+keeps no stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
 (`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
 answers from the documents its caller may read then and keeps none (`replays=False`).
