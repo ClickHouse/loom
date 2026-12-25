@@ -23,6 +23,9 @@ NO_TOKEN = "local"
 
 # The org each agent's code ops name (`code_org`), as `take_identity` resolved it.
 _CODE_ORGS: weakref.WeakKeyDictionary[Agent, str] = weakref.WeakKeyDictionary()
+# The org the server answered for each agent's token when asked for its default
+# namespace (`default_org`).
+_DEFAULT_ORGS: weakref.WeakKeyDictionary[Agent, str] = weakref.WeakKeyDictionary()
 
 
 async def take_identity(
@@ -71,6 +74,13 @@ async def take_default_namespace(agent: Agent, cmd: str) -> None:
     error, as `take_identity` takes it: for a command that asks only once it uses it."""
     claims = agent.transport.token_claims()
     await _take_default(agent, cmd, claims, asks=True, switches=False, quiet=False)
+
+
+def default_org(agent: Agent) -> str:
+    """The org the server answered for `agent`'s token when `take_identity` asked for its
+    default namespace, the org that namespace is in: '' when it did not ask or the server
+    named none. Where it is not `agent.org`, the command took no default namespace."""
+    return _DEFAULT_ORGS.get(agent, "")
 
 
 def code_org(agent: Agent) -> str:
@@ -130,7 +140,7 @@ async def _take_default(
         why = "this server does not say where a call that names no namespace lands"
     except AuthInsufficient:  # a token the route does not serve, such as an end user's
         why = "this token may not ask the server for its default namespace"
-    answered = str(answer.get("org") or "")
+    answered = _DEFAULT_ORGS[agent] = str(answer.get("org") or "")
     switched = switches and bool(answered) and answered != agent.org
     if switched:
         agent.org = answered

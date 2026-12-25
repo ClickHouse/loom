@@ -17,8 +17,9 @@ apply at once. show --waiting lists the documents whose deletion or erasure wait
 hold, and with --if-removed-source, --if-removed-repository or --if-removed-document,
 those that removing these targets lets go. A repository is named by its repo:<id> tag,
 its id or its git remote.
-list --all-namespaces lists the holds of every namespace of the org, for an org admin, and
-takes no --namespace.
+list --all-namespaces lists the holds of every namespace of the org, for an org admin. The
+server checks the admin role on --namespace, else on the token's default namespace; for an
+org other than the default namespace's, pass --namespace with a namespace of that org.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
 (`loom knowledge source list --namespace eng`).
 --json prints the operation's answer on stdout and every other line (a preview, the
@@ -40,6 +41,7 @@ from typing import Any, Final, TextIO
 
 from loom import _checkout, cli_output
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_default_namespace import default_org
 from loom.errors import LoomError
 
 OPS: Final[Mapping[str, str]] = MappingProxyType(
@@ -123,6 +125,12 @@ _NAMESPACE_OR_ALL = "list takes --namespace, or --all-namespaces"
 _NO_DEFAULT = (
     "list --all-namespaces is checked against your admin role on a namespace, and this "
     "token names no default namespace: pass --namespace"
+)
+# The same, for an --org other than the org `{home}` of the token's default namespace.
+_DEFAULT_ELSEWHERE = (
+    "list --all-namespaces is checked against your admin role on a namespace, and this "
+    "token's default namespace is in org {home}, not {org}: pass --namespace with a "
+    "namespace of org {org} you are an admin of"
 )
 # What the command ends with for the repository option `{option}` whose value names no
 # repository: the forms a hold takes for one, and none of the value.
@@ -859,7 +867,16 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
 
 
 class _NoNamespace(Exception):
-    """`list --all-namespaces` with no --namespace, for a token with no default one."""
+    """`list --all-namespaces` with no --namespace, for a token with no default namespace
+    in the org it lists; its text says why."""
+
+
+def _why_no_namespace(org: str, home: str) -> str:
+    """Why an org-wide listing of `org` has no namespace for its admin check: the token's
+    default namespace is in org `home` ('' when the server named none), or it has none."""
+    if home and home != org:
+        return _DEFAULT_ELSEWHERE.format(home=_line(home), org=_line(org))
+    return _NO_DEFAULT
 
 
 async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -> Any:
@@ -868,7 +885,7 @@ async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, 
     every = args.holds_cmd == "list" and not args.namespace
     async with _session(args, base_url, defaults_namespace=every, quiet=every) as agent:
         if not agent.namespace:
-            raise _NoNamespace
+            raise _NoNamespace(_why_no_namespace(agent.org, default_org(agent)))
         return await agent.call(OPS[args.holds_cmd], body)
 
 
@@ -947,8 +964,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return 2
     try:
         answer = asyncio.run(_call(args, base_url, _body(args)))
-    except _NoNamespace:
-        print(f"loom holds: {_NO_DEFAULT}", file=sys.stderr)
+    except _NoNamespace as e:
+        print(f"loom holds: {e}", file=sys.stderr)
         return 2
     except LoomError as e:
         if e.code == "CONFIRM_REQUIRED" and args.holds_cmd in ("update", "release"):
