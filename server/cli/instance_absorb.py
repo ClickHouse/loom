@@ -2248,9 +2248,9 @@ class _Fence:
         row = {**landed, "role": "source", "updated_at": datetime.now(UTC)}
         if not left:
             if self.directory:
-                # So a release serves none of them, and before the record: a rerun returns
-                # once the row reads `moved`, so a crash after the record would leave them
-                # active for good.
+                # So a release serves none of them where the source gates orgs on its
+                # directory (auth on), and before the record: a rerun returns once the row
+                # reads `moved`, so a crash after the record would leave them active for good.
                 _suspend(src, database, orgs, states)
             _record_move(src, database, {**row, "state": "moved"}, say)
             say("✓ absorbed. The source now refuses to start: its orgs are served here")
@@ -2264,9 +2264,10 @@ class _Fence:
             _suspend(src, database, orgs, states)
             _record_move(src, database, {**row, "state": "copied"}, say)
             say(
-                f"✓ absorbed. The source still serves {', '.join(left)}, and refuses "
-                f"{', '.join(orgs)} (suspended in its org directory): delete them there with "
-                "org.delete once this deployment serves them"
+                f"✓ absorbed. The source still serves {', '.join(left)}. With auth on it "
+                f"refuses {', '.join(orgs)}, suspended in its org directory: delete them there "
+                "with org.delete once this deployment serves them. With auth off nothing there "
+                "holds them back: keep its servers stopped until its last org is absorbed"
             )
         say("  Each person signs in here again, and agents and bots take new tokens from here.")
 

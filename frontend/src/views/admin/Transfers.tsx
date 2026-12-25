@@ -456,7 +456,7 @@ function AbsorbDialog({ onClose }: { onClose: () => void }) {
       const ok = await confirmAction({
         title: "Run the last pass?",
         message:
-          "Stop every process of the source deployment first. The last pass copies what changed, lands its accounts, bots, grants and sign-in links, and the source then refuses to serve these orgs.",
+          "Stop every process of the source deployment first. The last pass copies what changed, lands its accounts, bots, grants and sign-in links. The source then refuses to start once none of its orgs is left; while it serves others, it refuses these with auth on.",
         confirmLabel: "Finish",
       });
       if (!ok) return;
@@ -494,8 +494,8 @@ function AbsorbDialog({ onClose }: { onClose: () => void }) {
           <p className="text-sm text-text-muted leading-relaxed">
             Copies every row of another deployment's orgs here, their history, conversations, tasks, runs and audit
             trail included. The orgs must be new here, and both deployments must run the same release. Plan first, copy
-            while it serves as often as you like, then stop it and finish: its accounts land, and it refuses to serve
-            the orgs.
+            while it serves as often as you like, then stop it and finish: its accounts land, and it refuses to start
+            once none of its orgs is left, or, with auth on, refuses the absorbed orgs while it serves others.
           </p>
           <TextField
             id="absorb-clickhouse"

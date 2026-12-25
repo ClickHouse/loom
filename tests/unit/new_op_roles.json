@@ -38,6 +38,7 @@
   {"op": "identity.members_in", "required_role": "viewer", "scope": "bot", "id_addressed": false, "mcp": "loom_op", "dashboard": "CLIENT_CALL", "doc_page": "docs/guides/audience-scoped-retrieval.md", "kind": "new"},
   {"op": "insights.query", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "AGENT_READ", "doc_page": null, "kind": "changed"},
   {"op": "instance.absorb", "required_role": "platform_admin", "scope": "deployment", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/operations/consolidation.md", "kind": "new"},
+  {"op": "instance.bundle.get_part", "required_role": "platform_admin", "scope": "deployment", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "instance.bundle.put_part", "required_role": "platform_admin", "scope": "deployment", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "instance.export", "required_role": "platform_admin", "scope": "deployment", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "instance.import", "required_role": "platform_admin", "scope": "deployment", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},

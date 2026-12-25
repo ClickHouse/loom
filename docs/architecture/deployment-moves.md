@@ -506,8 +506,9 @@ instead of replacing:
   boot refuses; under the ClickHouse authority the absorbed orgs are suspended in its own
   org directory first, so with auth on a release (`--release-source`) serves none of them
   until each is deleted there or, once this deployment no longer serves it, reactivated
-  (the refusal and the release say so, as they read `org_registry.gates_locally()`; under
-  the Postgres authority, with no directory on either side, or with auth off, the refusal
+  (the refusal and the release say so when the row's `from_shape` names the ClickHouse
+  authority and the process gates orgs on its directory, `moved_away.orgs_held`; under the
+  Postgres authority, with no directory on either side, or with auth off, the refusal
   offers a release only once this deployment is gone). When it keeps other orgs, the
   absorbed ones are suspended in its own org directory (`loom.org_directory`, as
   `org.update` would write them), which its gate and workers already refuse with auth on,

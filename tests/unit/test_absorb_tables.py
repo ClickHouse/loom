@@ -492,7 +492,6 @@ class _Source:
             for o, state in directory.items()
         }
         self.inserts: dict[str, list[dict[str, object]]] = {}
-        self.order: list[str] = []  # the tables inserted into, in order
 
     def query(
         self, sql: str, parameters: dict[str, object] | None = None, settings: object = None
@@ -517,10 +516,35 @@ class _Source:
         self, table: str, rows: list[list[object]], column_names: list[str], **_: object
     ) -> None:
         name = table.rsplit(".", 1)[-1]
-        self.order.append(name)
         self.inserts.setdefault(name, []).extend(
             dict(zip(column_names, r, strict=True)) for r in rows
         )
+
+
+class _Stopping(_Source):
+    """A source whose insert number `stop_at` fails once, as a run stopped between two
+    writes does, and whose reads then answer what was written."""
+
+    def __init__(self, orgs: list[str], directory: dict[str, str], stop_at: int) -> None:
+        super().__init__(orgs, directory)
+        self.stop_at = stop_at
+        self.written = 0
+
+    def insert(
+        self, table: str, rows: list[list[object]], column_names: list[str], **_: object
+    ) -> None:
+        from server.auth.local_orgs import COLUMNS
+
+        self.written += 1
+        if self.written == self.stop_at:
+            raise RuntimeError("the run stopped")
+        super().insert(table, rows, column_names)
+        for r in rows:
+            row = dict(zip(column_names, r, strict=True))
+            if table.endswith("deployment_moves"):
+                self.moved = str(row["state"])
+            else:
+                self.rows[str(row["org"])] = {c: row.get(c) for c in COLUMNS}
 
 
 def _naive(row: dict[str, Any]) -> dict[str, Any]:
@@ -588,11 +612,20 @@ def test_a_source_with_no_active_org_left_is_fenced_whole() -> None:
         _LANDED["move_id"],
     )
     # The orgs it gave are suspended, so a release serves none of them; hooli, suspended
-    # already, is left as it is. The suspension comes first: a rerun returns once the
-    # source reads `moved`.
+    # already, is left as it is.
     (suspended,) = src.inserts["org_directory"]
     assert (suspended["org"], suspended["state"]) == ("initech", "suspended")
-    assert src.order == ["org_directory", "deployment_moves"]
+
+
+def test_a_whole_fence_stopped_between_its_writes_is_finished_by_the_rerun() -> None:
+    """A run stopped after the fence's first write: the rerun leaves the source refusing
+    to start and the org it gave suspended, so a release serves none of it. Fails when the
+    record comes first, as a rerun returns once the source reads `moved`."""
+    src = _Stopping(["initech"], {}, stop_at=2)
+    with pytest.raises(RuntimeError, match="the run stopped"):
+        _fence(src, ["initech"])
+    _fence(src, ["initech"])
+    assert (src.moved, src.rows["initech"]["state"]) == ("moved", "suspended")
 
 
 def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> None:

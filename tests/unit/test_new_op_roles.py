@@ -148,6 +148,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "grants.create",
             "grants.revoke",
             "insights.query",
+            "instance.bundle.get_part",
             "instance.bundle.put_part",
             "instance.export",
             "instance.import",

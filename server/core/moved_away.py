@@ -19,7 +19,7 @@ from server.core.lite_command import lite_flags, lite_move, named
 from server.settings import settings
 
 _MOVED = (
-    "SELECT move_id, target, updated_at FROM loom.deployment_moves FINAL "
+    "SELECT move_id, target, from_shape, updated_at FROM loom.deployment_moves FINAL "
     "WHERE role = 'source' AND state = 'moved' ORDER BY updated_at DESC LIMIT 1"
 )
 
@@ -34,21 +34,34 @@ def lite_release(path: str) -> str:
     return named(lite_move(lite_flags(path), " --release-source"))
 
 
-def refusal(move_id: str, target: str, moved_at: Any, release: str, *, gates: bool) -> str:
+# An absorb's rows name the shape of both deployments, under the Postgres authority
+# `deployment_shapes.POSTGRES`, where neither has an org directory to suspend orgs in.
+POSTGRES_SHAPE = "clickhouse+postgres"
+
+
+def orgs_held(from_shape: str) -> bool:
+    """Whether this deployment holds back the orgs an absorb whose row names `from_shape`
+    took: its fence suspended them in this deployment's directory, as under the ClickHouse
+    authority, and this process refuses the orgs that directory suspends
+    (`org_registry.gates_locally`: no router, auth on). Both, so that a process set to
+    another authority than the absorb's, or with auth off, never says they are held."""
+    return from_shape != POSTGRES_SHAPE and org_registry.gates_locally()
+
+
+def refusal(move_id: str, target: str, moved_at: Any, release: str, *, held: bool) -> str:
     """Why stores a move or an absorb fenced refuse. An absorb's (`move_id` an absorb id)
     names the deployment that serves the orgs now, whose stores are not this one's, and when
-    a release keeps one deployment serving each org. Where this process refuses the orgs its
-    own directory suspended (`gates`, `org_registry.gates_locally`: the ClickHouse
-    authority, auth on), the absorb's suspension of them holds, so a release serves none
-    until each is deleted here or reactivated; elsewhere (the Postgres authority, or auth
-    off) nothing here holds them back, and no org op runs."""
+    a release keeps one deployment serving each org. Where this deployment holds those orgs
+    back (`held`, `orgs_held`), a release serves none until each is deleted here or
+    reactivated; elsewhere (the Postgres authority, or auth off) nothing here holds them
+    back, and no org op runs."""
     if move_id.startswith(ABSORB_PREFIX):
         absorbed = (
             f"this deployment's orgs were absorbed into the deployment on {target} at "
             f"{iso_utc_ms(moved_at)}, which serves them: these stores hold their copy of that "
             "time"
         )
-        if not gates:
+        if not held:
             return (
                 f"{absorbed}. Retire this deployment, whose people sign in there. Nothing here "
                 "holds those orgs back (the Postgres authority, or auth off), so run "
@@ -80,5 +93,5 @@ async def moved_refusal(ch: Any) -> str | None:
     if not row:
         return None
     release = lite_release(settings.chdb_path) if settings.storage == "chdb" else RELEASE
-    gates = org_registry.gates_locally()
-    return refusal(str(row["move_id"]), str(row["target"]), row["updated_at"], release, gates=gates)
+    held = orgs_held(str(row["from_shape"]))
+    return refusal(str(row["move_id"]), str(row["target"]), row["updated_at"], release, held=held)
