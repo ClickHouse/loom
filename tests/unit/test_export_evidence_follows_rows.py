@@ -1,11 +1,14 @@
 """memory.export_evidence serves a typed link, a chunk and a digest only beside the rows they
-name: a link with an end, or a chunk with a parent, that is a row the caller does not read
-is left out, and a chunk names only the linked rows the caller reads; a digest any of whose
-source rows the caller's label scope leaves out is left out. Chunks and digests are read
-inside the request's read scope, so under a scope bound to one user none of another
-user's is read, even at a key both users hold. A key is hidden when a live row of the namespace or
-of its derived shadow holds it and the request's label scope and read scope admit none of
-those rows; a key no live row holds (a digest, a deleted row) is not."""
+name: a link with an end at a key the caller reads no row of is left out, and so is a chunk
+whose parent key the caller reads no row of, or one of whose writer's rows of that key the
+caller does not read, even while another user's row of the key is read; a chunk names only
+the linked keys the caller reads a row of, and a digest any of whose source rows the
+caller's label scope leaves out is left out. Chunks and digests are read inside the
+request's read scope, so under a scope bound to one user none of another user's is read,
+even at a key both users hold. A key is hidden when a live row of the namespace or of its
+derived shadow holds it and the request's label scope and read scope admit none of those
+rows, and a writer's key is withheld when they leave out any of that writer's rows of it;
+a key no live row holds (a digest, a deleted row) is neither."""
 
 from __future__ import annotations
 
@@ -100,9 +103,42 @@ async def test_a_key_only_another_users_rows_hold_is_hidden_from_a_token_bound_t
     assert read.params["scope_uid"] == "u1"
 
 
+async def test_a_writers_key_is_withheld_when_any_of_its_rows_is_not_read(scope: None) -> None:
+    ch = RecordingCH().on(
+        "FROM loom.memory FINAL",
+        [
+            # Two users hold `prefs`; the caller does not hold the removal on u1's row.
+            _row("prefs", agent="a", uid="u1", reach_removed=[_LAPSED]),
+            _row("prefs", agent="a", uid="u2"),
+            # One of u3's rows of `plan`, in another session, is of a set the caller does
+            # not read.
+            _row("plan", agent="a", uid="u3"),
+            _row("plan", "team~derived", label_set_id=9, agent="a", uid="u3"),
+            # A row stored with '' for no user answers as '-'.
+            _row("notes", agent="a", uid="-", reach_removed=[_LAPSED]),
+        ],
+    )
+    asked = [("a", "u1", "prefs"), ("a", "u2", "prefs"), ("a", "u3", "plan")]
+    asked += [("a", "", "notes"), ("a", "u4", "gone")]
+    withheld = await reads.withheld_writer_keys("acme", "team", asked, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    assert withheld == {("a", "u1", "prefs"), ("a", "u3", "plan"), ("a", "-", "notes")}
+    (read,) = ch.statements()
+    # Both spellings of no user are bound, and the rows answer per writer and label set,
+    # whatever their session.
+    assert ("a", "", "notes") in read.params["writers"]
+    assert ("a", "-", "notes") in read.params["writers"]
+    assert read.params["writers"] == sorted(read.params["writers"])
+    assert "(agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}" in (
+        read.sql
+    )
+    assert "session_id" not in read.sql and "max(1) AS in_scope" in read.sql
+    assert ["team", "team~derived"] in read.params.values()
+
+
 async def test_no_key_reads_nothing() -> None:
     ch = RecordingCH()
     assert await reads.hidden_keys("acme", "team", [], scope=WHOLE_NAMESPACE, ch=ch) == set()  # type: ignore[arg-type]
+    assert not await reads.withheld_writer_keys("acme", "team", [], scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
     assert ch.calls == []
 
 
@@ -111,21 +147,30 @@ def _edge(a: str, b: str) -> dict[str, Any]:
 
 
 @pytest.fixture
-def hidden(monkeypatch: pytest.MonkeyPatch) -> list[set[str]]:
-    """`hidden_keys` that hides `secret`, `vault` and `gone`, with the keys each call asked."""
-    asked: list[set[str]] = []
+def hidden(monkeypatch: pytest.MonkeyPatch) -> list[set[Any]]:
+    """`hidden_keys` that hides `secret`, `vault` and `gone`, and `withheld_writer_keys` that
+    withholds u1's `prefs`, with what each call asked."""
+    asked: list[set[Any]] = []
 
     async def hidden_keys(org: str, namespace: str, keys: Any, *, scope: Any) -> set[str]:
         assert (org, namespace, scope) == ("o", "team", WHOLE_NAMESPACE)
         asked.append(set(keys))
         return {"secret", "vault", "gone"} & set(keys)
 
+    async def withheld_writer_keys(
+        org: str, namespace: str, writer_keys: Any, *, scope: Any
+    ) -> set[tuple[str, str, str]]:
+        assert (org, namespace, scope) == ("o", "team", WHOLE_NAMESPACE)
+        asked.append(set(writer_keys))
+        return {("a", "u1", "prefs")} & set(writer_keys)
+
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", withheld_writer_keys)
     return asked
 
 
 async def test_a_link_naming_a_hidden_row_is_left_out_and_the_page_moves_past_it(
-    monkeypatch: pytest.MonkeyPatch, hidden: list[set[str]]
+    monkeypatch: pytest.MonkeyPatch, hidden: list[set[Any]]
 ) -> None:
     stored = [_edge("a", "b"), _edge("a", "secret"), _edge("gone", "b"), _edge("c", "d")]
 
@@ -151,26 +196,29 @@ async def test_a_link_naming_a_hidden_row_is_left_out_and_the_page_moves_past_it
     assert evidence_transfer._decode_edge_cursor(empty.next_cursor) == ("a", "secret", "supports")
 
 
+def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[str, Any]:
+    return {
+        "session_id": "s",
+        "chunk_index": index,
+        "content": content,
+        "agent": "a",
+        "user_id": user,
+        "parent_memory_key": parent,
+        "embedding_dim": 2,
+    }
+
+
 async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_read(
-    monkeypatch: pytest.MonkeyPatch, hidden: list[set[str]], no_blacklisted_values: None
+    monkeypatch: pytest.MonkeyPatch, hidden: list[set[Any]], no_blacklisted_values: None
 ) -> None:
     stored = [
-        {"session_id": "s", "chunk_index": 0, "content": "plain talk", "embedding_dim": 2},
-        {
-            "session_id": "s",
-            "chunk_index": 1,
-            "content": "about the archive",
-            "parent_memory_key": "note",
-            "embedding_dim": 2,
-        },
-        {
-            "session_id": "s",
-            "chunk_index": 2,
-            "content": "the restricted plan",
-            "parent_memory_key": "secret",
-            "embedding_dim": 2,
-        },
-        {"session_id": "s", "chunk_index": 3, "content": "more talk", "embedding_dim": 2},
+        _chunk(0, "plain talk"),
+        _chunk(1, "about the archive", "note"),
+        _chunk(2, "the restricted plan", "secret"),
+        # u1's row of `prefs` is withheld and u2's is read: only u2's chunk is served.
+        _chunk(3, "short answers", "prefs", "u1"),
+        _chunk(4, "long answers", "prefs", "u2"),
+        _chunk(5, "more talk"),
     ]
 
     class _CH:
@@ -179,7 +227,8 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
             return stored[: params["lim"]]
 
     async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
-        return {("s", 0): ["k", "gone"], ("s", 1): ["vault"], ("s", 2): [], ("s", 3): []}
+        found = {("s", 0): ["k", "gone"], ("s", 1): ["vault"], ("s", 4): ["prefs"]}
+        return {("s", i): found.get(("s", i), []) for i in range(6)}
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         # `vault`, a row the caller does not read, had a high version.
@@ -189,16 +238,20 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
     monkeypatch.setattr(memory_repo, "evidence_marks", marks)
     page = await evidence_transfer.handle_memory_export_evidence(
-        MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=3)
+        MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=5)
     )
-    # The secret row's chunk is left out unseen, the chunk linked to the high row is held
-    # back as high, and the chunk the caller keeps names only the row it reads.
-    assert [(c.chunk_index, c.memory_keys) for c in page.chunks] == [(0, ["k"])]
+    # The secret row's chunk and u1's chunk of `prefs` are left out unseen, the chunk
+    # linked to the high row is held back as high, and the chunks the caller keeps name only
+    # the keys it reads.
+    assert [(c.chunk_index, c.memory_keys) for c in page.chunks] == [(0, ["k"]), (4, ["prefs"])]
     assert page.held_high == 1
-    assert hidden == [{"note", "secret", "k", "gone", "vault"}]
-    # The cursor follows the last chunk read, the left-out one.
+    assert sorted(hidden, key=len) == [
+        {("a", "-", "note"), ("a", "-", "secret"), ("a", "u1", "prefs"), ("a", "u2", "prefs")},
+        {"note", "secret", "prefs", "k", "gone", "vault"},
+    ]
+    # The cursor follows the last chunk read, kept or not.
     assert page.has_more
-    assert evidence_transfer._decode_cursor(page.next_cursor) == ("s", 2)
+    assert evidence_transfer._decode_cursor(page.next_cursor) == ("s", 4)
 
 
 async def test_a_scope_bound_to_one_user_reads_no_chunk_of_another_at_a_key_both_hold(
@@ -221,10 +274,16 @@ async def test_a_scope_bound_to_one_user_reads_no_chunk_of_another_at_a_key_both
             uid = params["scope_uid"] if "user_id = {scope_uid:String}" in sql else None
             return [{**r, "embedding_dim": 2} for r in stored if uid in (None, r["user_id"])]
 
-    asked: list[tuple[set[str], ReadFilters]] = []
+    asked: list[tuple[set[Any], ReadFilters]] = []
 
     async def hidden_keys(_org: str, _ns: str, keys: Any, *, scope: ReadFilters) -> set[str]:
         asked.append((set(keys), scope))
+        return set()
+
+    async def withheld_writer_keys(
+        _org: str, _ns: str, writer_keys: Any, *, scope: ReadFilters
+    ) -> set[tuple[str, str, str]]:
+        asked.append((set(writer_keys), scope))
         return set()
 
     async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
@@ -237,6 +296,7 @@ async def test_a_scope_bound_to_one_user_reads_no_chunk_of_another_at_a_key_both
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
     monkeypatch.setattr(memory_repo, "evidence_marks", marks)
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", withheld_writer_keys)
     with read_filters_bound(None, _U1):
         page = await evidence_transfer.handle_memory_export_evidence(
             MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks")
@@ -244,7 +304,10 @@ async def test_a_scope_bound_to_one_user_reads_no_chunk_of_another_at_a_key_both
     assert [(c.session_id, c.chunk_index, c.user_id) for c in page.chunks] == [("s", 0, "u1")]
     ((sql, params),) = statements
     assert "loom.memory_chunks" in sql and params["scope_uid"] == "u1"
-    assert asked == [({"prefs"}, _U1)]
+    assert sorted(asked, key=lambda a: len(str(a[0]))) == [
+        ({"prefs"}, _U1),
+        ({("", "u1", "prefs")}, _U1),
+    ]
 
 
 async def test_a_digest_of_a_row_the_caller_does_not_read_is_left_out(

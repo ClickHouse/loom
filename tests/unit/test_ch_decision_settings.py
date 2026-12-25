@@ -286,6 +286,7 @@ from server.memory.store import (
     label_item_sets,
     label_sets,
     review_gate,
+    withheld_writer_keys,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
@@ -3631,6 +3632,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "team",
         ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "withheld parents of exported chunks": lambda c: withheld_writer_keys(
+        "acme",
+        "team",
+        [("a", "-", "k1")],
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),

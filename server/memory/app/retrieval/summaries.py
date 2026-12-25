@@ -90,10 +90,11 @@ async def fetch_session_summaries(
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
     them; None / empty = every session. `rule` is a pack's: a digest of any memory the
-    pack would not serve is left out (`current_summary_sources`). A digest repeats its
-    memories word for word, so its hit names the copied class of the strictest of them,
-    read from the heads its text was checked against, and whether one of those heads is an
-    `external` head no attestation covers, which probation reads.
+    pack would not serve is left out (`current_summary_sources`), and so is one of any
+    memory the request's label scope leaves out. A digest repeats its memories word for
+    word, so its hit names the copied class of the strictest of them, read from the heads
+    its text was checked against, and whether one of those heads is an `external` head no
+    attestation covers, which probation reads.
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns

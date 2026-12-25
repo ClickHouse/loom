@@ -188,6 +188,7 @@ from server.memory.store.reads import (
     versions_above,
     versions_by_ids,
     whole_rows,
+    withheld_writer_keys,
 )
 from server.memory.store.records import (
     ActiveRecord,
@@ -394,6 +395,7 @@ __all__ = [
     "rows_at_keys",
     "whole_rows",
     "with_parent_classes",
+    "withheld_writer_keys",
     "evidence_marks",
     "EvidenceMarks",
     "hidden_keys",
