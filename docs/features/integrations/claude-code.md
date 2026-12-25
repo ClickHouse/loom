@@ -1317,17 +1317,19 @@ looked up again. A record is printed once per session and agent context as well:
 prompt gave whole, or one printed with the same line in another file's block, is left out
 of a later block, and a block with nothing else to print is not added. A record's line
 says the state of its code in that file, so a record whose code changed in a second file
-is printed there. A team rule, a decision and a constraint are printed under every file
-they name: the block's first line is what says the rule holds for that file. A compaction
-clears what was printed, and before an edit a record printed more than
-`LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
-server that names the rows a block prints (`printed` on `memory.for_file`); a block from
-one that does not is added whole. An empty answer does not count while the checkout's
-last repository
-lookup is one the server did not answer: a fork whose parent only the server names is
-then asked for by its own id alone, so the file is looked up again at its next read or
-edit. Reads look up at most three files per call and 40 per session, not counting those
-the server did not answer, and none is looked up while the session's recall is
+is printed there. A record the server prints with lines under it, its check lines or the
+other definitions of a disputed definition, is left out with those lines only after
+another file's block printed them: the prompt gives the record's own text. A team rule,
+a decision and a constraint are printed under every file they name: the block's first
+line is what says the rule holds for that file. A compaction clears what was printed,
+and before an edit a record printed more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
+printed again. Leaving a record out needs a server that names the rows a block prints
+(`printed` on `memory.for_file`); a block from one that does not is added whole. An
+empty answer does not count while the checkout's last repository lookup is one the
+server did not answer: a fork whose parent only the server names is then asked for by
+its own id alone, so the file is looked up again at its next read or edit. Reads look up
+at most three files per call and 40 per session, not counting those the server did not
+answer, and none is looked up while the session's recall is
 [paused](#what-a-prompt-gets).
 
 Every lookup of a file in the checkout also asks for the document sections that cover it
@@ -1850,10 +1852,11 @@ only that user's memories are listed and counted, that session's under `own_sess
 and the line under them names no keep operation, since such a token is refused
 `memory.verify`: a memory you choose to keep stays listed until its text changes or a
 caller that reads the whole namespace keeps it. A memory listed here is left out of the
-primer's own sections; another memory stored under the same key stays in its section,
-unless it is a search hit that holds no id of a stored memory row (its head was not read
-or holds another revision, or it is a shared copy), which is left out by its key. The
-checks need the repository indexed with PR history
+primer's own sections, except as one of the other definitions printed after a disputed
+definition; another memory stored under the same key stays in its section, unless it is a
+search hit that holds no id of a stored memory row (its head was not read or holds another
+revision, or it is a shared copy), which is left out by its key. The checks need the
+repository indexed with PR history
 (`LOOM_CODE_PR_HISTORY_ENABLED=true`), a token that reads closed issues for issues and,
 for a repository added through self-service, a token given when it is added. On
 a server without sign-in, memories written with no token are yours, and keeping one names

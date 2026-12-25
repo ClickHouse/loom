@@ -1475,6 +1475,13 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "from loom.agent_events by a materialized view — counters keyed by operation and "
         "org name, no memory, conversation, document or code content; expires after 400 days."
     ),
+    "loom.write_trace": (
+        "One row per request that wrote a memory or its shared copy, record, working "
+        "memory entry or conversation message and per step it ran after its answer: the "
+        "org, the namespace, the operation, the request id and timings, no content, key, "
+        "agent or user; the request id joins loom.agent_events, which the erasure scrubs. "
+        "Expires after 30 days."
+    ),
     # -- configuration, not content ------------------------------------------
     "loom.deployment_config": (
         "The deployment's published settings every replica checks itself against (one "
@@ -1720,7 +1727,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
     "loom.namespace_ontology": (
         "admin-registered kinds/names for the ontology, with the usage notes and code refs "
-        "an admin declared, and the entity kinds' specs: patterns and field names, no values."
+        "an admin declared, each entity type's parent type, the label of the file or "
+        "starter that set a term, and the entity kinds' specs: patterns and field names, "
+        "no values."
     ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "

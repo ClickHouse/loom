@@ -49,7 +49,7 @@ def test_the_call_cap_is_the_setting_or_the_module_default(monkeypatch: pytest.M
 
 
 class _Src:
-    def repos(self) -> list[str]:
+    async def repos(self) -> list[str]:
         return ["ClickHouse/ClickHouse"]
 
     async def edges_from(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:

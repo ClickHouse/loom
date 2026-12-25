@@ -187,7 +187,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         return name in w.reads
 
     async def state(org: str) -> _OrgState:
-        return _OrgState(settings={}, hidden=frozenset())
+        return _OrgState(settings={}, labelled=frozenset())
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}

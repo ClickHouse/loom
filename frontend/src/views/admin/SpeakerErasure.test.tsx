@@ -35,8 +35,13 @@ vi.mock("../../api/speakerErasure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/speakerErasure")>();
   return { ...actual, speakerPreview: vi.fn(), requestSpeakerErasure: vi.fn() };
 });
+vi.mock("../../api/admin", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api/admin")>();
+  return { ...actual, exportErasureScope: vi.fn(), followErasureExport: vi.fn() };
+});
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn() }));
+import { exportErasureScope } from "../../api/admin";
 import { requestSpeakerErasure, speakerPreview } from "../../api/speakerErasure";
 import { toast } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -1004,6 +1009,49 @@ describe("SpeakerErasure", () => {
       expect(toast).toHaveBeenCalledWith("Erasure started; it shows below as in progress until it ends", "ok");
     });
 
+    it("exports the person a preview found into one file, with the request the answer builds", async () => {
+      const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(exportErasureScope).mockResolvedValueOnce({
+        exported_at: "",
+        as_of: "",
+        counts: {},
+        items: { rows: [{ source_uri: "zoom://a" }], count: 1, truncated: false, next: null },
+        unchecked: [],
+      });
+      render(<SpeakerErasure onBack={vi.fn()} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("The file is saved: 1 page, 1 row written.");
+      const [org, scope] = vi.mocked(exportErasureScope).mock.calls[0];
+      expect(org).toBe("dev");
+      expect(scope.scope_type).toBe("speaker");
+      expect(JSON.parse(scope.scope_value).namespaces).toEqual(["eng"]);
+      expect(createUrl).toHaveBeenCalledTimes(1);
+    });
+
+    it("says why Export person data opened no file when the save picker refuses it", async () => {
+      const picker = vi.fn(async () => {
+        throw new DOMException("denied", "NotAllowedError");
+      });
+      (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = picker;
+      try {
+        vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+        render(<SpeakerErasure onBack={vi.fn()} />);
+        await preview();
+        await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+        await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
+        expect(await screen.findByText(/^Couldn't export this person: /)).toBeInTheDocument();
+        expect(picker).toHaveBeenCalledTimes(1);
+        expect(exportErasureScope).not.toHaveBeenCalled();
+        expect(screen.getByRole("button", { name: "Export person data" })).toBeEnabled();
+      } finally {
+        delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      }
+    });
+
     // Fails when an erasure started from a removal request does not name the request, or
     // names the admin as its requester in place of the person who asked.
     it("names the removal request it answers and its requester", async () => {
@@ -1031,26 +1079,24 @@ describe("SpeakerErasure", () => {
       expect(body.requester).toBe("ana@acme.com");
     });
 
-    it("offers an org admin the erase of the first email's user with the started toast", async () => {
+    it("starts an org admin's erasure with a toast that offers no user erasure", async () => {
       signIn(["org_admin"]);
-      const onAlsoUser = vi.fn();
       vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: [doc("zoom://a")] })));
       vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({
         erasure_id: "e1",
         status: "in_progress",
       });
-      render(<SpeakerErasure onBack={() => undefined} onAlsoUser={onAlsoUser} />);
+      render(<SpeakerErasure onBack={() => undefined} />);
       await userEvent.click(screen.getByRole("radio", { name: "This namespace (eng)" }));
       await preview("Ana@Acme.com\nana.r@acme.com");
       await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
       await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
       await userEvent.click(screen.getByRole("button", { name: "Erase" }));
       await waitFor(() => expect(toast).toHaveBeenCalled());
-      const [text, kind, opts] = vi.mocked(toast).mock.calls[0];
-      expect([text, kind]).toEqual(["Erasure started; it shows below as in progress until it ends", "ok"]);
-      expect(opts?.action?.label).toBe("Also erase what is filed under this email…");
-      opts?.action?.run();
-      expect(onAlsoUser).toHaveBeenCalledWith("Ana@Acme.com");
+      // A user erasure comes after every erasure of the person's words and the person's answer.
+      expect(vi.mocked(toast).mock.calls).toEqual([
+        ["Erasure started; it shows below as in progress until it ends", "ok"],
+      ]);
     });
 
     it("starts with the namespaces and the email an erasure's details reopen it with", () => {

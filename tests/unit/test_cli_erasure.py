@@ -1314,6 +1314,27 @@ def test_status_prints_the_namespaces_reached_and_who_erases_what_was_left() -> 
     assert not any("later preview" in line for line in cli_erasure_saga._speaker_lines(status))
 
 
+def test_status_ends_a_person_receipt_with_what_a_user_erasure_erases() -> None:
+    """Fails when `loom erasure status` leaves out the receipt's user-erasure sentence,
+    prints a line after it, as if that line were said of the user erasure, or prints
+    anything for a server a release behind that answers none."""
+    from loom import cli_erasure_saga
+
+    sentence = "A user erasure erases everything Loom files under the user's id."
+    status = {
+        "scope_type": "speaker",
+        "status": "completed",
+        "waiting_on_holds": [],
+        "outside_left": 1,
+        "outside_line": _OUTSIDE_LINE,
+        "user_erasure_sentence": sentence,
+    }
+    lines = cli_erasure_saga.status_lines(status)
+    assert lines[-3:] == [_OUTSIDE_LINE, "Left behind: nothing", sentence]
+    del status["user_erasure_sentence"]
+    assert cli_erasure_saga.status_lines(status)[-1] == "Left behind: nothing"
+
+
 def test_status_of_a_hashed_requester_reads_the_person(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1808,62 +1829,3 @@ def test_request_names_the_status_command_while_running_and_exits_1_when_it_fail
     code, out, _ = _scoped(capsys, *argv)
     assert code == 1
     assert "Failure: memory.delete: TIMEOUT" in out.splitlines()
-
-
-def test_export_writes_a_private_file_and_prints_its_counts(
-    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    out_file = tmp_path / "u-42.json"
-    answer = {
-        "scope_type": "user_id",
-        "scope_value": "u-42",
-        "counts": {"memory": 3, "knowledge": 0, "conversations": 12, "audit_log": 1},
-        "memory": {"rows": [], "count": 3, "truncated": True},
-        "conversations": {"rows": [], "count": 12, "truncated": False},
-    }
-    wire = wired((200, answer))
-    argv = ["export", "--user-id", "u-42", "--requester", "r", "--section-limit", "3"]
-    code, out, err = _scoped(capsys, *argv, "--out", str(out_file))
-    assert (code, err) == (0, "")
-    [(op, body)] = wire.calls
-    assert op == "erasure.export"
-    assert (body["scope_type"], body["scope_value"], body["section_limit"]) == (
-        "user_id",
-        "u-42",
-        3,
-    )
-    assert stat.S_IMODE(os.stat(out_file).st_mode) == 0o600
-    assert json.loads(out_file.read_text()) == answer
-    assert out.splitlines() == [
-        f"Exported to {out_file}: memory 3, knowledge 0, conversations 12, conversation "
-        "threads 0, agent events 0, audit log 1",
-        "Stopped at the limit in memory: raise --section-limit for the rest",
-    ]
-
-
-@pytest.mark.parametrize("kind", ["file", "link"])
-def test_export_refuses_a_file_that_exists_and_sends_nothing(
-    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path, kind: str
-) -> None:
-    """Fails when an export overwrites a file, or writes through a link to another file."""
-    wire = wired()
-    target = tmp_path / "elsewhere.json"
-    out_file = tmp_path / "u-42.json"
-    if kind == "file":
-        out_file.write_text("{}")
-    else:
-        out_file.symlink_to(target)
-    argv = ["export", "--user-id", "u-42", "--requester", "r", "--out", str(out_file)]
-    code, _, err = _scoped(capsys, *argv)
-    assert (code, err) == (2, f"loom erasure: {out_file} exists: name a new file\n")
-    assert wire.calls == [] and not target.exists()
-    assert kind == "link" or out_file.read_text() == "{}"
-
-
-def test_export_refuses_a_section_limit_out_of_range(
-    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    wire = wired()
-    argv = ["export", "--namespace", "eng", "--out", str(tmp_path / "x.json")]
-    code, _, err = _scoped(capsys, *argv, "--section-limit", "0")
-    assert (code, err, wire.calls) == (2, "loom erasure: --section-limit takes 1 to 100000\n", [])

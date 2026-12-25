@@ -74,9 +74,11 @@ def test_handler_puts_the_parent_on_the_wire_at_every_conversion() -> None:
 
     src = handler_source()
     # no conversion sets `source` on its own; each spreads _plane_fields (the main
-    # and supplemental vector legs share one, `_wire_hit`)
+    # and supplemental vector legs share one, `_wire_hit`, which binds it once to name
+    # a memory row's class by its plane)
     assert 'source=getattr(h, "source"' not in src
-    assert src.count("**_plane_fields(h),") >= 3
+    assert src.count("**_plane_fields(h),") >= 2
+    assert "plane = _plane_fields(h)" in src and "**plane," in src
     from types import SimpleNamespace
 
     assert _plane_fields(SimpleNamespace(source="chunk", parent_memory_key="lesson_a")) == {

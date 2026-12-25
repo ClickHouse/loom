@@ -27,6 +27,7 @@ from server.memory.app.search.knobs import (
 )
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.app.search_tag_filter import tagged_row_hit as _tagged_row_hit
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_types import hit_sort_key
 from server.observability import degradations as _degradations
 
@@ -270,8 +271,12 @@ def _wire_hit(
 ) -> Any:
     """The wire hit for a vector-leg service hit (main or supplemental): every field the
     later stages read (`created_at` for the fresh-hit reread, `derived_from`, the provenance
-    pair), the row's tags kept privately for the belt, and on the wire only when asked."""
+    pair), the row's tags kept privately for the belt, and on the wire only when asked. A
+    memory row's hit (plane `fact`) names the class the fence reads its text by
+    (`provenance.fenced_class`); a chunk or a record keeps no class and names none."""
     tags = getattr(h, "tags", None)
+    stored = str(getattr(h, "source_class", "") or "")
+    plane = _plane_fields(h)
     return _stamp_row_fields(
         h,
         _MemorySearchHit(
@@ -282,12 +287,12 @@ def _wire_hit(
             similarity=1.0 - h.distance,
             rank_score=rank_score,
             via_path=_graph_via_path(ctx, ns, h),
-            source_class=str(getattr(h, "source_class", "") or ""),
+            source_class=fenced_class(stored) if plane["source"] == "fact" else stored,
             temporal_anchor=getattr(h, "temporal_anchor", "") or "",
             temporal_confidence=float(getattr(h, "temporal_confidence", 0.0) or 0.0),
             valid_at=getattr(h, "valid_at", "") or "",
             created_at=str(getattr(h, "created_at", "") or ""),
-            **_plane_fields(h),
+            **plane,
             status=str(getattr(h, "status", "") or ""),
             version=int(getattr(h, "version", 0) or 0),
             source_resource_id=getattr(h, "source_resource_id", "") or "",
@@ -307,12 +312,17 @@ def _wire_hit(
 def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
     """What a service-layer hit read of its stored row, kept on the wire hit privately:
     a fact-table leg's `tags` (chunk / summary / record hits read none and stay unstamped;
-    the belt does not judge them), a fact row's identity, a chunk's identity, a record's
-    parent, and whether the hit is a chunk made into its row's hit."""
+    the belt does not judge them), a fact row's identity and the namespace it is in, a
+    chunk's identity, a record's parent, the label columns of a row with no head of its
+    own, and whether the hit is a chunk made into its row's hit."""
     if _tagged_row_hit(wire_hit):
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
         wire_hit._row_identity = identity  # type: ignore[attr-defined]
+    if stored := getattr(leg_hit, "row_namespace", ""):
+        wire_hit._row_namespace = stored  # type: ignore[attr-defined]
+    if (label := getattr(leg_hit, "label", None)) is not None:
+        wire_hit._row_label = label  # type: ignore[attr-defined]
     if digest := getattr(leg_hit, "content_sha256", ""):
         wire_hit._row_content_sha256 = digest  # type: ignore[attr-defined]
     if (chunk := getattr(leg_hit, "chunk", None)) is not None:

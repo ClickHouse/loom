@@ -375,10 +375,10 @@ class MemorySearchFields(BaseModel):
     #               constants): the write-time clip is 1,200 chars, enough to
     #               show a lemma's statement but not its proof. Same contract
     #               as code.enclosing include_body.
-    #   "source"  — as "unit", then every fact hit that links to a source
-    #               evidence row (memory_belief_sources → memory_evidence)
-    #               is served that passage instead, once per passage, in the
-    #               order served, within body_budget_tokens (the
+    #   "source"  — as "unit", then every fact hit whose own row links to a
+    #               source evidence row (memory_belief_sources →
+    #               memory_evidence) is served that passage instead, once per
+    #               passage, in the order served, within body_budget_tokens (the
     #               facts index the traces, the traces are what is read).
     bodies: Literal["full", "excerpt", "none", "unit", "source"] = "full"
     # Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that
@@ -753,6 +753,17 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The namespace the stored memory is in as the leg read it, private and never on the
+    # wire: a labelled row's derived shadow, which `namespace` names by its target. Every
+    # read of the row by its key (its head, its receipt, the run's record) takes it. '' =
+    # not read; `namespace` then names the row's.
+    _row_namespace: str = ""
+    # The label columns of the row a hit with no head of its own quotes (a chunk, a record,
+    # an observation), or of a row memory.ask's own lookups read: (label_set_id,
+    # reach_removed, input_namespaces), private. A parked page tests the reading caller's
+    # label condition against them, and the ask's window note records them for the run's
+    # record (`read_receipts.note_window`). None = not read.
+    _row_label: tuple[int, tuple[str, ...], tuple[str, ...]] | None = None
     # The id of the head the guidance read found holding the served body, private: a
     # decision hit's trust fields name its own lineage edges by it. '' when none was read.
     _memory_id: str = ""
@@ -770,7 +781,7 @@ class _MemorySearchHit(
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
     # A record hit's memory as the record names it, private: the deep pass of memory.ask
-    # opens that memory's turns. None on every other plane.
+    # and `bodies="source"` read that memory's turns. None on every other plane.
     _record_parent: RecordParent | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
     # the row `version` names: a tier row (whose wire version is 0), a governed
@@ -791,6 +802,9 @@ class _MemorySearchHit(
     # keeps from its answering model, as it holds such a row out of its pool
     # (`probation.row_is_probationary`). The hit's `use_guidance` serves them whole.
     _ask_withheld_claims: frozenset[str] = frozenset()
+    # Set on a figure computed for memory.ask's pool, which counts no external memory
+    # nobody attested (`probation.held_out`): the pool's probation keeps it.
+    _probation_read: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None
@@ -978,8 +992,16 @@ class _MemorySearchHit(
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""
-    # Provenance class: asserted | extracted | observed |
-    # derived | imported | external; '' when unrecorded.
+    # Provenance class of a memory row: asserted | extracted | observed | derived |
+    # imported | external, and `imported` for a row that stores no class or one this
+    # build does not know (`provenance.fenced_class`), so the prompt fence reads its text
+    # as copied. A governed definition names its source's class when that was copied
+    # (`imported` or `external`, `imported` when unread) and '' for Loom's own text; a
+    # shared copy a search at another time serves names `imported`, since the history of
+    # shared copies keeps no class. The hit that carries the derived aggregate names the
+    # copied class of the memories whose facts it counts (`imported` when unread), else
+    # `derived`. '' on another hit of no memory row (a chunk, a session digest, a record,
+    # the computed date interval).
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row
@@ -1302,7 +1324,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # When populated it's ALSO mirrored as a synthetic first row in `results`
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold
-    # top_k + 1 entries.
+    # top_k + 1 entries. Its `source_class` is `imported` or `external` when a memory
+    # whose facts it counts was copied from outside Loom (one that names no class counts
+    # as copied), so a reader treats the items' objects and units as data; '' otherwise.
     derived_aggregate: Annotated[dict[str, Any] | None, CONTENT] = None
 
 
@@ -1344,6 +1368,10 @@ class _AggregateRow(BaseModel):
     # group_by field values; empty dict when group_by was [].
     group: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     metric: float  # float for sum/avg/min/max; int for count
+    # `imported` or `external` when a row of the group was copied from outside Loom (a
+    # row that names no class counts as copied), so a reader treats `group`'s values as
+    # data; '' when every row was written in Loom.
+    source_class: str = ""
 
 
 class MemoryAggregateOutput(AudienceEcho):

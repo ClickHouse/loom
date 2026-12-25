@@ -171,3 +171,47 @@ async def test_undated_event_omits_as_of_label() -> None:
     assert hits[0].valid_at == ""
     assert "as of" not in hits[0].content_excerpt
     assert "current" in hits[0].content_excerpt
+
+
+@pytest.mark.asyncio
+async def test_the_quoted_row_of_a_derived_shadow_goes_to_the_runs_record() -> None:
+    """The hit quotes a row under no key of its own: the row's shadow and label set are
+    noted where the leg reads it, so the run's next write takes the label, and the hit
+    keeps the row's identity, namespace and label columns, which a parked page tests its
+    reader against."""
+    from server.core import request_work
+
+    ch = StubCH(
+        returns=[
+            {
+                "namespace": "ns~derived",
+                "agent": "bot",
+                "user_id": "u",
+                "session_id": "s1",
+                "memory_key": "user_current_employer",
+                "version": 3,
+                "label_set_id": 7,
+                "reach_removed": ["finance#0:default_label"],
+                "content_excerpt": "ACME Corp",
+                "event_date": "2024-05-01",
+                "distance": 0.23,
+            }
+        ]
+    )
+    with request_work.collect_served() as served:
+        (hit,) = await fetch_current_state_observation(
+            ch,
+            org="o",
+            namespace="ns",
+            agent="bot",
+            user_id="u",
+            query_vec=[0.1],
+            embedding_model="m",
+            entity_filter=["acme"],
+        )
+    assert hit.source == "observation"
+    assert served.label_sets == {("ns~derived", 7)} and served.namespaces == {"ns"}
+    assert (hit.identity, hit.row_namespace) == (("bot", "u", "s1"), "ns~derived")
+    assert hit.label == (7, ("finance#0:default_label",), ())
+    (sql, _), *_ = ch.calls
+    assert "agent, user_id, session_id" in sql and "reach_removed" in sql

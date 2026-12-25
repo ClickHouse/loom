@@ -142,6 +142,9 @@ Then it writes from each build and reads from the other, and checks:
   N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
   them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
   printed;
+- an N-1 that does not switch a tracker's store refuses `store` on
+  `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry, before
+  it reads the binding, and N reads the field (another N-1's answer is printed);
 - a grant N-1 writes lists no field class on N, and N-1 lists N's grants; while N-1
   serves, N refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry and writes one that lists `[]`, and N-1
@@ -171,6 +174,13 @@ Then it writes from each build and reads from the other, and checks:
   build to a reader that holds no label set: N-1, the build a rollback boots, reads
   the namespace's own rows alone or, as N does, the shadow under the caller's label
   condition;
+- a namespace's default label set through N while N-1 serves: beside a base build that
+  cannot read label settings N refuses the change, its dry run included, with a 503, a
+  30-second retry and reason `rollout_incomplete` and stores nothing; beside one that
+  reads them and does not apply them, N sets it after its dry run, and N-1 answers the
+  namespace as missing to a caller that reads the namespace the label names, which N
+  serves, while N refuses it to a caller that does not (skipped where N-1 sets default
+  labels as N does);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -1200,6 +1210,7 @@ class Scenario:
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
         self.entity_address_decisions_wait_for_the_fleet()
+        self.tracker_store_switch_across()
         self.grant_field_classes_across()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
@@ -1208,6 +1219,7 @@ class Scenario:
         self.labelled_rows_across()
         self.labelled_row_stays_hidden()
         self.labelled_blocks_wait_for_the_fleet()
+        self.default_label_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -3057,6 +3069,29 @@ class Scenario:
                 f"serves {refused}",
             )
 
+    def tracker_store_switch_across(self) -> None:
+        """An N-1 that does not switch a tracker's store refuses `store` on
+        `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry,
+        before it reads the binding, so it never takes the call as a mapping change; another
+        N-1's answer is printed, not judged. N reads the field: it answers the call for a
+        binding the gate never registered as it answers any other call for one, never
+        with that refusal."""
+        body = {"org": self.org, "name": "gate-tracker-switch", "store": "loom"}
+        old = self.answer("N-1", "tracker.source.set_mapping", body)
+        said = (old[0], old[1].get("retry_after_s"), old[1].get("reason"))
+        if said[2] == "store_switch_unsupported":
+            self.check(
+                said == (422, None, "store_switch_unsupported"),
+                f"N-1 refuses a tracker store switch with a 422 and no retry {said}",
+            )
+        else:
+            print(f"  note  N-1 answers a tracker store switch {said}")
+        status, detail = self.answer("N", "tracker.source.set_mapping", body)
+        self.check(
+            detail.get("reason") != "store_switch_unsupported",
+            f"N reads a tracker store switch {(status, detail.get('reason'))}",
+        )
+
     def grant_field_classes_across(self) -> None:
         """A grant N-1 writes lists no field class on N, and N-1 lists the grants N
         writes. While N-1 serves, N refuses a `grants.create` that lists `field_classes`
@@ -4148,6 +4183,73 @@ class Scenario:
             f"{body.get('aud_principal', body.get('error'))}",
         )
         return str(body.get("access_token", "")) if r.status_code == 200 else ""
+
+    def default_label_across(self) -> None:
+        """A namespace's default label, set through N while N-1 serves. A base build that
+        cannot read label settings would serve the namespace to every reader, so N refuses
+        the change, its dry run included, with a 503, a 30-second retry and reason
+        `rollout_incomplete`, and stores nothing. A base build that reads them and does
+        not apply a default label answers the namespace as missing to every caller: N sets
+        the label after its dry run, N-1 refuses a read of the namespace by a caller that
+        reads the namespace the label names, which N serves, and N refuses the read to a
+        caller that does not. Skipped where N-1 sets default labels as N does."""
+        tree = self.builds["N-1"].tree
+        if (tree / "server" / "identity" / "app" / "label_settings.py").exists():
+            print("  skip  default label: N-1 sets default labels")
+            return
+        org = f"mixed-label-{uuid.uuid4().hex[:8]}"
+        boss = mint(org, "*", role="org_admin")
+        team, hr, owner = "team", "hr", "owner@example.com"
+        for name in (team, hr):
+            body = {"org": org, "namespace": name, "owner_email": owner}
+            self.call("N", "namespace.register", body, boss)
+        key = {"org": org, "namespace": team, "agent": "gate", "memory_key": "facts/labelled"}
+        self.call("N", "memory.set", {**key, "value": "read beside hr alone"}, boss)
+        change = {"org": org, "namespace": team, "owner_email": owner, "default_label": [hr]}
+        if not any((tree / "schemas" / "migrations").glob("*_label_state.sql")):
+            status, detail = self.answer(
+                "N", "namespace.register", {**change, "dry_run": True}, token=boss
+            )
+            self.check(
+                (status, detail.get("retry_after_s"), detail.get("reason"))
+                == (503, 30, "rollout_incomplete"),
+                "N refuses a default label with a 503 and a 30-second retry while N-1 cannot "
+                f"read it ({status} {detail.get('reason')})",
+            )
+            stored = self.call("N", "namespace.get", {"org": org, "namespace": team}, boss)
+            self.check(
+                stored.get("label_settings") is None,
+                "N stores no default label while N-1 cannot read it",
+            )
+            return
+        try:
+            dry = self.call("N", "namespace.register", {**change, "dry_run": True}, boss)
+            sha = str((dry.get("label_preview") or {}).get("preview_sha256") or "")
+            self.call("N", "namespace.register", {**change, "preview_sha256": sha}, boss)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N sets a default label after its dry run while N-1 serves")
+            return
+        holder = mint(org, "*", role="viewer", subject="sa:mixed-version-holder")
+        lacking = mint(org, team, role="viewer", subject="sa:mixed-version-lacking")
+
+        def settled(build: str, token: str, want: int) -> int:
+            """The status `build` answers the labelled memory's read with: `want` once the
+            build read the label, within `LINK_WAIT_S` of the change."""
+            deadline = time.monotonic() + LINK_WAIT_S
+            while (got := self.answer(build, "memory.get", key, token=token)[0]) != want:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.5)
+            return got
+
+        got = settled("N-1", holder, 403)
+        self.check(got == 403, f"N-1 answers a namespace with a default label as missing ({got})")
+        got = settled("N", holder, 200)
+        served = got == 200 and self.builds["N"].call(holder, "memory.get", key).get("found")
+        self.check(served is True, f"N serves it to a caller that reads the label ({got})")
+        got = settled("N", lacking, 403)
+        self.check(got == 403, f"N refuses it to a caller that does not ({got})")
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

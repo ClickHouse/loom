@@ -721,22 +721,22 @@ def test_a_conflict_verdict_names_only_peers_inside_the_scope() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_two_asks_filtered_to_different_users_never_share_a_precedent() -> None:
+async def test_two_asks_filtered_to_different_users_never_share_a_precedent() -> None:
     from server.memory.api.models_ask import MemoryAskInput
     from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import settings
 
     set_current_auth(None)
 
-    def shape(**kw: Any) -> str:
-        return ask_shape_sha256(
+    async def shape(**kw: Any) -> str:
+        return await ask_shape_sha256(
             MemoryAskInput(org="o", namespace="n", agent="a", query="who holds the key?", **kw),
             settings,
         )
 
-    assert shape(user_id="u1") != shape(user_id="u2")
-    assert shape(user_id="u1") != shape()
-    assert shape() == shape(user_id="-")
+    assert await shape(user_id="u1") != await shape(user_id="u2")
+    assert await shape(user_id="u1") != await shape()
+    assert await shape() == await shape(user_id="-")
 
 
 async def test_the_review_badge_counts_are_cached_per_scope() -> None:
@@ -799,6 +799,24 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
     # The links come only from the memory rows the scope reaches.
     assert "(memory_key, memory_id) IN (" in ch.calls[0][0]
     _bound_to_u1(ch)
+
+
+async def test_source_bodies_read_only_the_links_of_the_scopes_rows(monkeypatch) -> None:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import payload
+
+    _bind(PINNED, U1)
+    ch = _CH()
+    monkeypatch.setattr(payload, "get_client", lambda: ch)
+    await payload._expand_source_bodies(
+        [SimpleNamespace(memory_key="k", _row_identity=("a", "u1", "-"))],
+        MemorySearchInput(org="o", namespace="n", query="q", user_id="u1", bodies="source"),
+    )
+    _bound_to_u1(ch)
+    # Both reads of the rows: the one that selects the links and the one that names them.
+    [(links_sql, _)] = ch.calls
+    assert links_sql.count("FROM loom.memory\n") == 2
+    assert links_sql.count("user_id = {scope_uid:String}") == 2
 
 
 def _peer(mid: str, uid: str, *, pinned: bool = False) -> Any:
@@ -903,6 +921,8 @@ async def test_a_pinned_blocker_outside_the_scope_blocks_but_is_not_named(monkey
     _, _, peers, out = await set_commit._set_conflict_verdict(_w(True), _cfg())
     assert out is not None and out.conflict_verdict == "rejected"
     assert [p.memory_id for p in peers] == ["mine-old"]
+    # The dry run keeps the 409 its write raises: a bulk entry written alone answers it.
+    assert out._refusal == detail
 
 
 def test_a_duplicate_of_another_users_row_does_not_name_it() -> None:

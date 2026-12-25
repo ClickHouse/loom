@@ -1411,6 +1411,11 @@ describe("a transcription projection", () => {
       },
       { text: "First sync: at least 0.5 h of audio, about 1 day at the daily quota.", warning: false },
     ]);
+    // A floor of lengths partly estimated from file size stays a floor.
+    expect(transcriptionLines({ ...drive, cut: true, estimated: true }).map((l) => l.text)).toEqual([
+      "At least 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
+      "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+    ]);
     const none = transcriptionLines({ ...drive, daily_quota_hours: 0, fits: false, backfill_days_at_quota: null });
     expect(none.map((l) => l.text)).toEqual([
       "About 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 0.0 h a day.",
@@ -1442,8 +1447,8 @@ describe("a transcription projection", () => {
   it("says the hours of an unread route and that its cost is not known", () => {
     const lines = transcriptionLines({ ...drive, route: "unread", estimated: true });
     expect(lines.map((l) => l.text)).toEqual([
-      "At least 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
-      "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+      "About 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
+      "First sync: about 2.0 h of audio, about 2 days at the daily quota.",
       "The transcriber could not be read just now, so its cost is not known.",
     ]);
     expect(lines.some((l) => l.warning)).toBe(false);
@@ -1484,6 +1489,12 @@ describe("a transcription projection", () => {
     expect(transcriptionLines({ ...kept, cut: true }).map((l) => l.text)).toEqual([
       "At least 2.0 h of audio to transcribe every 30 days; this namespace transcribes up to 1.0 h a day.",
       "First backfill: at least 2.0 h of audio over the last 30 days, about 2 days at the daily quota.",
+      why,
+    ]);
+    // Hours scaled from the people read are an estimate, neither a floor nor a ceiling.
+    expect(transcriptionLines({ ...kept, estimated: true }).map((l) => l.text)).toEqual([
+      "About 2.0 h of audio to transcribe every 30 days; this namespace transcribes up to 1.0 h a day.",
+      "First backfill: about 2.0 h of audio over the last 30 days, about 2 days at the daily quota.",
       why,
     ]);
   });
@@ -2126,6 +2137,66 @@ describe("sourceActions", () => {
     );
     // A caller the server refuses keeps the one reason, paused or not.
     expect(accept({ ...held, paused: true }, writer)?.reason).toBe(only);
+  });
+
+  /** A live registration its owner shares with the team, as every reader is answered it. */
+  const team = {
+    ...registered,
+    worker: { mode: "live" as const, resource_count: 2 },
+    access_rule: { reader_policy: "current_team_access", stores_copy: false },
+  };
+
+  // Fails when a member is offered no way to read a shared source or to stop, when the
+  // entry of a server that sends no owner flag offers none, or when the owner, who reads
+  // through the registration's own account, is offered a link.
+  it("a team source offers a member who does not own it the link and the unlink, and its owner neither", () => {
+    expect(names(team, reader)).toEqual(["link", "unlink"]);
+    expect(names(team, writer)).toEqual(["link", "unlink"]);
+    const { owned_by_caller: _owned, ...unsaid } = team;
+    expect(names(unsaid, reader)).toEqual(["link", "unlink"]);
+    expect(names({ ...team, owned_by_caller: true }, writer)).toEqual(["pause", "retire"]);
+    expect(names({ ...team, owned_by_caller: true }, reader)).toEqual([]);
+  });
+
+  // Fails when a paused team source, whose entry states `unavailable`, is offered a link
+  // or an unlink.
+  it("a paused team source, as the server answers it, lists none of the three", () => {
+    const paused = {
+      ...team,
+      paused: true,
+      access_rule: { reader_policy: "unavailable", reason: "worker_paused", stores_copy: false },
+    };
+    expect(names(paused, reader)).toEqual([]);
+    expect(names(paused, admin)).toEqual(["resume", "retire"]);
+  });
+
+  // Fails when a place that takes no new source offers a link, or keeps a member or an
+  // administrator from ending one.
+  it("a place that takes no new source lists the unlinks and no link", () => {
+    expect(names(team, { ...reader, closed: true })).toEqual(["unlink"]);
+    expect(names(team, { ...admin, closed: true })).toEqual(["unlink", "unlink-reader", "retire"]);
+    expect(names({ ...team, owned_by_caller: true }, { ...admin, closed: true })).toEqual(["unlink-reader", "retire"]);
+  });
+
+  // Fails when an administrator cannot end one reader's link, when a writer who is not one
+  // is offered it, or when the three are not listed before Retire.
+  it("an administrator is also offered a reader's unlink, the owner included", () => {
+    expect(names(team, admin)).toEqual(["pause", "link", "unlink", "unlink-reader", "retire"]);
+    expect(names({ ...team, owned_by_caller: true }, admin)).toEqual(["pause", "unlink-reader", "retire"]);
+    expect(names(team, platformAdmin)).toEqual(["link", "unlink"]);
+  });
+
+  // Fails when a source no member can link is offered a link the server answers `denied`.
+  it("a live source that is not shared, and a source that keeps copies, offer none of the three", () => {
+    const own = { ...team, access_rule: { reader_policy: "owner_only", stores_copy: false } };
+    expect(names(own, reader)).toEqual([]);
+    expect(names(own, admin)).toEqual(["pause", "retire"]);
+    expect(names({ ...team, access_rule: null }, admin)).toEqual(["pause", "retire"]);
+    expect(names({ ...registered, access_rule: team.access_rule }, reader)).toEqual([]);
+    expect(names({ ...registered, access_rule: team.access_rule }, admin)).toEqual(["pause", "sync", "retire"]);
+    // An assigned source is read by every reader of its place, whatever its entry carries.
+    expect(names({ ...assigned, worker: team.worker, access_rule: team.access_rule }, reader)).toEqual([]);
+    expect(names({ ...team, kind: "gdrive" }, admin)).toEqual([]);
   });
 });
 

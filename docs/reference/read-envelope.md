@@ -285,6 +285,7 @@ states kept for its namespace, so the next search on that replica reads them aga
 | `acl_stale`           | copies with a stale access list                                      |
 | `audience`            | not readable by every member of the audience                         |
 | `label`               | labelled for other readers                                           |
+| `labelled_namespace`  | namespaces labelled for other readers                                |
 | `changed_since_page`  | changed, or no longer readable, since a continuation's page was made |
 | `unplaceable`         | outside their source's scope                                         |
 | `recheck_unavailable` | past their source's recheck age, and the source gave no answer       |
@@ -353,6 +354,12 @@ not finish inside the fan-out's deadline. Except for a symbol-shaped question or
 refused `pattern`, the count is a lower bound on what the search would have read there
 whenever the vector leg would fill its pool of 200, and otherwise for a search without
 `expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
+
+`labelled_namespace` counts namespaces, not items: the namespaces a read over several
+left out because their caller reads every namespace of their default label and the
+request's audience does not ([labels](../architecture/labels.md#reading-a-labelled-namespace)). It is
+kept apart from `label`, which counts items, so a namespace and its rows never add up
+to one number.
 
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |

@@ -257,9 +257,10 @@ for (const width of [1400, 375]) {
       await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
       await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
       const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
-      await buttons[2].scrollIntoViewIfNeeded();
+      // Let the counts settle before bringing the three actions above the bottom navigation.
+      await page.waitForLoadState("networkidle");
+      await buttons[2].evaluate((el) => el.scrollIntoView({ block: "center" }));
       for (const button of buttons) await expect(button).toBeInViewport({ ratio: 1 });
-      await page.waitForLoadState("networkidle"); // the tabs' late counts
       expect(await violations(page)).toEqual([]);
       expect(
         await page.evaluate(() => {

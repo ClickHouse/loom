@@ -516,6 +516,59 @@ async def test_an_item_held_in_two_namespaces_counts_once(
     assert await loom_reads.ids_following_addresses(tl.loom_row(spec=SPEC), SPEC) == 1
 
 
+async def test_a_switch_keeps_the_id_of_an_item_whose_host_id_the_mapping_reads(
+    binding, store
+) -> None:
+    """An external database of the same issues, mapped with each one's host document id as
+    its upstream id, gives the ids the projection gives, so a switch between the two stores
+    keeps them. An issue whose document holds no host id follows its address over Loom's
+    store and its source id in the database: the items a switch to Loom's store counts in
+    `ids_follow_addresses`."""
+    from server.tracker.domain import mapping as m
+
+    projected = {
+        int(r["number"]): r["id"]
+        for r in await _read(
+            store,
+            f"SELECT number, toString(id) AS id FROM {store_loom.LOOM_STORE_DB}.github_issues FINAL",
+        )
+    }
+    tickets = [("I_5", 5), ("", 6), ("I_7", 7), ("I_8", 8)]
+    setup = [
+        "CREATE DATABASE acme",
+        "CREATE TABLE acme.tickets (node String, repo String, n UInt32, private UInt8) "
+        "ENGINE = Memory",
+        "INSERT INTO acme.tickets VALUES "
+        + ", ".join(f"('{node}', '{REPO}', {n}, 0)" for node, n in tickets),
+    ]
+    mapping = m.parse(
+        {
+            "tables": {
+                "github_issues": {
+                    "source": "acme.tickets",
+                    "columns": {
+                        "source_id": {"concat": ["repo", {"lit": "#"}, "n"]},
+                        "number": "n",
+                        "is_private": "private",
+                        "upstream_id": "node",
+                    },
+                }
+            }
+        }
+    )
+    assert mapping is not None
+    live = {"acme.tickets": {"node": "String", "repo": "String", "n": "UInt32", "private": "UInt8"}}
+    table = m.table_sql("github_issues", mapping.tables["github_issues"], "acme", live, final=False)
+    mapped = {
+        int(r["number"]): r["id"]
+        for r in clickhouse_local.run(setup, f"SELECT number, toString(id) AS id FROM {table}")
+    }
+    kept = (5, 7, 8)
+    assert {n: projected[n] for n in kept} == {n: mapped[n] for n in kept}
+    assert projected[5] == str(item_id("issue", "I_5"))
+    assert projected[6] != mapped[6]
+
+
 async def test_a_derived_table_reads_one_row_per_exploded_value(binding, store) -> None:
     sql = (
         "SELECT release_version, issue_number, issue_repo, status, issue_state"

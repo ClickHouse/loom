@@ -14,9 +14,13 @@ The projection runs right after the probe, within what is left of its bound
 people and the newest window of the first of them are never read again. Every further read
 draws in the caller's upstream budget scope. Past the deadline, once the budget or the
 store refuses a read for its rate, or when the store refuses a recording listing's page
-token, it answers what it read, marked `cut`: the hours are then a floor. Any other failed
-read answers None, and the probe's own answer stands: the projection never fails the dry
-run or the check.
+token, it answers what it read, marked `cut`: the hours are then a floor, as they are when
+a file or meeting the store gives neither a length nor a size for counts as none. Hours
+scaled from the people read to a recording scope's whole count are marked `estimated`, as
+lengths estimated from file size are, and never `cut`, whatever stopped the listings: the
+people not read may hold more or less than those read, so a scaled figure is an estimate.
+Any other failed read answers None, and the probe's own answer stands: the projection
+never fails the dry run or the check.
 """
 
 from __future__ import annotations
@@ -79,6 +83,7 @@ class _Read:
     files: int = 0
     estimated: bool = False
     cut: bool = False
+    scaled: bool = False
     users_read: int = 0
 
     def full(self) -> bool:
@@ -109,9 +114,9 @@ async def project(
     backend = ""
     if rs is not None and rs.scope != "ids":
         # The probe's listing of the first person: never listed again.
+        read.cut = probe.listed_cut
         _count_meetings(probe.listed, read)
         read.users_read = int(bool(probe.scope_users))
-        read.cut = probe.listed_cut
     left_s = probe.deadline - asyncio.get_running_loop().time()
     try:
         with upstream_draw.step(deadline=time.monotonic() + left_s):
@@ -196,12 +201,15 @@ def _recording_answer(
 
 def _scaled(seconds: float, users_in_scope: int, read: _Read) -> float:
     """A scope's `seconds` from the people read, for every person it reads: more people
-    than were read (past `source_probes.PROJECTION_USERS`, or a cut) scale it, and cut
-    the answer."""
+    than were read (past `source_probes.PROJECTION_USERS`, or a cut) scale it, an
+    estimate and never a floor; with no one read, the answer is cut, its hours a floor."""
     if users_in_scope <= read.users_read:
         return seconds
-    read.cut = True
-    return seconds * users_in_scope / read.users_read if read.users_read else seconds
+    if not read.users_read:
+        read.cut = True
+        return seconds
+    read.scaled = read.estimated = True
+    return seconds * users_in_scope / read.users_read
 
 
 async def _route(src: KnowledgeSource) -> tuple[Route, str]:
@@ -328,7 +336,7 @@ def _count_files(
     """Count each file of `found` not yet `seen` that `gate` lets through, as a turn's
     does before it fetches the file, until `PROJECTION_FILES`: a video of its own length,
     any other of its size at `ASSUMED_BYTES_PER_S`, estimated, and one the store gives
-    neither for as none, estimated."""
+    neither for as none, a floor (`_count_by_size`)."""
     for f in found:
         file_id = str(f.get("id") or "")
         if file_id in seen:
@@ -343,7 +351,7 @@ def _count_files(
         if millis is not None:
             read.add(millis / 1000)
         else:
-            read.add(_by_size(_whole(f.get("size"))), estimated=True)
+            _count_by_size(_whole(f.get("size")), read)
 
 
 async def _recording(
@@ -390,7 +398,7 @@ async def _recording(
 def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
     """Count each meeting a transcriber would take: one with a media file and no completed
     transcript file, of its listed length in minutes, else its media file's size at
-    `ASSUMED_BYTES_PER_S`, estimated."""
+    `ASSUMED_BYTES_PER_S` (`_count_by_size`)."""
     for m in meetings:
         files = source_sync_recording.media_files(m)
         if not files or source_sync_recording.has_transcript(m):
@@ -401,12 +409,18 @@ def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
         if minutes:
             read.add(minutes * 60.0)
         else:
-            read.add(_by_size(files[0].size), estimated=True)
+            _count_by_size(files[0].size, read)
 
 
-def _by_size(size: int | None) -> float:
-    """Seconds of media of `size` bytes at `ASSUMED_BYTES_PER_S`; 0 for an unknown size."""
-    return (size or 0) / ASSUMED_BYTES_PER_S
+def _count_by_size(size: int | None, read: _Read) -> None:
+    """One file or meeting the store gave no length for, counted from its `size` at
+    `ASSUMED_BYTES_PER_S`, estimated; with no size it counts as none, and the hours are a
+    floor (`cut`)."""
+    if size is None:
+        read.add(0.0)
+        read.cut = True
+    else:
+        read.add(size / ASSUMED_BYTES_PER_S, estimated=True)
 
 
 def _whole(raw: object) -> int | None:
@@ -464,7 +478,7 @@ def _answer(
         fits=fits,
         files_counted=read.files,
         estimated=read.estimated,
-        cut=read.cut or read.full(),
+        cut=(read.cut or read.full()) and not read.scaled,
         backfill_hours=backfill,
         backfill_days=backfill_days,
         backfill_days_at_quota=math.ceil(backfill * 3600 / quota_s) if quota_s else None,

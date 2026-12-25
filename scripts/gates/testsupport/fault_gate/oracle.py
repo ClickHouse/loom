@@ -12,6 +12,8 @@ that began after the erasure completed returns one, quiet scopes count zero and 
 fails for good.
 I3 no cross-org read: every result carries only its reader's org's sentinels.
 R the stores agree: every Postgres head is in ClickHouse at its version on every replica.
+Under ClickHouse-only, with one store: every replica holds replica 1's rows of what the
+workload wrote.
 """
 
 from __future__ import annotations
@@ -19,8 +21,9 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
@@ -29,6 +32,8 @@ SENTINEL = re.compile(r"fg:(fg-[a-z]+):(\d+)")
 # memory_key.
 Ident = tuple[str, str, str, str, str, str]
 MEMORY_WRITES = ("memory.set", "memory.update_by_id", "memory.delete", "memory.bulk_set")
+# A document's revision, or a line of a seeded meeting, its key the document's address.
+DOCUMENT_WRITES = ("knowledge.upsert", "meeting")
 # Statuses a write stores and a read must answer as stored.
 FLAGGED = ("duplicate", "conflicted", "proposed")
 # Verdicts that store nothing at the entry's key.
@@ -359,17 +364,20 @@ def invariant_1(
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
+    *,
+    two_stores: bool = True,
 ) -> None:
-    """After a quiesce: memory keys (`readback`, memory.bulk_get, and their Postgres heads),
-    documents (`docs`, knowledge.get) and conversation turns (the sentinels the store scan
-    found)."""
+    """After a quiesce: memory keys (`readback`, memory.bulk_get, and their heads:
+    Postgres's under its authority, replica 1's under ClickHouse-only, where every write
+    lands), documents (`docs`, knowledge.get) and conversation turns (the sentinels the
+    store scan found)."""
     by_ident: dict[Ident, list[Write]] = defaultdict(list)
     for w in writes:
         if w.op in MEMORY_WRITES:
             by_ident[w.ident()].append(w)
+    heads = snapshot.pg_heads if two_stores else snapshot.ch_heads[0]
     for ident, ws in by_ident.items():
-        head = snapshot.pg_heads.get(ident)
-        _memory_key(ident, ws, readback, head, erasures, deleted, report)
+        _memory_key(ident, ws, readback, heads.get(ident), erasures, deleted, report)
     _elsewhere(writes, readback, erasures, deleted, report)
     _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
@@ -404,8 +412,7 @@ def _memory_key(
     later = rb.found and rb.version > since
     if later and set(rb.sentinels) & {u.sentinel for u in opened}:
         return
-    # bulk_get reports a deleted key as missing; the Postgres head shows the tombstone and
-    # its version.
+    # bulk_get reports a deleted key as missing; its head gives the tombstone's version.
     tombstoned_later = head is not None and head[2] and head[1] > since
     if not rb.found and tombstoned_later and any(u.op == "memory.delete" for u in opened):
         return
@@ -510,7 +517,7 @@ def _documents(
 ) -> None:
     by_doc: dict[tuple[str, str, str], list[Write]] = defaultdict(list)
     for w in writes:
-        if w.op in ("knowledge.upsert", "meeting"):
+        if w.op in DOCUMENT_WRITES:
             by_doc[(w.org, w.namespace, w.key)].append(w)
     for doc, ws in by_doc.items():
         rb = docs.get(doc, ReadBack(False))
@@ -721,6 +728,72 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
         report.add("R", "mirror", line)
 
 
+def settle(snapshot: Snapshot, read: Callable[[Snapshot], None], passes: int = 3) -> None:
+    """The replicas' heads read into `snapshot` by `read` (replica 1, then each other one
+    once synced, child.py), and read again while some key differs between replicas,
+    `passes` reads at most; a key that differed takes its rows from the latest read.
+    Workers still run while the gate reads, and one may write a key's rows during one read
+    and again during the next, such as an orphan's search document stub and then its fill:
+    such a key agrees by the third read. A row lost or diverged on a replica differs in
+    every read."""
+    read(snapshot)
+    for _ in range(passes - 1):
+        tables = _replica_tables(snapshot)
+        moved = [_differing(replicas) for replicas in tables]
+        if not any(moved):
+            return
+        again = Snapshot()
+        read(again)
+        for replicas, replicas_again, keys in zip(
+            tables, _replica_tables(again), moved, strict=True
+        ):
+            for rows, rows_again in zip(replicas, replicas_again, strict=True):
+                for key in keys:
+                    if key in rows_again:
+                        rows[key] = rows_again[key]
+                    else:
+                        rows.pop(key, None)
+
+
+def _replica_tables(snapshot: Snapshot) -> list[list[dict[Any, Any]]]:
+    return [snapshot.ch_heads, snapshot.ch_embeddings, snapshot.ch_docs]
+
+
+def _differing(replicas: list[dict[Any, Any]]) -> set[Any]:
+    """The keys some replica holds otherwise than replica 1."""
+    first = replicas[0]
+    return {
+        key
+        for rows in replicas[1:]
+        for key in rows.keys() | first.keys()
+        if rows.get(key) != first.get(key)
+    }
+
+
+def replicas_agree(
+    snapshot: Snapshot, keys: set[Ident], docs: set[tuple[str, str, str]], report: Report
+) -> None:
+    """R with one store (ClickHouse-only on replicas): of what the workload wrote, every
+    replica holds replica 1's memory heads, the search documents of the live ones and the
+    document heads, as `settle` left them. Every server reads replica 1, so a write lost or
+    diverged on another replica shows only here."""
+    heads = snapshot.ch_heads
+    if len(heads) < 2:  # Lite holds one copy
+        return
+    live = {k for k in keys if k in heads[0] and not heads[0][k][2]}
+    compared: list[tuple[str, Sequence[Mapping[Any, Any]], set[Any]]] = [
+        ("memory head", heads, keys),
+        ("search document", snapshot.ch_embeddings, live),
+        ("document", snapshot.ch_docs, docs),
+    ]
+    for n in range(1, len(heads)):
+        for what, held, wanted in compared:
+            for key in sorted(wanted):
+                if held[0].get(key) != held[n].get(key):
+                    got = f"{held[n].get(key)} on replica {n + 1}, {held[0].get(key)} on replica 1"
+                    report.add("R", "/".join(key), f"{what}: {got}")
+
+
 def _key(ident: Ident) -> str:
     return "/".join(ident)
 
@@ -757,12 +830,21 @@ def judge(
     snapshot: Snapshot,
     deleted: set[str],
     released: Sequence[Released] = (),
+    *,
+    two_stores: bool = True,
 ) -> Report:
+    """Every check over a run's ledger and snapshot. R compares Postgres with each replica
+    under its authority (`two_stores`), and the replicas with each other otherwise."""
     report = Report()
-    invariant_1(writes, readback, docs, snapshot, erasures, deleted, report)
+    invariant_1(writes, readback, docs, snapshot, erasures, deleted, report, two_stores=two_stores)
     during_reads(reads, writes, erasures, report)
     invariant_2(writes, erasures, snapshot, deleted, report)
-    keys = {w.ident() for w in writes if w.op in MEMORY_WRITES and w.org not in deleted}
-    reconcile(snapshot, keys, report)
+    kept = [w for w in writes if w.org not in deleted]
+    keys = {w.ident() for w in kept if w.op in MEMORY_WRITES}
+    if two_stores:
+        reconcile(snapshot, keys, report)
+    else:
+        written = {(w.org, w.namespace, w.key) for w in kept if w.op in DOCUMENT_WRITES}
+        replicas_agree(snapshot, keys, written, report)
     stale_term_writes(released, report)
     return report

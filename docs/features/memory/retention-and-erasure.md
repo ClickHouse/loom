@@ -1442,20 +1442,62 @@ reaches, so the extra cancellation stays.
 
 ### Operations
 
-| Op                            | Role                             | Does                                                                                                                                                                                                                                                                                                                                                        |
-| ----------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erasure.request`             | writer (admin on the target)     | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`; `reference`, the request's ticket id. A `speaker` scope also takes the preview's `preview_sha256` and the removal request it answers, `report_id` ([below](#erasing-a-persons-words)). A `purge` field is accepted, unused and named in `ignored_args`.                             |
-| `erasure.status`              | viewer                           | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                 |
-| `erasure.list`                | viewer                           | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`, `reference` and a speaker erasure's counts. `person_email` finds the speaker erasures of one person (admins; Loom matches the email's hash).                                                                                                        |
-| `erasure.export`              | admin                            | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
-| `erasure.speaker_preview`     | writer (admin on each namespace) | Where one person's words and items are across sources, the accounts matched and what could not be checked ([above](#a-persons-words-and-items-across-sources)). Changes nothing in the sources; writes its record, hashes only.                                                                                                                             |
-| `erasure.suppressions_list`   | admin                            | The words speaker erasures keep out of a namespace's later syncs, one entry per erased person, with what each kept out ([below](#words-kept-out-after-erasures)). `person_email` lists one person's entry.                                                                                                                                                  |
-| `erasure.suppressions_remove` | admin                            | Remove one entry, `confirm` equal to its id: later syncs write that person's turns again. Not listed in the MCP toolsets.                                                                                                                                                                                                                                   |
+| Op                            | Role                                                    | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `erasure.request`             | writer (admin on the target)                            | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`; `reference`, the request's ticket id. A `speaker` scope also takes the preview's `preview_sha256` and the removal request it answers, `report_id` ([below](#erasing-a-persons-words)). A `purge` field is accepted, unused and named in `ignored_args`.                                                                                                                                                                                   |
+| `erasure.status`              | viewer                                                  | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                                                                                                                                                                       |
+| `erasure.list`                | viewer                                                  | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`, `reference` and a speaker erasure's counts. `person_email` finds the speaker erasures of one person (admins; Loom matches the email's hash).                                                                                                                                                                                                                                                              |
+| `erasure.export`              | admin (admin on the preview's namespaces for `speaker`) | A subject's data as JSON, a page at a time ([below](#exporting-what-loom-holds)): `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log` and `read_receipts`, at most `section_limit` rows a section a page (default 10,000), the sections of text also at most `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of it. A `speaker` scope exports what a preview found of one person; MCP refuses it. Includes tombstoned rows by default. |
+| `erasure.speaker_preview`     | writer (admin on each namespace)                        | Where one person's words and items are across sources, the accounts matched and what could not be checked ([above](#a-persons-words-and-items-across-sources)). Changes nothing in the sources; writes its record, hashes only. Not served over MCP.                                                                                                                                                                                                                                                              |
+| `erasure.suppressions_list`   | admin                                                   | The words speaker erasures keep out of a namespace's later syncs, one entry per erased person, with what each kept out ([below](#words-kept-out-after-erasures)). `person_email` lists one person's entry.                                                                                                                                                                                                                                                                                                        |
+| `erasure.suppressions_remove` | admin                                                   | Remove one entry, `confirm` equal to its id: later syncs write that person's turns again. Not listed in the MCP toolsets.                                                                                                                                                                                                                                                                                                                                                                                         |
 
 `erasure.status` and `erasure.list` read a ledger row for 89 days, a session erasure's for
-6; the table's TTL drops it at 90, a session erasure's at 7. `erasure.export` reads a user
-or namespaces, never one session. Field lists:
+6; the table's TTL drops it at 90, a session erasure's at 7. `erasure.export` reads a user,
+namespaces or a person from a preview, never one session. Field lists:
 [operations reference](../../reference/operations.md#erasure).
+
+#### Exporting what Loom holds
+
+`erasure.export` answers one page. A first page holds every section of its scope, each
+with at most `section_limit` rows, more only where rows tie on the section's sort key at
+the page's end, and names in its `next` the call that reads the section's next page, or
+null on its last. That call sends the same arguments and a `cursor`, and answers that
+section alone; each row is in one page once. `conversations`, `items`, `derived_rows`,
+`decisions` and `added_rows` also end a page once its text passes
+`LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES`, the row that crosses it included. Every
+page answers `as_of`, the first page's read: no row of `conversations`, `agent_events`,
+`audit_log` or `read_receipts` stamped after it is in any page. Those sections read
+stamped rows that are only ever added, so `as_of` cuts them where the first page stood.
+The other sections (`memory`, `knowledge`, `conversation_threads` and a person's
+sections) export each row as Loom holds it when its page is read, past the last row of
+the page before: a memory's or a thread's head (under the Postgres memory authority the
+head row alone, which keeps no earlier state), a chunk, a document's current text. Read
+as of `as_of`, they would need a state the head no longer holds, and would serve a value
+deleted or erased between pages; read now, such a row is not exported. A write never
+moves a row's key, so each row held for the whole walk is exported once, and a row
+written meanwhile past the position is exported too. Every section reads in its table's
+sort key, and a page starts where the page before ended in it, so a walk reads each row
+of its range about once: a namespace's rows, or for a `user_id` scope the org's.
+
+A client walks the sections one after another, and sends with each continuation, as
+`last_cursor`, the `cursor` of its call before. A continuation is refused 422
+`page_expired` once `search_page_ttl_s` seconds (30 minutes by default) pass after the
+newer of the pages that issued the two, and the export starts again from its first page:
+a later section's cursor from the first page stays readable while the sections before it
+are walked, and a walk left idle expires. A cursor issued to another caller, for other
+arguments, or edited is refused 422 as not issued. Each page is authorized again before
+its cursor is read, so a requester who lost the role is refused 403, and each page writes
+its own `erasure.exported` audit row, a continuation's naming its section.
+
+`read_receipts` holds the read receipts the requester may see, as
+[`audit.reads`](../observability/audit.md) decides who sees which, kept within
+`retention_read_receipts_days` before `as_of`: a namespace's receipts for a `namespace`
+scope, those of each listed namespace for a `namespace_list`, those that name the user under
+every spelling the directory ties to them for a `user_id`, and those that name the person
+in the namespaces the preview searched for a `speaker` scope. A private receipt is in it
+only for a platform admin, as codes and ids. A `speaker` export is described in
+[exporting a person](../../architecture/speaker-erasure.md#exporting-a-person).
 
 #### A namespace longer than 128 characters
 
@@ -1495,13 +1537,24 @@ From a terminal, the SDK package's `loom erasure request` prints what the scope 
 and the org and server it goes to, asks for the word `erase` (or takes `--confirm erase`),
 then prints what the erasure did and left, as `loom erasure status` does, and exits 1 when
 it failed. Under `--json` it prints the server's answer alone on stdout and the rest on
-stderr. `loom erasure export` writes the export to a new file only you can read, refusing
-a path that exists, and prints its counts:
+stderr. `loom erasure export` follows every page of every section into one file only you
+can read, refusing a path that exists, and prints the rows it wrote per section;
+`loom erasure speaker export` does the same for the request a saved preview builds. Each
+writes `FILE.partial` as the pages arrive and gives it its name once the last one is
+written: a refused page, a page a server a release behind answered (a first page with no
+`as_of`, or a continuation answered without the cursor), or an interrupt deletes the
+partial file and exits 1 naming the page. The file is one JSON
+object: the first page's fields, each section's rows in one array, and `counts`, the rows
+written per section. `--json` prints `{path, bytes, sections}`. The dashboard's Export
+data, and Export person data on a preview, write the same file page by page. MCP refuses
+`erasure.export` with `scope_type` `speaker`: a person exports a person's words and items
+from the preview they read, on the dashboard or with `loom erasure speaker export`.
 
 ```bash
 loom erasure request --user-id u-42 --reference PRIV-4411 --confirm erase
 loom erasure request --namespace bench-a --namespace bench-b
 loom erasure export --user-id u-42 --out u-42.json
+loom erasure speaker export --preview-file ana.json --out ana-export.json
 ```
 
 The SDK's `request` and the CLI do not expose `external`; send it over HTTP:
@@ -1626,7 +1679,7 @@ answer say what changed in the sources since. How matching, the bounds and the a
 | Surface    | Preview a person's words and items                                                               |
 | ---------- | ------------------------------------------------------------------------------------------------ |
 | API        | `POST /v1/erasure.speaker_preview`                                                               |
-| MCP        | `loom_op`                                                                                        |
+| MCP        | not served: a person previews a person's words and items on the dashboard or the CLI             |
 | Python     | `agent.erasure.speaker_preview(namespaces=[...], emails=[...])`                                  |
 | TypeScript | `client.call("erasure.speaker_preview", ...)`                                                    |
 | CLI        | `loom erasure speaker preview --namespace eng --email ana@acme.com --save ana.json`              |
@@ -1759,11 +1812,14 @@ are not held: those that quote the person go at once, even from a held document.
    documents a hold keeps, the namespaces it reached and the decisions and derived
    records outside the namespaces this erasure could reach, which it records: an org-wide
    admin's confirmation erases them, or a later preview of the person by an admin of their
-   namespace, which lists them. Find it later by email: `loom erasure list
+   namespace, which lists them. It ends with `user_erasure_sentence`, what a user erasure
+   erases, which no person erasure does. Find it later by email: `loom erasure list
 --email ana@acme.com`.
-6. To also remove the memories, documents and agent conversations filed under the
-   person's user id, an org admin erases the user id (`scope_type` `user_id`); what the
-   person wrote under their own account stays
+6. For a request that covers all of a Loom user's personal data, once every erasure of
+   the person's words has completed and the person has been answered, an org admin also
+   erases the user id (`scope_type` `user_id`): the memories, documents and agent
+   conversations filed under it, the requests they filed and the read receipts and ledger
+   rows naming them; what the person wrote under their own account stays
    ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
 
 Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
@@ -1777,9 +1833,10 @@ not name them: a platform admin adds `mirror_purges: true`, which answers the mi
 purge rows under the namespace with `mirror: true`
 ([reading the trail](../observability/audit.md#reading-the-trail)).
 
-In the dashboard, the message that the erasure started offers an org admin **Also erase
-what is filed under this email…**, which opens the user erasure with the first email
-filled in, and a completed user erasure's **Details** offers **Also erase their words and
+In the dashboard, **Erase data**, **One user id, across the org** shows the receipt's
+user-erasure sentence, as `erasure.list` serves it in `user_erasure_sentence`, in its
+words and its confirmation, and the message that a person's erasure started offers no
+user erasure. A completed user erasure's **Details** offers **Also erase their words and
 items across sources…**, with the user id filled in when it is an email. A speaker
 erasure's **Details** offers **Preview again** beside the name-only documents it did not
 erase: the page opens with the erasure's namespaces, and the identifiers are typed again, since the record holds
@@ -1790,16 +1847,19 @@ again.
 
 **Started from a removal request.** A participant who asked to remove their words with
 `knowledge.reports.request_removal`
-([asking to remove](../knowledge.md#asking-to-remove-a-meeting-a-thread-or-your-words))
+([asking to remove](../knowledge.md#asking-to-remove-a-meeting-a-thread-a-page-or-your-words))
 is answered by a speaker erasure that names the request: `report_id` on
 `erasure.request`, `report_id=` on `request_speaker_from_preview`, `--report ID` on
 `loom erasure speaker erase`. The request reads taken until the erasure completes with
 nothing waiting on a legal hold, then resolved, and the participant reads that their
 words are being removed, then that they were, never why it waits. A resolved or dismissed
 request, or one in another namespace, is refused with `reason` `report_not_open`. In the
-dashboard, the request's **Start a speaker preview** opens this page with the
+dashboard, the request's **Preview their words and items in NAMESPACE** opens this page with the
 requester's email filled in, and the erasure it starts names the request. An erasure
-started without one is recorded on the request with **Done by a speaker erasure…**.
+started without one is recorded on the request with **Done by an erasure of their words
+and items in NAMESPACE…**. Once the erasure resolves it, the participant's line ends: "Copies
+a legal hold keeps in the namespaces this erasure covered are removed when the hold is
+released."
 
 A `document` exclusion rule's note that names the person is retitled as its document is.
 

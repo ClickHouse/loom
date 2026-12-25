@@ -22,6 +22,8 @@ from pydantic import BaseModel, TypeAdapter
 
 from server.core import admission, tenant_slots
 from server.core.errors import register_exception_handler
+from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
+from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.api.models_import import MemoryImportInput
 from server.settings import LITE_DEFAULTS, settings
 from server.tasks.api.ops_task import OPERATIONS as TASK_OPERATIONS
@@ -227,6 +229,13 @@ def _shapes() -> list[tuple[str, bytes, Any]]:
         **scope,
         "entries": [{"value": f"{i:04d}" + "x" * 196} for i in range(200)],
     }
+    # The batch ops at their entry bounds, each entry with its required fields alone.
+    bulk = {**scope, "entries": [{"memory_key": f"k{i}", "value": f"v{i}"} for i in range(1000)]}
+    documents = {
+        "org": "o",
+        "namespace": "n",
+        "entries": [{"source_uri": f"docs://d{i}", "content": f"c{i}"} for i in range(500)],
+    }
 
     class _Empty(BaseModel):
         pass
@@ -251,6 +260,16 @@ def _shapes() -> list[tuple[str, bytes, Any]]:
             MemoryImportInput.model_validate,
         ),
         ("a model list of empty items", items, _Items.model_validate),
+        (
+            "memory.bulk_set of short values",
+            json.dumps(bulk).encode(),
+            MemoryBulkSetInput.model_validate,
+        ),
+        (
+            "knowledge.bulk_add of short values",
+            json.dumps(documents).encode(),
+            KnowledgeBulkAddInput.model_validate,
+        ),
     ]
 
 
@@ -286,7 +305,7 @@ def test_json_inside_a_string_of_the_body_is_reserved_on_top_of_it() -> None:
         assert held == admission.json_reservation(body)
         admission.reserve_inner_json(inner)
         assert _in_use("body_bytes") == held + admission.json_reservation(inner)
-        past = b"[" + b"[]," * 30_000 + b"[]]"  # about 19 MB reserved, past the 4 MiB pool
+        past = b"[" + b"[]," * 30_000 + b"[]]"  # about 27 MB reserved, past the 4 MiB pool
         assert admission.json_reservation(past) > admission.unreserved("body_bytes")
         with pytest.raises(admission.PayloadTooLargeError):
             admission.reserve_inner_json(past)
@@ -306,7 +325,7 @@ async def test_a_body_larger_than_the_whole_pool_gets_413_and_runs_nothing() -> 
 
 async def test_bodies_past_the_pool_get_429_and_the_admitted_fit_in_it() -> None:
     gate = _Gate()
-    body = b"[" + b'"abcdefgh",' * 10_000 + b'"x"]'  # 110 KB of wire, 3.5 MB reserved
+    body = b"[" + b'"abcdefgh",' * 8_000 + b'"x"]'  # 88 KB of wire, 3.8 MB reserved
     reserve = admission.json_reservation(body)
     assert reserve < 4 * MIB < 2 * reserve
     async with _client(_app(gate)) as c:
