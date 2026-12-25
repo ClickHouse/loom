@@ -2334,10 +2334,13 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
 - `rollback_label_state`, below the reading release, fails while a shadow row, a row with
   removal entries or a namespace default label exists. Declassify or erase that state
   first, or roll forward instead.
-- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
-  set carries per-item entries. Under the Postgres memory authority it fails while any
-  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
-  Postgres committed. Erase those rows first, or roll forward instead.
+- `rollback_per_item_rows`, below the release whose writes keep a row's per-item entries,
+  fails while a shadow row's label set carries them: a build below the per-item release
+  serves such a row by its namespaces alone, and a later one below the write release
+  stores its own revision, consolidation, declassification or copy of the row without
+  them, for every reader of its target. Under the Postgres memory authority it fails while
+  any label set carries them, read from Postgres, since ClickHouse may not yet hold every
+  row Postgres committed. Erase those rows first, or roll forward instead.
 - `rollback_per_item_reads`, below the release that records per-item reads, warns while
   any is held. Each names the person who read a mirrored document and the document's
   address. In ClickHouse the older build purges a document without deleting its item

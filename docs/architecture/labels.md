@@ -921,9 +921,10 @@ whatever their order). The label set names that id and how many items it holds
 (`label_sets.item_set_id`, `item_count`), and its own id covers them
 (`label_scope.label_identity`: the id of its entries with `items:<set id>` beside them),
 so a row's own columns do not change, and a label of items alone has an id and is stored
-in a shadow as any other label is. `labels.record_item_set` stores a set by a waited
-insert before the label set that names it and before any row that carries it, and answers
-the id that label names; writing a set again stores nothing new. An item that lacks a
+in a shadow as any other label is. A set is stored by a waited insert before the label
+set that names it and before any row that carries it (`labels.record_item_set`, which
+answers the id that label names; a write, whose settle names the id first,
+`labels.record_items`); writing a set again stores nothing new. An item that lacks a
 mirror or a source URI, or whose mirror or source URI holds a newline or a unit separator,
 which the set's id joins its parts on, is refused before any write, so two different sets
 never hash the same text. An item is never an entry of `input_namespaces`.
@@ -931,11 +932,11 @@ never hash the same text. An item is never an entry of `input_namespaces`.
 A privacy removal's whole purge of a document retires every item set that holds it before
 it deletes the document's items: it adds the set's retired row
 (`label_scope.RETIRED_ITEM`, an empty mirror and source URI), so no label set that carried
-it reads again, whatever is written at the address later. `record_item_set` never stores
-the items of a retired set under its id: it stores them under the id of the first
-generation no purge retired (the item keys with `generation:<n>` beside them). No process
-remembers a set as stored, since a purge in any process can retire it, so each call reads
-whether its set was retired and then writes the set.
+it reads again, whatever is written at the address later. No set's items are stored
+under the id of a retired set: `labels.item_set_for` names the id of the first generation
+no purge retired (the item keys with `generation:<n>` beside them). No process remembers a
+set as stored, since a purge in any process can retire it, so each write reads whether its
+set was retired and then writes the set.
 
 `_with_shadows` loads the item set of each label set whose entries the request holds
 (`namespace_labels.item_sets`: read with sequential consistency, one statement per part of
@@ -1115,8 +1116,10 @@ first row of this table that holds (`labels.decide`, pure):
 | Otherwise                                                             | kept                                                                             |
 
 The write's person is the person its request reads as (a sign-in session's, a personal
-token's creator, a delegation's), when one of its item entries was read as that person; a
-bot's own write and a service token have none. The readers of the last two rows are read
+token's creator, a delegation's), when one of its item entries was read as that person,
+or when it holds items its request reads as it writes: those its `derived_from` cites, or
+those of the version it revises, which was served to it. A bot's own write and a service
+token have none. The readers of the last two rows are read
 only when no row above them holds (`labels.needs_readers`): the people granted read on
 the target or a collection above it, directly or through a group
 (`identity.app.readers.people_reading`). A grant to everyone, the public or an agent, a
@@ -1136,14 +1139,32 @@ admits nobody, and a failed read admits nobody.
   admits that entry only for a request of the same writer identity (`AdmitContext.writer`),
   under any audience, so it is served to that writer alone.
 
+A settled label holds at most one kept entry, the outcome's own: every kept entry the
+label held is dropped first, so a kept entry a revision carries over from the version it
+replaces stays only when the revision is kept again. A kept row is its person's, as every
+row whose label carries a person's entry is: a write that names another `user_id` is
+refused 422 `person_entry_user` ([person entries](#person-entries)).
+
+A `derived_from` item carries per-item entries too: a mirrored copy it cites carries the
+copy as an item, and a row it cites carries the items its label set holds, so the write is
+settled over what the cited row was drawn from. The mirror of a cited copy never joins the
+label, while a mirror its `labels` declare, or one its `derived_from` names with no item of
+it, is refused 422 `derived_from_mirror`. An op that stores no content carries no item, so
+it refuses a `derived_from` that cites one, 422 `derived_from_mirror`.
+
 A revision keeps the items of the version it replaces (`labels.with_revised_items`): a
 keyed write adds the served version's items to its own and is settled again over both,
-and a write the server makes keeps that version's label and items as they are. Under the
-Postgres memory authority a working-memory write that keeps the text of a head whose label
-set carries items leaves its transaction once it finds that head, settles its label over
-it, and writes in a second transaction; it is refused 503 `derivation_pending` when
-another write moved the head between the two. A head whose set carries no item is written
-in one transaction.
+and a write the server makes keeps that version's label and items as they are. A revision
+stays the row it revises, under the `user_id` that row is stored under: a revision kept
+for its person over a version stored for its whole target, such as one first settled
+labelled, is stored under `-` with the person's kept entry, served to that person alone.
+The key holds one current version, and a copy kept under the person's own `user_id` would
+leave the version it revises live beside it. Under the Postgres memory authority a
+working-memory write whose own per-item reads settled its label, or that keeps the text of
+a head whose label set carries items, leaves its transaction once it finds the head,
+settles its label over it and stores its item set, and writes in a second transaction; a
+write that keeps the text is refused 503 `derivation_pending` when another write moved the
+head between the two. Any other write is stored in one transaction.
 
 Each stored row answers how it was stored (`PerItemRow`): a kept or withheld row
 `withheld` with its `reason`, `message`, `kept_in` (`namespace`, `user_id`) and
@@ -1159,11 +1180,15 @@ with `dry_run: true`) answers the same outcome, stores no item set, label set or
 runs its conflict check under the per-item mode `none`, so its verdict and peers leave out
 every row whose label carries items.
 
-An item set whose items an attributed write carries is stored before its label set and
-row, unless the write is a dry run (`labels.record_item_set`). A copy and a source's
+A settled write names its item set by the id that set is stored under: the first
+generation no whole purge retired (`labels.item_set_for`; a dry run, which reads nothing
+more, names the first). The set is stored once the write is settled over the version it
+revises, before its label set and row (`labels.record_write`, `labels.record_items`), so a
+write refused at that settle stores nothing; a dry run stores none. A copy and a source's
 upload, which store no content of their own, refuse a label that names a mirror, 422
-`derived_from_mirror`. Each settled write is counted by outcome and writer kind
-(`loom.write.derived_from_mirror`).
+`derived_from_mirror`. Each stored write is counted once by outcome and writer kind, as
+its item set is stored, and each refusal past `kept_label_max_items` as it is refused,
+unless the write is a dry run (`loom.write.derived_from_mirror`).
 
 ## One current version per key
 
@@ -1360,6 +1385,13 @@ from when what they hold was first written (a memory's key, a document's revisio
 later version of the row, such as a declassify, keeps them; a row last written by either
 op more than 90 days ago shows none.
 
+A row kept or withheld from per-item reads is listed as any labelled row is where its
+label names a namespace: in that namespace's `rows` view, untitled to a caller its kept
+entry does not admit, and in its target's `target_counts`. A row whose label names no
+namespace, only its items and its kept entry, is in no view: Declassify drops namespace
+entries, never an item or a kept entry, so no declassify-role holder could act on it, and
+its person or writer identity reads it where it was written.
+
 With `declassify_review` on a target, the worklist kind `labelled_output` lists one item
 per run of its labelled rows to each label namespace's declassify-role holders, however
 many of the run's label sets hold that namespace, waiting since the run's oldest such
@@ -1455,9 +1487,11 @@ carries removals, so no derived row needs them.
 
 A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
 alone, so it would serve a row whose label carries items to every reader those entries
-admit: `loom doctor --rollback-to` refuses a rollback below that migration while a
-shadow row's label set carries items, and under the Postgres memory authority while any
-label set carries items.
+admit, and a build before `label_scope.PER_ITEM_WRITE_MIGRATION` reads them but stores its
+own revision, consolidation, declassification or copy of such a row without them:
+`loom doctor --rollback-to` refuses a rollback below the second while a shadow row's
+label set carries items, and under the Postgres memory authority while any label set
+carries items.
 
 A build before `label_scope.PER_ITEM_MIGRATION` records no item read: until every live
 process runs it, no process records one. A mirror that a write's run or cited run read,
@@ -1468,12 +1502,12 @@ refused by that build until they expire (`loom doctor --rollback-to` names each 
 bot).
 
 A write that per-item reads attribute is stored only once every live process records
-item reads and reads a label set's items (`PER_ITEM_MIGRATION`) and every live process's
+item reads and reads a label set's items (`PER_ITEM_MIGRATION`), every live process's
 person erasure tells per-item rows apart (`PERSON_PER_ITEM_MIGRATION`, in
-`server/erasure/domain/per_item_rows.py`), two marks of separate migrations
-(`labels.per_item_ready`):
-until both hold, it is refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing
-is stored. A build before this one names `per_item_outcome` in `ignored_args`, on the
+`server/erasure/domain/per_item_rows.py`), and every live process keeps a row's items on
+each write over it (`PER_ITEM_WRITE_MIGRATION`, a migration with no statement), three
+marks of separate migrations (`labels.per_item_ready`): until all three hold, it is
+refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A build before this one names `per_item_outcome` in `ignored_args`, on the
 bulk ops too, where it is a top-level field.
 
 A build that does not label working-memory blocks reads and writes a block under its

@@ -63,9 +63,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"rows": [_row(1), _row(2), _row(3)], "placed": [], "audit": []}
     state["journal"] = []
     state["items"] = {}  # label set id -> (item set id, items)
+    state["item_reads"] = []  # each batched read of the rows' item sets
 
-    async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
-        return state["items"].get(label_set, (0, ()))
+    async def items_of_sets(org: str, wanted: Any) -> dict[tuple[str, int], Any]:
+        state["item_reads"].append(sorted(wanted))
+        return {(shadow, s): state["items"].get(s, (0, ())) for shadow, s in wanted}
 
     async def allowed(*a: Any, **kw: Any) -> None:
         return None
@@ -106,7 +108,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(declassify.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(declassify.governance_journal, "record", record)
     monkeypatch.setattr(declassify, "writer_actor", lambda: "ana@example.com")
-    monkeypatch.setattr(declassify.labels, "items_of_set", items_of_set)
+    monkeypatch.setattr(declassify.labels, "items_of_sets", items_of_sets)
     return state
 
 
@@ -156,6 +158,8 @@ async def test_a_row_whose_label_carries_items_keeps_them_in_the_shadow(
     assert {(x.entries, x.item_set_id, x.items) for x in placed} == {((), 5, (item,))}
     assert {x.label_set_id for x in placed} == {label_identity((), 5)}
     assert stored == placed
+    # The rows' item sets are read in one statement, before any row is rewritten.
+    assert world["item_reads"] == [[("team~derived", 7)]]
 
 
 async def test_a_memory_row_whose_head_moved_before_its_write_is_left(

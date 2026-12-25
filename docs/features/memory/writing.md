@@ -97,9 +97,10 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 
 - `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
 - A write drawn from restricted items (mirrored documents read through their own access
-  lists) answers how it was stored: `withheld`, with `kept_in`, when it is kept in your
-  own scope; `withheld_from_readers`, or `withheld` without `kept_in`, when it is stored
-  for the readers every item's list admits. `per_item_outcome` (`auto`, `labelled` or
+  lists, read or cited in `derived_from`, and those a cited row was drawn from) answers
+  how it was stored: `withheld`, with `kept_in`, when it is kept in your own scope;
+  `withheld_from_readers`, or `withheld` without `kept_in`, when it is stored for the
+  readers every item's list admits. `per_item_outcome` (`auto`, `labelled` or
   `kept`) asks for one; `applied` says when it was served otherwise
   ([outcomes](../../architecture/labels.md#outcomes)). A bulk write answers them on each
   result.

@@ -70,6 +70,10 @@ PER_ITEM_LABEL_MIGRATION: Final = 377
 # read records the mirrored items it serves once every live build runs it, and a bot is
 # declared to keep contexts apart only then.
 PER_ITEM_MIGRATION: Final = 400
+# The write gate of per-item rows (schemas/migrations/402_per_item_write_gate.sql): a write
+# drawn from per-item reads is stored with its items only once every live build runs it,
+# since every build at or above it keeps a row's items on each write over that row.
+PER_ITEM_WRITE_MIGRATION: Final = 402
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(

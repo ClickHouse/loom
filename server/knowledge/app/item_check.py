@@ -21,8 +21,10 @@ the readers checked.
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 from server.auth import authz, reader_identity
@@ -109,15 +111,15 @@ async def check_for_readers(
                 return frozenset()
             readers = await reader_identity.resolve_readers(org, wanted)
             groups = await _group_rows(org, evidence)
-            owners = {
-                a.owner: await canonical_subject(org, a.owner) for a, _ in evidence if a.owner
-            }
+            named = sorted({a.owner for a, _ in evidence if a.owner})
+            canonical = await asyncio.gather(*(canonical_subject(org, o) for o in named))
     except Exception:  # noqa: BLE001 — unreadable evidence admits nobody: the write is kept
         return None
-    at = source_access.now()
+    owners = dict(zip(named, canonical, strict=True))
+    memberships = _memberships(groups, source_access.now())
     admitted: set[str] = set()
     for person in wanted:
-        if _admits_all(evidence, readers.get(person), groups, owners, at):
+        if _admits_all(evidence, readers.get(person), memberships, owners):
             admitted.add(person)
         elif stop_at_refusal:
             break
@@ -186,26 +188,39 @@ async def _group_rows(org: str, evidence: Sequence[_Evidence]) -> list[dict[str,
     return await store.group_members(org, wanted) if wanted else []
 
 
+# A group of an item's source, as its membership rows name it: (mirror, source id, group).
+_Group = tuple[str, str, str]
+
+
+def _memberships(groups: Iterable[Mapping[str, Any]], at: datetime) -> dict[str, set[_Group]]:
+    """The groups each lower-cased email is a member of, by the membership rows that prove
+    it (`source_access.member_evidence`: not deleted and read within
+    `knowledge_source_acl_stale_seconds` of `at`). Indexed once for every reader, so a
+    reader costs a lookup per email, never a scan of the rows."""
+    out: dict[str, set[_Group]] = defaultdict(set)
+    for row in groups:
+        group: _Group = (str(row["namespace"]), str(row["source_id"]), str(row["group"]))
+        members = frozenset(str(e).strip().lower() for e in row["members"])
+        if source_access.member_evidence(dict(row), {group}, members, at):
+            for email in members:
+                out[email].add(group)
+    return out
+
+
 def _admits_all(
     evidence: Sequence[_Evidence],
     reader: ReaderIdentity | None,
-    groups: Sequence[Mapping[str, Any]],
+    memberships: Mapping[str, set[_Group]],
     owners: Mapping[str, str],
-    at: Any,
 ) -> bool:
     """Whether every item's list admits `reader` (None: a person not resolved, whom only a
     list open to anyone admits), each group counted on fresh membership evidence of the
-    reader's emails under the item's own source."""
+    reader's emails under the item's own source (`_memberships`)."""
     if reader is None:
         return all(allows(access, subject="") for access, _ in evidence)
-    for access, key in evidence:
-        requested = {(key[0], key[1], g) for g in access.groups}
-        held = frozenset(
-            str(row["group"])
-            for row in groups
-            if reader.emails
-            and source_access.member_evidence(dict(row), requested, reader.emails, at)
-        )
+    member_of = set().union(*(memberships.get(e, ()) for e in reader.emails))
+    for access, (mirror, sid) in evidence:
+        held = frozenset(g for g in access.groups if (mirror, sid, g) in member_of)
         if not allows(
             access,
             subject=reader.subject,

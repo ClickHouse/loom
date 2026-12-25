@@ -280,13 +280,14 @@ async def _write_keys(labelled: Mapping[int, tuple[MemorySetInput, LabelSet]]) -
 
 
 async def _write_alone(body: MemorySetInput, label: LabelSet) -> _Done:
-    """`body` written as memory.set writes a labelled write, its label stored first unless
-    the call is a dry run (`write.store_label`): the result of an entry whose label that
-    refuses, the write's answer, or the 4xx that refused the write. A 5xx fails the call."""
+    """`body` written as memory.set writes a labelled write, under the user its label
+    names (`write.set_label_user`), its label stored first unless the call is a dry run:
+    the result of an entry whose label that refuses, the write's answer, or the 4xx that
+    refused the write. A 5xx fails the call."""
     from server.memory.app import write
 
     try:
-        await write.store_label(body, label)
+        await write.set_label_user(body, label)
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(body.memory_key, e)
     try:

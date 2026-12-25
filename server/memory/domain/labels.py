@@ -256,13 +256,15 @@ class ItemEvidence:
     """The per-item reads that attribute a write (`entries`), whether a key they were
     gathered under lost item reads (`incomplete`), each mirror a run read with no item
     entry of it under that run (`mirror_without_items`: a read a build that records no
-    items served), and whether a level held more item entries than were read
-    (`truncated`)."""
+    items served), whether a level held more item entries than were read (`truncated`),
+    and the items of what the write's `derived_from` cites, read by the writer as it
+    writes (`cited`): a mirrored copy, and the items a cited row's label carries."""
 
     entries: tuple[ItemEntry, ...] = ()
     incomplete: bool = False
     mirror_without_items: tuple[str, ...] = ()
     truncated: bool = False
+    cited: tuple[ItemRef, ...] = ()
 
 
 def item_evidence(
@@ -455,6 +457,13 @@ class LabelSet:
         return label_scope.label_identity(self.entries, self.item_set_id)
 
     @property
+    def attributed(self) -> bool:
+        """Whether this write's own per-item reads settled the label (`resolved`): its item
+        set is stored first when the label is (`labels.record_write`). A label read from a
+        stored row names a set stored already."""
+        return self.resolved is not None
+
+    @property
     def stored_apart(self) -> bool:
         """Whether a row of this label is stored in its target's derived shadow: it names
         an entry or carries items."""
@@ -510,17 +519,18 @@ def compute(
     *,
     max_namespaces: int,
     family: str = "",
-    per_item: bool = False,
+    item_mirrors: frozenset[str] | None = None,
 ) -> LabelSet | Refusal:
     """A write's label, or the first refusal that applies: a person's write from a run
     that lost reads, or a personal agent's that declares nothing, into a target that
-    labels people's writes; a mirror in what it read, for a write that carries no per-item
-    entries; a label wider than `max_namespaces` after the removals, or naming more than
-    one person; a bot's write that declares no derivation (or declares content from
-    outside Loom after reading some). A write that carries per-item entries (`per_item`)
-    leaves an access mirror's entry out instead: its items each have their own readers,
-    and its item entries carry them (`decide`). `family` is the writer's run family, which
-    a person entry of a bot's write names."""
+    labels people's writes; a mirror in what it read or declared; a label wider than
+    `max_namespaces` after the removals, or naming more than one person; a bot's write
+    that declares no derivation (or declares content from outside Loom after reading
+    some). A write that carries per-item entries (`item_mirrors`, the mirrors of the items
+    its `derived_from` cites; None for an op that carries none) leaves out the access
+    mirrors its runs read, whose items its item entries carry (`decide`), and refuses only
+    a mirror its `labels` declare or its `derived_from` names with no item of it. `family`
+    is the writer's run family, which a person entry of a bot's write names."""
     if ev.complete:
         # Declared complete (the app admitted only a bot registered to declare): its
         # declarations alone; what its runs read is audited, never added.
@@ -549,11 +559,15 @@ def compute(
     gathered = {e for e in gathered if not is_person_entry(e)}
     if len({person_of(e) for e in persons}) > 1:
         return Refusal("label_too_wide", tuple(sorted(persons)), cause="persons")
-    # A mirror's items each have their own readers: a write's item entries carry them, and
-    # a write that carries none cannot be stored.
-    mirrors = sorted({ns_of(e) for e in gathered if ns_of(e) in t.mirrors})
-    if mirrors and not per_item:
-        return Refusal("derived_from_mirror", tuple(mirrors))
+    # A mirror's items each have their own readers: a write's item entries carry those its
+    # runs read, while a whole mirror its `labels` declare, or one its `derived_from` names
+    # with no item, cannot be carried.
+    mirrors = {ns_of(e) for e in gathered if ns_of(e) in t.mirrors}
+    if item_mirrors is not None:
+        cited = {ns_of(e) for e in ev.derived_from} - item_mirrors
+        mirrors &= {ns_of(e) for e in ev.declared} | cited
+    if mirrors:
+        return Refusal("derived_from_mirror", tuple(sorted(mirrors)))
     gathered = {e for e in gathered if ns_of(e) not in t.mirrors}
     entries, removed = _removals(gathered, t, rule)
     # A person entry is never removed, and counts as one namespace.

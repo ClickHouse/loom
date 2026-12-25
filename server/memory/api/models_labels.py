@@ -115,6 +115,7 @@ class LabelReply(BaseModel):
 
 PerItemOutcome = Literal["auto", "labelled", "kept"]
 # The routes a kept or labelled answer offers, at most.
+# not a setting: the size of a wire list, fixed by the routes there are
 WAYS_FORWARD_MAX: Final = 8
 
 # What an agent relays for each (outcome, reason) of a row not stored for every reader of its

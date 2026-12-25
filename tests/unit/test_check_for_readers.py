@@ -139,3 +139,42 @@ async def test_no_items_or_no_people_read_nothing(store: Store) -> None:
     assert await item_check.check_for_readers(ORG, (), ["ada@example.com"]) == {"ada@example.com"}
     assert await item_check.check_for_readers(ORG, ITEMS, []) == frozenset()
     assert store.statements == []
+
+
+async def test_group_members_are_judged_under_each_items_own_source(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group admits a reader only on a fresh, live membership row of the item's own
+    source; the rows are read once and indexed for every reader."""
+    store.access = {
+        _uri(1): AccessList(groups=("eng",)),
+        _uri(2): AccessList(groups=("eng", "ops")),
+    }
+    now = datetime.now(UTC)
+
+    def row(group: str, members: list[str], **more: Any) -> dict[str, Any]:
+        base = {"namespace": MIRROR, "source_id": SID, "group": group, "deleted": 0}
+        return {**base, "members": members, "read_at": now, **more}
+
+    rows = [
+        row("eng", [f"p{i}@example.com" for i in range(0, 2_000, 2)]),
+        row("ops", [" P1@Example.com "]),
+        # Another source's group of the same name, a deleted row and a stale one prove nothing.
+        row("eng", ["p1@example.com"], source_id="another-source"),
+        row("eng", ["p3@example.com"], deleted=1),
+        row("eng", ["p5@example.com"], read_at=now - timedelta(days=30)),
+    ]
+    asked: list[Any] = []
+
+    async def group_members(org: str, groups: Any) -> list[dict[str, Any]]:
+        asked.append(groups)
+        return rows
+
+    monkeypatch.setattr(item_check.store, "group_members", group_members)
+    people = [f"p{i}@example.com" for i in range(2_000)]
+    got = await item_check.check_for_readers(ORG, ITEMS, people)
+    assert got == {f"p{i}@example.com" for i in range(0, 2_000, 2)}
+    assert asked == [[(MIRROR, SID, "eng"), (MIRROR, SID, "ops")]]
+    assert await item_check.check_for_readers(ORG, ITEMS[1:], ["p1@example.com"]) == {
+        "p1@example.com"
+    }

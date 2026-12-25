@@ -9,9 +9,12 @@ pause and restore it. Below the release that reads them
 the target, so it also refuses while a shadow row, a row with removal entries or a
 namespace default label exists. Below the release that checks a label's per-item entries
 (`label_scope.PER_ITEM_LABEL_MIGRATION`) a build would serve a row whose label carries
-items to every reader its other entries admit, so the check refuses while a shadow row's
-label set carries items, and under the Postgres memory authority while any label set
-carries items. Below the release that records per-item reads
+items to every reader its other entries admit, and below the release that keeps them on
+every write over such a row (`label_scope.PER_ITEM_WRITE_MIGRATION`) a build's revision,
+consolidation, declassification or copy of the row would store a version without them,
+served to every reader of the target; so the check refuses while a shadow row's label set
+carries items, and under the Postgres memory authority while any label set carries
+items. Below the release that records per-item reads
 (`label_scope.PER_ITEM_MIGRATION`) a build's document purge leaves the item reads of a
 purged document, and under the Postgres memory authority its erasures and retention sweep
 leave every item read, so the check warns while any exists; that build also refuses the
@@ -36,6 +39,7 @@ from server.core.label_scope import (
     LABELLED_TABLES,
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
+    PER_ITEM_WRITE_MIGRATION,
 )
 from server.settings import settings
 
@@ -282,10 +286,12 @@ def _per_item_rows(query: Query) -> int:
     return rows
 
 
-def _per_item_line(query: Query, pg_query: Query | None) -> Line:
-    """FAIL while a shadow row's label set carries items. Under the Postgres memory
-    authority (`pg_query`) ClickHouse may not yet hold a row Postgres committed, so the
-    line FAILs while any label set carries items."""
+def _per_item_line(query: Query, pg_query: Query | None, target_schema: int) -> Line:
+    """FAIL while a shadow row's label set carries items, for a target below
+    `PER_ITEM_WRITE_MIGRATION`: below `PER_ITEM_LABEL_MIGRATION` it serves such a row by
+    namespace alone, above it its writes over such a row drop the items. Under the
+    Postgres memory authority (`pg_query`) ClickHouse may not yet hold a row Postgres
+    committed, so the line FAILs while any label set carries items."""
     try:
         if pg_query is None:
             rows = _per_item_rows(query)
@@ -298,12 +304,21 @@ def _per_item_line(query: Query, pg_query: Query | None) -> Line:
         return ("rollback_per_item_rows", FAIL, f"could not read the per-item labels: {e}")
     if not found:
         return ("rollback_per_item_rows", PASS, "no row carries per-item entries")
+    if target_schema < PER_ITEM_LABEL_MIGRATION:
+        risk = (
+            f"an older build would serve by namespace alone; a build below migration "
+            f"{PER_ITEM_LABEL_MIGRATION} runs no item's check"
+        )
+    else:
+        risk = (
+            f"an older build's writes over those rows would drop; a build below migration "
+            f"{PER_ITEM_WRITE_MIGRATION} stores a revision, consolidation, declassification "
+            "or copy of such a row for every reader of its target"
+        )
     return (
         "rollback_per_item_rows",
         FAIL,
-        f"{found} an older build would serve by namespace alone; a build below migration "
-        f"{PER_ITEM_LABEL_MIGRATION} runs no item's check. Erase those rows first, or roll "
-        "forward instead.",
+        f"{found} {risk}. Erase those rows first, or roll forward instead.",
     )
 
 
@@ -389,7 +404,7 @@ def rollback_checks(
     pg_read = (pg_query or _pg_rows) if pg.enabled() else None
     now = int(time.time() * 1000) if now_ms is None else now_ms
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= PER_ITEM_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= PER_ITEM_WRITE_MIGRATION:
         return lines
     with sequential_reads():
         if target_schema < LABEL_MIGRATION:
@@ -397,8 +412,8 @@ def rollback_checks(
             lines.append(_registered_line(run))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(run))
-        if target_schema < PER_ITEM_LABEL_MIGRATION:
-            lines.append(_per_item_line(run, pg_read))
-        lines.append(_item_reads_line(run, pg_read))
-        lines.append(_isolating_line(run, pg_read))
+        lines.append(_per_item_line(run, pg_read, target_schema))
+        if target_schema < PER_ITEM_MIGRATION:
+            lines.append(_item_reads_line(run, pg_read))
+            lines.append(_isolating_line(run, pg_read))
     return lines

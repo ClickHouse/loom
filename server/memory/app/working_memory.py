@@ -275,11 +275,15 @@ def _carries_items(head: dict[str, Any] | None, scope: LabelScope) -> bool:
 def _unstored(
     stored: LabelSet | None, label: LabelSet | None, head: dict[str, Any] | None
 ) -> LabelSet | None:
-    """`stored` when the label state may lack its set, else None: a set that is neither
-    the write's own label's, which `labels.record_write` stored before the write, nor the
-    served head's, stored with the head. Only a union of the two is."""
+    """`stored` when the label state may lack its set, else None: a set this write's
+    per-item reads settled (`LabelSet.attributed`), stored with its item set once the
+    write is settled over the head, or a set that is neither the write's own label's,
+    which `_label` stored before the write, nor the served head's, stored with the head.
+    Only a union of the two is."""
     if stored is None or not stored.stored_apart:
         return None
+    if stored.attributed:
+        return stored
     known = {
         set_id(label_rules.row_label(head or {})[0]),
         int((head or {}).get("label_set_id") or 0),
@@ -449,29 +453,31 @@ async def _write_pg(
     (`pg_working_memory.write`). A label set the label state may lack commits with the
     row. A failure before the commit wrote nothing, so the same call can be sent again; a
     commit whose answer was lost answers 503 `outcome_unknown`, as the ClickHouse write
-    does, and the block can be read at once. A write that keeps the text of a head whose
-    label set carries items (`_carries_items`) settles its label outside the transaction,
-    which it leaves at once, over the head it found, and then writes in a second one; a
-    head that moved between the two refuses the write (503 `derivation_pending`), which
-    the caller retries."""
+    does, and the block can be read at once. A write whose own per-item reads settled its
+    label (`LabelSet.attributed`), and one that keeps the text of a head whose label set
+    carries items (`_carries_items`), leaves the transaction at once: it settles its label
+    over the head it found and stores the label's item set outside, then writes in a
+    second one; a head that moved between the two refuses a write that keeps the text
+    (503 `derivation_pending`), which the caller retries."""
     identity = _identity_storable(input)
     scope = await _scope(input)
     # A write that replaces the text stores its own label alone, over any head.
     revises = label is None or keeps_text
-    # The label settled over a head that may carry items, by that head's place.
+    attributed = label is not None and label.attributed
+    # The label settled outside, by the place of the head it was settled over (None for a
+    # write that replaces the text, which stores its own label over any head).
     settled: dict[tuple[str, int] | None, LabelSet | None] = {}
 
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided:
         pair = _pair(rows, scope)
         head = _live(pair.served)
-        if not revises:
-            stored = label
-        elif not _carries_items(head, scope):
-            stored = _stored_label(head, label, keeps_text=keeps_text)
-        elif _at(head) in settled:
-            stored = settled[_at(head)]
-        else:
+        place = _at(head) if revises else None
+        if place in settled:
+            stored = settled[place]
+        elif attributed or (revises and _carries_items(head, scope)):
             raise _Unsettled(head)
+        else:
+            stored = _stored_label(head, label, keeps_text=keeps_text) if revises else label
         row, stored = _new_row(input, pair, change, stored, now=None)
         unstored = _unstored(stored, label, pair.served)
         out = (row, stored, unstored)
@@ -486,7 +492,9 @@ async def _write_pg(
         row, stored, unstored = await _pg_write(identity, input, decide)
     except _Unsettled as found:
         over = await _stored_over(input, found.head, label, keeps_text=keeps_text, ctx=ctx)
-        settled[_at(found.head)] = over
+        if over is not None and over.attributed:
+            await labels.record_items(input.org, over)
+        settled[_at(found.head) if revises else None] = over
         try:
             row, stored, unstored = await _pg_write(identity, input, decide)
         except _Unsettled as moved:
@@ -497,8 +505,9 @@ async def _write_pg(
 
 
 class _Unsettled(Exception):
-    """Raised in a transaction that found a head whose label set may carry items, and
-    whose label the write has not settled over it (`_write_pg`)."""
+    """Raised in a transaction whose write has not settled its label over the head it
+    found: its own per-item reads settled it, or the head's label set may carry items
+    (`_write_pg`)."""
 
     def __init__(self, head: dict[str, Any] | None) -> None:
         super().__init__()
@@ -637,12 +646,14 @@ async def _label(input: Any, op: str) -> LabelSet:
     """The label of a working-memory write (`labels.label_for_write`), computed once before
     the block's lease, with its label set and removal entries stored first
     (`labels.record_write`). A label that holds a person's entry makes the block that
-    person's (`user_id`)."""
+    person's (`user_id`). One its per-item reads settled is stored, item set first, once
+    it is settled over the block's head (`_unstored`)."""
     ctx = _context(input, op)
     label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
     if person := await labels.person_user(input.org, label, input.user_id):
         input.user_id = person
-    await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
+    if not label.attributed:
+        await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
     return label
 
 

@@ -242,9 +242,8 @@ class DerivedFromMirrorError(ValidationError):
 # restricted content for every reader.
 PER_ITEM_OVER_KEPT_LIMIT_TEXT: Final = (
     "This write is attributed to reads of more restricted items than one row can carry, "
-    "so nothing was stored{keyed}."
+    "so nothing was stored, and the key's current version is unchanged."
 )
-PER_ITEM_OVER_KEPT_LIMIT_KEYED: Final = ", and the key's current version is unchanged"
 PER_ITEM_OVER_KEPT_LIMIT_NEXT: Final = (
     "Writes from this run and session are attributed to those reads while they last, and "
     "this token's writes for labels_token_run_window_s seconds after each one. Start a new "
@@ -256,13 +255,13 @@ PER_ITEM_OVER_KEPT_LIMIT_NEXT: Final = (
 class PerItemLabelOverLimitError(ValidationError):
     """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
     per-item reads than one row carries, and nothing was stored. `cause` says which bound
-    (`kept_limit`, `kept_label_max_items`) and `next_step` what to do; a `keyed` write (one
-    that names a key) also says the key's current version is unchanged."""
+    (`kept_limit`, `kept_label_max_items`) and `next_step` what to do. Every write that
+    takes per-item reads names a key (a memory key, a document's address, a block), whose
+    current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit"], keyed: bool) -> None:
-        keyed_clause = PER_ITEM_OVER_KEPT_LIMIT_KEYED if keyed else ""
+    def __init__(self, *, cause: Literal["kept_limit"]) -> None:
         super().__init__(
-            PER_ITEM_OVER_KEPT_LIMIT_TEXT.format(keyed=keyed_clause),
+            PER_ITEM_OVER_KEPT_LIMIT_TEXT,
             reason="per_item_label_over_limit",
             cause=cause,
             next_step=PER_ITEM_OVER_KEPT_LIMIT_NEXT,

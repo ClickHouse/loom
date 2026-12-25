@@ -182,14 +182,14 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
 
 
 async def write_label(input: MemorySetInput, op: str) -> LabelSet:
-    """The label of a memory.set or memory.pin write (`labels.label_for_write`), its label
-    set and removal entries stored first unless the write is a dry run
-    (`labels.record_write`). A label that holds a person's entry makes the row that
-    person's (`user_id`)."""
+    """The label of a memory.set or memory.pin write (`labels.label_for_write`). A label
+    that holds a person's entry makes the row that person's (`user_id`). Its item set,
+    label set and removal entries are stored once the write is settled over the version it
+    revises (`_set_fetch_existing`)."""
     ctx = _write_context(input, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
-    await store_label(input, label)
+    await set_label_user(input, label)
     return label
 
 
@@ -206,17 +206,12 @@ def _write_context(input: MemorySetInput, op: str) -> labels.WriteContext:
     )
 
 
-async def store_label(input: MemorySetInput, label: LabelSet) -> None:
-    """Make ready `input`'s write under `label`: a label that holds a person's entry makes
-    the row that person's (`user_id`; 422 `person_entry_user` for a write that names
-    another user), and its label set and removal entries are stored first unless the
-    write is a dry run (`labels.record_write`)."""
+async def set_label_user(input: MemorySetInput, label: LabelSet) -> None:
+    """Make `input`'s write that of the person `label`'s person entry names (`user_id`),
+    a kept write's among them: 422 `person_entry_user` for a write that names another
+    user (`labels.person_user`)."""
     if person := await labels.person_user(input.org, label, input.user_id):
         input.user_id = person
-    if not input.dry_run:
-        await labels.record_write(
-            input.org, input.namespace, label, actor=app_provenance.writer_actor() or ""
-        )
 
 
 async def handle_memory_set(
@@ -367,10 +362,12 @@ async def _set_fetch_existing(
     None, the key's pair, the input carrying the label it stores). The pair holds the
     key's live versions under its target and the target's derived shadow: the guards, the
     precondition and every value carried forward read only the version the request is
-    served (`pair.served`). The stored label adds the served version's label to the
-    write's own (`labels.stored_label`), stored first unless the write is a dry run, and
-    selects the name the row lands in; the head under that name, under Postgres its
-    deleted head too, is what the row's version and commit are held to.
+    served (`pair.served`). The stored label adds the served version's label and items to
+    the write's own and settles it again over them (`labels.with_revised_items`); it is
+    stored first unless the write is a dry run, its item set before its label set
+    (`labels.record_write`), and selects the name the row lands in; the head under that
+    name, under Postgres its deleted head too, is what the row's version and commit are
+    held to.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). The namespace's write config rides the same round trip.
@@ -398,11 +395,11 @@ async def _set_fetch_existing(
     # A write the server makes (no label) keeps the served version's items as they are.
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
     stored = await labels.with_revised_items(input.org, stored, pair.served, ctx=ctx)
+    if stored is not None and not input.dry_run:
+        await labels.record_write(
+            input.org, input.namespace, stored, actor=app_provenance.writer_actor() or ""
+        )
     if stored is not input._label:
-        if stored is not None and not input.dry_run:
-            await labels.record_write(
-                input.org, input.namespace, stored, actor=app_provenance.writer_actor() or ""
-            )
         input = input.model_copy()
         input._label = stored
     with traced("ch.query.existing_memory"):

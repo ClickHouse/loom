@@ -1,6 +1,9 @@
 """The person a verified credential may read mirrored document lists as, and the identity
 its per-item reads are attributed to."""
 
+from __future__ import annotations
+
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -126,6 +129,7 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
 
 
 # The contact rows one reader may hold; past them the reader is not resolved.
+# not a setting: a bound on one person's contact rows, the same on every deployment
 _ROWS_MAX: Final = 128
 _READERS_SQL: Final = f"""
 SELECT * FROM (
@@ -186,40 +190,66 @@ async def resolve_readers(
             return dict.fromkeys(wanted)
         aliases = {(r["owner_email"], r["contact_email"]) for r in rows if not r["namespace"]}
         tying = await alias_rows.admitted(org, aliases, ch) if aliases else {}
-    accounts = [r for r in rows if r["namespace"]]
-    held = [
-        r for r in rows if not r["namespace"] and (r["owner_email"], r["contact_email"]) in tying
-    ]
+    found = _Found.of(
+        [r for r in rows if r["namespace"]],
+        [r for r in rows if not r["namespace"] and (r["owner_email"], r["contact_email"]) in tying],
+    )
     out: dict[str, ReaderIdentity | None] = {}
     for subject in wanted:
-        canonical = _canonical_of(subject, accounts, held)
-        person, address = canonical.lower(), subject.lower()
-        mine = [
-            r
-            for r in accounts
-            if r["owner_email"].lower() == person or r["contact_email"].lower() == address
-        ]
-        mine += [r for r in held if r["owner_email"].lower() == person]
+        canonical = found.canonical(subject)
+        mine = found.rows_of(canonical.lower(), subject.lower())
         out[subject] = None if len(mine) > _ROWS_MAX else _identity(canonical, mine)
     return out
 
 
-def _canonical_of(
-    subject: str, accounts: Sequence[Mapping[str, Any]], held: Sequence[Mapping[str, Any]]
-) -> str:
-    """The handle `resolve_readers` reads `subject` as: the subject itself without an
-    address; else the person of the tying alias at it, or the one handle of the verified
-    accounts at it, else the subject."""
-    if "@" not in subject:
-        return subject
-    address = subject.lower()
-    holders = {str(r["owner_email"]) for r in held if r["contact_email"].lower() == address}
-    holders |= {
-        str(r["owner_email"])
-        for r in accounts
-        if r["contact_email"].lower() == address and "@" not in str(r["owner_email"])
-    }
-    return holders.pop() if len(holders) == 1 else subject
+_Row = Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class _Found:
+    """The rows one `resolve_readers` read found, indexed once by the lower-cased handle and
+    address each is looked up by, so each subject costs lookups, never a scan of the rows:
+    the verified accounts by owner and by contact address, the tying aliases by person,
+    and the handles that hold each address (a tying alias's person, an account's owner
+    that is a handle)."""
+
+    by_owner: Mapping[str, list[_Row]]
+    by_address: Mapping[str, list[_Row]]
+    aliases_of: Mapping[str, list[_Row]]
+    holders: Mapping[str, set[str]]
+
+    @classmethod
+    def of(cls, accounts: Sequence[_Row], held: Sequence[_Row]) -> _Found:
+        by_owner: defaultdict[str, list[_Row]] = defaultdict(list)
+        by_address: defaultdict[str, list[_Row]] = defaultdict(list)
+        aliases_of: defaultdict[str, list[_Row]] = defaultdict(list)
+        holders: defaultdict[str, set[str]] = defaultdict(set)
+        for r in accounts:
+            owner, address = str(r["owner_email"]), r["contact_email"].lower()
+            by_owner[owner.lower()].append(r)
+            by_address[address].append(r)
+            if "@" not in owner:
+                holders[address].add(owner)
+        for r in held:
+            aliases_of[r["owner_email"].lower()].append(r)
+            holders[r["contact_email"].lower()].add(str(r["owner_email"]))
+        return cls(by_owner, by_address, aliases_of, holders)
+
+    def canonical(self, subject: str) -> str:
+        """The handle `subject` is read as: the subject itself without an address; else
+        the one handle that holds the address (a tying alias's person, or a verified
+        account's owner), else the subject."""
+        if "@" not in subject:
+            return subject
+        held = self.holders.get(subject.lower(), set())
+        return next(iter(held)) if len(held) == 1 else subject
+
+    def rows_of(self, person: str, address: str) -> list[_Row]:
+        """The rows of the reader `person` asked for at `address`: the accounts it owns or
+        that hold the address, each once, and its tying aliases."""
+        owned = self.by_owner.get(person, [])
+        at = [r for r in self.by_address.get(address, ()) if r["owner_email"].lower() != person]
+        return [*owned, *at, *self.aliases_of.get(person, ())]
 
 
 def _identity(canonical: str, rows: Sequence[Mapping[str, Any]]) -> ReaderIdentity | None:

@@ -156,7 +156,9 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
     assert calls.batched == [["plain", "also-plain"]]
     ((body,),) = [calls.alone]
     assert (body.memory_key, body.namespace, body._label) == ("labelled", "c", R1)
-    assert calls.recorded == [("c", R1)]
+    # The entry's write stores its label set, once settled over the version it revises
+    # (`write._set_fetch_existing`): nothing is stored before it.
+    assert calls.recorded == []
 
 
 async def test_a_plain_entry_over_a_labelled_head_is_written_alone(calls: Calls) -> None:

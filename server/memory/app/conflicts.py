@@ -617,10 +617,10 @@ async def check_on_commit(
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
     and applies merge/conflict flags on insert.
 
-    `per_item`: the most per-item rows the check's reads let in (`label_scope
-    .per_item_ceiling`), None for the request's own mode. A dry run passes `none`: it
-    serves and records nothing per-item, so its verdict is reached as if no row whose
-    label carries items were there.
+    `per_item`: the most per-item rows the check's reads let in
+    (`label_scope.per_item_ceiling`), None for the request's own mode. A dry run passes
+    `none`: it serves and records nothing per-item, so its verdict is reached as if no row
+    whose label carries items were there.
 
     `write_scope`: the new row's `fact_scope.scope_key`. Only rows of that key are peers:
     an everywhere fact is never absorbed by a session row, and a one-time override never

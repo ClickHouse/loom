@@ -398,6 +398,7 @@ def test_the_journal_files() -> None:
         "377_label_item_sets.sql",
         "400_run_read_items.sql",
         "401_person_erasure_per_item_rows.sql",
+        "402_per_item_write_gate.sql",
     ]
 
 
