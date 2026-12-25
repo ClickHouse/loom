@@ -70,6 +70,9 @@ async def handle_code_search(input: CodeSearchInput) -> CodeSearchOutput:
 
 async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     require_code_intel()
+    # A graph is local to one repository. A fan-out shares one request budget.
+    if input.connectivity != "off" and input.splits_audience():
+        input = input.model_copy(update={"connectivity": "off"})
     fanned, input = await _fan_out_or_single(input)
     if fanned is not None:
         return fanned
@@ -169,6 +172,7 @@ async def _single_search(
         ns,
         query=input.query,
         report=input.report,
+        connectivity=input.connectivity,
         extra_terms=extra_terms,
         top_k=input.top_k,
         token_budget=remaining_token_budget(token_budget, reserve),
@@ -1107,6 +1111,7 @@ def _search_trace_args(input: CodeSearchInput) -> dict[str, Any]:
         "token_budget",
         "vector_model",
         "deadline_ms",
+        connectivity=input.connectivity if input.connectivity != "off" else None,
         fresh=input.fresh or None,
         paged=bool(input.cursor) or None,
     )

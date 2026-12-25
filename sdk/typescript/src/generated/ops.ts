@@ -3878,6 +3878,7 @@ export interface CodeSearchInput {
   path_globs?: string[];
   exclude_globs?: string[];
   langs?: string[];
+  connectivity?: "off" | "support" | "pagerank" | "weighted";
   legs?: "hybrid" | "lexical" | "vector" | null;
   track_path?: string;
   vector_model?: string;

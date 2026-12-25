@@ -3303,6 +3303,7 @@
           "langs",
           "namespaces",
           "repo_group",
+          "connectivity",
           "include_lessons"
         ],
         "symbol": [

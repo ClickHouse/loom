@@ -1,0 +1,368 @@
+"""Optional relevance from calls among the definitions a question names."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from starlette.exceptions import HTTPException
+
+from server.code.api.models_common import _safe_path
+from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
+from server.code.app.search.priors import asks_for_tests, is_generated_file, query_names_file
+from server.code.app.search.state import _SearchState
+from server.code.app.spans import code_span
+from server.code.app.stable_head import at_stable_head
+from server.code.app.symbol.resolve import _indexed_commit
+from server.code.domain.connectivity import blend, connections, personalized, support
+from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.index.test_gate import is_test_path
+from server.code.domain.units import CodeUnit, unit_from_chunk
+from server.code.store.index import CodeRepo
+from server.core import ch
+from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
+from server.observability import degradations
+
+_Row = dict[str, Any]
+_Order = tuple[list[CodeUnit], frozenset[str]]
+_MAX_SEEDS = 8
+_MAX_NODES = 256
+_MAX_SITES = 1024
+_MAX_NEIGHBORS = 32
+_MAX_READS = 16
+_MAX_SECONDS = 0.15
+_PAGE_RESERVE_MS = 50
+
+
+class _Gap(Exception):
+    """The walk cannot establish a complete neighborhood within its limits."""
+
+
+def _eligible(org: str, ns: str, prefix: str, query: str) -> Callable[[str], bool]:
+    entry = repo_for_namespace(org, ns)
+    prefixes = entry.path_prefixes if entry else ()
+    denylist = denylist_for(entry) if entry else default_denylist()
+    tests = asks_for_tests(query)
+    generated = "generated" in code_tokens(query)
+
+    def allowed(path: str) -> bool:
+        return (
+            _safe_path(path)
+            and path.startswith(prefix)
+            and takes_path(prefixes, denylist, path, declared=generated)
+            and (tests or not is_test_path(path))
+            and (generated or not is_generated_file(path))
+        )
+
+    return allowed
+
+
+def _roots(
+    query: str, ranked: list[CodeUnit], ids: dict[str, str], allowed: Callable[[str], bool]
+) -> tuple[dict[str, CodeUnit], set[str]]:
+    # A compound identifier contributes one concept, even when several definitions
+    # match its parts. Two overloads of a spelling cannot start a walk.
+    terms = [word for word in re.findall(r"[A-Za-z_]\w+", query) if len(word) >= 3]
+    concepts = {token: word.lower() for word in terms for token in code_tokens(word)}
+    whole = {word.lower() for word in terms}
+    exact: set[str] = set()
+    used: set[str] = set()
+    names: set[str] = set()
+    seeds: dict[str, CodeUnit] = {}
+    for unit in ranked:
+        name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+        if name.lower() in whole:
+            exact.add(unit.unit_id)
+        sid = ids.get(unit.unit_id)
+        if not sid or sid in seeds or unit.kind != "function" or name.lower() in names:
+            continue
+        if len(seeds) == _MAX_SEEDS or not allowed(unit.path):
+            continue
+        matches = [
+            concepts[t] for t in code_tokens(name) if t in concepts and concepts[t] not in used
+        ]
+        if matches:
+            seeds[sid] = unit
+            used.add(matches[0])
+            names.add(name.lower())
+    return seeds, exact
+
+
+async def _edges(
+    repo: CodeRepo, org: str, ns: str, frontier: list[str], remaining: int
+) -> list[_Row]:
+    rows = []
+    for direction, key in (("callers", "to_symbol_id"), ("callees", "from_symbol_id")):
+        # One spare site makes a truncated read distinguishable from a complete one.
+        batch = await repo.edges_for_symbols(
+            org,
+            ns,
+            frontier,
+            direction=direction,
+            edge_kinds=["calls"],
+            with_revision=True,
+            min_confidence=0.8,
+            per_match=_MAX_NEIGHBORS + 1,
+            limit=remaining + 1,
+        )
+        if len(batch) > remaining or any(
+            n > _MAX_NEIGHBORS for n in Counter(r[key] for r in batch).values()
+        ):
+            raise _Gap("edge limit")
+        rows.extend(batch)
+        remaining -= len(batch)
+    return rows
+
+
+async def _definitions(
+    repo: CodeRepo, org: str, ns: str, ids: list[str], allowed: Callable[[str], bool]
+) -> dict[str, _Row]:
+    # A compiler row can be a point. Require the parser's owning extent for either tier.
+    rows = await repo.symbol_spans_by_ids(org, ns, ids, source_only=True)
+    counts = Counter(r["symbol_id"] for r in rows)
+    unique = {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and allowed(r["path"])}
+    files = await repo.file_rows_for_paths(org, ns, sorted({r["path"] for r in unique.values()}))
+    for row in unique.values():
+        file = files.get(row["path"])
+        if (
+            not file
+            or file["index_error"]
+            or not file["indexed_commit"]
+            or _indexed_commit(row["extent_commit"]) != file["indexed_commit"]
+            or not 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
+        ):
+            raise _Gap("stale definition")
+    return unique
+
+
+def _record(rows: list[_Row], nodes: dict[str, _Row], calls: dict[tuple[str, str], str]) -> None:
+    for edge in rows:
+        u, v = edge["from_symbol_id"], edge["to_symbol_id"]
+        if u == v or u not in nodes or v not in nodes:
+            continue
+        owner, target = nodes[u], nodes[v]
+        tier = edge["tier"]
+        if (
+            tier not in {"treesitter", "scip"}
+            or edge["edge_kind"] != "calls"
+            or edge["confidence"] < 0.8
+            or edge["path"] != owner["path"]
+            or edge["from_qualified_name"] != owner["qualified_name"]
+            or edge["to_qualified_name"] != target["qualified_name"]
+            or not owner["start_line"] <= edge["line"] <= owner["end_line"]
+        ):
+            continue
+        if _indexed_commit(edge["indexed_commit"]) != _indexed_commit(owner["extent_commit"]):
+            raise _Gap("stale call")
+        if tier == "scip" or (u, v) not in calls:
+            calls[u, v] = tier
+
+
+async def _walk(
+    repo: CodeRepo, org: str, ns: str, seeds: dict[str, CodeUnit], allowed: Callable[[str], bool]
+) -> tuple[dict[str, _Row], dict[tuple[str, str], str]]:
+    frontier = list(seeds)
+    nodes: dict[str, _Row] = {}
+    calls: dict[tuple[str, str], str] = {}
+    seen = set(seeds)
+    remaining = _MAX_SITES
+    for _ in range(2):
+        if not frontier:
+            break
+        rows = await _edges(repo, org, ns, frontier, remaining)
+        remaining -= len(rows)
+        seen.update(e[key] for e in rows for key in ("from_symbol_id", "to_symbol_id") if e[key])
+        if len(seen) > _MAX_NODES:
+            raise _Gap("node limit")
+        new = sorted(seen - nodes.keys())
+        nodes.update(await _definitions(repo, org, ns, new, allowed))
+        _record(rows, nodes, calls)
+        reachable = {sid for pair in calls for sid in pair}
+        frontier = sorted(reachable.intersection(new) - seeds.keys())
+    compiler = sorted(
+        {nodes[sid]["path"] for pair, tier in calls.items() if tier == "scip" for sid in pair}
+    )
+    if compiler and await repo.scip_stale_paths(org, ns, compiler):
+        raise _Gap("stale compiler index")
+    for sid, seed in seeds.items():
+        if sid not in nodes or not _owns(nodes[sid], seed):
+            raise _Gap("stale seed")
+    return nodes, calls
+
+
+def _owns(node: _Row, unit: CodeUnit) -> bool:
+    return bool(
+        node["path"] == unit.path
+        and node["qualified_name"] == unit.symbol
+        and node["start_line"] <= unit.start_line <= unit.end_line <= node["end_line"]
+    )
+
+
+async def _candidates(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    nodes: dict[str, _Row],
+    scores: dict[str, float],
+    ranked: list[CodeUnit],
+    ids: dict[str, str],
+    exact: set[str],
+) -> tuple[dict[str, CodeUnit], dict[str, float]]:
+    # Prefer the chunk search already ranked. A graph-only unit must still be the live
+    # definition carrying that id, not an overload with the same name.
+    known: dict[str, CodeUnit] = {}
+    for unit in ranked:
+        sid = ids.get(unit.unit_id)
+        if sid in scores and _owns(nodes[sid], unit):
+            known.setdefault(sid, unit)
+    missing = sorted(scores.keys() - known.keys())
+    if missing:
+        rows = await repo.definition_chunks(
+            org, ns, model, [(nodes[s]["path"], nodes[s]["qualified_name"]) for s in missing]
+        )
+        for row in rows:
+            symbols = row.get("symbol_ids") or []
+            if len(symbols) != 1 or symbols[0] not in missing or row["kind"] != "function":
+                continue
+            sid = symbols[0]
+            unit = unit_from_chunk(row)
+            if _owns(nodes[sid], unit) and unit.start_line == nodes[sid]["start_line"]:
+                unit.via = "connectivity"
+                known[sid] = unit
+    return (
+        {unit.unit_id: unit for unit in known.values()},
+        {u.unit_id: scores[s] for s, u in known.items() if u.unit_id not in exact},
+    )
+
+
+async def rank_connected(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    symbol_ids: dict[str, list[str]],
+    *,
+    query: str,
+    method: str,
+    path_prefix: str,
+) -> list[CodeUnit]:
+    """One optional walk after calibration. No exact lookup, abstention or reranker changes."""
+    result, work = st.result, st.work
+    if (
+        not ranked
+        or st.shape == "symbol"
+        or st.constrained
+        or st.reranked
+        or result.abstain
+        or result.partial
+        or query_names_file(query)
+    ):
+        return ranked
+    allowed = _eligible(org, ns, path_prefix, query)
+    ids = {key: values[0] for key, values in symbol_ids.items() if len(values) == 1}
+    seeds, exact = _roots(query, ranked, ids, allowed)
+    if len(seeds) < 2:
+        return ranked
+    exact.update(str(row["chunk_id"]) for row in st.definition_rows)
+    work["connectivity_seeds"] = len(seeds)
+
+    async def build(head: str) -> _Order:
+        if not head:
+            raise _Gap("unknown index head")
+        nodes, calls = await _walk(repo, org, ns, seeds, allowed)
+        graph = connections(list(seeds), calls)
+        if max(graph.degree.values()) > _MAX_NEIGHBORS:
+            raise _Gap("neighbor limit")
+        work.update(
+            connectivity_nodes=len(graph.adjacent),
+            connectivity_edges=len(calls),
+            connectivity_compiler=sum(t == "scip" for t in calls.values()),
+        )
+        scores = support(graph)
+        if scores and method != "support":
+            walk = personalized(graph, weighted=method == "weighted")
+            scores = {u: walk[u] for u in scores}
+        units, values = await _candidates(
+            repo, org, ns, st.model, nodes, scores, ranked, ids, exact
+        )
+        if not values:
+            return ranked, frozenset()
+        by_id = {u.unit_id: u for u in ranked}
+        order = blend(list(by_id), exact, values, {})
+        by_id.update(units)
+        work["connectivity_candidates"] = len(values)
+        return [by_id[u] for u in order], frozenset(exact.union(values))
+
+    return await _bounded_ranking(repo, org, ns, st, ranked, method, build)
+
+
+async def _bounded_ranking(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    method: str,
+    build: Callable[[str], Awaitable[_Order]],
+) -> list[CodeUnit]:
+    result, work = st.result, st.work
+    seconds = _MAX_SECONDS
+    if result.budget is not None:
+        seconds = min(seconds, (result.budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
+    started = time.monotonic()
+
+    def check() -> None:
+        if work.get("connectivity_reads", 0) >= _MAX_READS:
+            raise _Gap("read limit")
+        work["connectivity_reads"] = work.get("connectivity_reads", 0) + 1
+
+    try:
+        if seconds <= 0:
+            raise TimeoutError
+        with (
+            code_span("search.connectivity"),
+            ch.stops_when_cut(),
+            ch.checked_attempts(check),
+            ch.statement_timeout(seconds),
+            ch.statement_ceilings(
+                max_rows_to_read=250_000,
+                max_bytes_to_read=32_000_000,
+                max_result_bytes=2_000_000,
+                max_result_rows=1025,
+            ),
+        ):
+            async with asyncio.timeout(seconds):
+                (order, protected), _, kept = await at_stable_head(
+                    repo, org, ns, build, what="ranking code connections"
+                )
+        if not kept or time.monotonic() - started >= seconds:
+            raise _Gap("incomplete graph" if not kept else "deadline")
+        # File saturation re-sorts by fusion score. A graph-only hit has no such score.
+        st.reranked = protected
+        work[f"connectivity_{method}"] = 1
+        return order
+    except _Gap as exc:
+        reason = str(exc)
+    except TimeoutError:
+        reason = "deadline"
+    except Exception as exc:
+        # An unavailable optional graph keeps the baseline. A refusal must reach the caller.
+        if isinstance(exc, (PermissionError, HTTPException, LoomServerError)) and not isinstance(
+            exc, (BackendUnavailableError, OverloadedError)
+        ):
+            raise
+        degradations.partial("code_index", "connectivity_unavailable", exc)
+        reason = "unavailable"
+    finally:
+        work["connectivity_ms"] = int((time.monotonic() - started) * 1000)
+    result.epistemic = "partial"
+    result.connectivity_gap = f"connectivity: {reason}"
+    work["connectivity_partial"] = 1
+    return ranked
