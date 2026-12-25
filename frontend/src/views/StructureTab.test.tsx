@@ -59,7 +59,9 @@ import type { Turn } from "./assistant/conversations";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { saveText } from "../lib/download";
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../lib/download", () => ({ saveText: vi.fn() }));
 vi.mock("../api/structure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/structure")>();
   return {
@@ -108,6 +110,7 @@ vi.mock("../api/structure", async (importOriginal) => {
     listOntologyNames: vi.fn(async () => []),
     setInherited: vi.fn(),
     ontologyVerbs: vi.fn(async () => ({ verbs: [], truncated: false, stored_forms: {} })),
+    exportOntology: vi.fn(),
     // The term dialog's line stays in flight: the page's tests read the dialog's fields.
     previewOntologyEntry: vi.fn(() => new Promise(() => {})),
     tryOntology: vi.fn(),
@@ -323,6 +326,32 @@ describe("StructureTab", () => {
     expect(button).toHaveAccessibleDescription("An answer is still coming in.");
     await userEvent.click(button);
     expect(tuneNamespace).toHaveBeenCalledTimes(1);
+  });
+
+  it("exports the vocabulary from More, says it in the status line and gives the focus back to More", async () => {
+    signIn("viewer");
+    vi.mocked(api.exportOntology).mockResolvedValueOnce({
+      document: "terms: []\n",
+      format: "yaml",
+      terms: 2,
+      partial: { code_refs_hidden: 1, unreadable: [] },
+    });
+    render(<StructureTab />);
+    const more = await screen.findByRole("button", { name: "More" });
+    await userEvent.click(more);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Export vocabulary" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export vocabulary" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Export" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.exportOntology).toHaveBeenCalledWith(expect.objectContaining(scope), {
+      format: "yaml",
+      withMeta: false,
+    });
+    expect(saveText).toHaveBeenCalledWith("terms: []\n", "ontology.yaml");
+    expect(screen.getByText(/^Exported 2 terms\./)).toHaveTextContent(
+      "Exported 2 terms. 1 code ref in a repository you cannot read was left out.",
+    );
+    await waitFor(() => expect(more).toHaveFocus());
   });
 
   it("lets a writer add a category", async () => {

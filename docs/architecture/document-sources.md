@@ -1070,6 +1070,13 @@ audit row records the call: the source, the number of copies stored, the writer 
 and by the hash of its address the label of each of the first 200 copies whose label is
 not computed from the writer's reads alone.
 
+**Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a
+second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
+of 500 entries take 200 calls and a commit a turn, which fit in that hour, where 100,000
+puts would not. The `worker-backfill` leg of `bench/documents_scale.py` measures whether
+one source on one process stores them in under an hour against a server on the local
+embedder ([worker backfill](../benchmarks/results.md#worker-backfill)).
+
 **What Loom holds.** `stored` answers a page of the source's own key range in address
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and
