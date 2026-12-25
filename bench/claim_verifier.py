@@ -6,13 +6,15 @@ model then decides each claim from Loom's read tools alone: `loom_search`, `loom
 and `loom_query` on the `context` listing. It reads the item's question and the claim,
 never the answer, its arm or its id, so an equal claim of two arms is decided once per
 repeat, by one blind run. Each decision is checked against the text of that run's tool
-results, as the model read them:
+results, as the model read them; an excerpt the run's own call arguments hold counts as
+unread, since a result may echo them:
 
 * verified      every excerpt it cites is in a result it read; an absence also needs a
                 search of the run whose coverage was complete
 * refuted       a corrected value inside an excerpt it read
 * unverifiable  anything else, with the reason
-* error         the judge failed or its budget ran out: a broken run, never a wrong answer
+* error         the judge failed, its run read nothing because Loom failed, or a budget
+                ran out: a broken run, never a wrong answer
 
 An answer is ERROR when any decision errored, CORRECT when every operative claim is
 verified, and WRONG otherwise. An answer that declines to answer is CORRECT on a
@@ -22,7 +24,8 @@ The verifier only reads. A call to another tool, an op that writes, or an argume
 SQL text is refused before anything is sent, and its token must be a viewer token whose
 reach is exactly the judge spec's. The spec file is the judge's configuration: its models,
 its budgets, its prompt and rubric files and the digest of the three tools' definitions
-enter the judge's fingerprint, with the scoring file and the code that reads the replies.
+enter the judge's fingerprint, with the scoring file and the code and constants that
+bench/judge_configs.py names for it, from building the prompts to reading the replies.
 
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py toolset
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run --spec SPEC \\
@@ -43,7 +46,7 @@ import os
 import re
 import sys
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -65,25 +68,30 @@ from bench._gate import (
     require_people_gold,
     rows_fingerprint,
 )
+from bench._http import backoff_5xx_s, retry_after_s
 from bench.agent_arms import (
-    ERROR_EXCERPT_CHARS,
     McpError,
     McpSession,
     anthropic_tools,
     as_claude_code_json,
     definition_sha256,
     listing_diff,
+    mcp_error,
+    mcp_text,
 )
 from bench.agent_loop import (
+    REQUEST_ATTEMPTS,
+    REQUEST_WAITS_429,
     LoopLimits,
     LoopResult,
+    RefusedRequest,
     SpendLedger,
     ToolCall,
     ToolOutcome,
     observed_cost_usd,
     run_loop,
 )
-from bench.judge_configs import logic_digest
+from bench.judge_configs import SPEC_JUDGES, config_from
 from bench.judges import achat, is_claude
 from server.core.naming import DECLARED_ID
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
@@ -103,6 +111,8 @@ except ModuleNotFoundError:  # a checkout without the SDK installed
     sys.path.insert(0, str(ROOT / "sdk" / "python"))
     from loom.parity.readonly import RefusedToken, require_read_only
 
+# Its entry in bench/judge_configs.py, which names the code and constants it runs.
+JUDGE: Final = "claim_verifier"
 SCORING_PATH: Final = "bench/rubrics/claim_verifier/scoring.json"
 # The spec whose fingerprint bench/fixtures/judge_fingerprints.json pins.
 EXAMPLE_SPEC: Final = "bench/fixtures/judge_trust/judge_spec.json"
@@ -110,6 +120,8 @@ PROMPT_FILES: Final = ("extract.md", "verify.md")
 RUBRIC_FILE: Final = "rubric.md"
 # The context listing's read tools: search.query, knowledge.get and live.query.
 VERIFIER_TOOLS: Final = ("loom_search", "loom_fetch", "loom_query")
+# The effort every verifier request sends (`output_config.effort`).
+VERIFIER_EFFORT: Final = "medium"
 SQL_KEYS: Final = frozenset({"sql", "statement", "query_sql"})
 EXCERPT_MIN, EXCERPT_MAX, VALUE_MAX = 12, 1000, 300
 EXTRACT_MAX_TOKENS: Final = 2048
@@ -126,10 +138,14 @@ _SQL_VERBS = (
     "|kill|rename|grant|revoke|with"
 )
 _SQL_SECOND = "from|into|table|where|values|set|database|view|join"
-# A value that opens with a SQL verb in any case and later names a second keyword, or an
-# upper-case verb followed anywhere by an upper-case keyword. Some plain sentences match
-# ("select the plan from the list"): the refusal tells the model to search in words.
-_OPENS_WITH_SQL: Final = re.compile(rf"(?:{_SQL_VERBS})\b.*\b(?:{_SQL_SECOND})\b", re.I | re.S)
+# A value that opens, after any spaces, brackets and comments, with a SQL verb in any case
+# and later names a second keyword, or an upper-case verb followed anywhere by an
+# upper-case keyword. Some plain sentences match ("select the plan from the list"): the
+# refusal tells the model to search in words. The opening is matched possessively, so a
+# run of dashes cannot backtrack.
+_OPENS_WITH_SQL: Final = re.compile(
+    rf"(?:\s|\(|--[^\n]*|/\*.*?\*/)*+(?:{_SQL_VERBS})\b.*\b(?:{_SQL_SECOND})\b", re.I | re.S
+)
 _UPPER_SQL: Final = re.compile(
     rf"\b(?:{_SQL_VERBS.upper()})\b.*\b(?:{_SQL_SECOND.upper()})\b", re.S
 )
@@ -217,55 +233,28 @@ def load_spec(path: Path) -> JudgeSpec:
 
 
 def judge_config(spec: JudgeSpec, scoring_path: Path) -> JudgeConfig:
-    """The judge's configuration: both models; the prompt files' bytes and the code that
-    renders them; the rubric's bytes; the budgets; the scoring file's bytes with the code,
-    reply schemas and refusal rules that read the replies; the three tools' digest."""
+    """The judge's configuration: both models; the prompt files' bytes; the rubric's bytes;
+    the budgets; the scoring file's bytes with the reply schemas; the three tools' digest;
+    and the code, constants and fixed budgets its bench/judge_configs.py entry names, from
+    building the prompts and sending the requests to reading the replies."""
     Scoring.model_validate_json(scoring_path.read_bytes())
     prompts = ROOT / spec.prompts_dir
-    budgets = {
-        **spec.budgets.model_dump(),
-        **spec.claims.model_dump(),
-        "extract_max_tokens": EXTRACT_MAX_TOKENS,
-    }
+    code = config_from(SPEC_JUDGES[JUDGE])
+    budgets = {**spec.budgets.model_dump(), **spec.claims.model_dump(), **dict(code.budgets)}
     return JudgeConfig(
         models=(spec.extract_model, spec.verifier_model),
         prompt_sha256=text_digest(
-            *(file_digest(prompts / name) for name in PROMPT_FILES),
-            logic_digest(render, render_claim),
+            *(file_digest(prompts / name) for name in PROMPT_FILES), code.prompt_sha256
         ),
         rubric_sha256=file_digest(prompts / RUBRIC_FILE),
         budgets=tuple(sorted(budgets.items())),
         scoring_sha256=text_digest(
             file_digest(scoring_path),
-            logic_digest(*_reply_code()),
-            json_digest(_reply_rules()),
+            code.scoring_sha256,
+            json_digest([m.model_json_schema() for m in (Extraction, Decision)]),
         ),
         verifier_toolset_sha256=spec.verifier_toolset_sha256,
     )
-
-
-def _reply_code() -> tuple[Callable[..., Any], ...]:
-    return (
-        json_object_text,
-        kept_claims,
-        VerifierDispatcher.call,
-        sql_text,
-        decide,
-        check_decision,
-        read_haystacks,
-        normalized,
-        answer_label,
-    )
-
-
-def _reply_rules() -> dict[str, Any]:
-    return {
-        "tools": list(VERIFIER_TOOLS),
-        "sql_keys": sorted(SQL_KEYS),
-        "sql": [_OPENS_WITH_SQL.pattern, _UPPER_SQL.pattern],
-        "refusals": dict(REFUSALS),
-        "schemas": [m.model_json_schema() for m in (Extraction, Decision)],
-    }
 
 
 def pinned_config() -> JudgeConfig:
@@ -325,10 +314,12 @@ def read_items(path: Path) -> dict[str, Item]:
     line it cannot read."""
     items: dict[str, Item] = {}
     for n, row in _jsonl(path):
-        fields = [row.get(k) if isinstance(row, dict) else None for k in ("id", "cohort")]
-        question = row.get("question") if isinstance(row, dict) else None
-        if not all(isinstance(v, str) and v for v in (*fields, question)):
+        keys = ("id", "cohort", "question")
+        values = [row.get(k) for k in keys] if isinstance(row, dict) else [None]
+        if not all(isinstance(v, str) and v for v in values):
             raise ValueError(f"{path.name}:{n}: an item has a string id, cohort and question")
+        if row["id"] in items:
+            raise ValueError(f"{path.name}:{n}: item {row['id']} is listed twice")
         items[row["id"]] = Item(row["id"], row["cohort"], row["question"], row.get("gold") or {})
     return items
 
@@ -428,14 +419,8 @@ def sql_text(value: Any) -> bool:
     if isinstance(value, list | tuple):
         return any(sql_text(v) for v in value)
     if isinstance(value, str):
-        return bool(_OPENS_WITH_SQL.match(value.strip()) or _UPPER_SQL.search(value))
+        return bool(_OPENS_WITH_SQL.match(value) or _UPPER_SQL.search(value))
     return False
-
-
-def _failed(op: str, code: str, text: str, trace: dict[str, Any]) -> ToolOutcome:
-    excerpt = text[:ERROR_EXCERPT_CHARS]
-    trace.update(error_code=code, excerpt=excerpt)
-    return ToolOutcome(excerpt or f"{op or 'call'} failed", is_error=True, op=op, trace=trace)
 
 
 class VerifierDispatcher:
@@ -463,21 +448,16 @@ class VerifierDispatcher:
         try:
             result = await self.session.rpc("tools/call", {"name": name, "arguments": args})
         except McpError as e:
-            return _failed(op.name, "jsonrpc", str(e), trace)
+            return mcp_error(op.name, "jsonrpc", str(e), trace)
         except httpx.HTTPStatusError as e:
-            return _failed(op.name, str(e.response.status_code), e.response.text, trace)
+            return mcp_error(op.name, str(e.response.status_code), e.response.text, trace)
         except (httpx.HTTPError, ValueError) as e:
-            return _failed(op.name, "transport", f"{type(e).__name__}: {e}", trace)
+            return mcp_error(op.name, "transport", f"{type(e).__name__}: {e}", trace)
+        if result.get("isError"):
+            return mcp_error(op.name, "isError", mcp_text(result), trace)
         structured = result.get("structuredContent")
-        if result.get("isError") or not isinstance(structured, dict):
-            text = "\n".join(
-                str(c.get("text") or "")
-                for c in result.get("content") or []
-                if c.get("type") == "text"
-            )
-            if result.get("isError"):
-                return _failed(op.name, "isError", text, trace)
-            return ToolOutcome(text, is_error=False, op=op.name, trace=trace)
+        if not isinstance(structured, dict):
+            return ToolOutcome(mcp_text(result), is_error=False, op=op.name, trace=trace)
         if op.name == "search.query":
             coverage = structured.get("coverage")
             trace["coverage_complete"] = (
@@ -533,15 +513,28 @@ def _searched_completely(calls: Sequence[ToolCall]) -> bool:
     )
 
 
+def _loom_failed(calls: Sequence[ToolCall]) -> bool:
+    """Whether the run read nothing because Loom failed: every call ended in an error (a
+    refusal and an `isError` answer included), and one of them was a transport, HTTP or
+    JSON-RPC error. Refusals and `isError` answers alone leave the claim unverifiable."""
+    return all(c.is_error for c in calls) and any(
+        c.trace.get("error_code") not in (None, "isError") for c in calls
+    )
+
+
 def check_decision(
     d: Decision, claim: ExtractedClaim, calls: Sequence[ToolCall]
 ) -> tuple[Outcome, Reason]:
     """The decision that stands once its citations are checked against the results the
-    run read (`ToolCall.text`, after the result cut; an error result counts as unread)."""
+    run read (`ToolCall.text`, after the result cut; an error result counts as unread). An
+    excerpt the run's own call arguments hold counts as unread too: a result may echo
+    them, as `live.query` answers each call's `op` as it was sent."""
     if d.decision == "unverifiable":
         return "unverifiable", "no_evidence"
-    haystacks = [h for c in calls if not c.is_error for h in read_haystacks(c.text)]
-    read = [any(normalized(x.excerpt) in h for h in haystacks) for x in d.citations]
+    results = [h for c in calls if not c.is_error for h in read_haystacks(c.text)]
+    sent = [h for c in calls for h in read_haystacks(json.dumps(c.args, ensure_ascii=False))]
+    excerpts = [normalized(x.excerpt) for x in d.citations]
+    read = [any(x in h for h in results) and not any(x in h for h in sent) for x in excerpts]
     if d.decision == "refuted":
         value = normalized(d.corrected_value or "")
         if not value:
@@ -561,12 +554,17 @@ def check_decision(
 
 
 def decide(result: LoopResult, claim: ExtractedClaim, usd: float) -> ClaimDecision:
-    """One verifier run's decision: a failed loop is an error; a reply with no decision is a
-    budget cut when the loop's limit forced it, else an error."""
+    """One verifier run's decision: a failed loop, or a run that read nothing because Loom
+    failed, is an error; a reply with no decision is a budget cut when the loop's limit
+    forced it, else an error."""
     calls = len(result.calls)
     if result.error:
         return ClaimDecision(
             "error", "judge_failure", calls=calls, usd=usd, detail=f"loop: {result.error}"
+        )
+    if _loom_failed(result.calls):
+        return ClaimDecision(
+            "error", "judge_failure", calls=calls, usd=usd, detail="loom_unavailable"
         )
     try:
         d = Decision.model_validate_json(json_object_text(result.answer))
@@ -621,6 +619,30 @@ def load_prompts(spec: JudgeSpec) -> Prompts:
     return Prompts((d / "extract.md").read_text(encoding="utf-8"), verify, rubric)
 
 
+async def _retried[T](send: Callable[[], Awaitable[T]]) -> T:
+    """`send()`, sent again as the tool loop's model requests are: after a 429's
+    Retry-After, up to REQUEST_WAITS_429 times, and after a 5xx or a transport error with
+    the 5xx backoff, until REQUEST_ATTEMPTS sends failed. The last error raises."""
+    failed = waited = 0
+    while True:
+        try:
+            return await send()
+        except httpx.HTTPStatusError as e:
+            status = e.response.status_code
+            if status == 429 and waited < REQUEST_WAITS_429:
+                waited += 1
+                await asyncio.sleep(retry_after_s(e.response))
+                continue
+            failed += 1
+            if status < 500 or failed == REQUEST_ATTEMPTS:
+                raise
+        except httpx.TransportError:
+            failed += 1
+            if failed == REQUEST_ATTEMPTS:
+                raise
+        await asyncio.sleep(backoff_5xx_s(failed - 1))
+
+
 def claim_key(question: str, claim: ExtractedClaim, repeat: int) -> str:
     """What makes two claims one verifier run: the question, the claim and the repeat."""
     parts = (question, claim.text, claim.shape, str(repeat))
@@ -668,8 +690,8 @@ class Verifier:
         for claim in claims:
             if spent >= budget:
                 return counted("ERROR", "budget_cut", "item_budget", tuple(decided), usd=spent)
-            decision, ran = await self._decision(item.question, claim, repeat)
-            spent += decision.usd if ran else 0.0
+            decision = await self._decision(item.question, claim, repeat)
+            spent += decision.usd
             decided.append((claim, decision))
         label, reason = answer_label(decided)
         detail = next((d.detail for _, d in decided if d.outcome == "error"), "")
@@ -686,11 +708,15 @@ class Verifier:
             operative_max=str(self.spec.claims.operative_max),
             supporting_max=str(self.spec.claims.supporting_max),
         )
-        try:
-            async with self.model_sem:
-                text, usage = await achat(
+
+        async def send() -> tuple[str, dict[str, int]]:
+            async with self.model_sem:  # not held while a retry waits
+                return await achat(
                     self.chat, model, prompt, max_tokens=EXTRACT_MAX_TOKENS, json_object=True
                 )
+
+        try:
+            text, usage = await _retried(send)
         except httpx.HTTPStatusError as e:
             return None, 0.0, f"extract: http {e.response.status_code}"
         except httpx.HTTPError as e:
@@ -703,16 +729,14 @@ class Verifier:
         except ValueError as e:
             return None, usd, f"extract: {type(e).__name__}"
 
-    async def _decision(
-        self, question: str, claim: ExtractedClaim, repeat: int
-    ) -> tuple[ClaimDecision, bool]:
-        """The claim's decision, and whether this call ran it: an equal claim of another
-        answer in the same repeat reads the one run's decision."""
+    async def _decision(self, question: str, claim: ExtractedClaim, repeat: int) -> ClaimDecision:
+        """The claim's decision. An equal claim of another answer in the same repeat reads
+        the one run's decision, whose cost and refusals count on the answer that ran it."""
         key = claim_key(question, claim, repeat)
         if key in self.runs:
-            return await self.runs[key], False
+            return replace(await self.runs[key], usd=0.0, refused={})
         self.runs[key] = asyncio.create_task(self.verify_claim(question, claim))
-        return await self.runs[key], True
+        return await self.runs[key]
 
     async def verify_claim(self, question: str, claim: ExtractedClaim) -> ClaimDecision:
         """One blind verifier run: the question and the claim, the three read tools."""
@@ -721,9 +745,11 @@ class Verifier:
         dispatcher = VerifierDispatcher(self.session)
         limits = LoopLimits(
             tool_calls=b.tool_calls_per_claim,
+            tool_search_calls=0,  # no tool search is offered
             model_turns=b.model_turns,
             result_chars=b.result_chars,
             max_tokens=b.max_tokens,
+            effort=VERIFIER_EFFORT,
         )
         try:
             result = await run_loop(
@@ -736,9 +762,10 @@ class Verifier:
                 limits=limits,
                 model_sem=self.model_sem,
             )
-        except httpx.HTTPStatusError as e:  # a request the API refuses: this claim only
-            status = e.response.status_code
-            decision = ClaimDecision("error", "judge_failure", detail=f"loop: http {status}")
+        except RefusedRequest as e:  # a request the API refuses: this claim only
+            usd = observed_cost_usd(model, e.requests)  # the turns paid before it
+            detail = f"loop: http {e.response.status_code}"
+            decision = ClaimDecision("error", "judge_failure", usd=usd, detail=detail)
         else:
             decision = decide(result, claim, observed_cost_usd(model, result.requests))
         self.refused.update(dispatcher.refused)
@@ -810,12 +837,19 @@ def input_lines(items: Mapping[str, Item], answers: Sequence[AnswerRow]) -> list
         except GoldProvenanceError as e:
             lines.append(f"items: {e}")
     seen: set[str] = set()
+    answered: set[tuple[str, str, int]] = set()
     for a in answers:
         if a.item_id not in items:
             lines.append(f"answers: {a.answer_id}: item {a.item_id} is not in --items")
         if a.answer_id in seen:
             lines.append(f"answers: {a.answer_id}: the answer id is repeated")
         seen.add(a.answer_id)
+        if (a.item_id, a.arm, a.trial) in answered:
+            lines.append(
+                f"answers: {a.answer_id}: arm {a.arm} already answers item {a.item_id} in "
+                f"trial {a.trial}"
+            )
+        answered.add((a.item_id, a.arm, a.trial))
         if not a.models:
             lines.append(
                 f"answers: {a.answer_id}: no models; name the models that answered so the "
@@ -844,6 +878,13 @@ def _reach(org: str, namespaces: Sequence[str] | set[str]) -> str:
     return f"{org}/{','.join(sorted(namespaces))}"
 
 
+def _mint_hint(reach: Reach) -> str:
+    return (
+        "mint a viewer token with exactly the declared reach: loom mint-token --subject "
+        f"verifier --org {reach.org} --namespaces {','.join(reach.namespaces)} --roles viewer"
+    )
+
+
 async def token_lines(
     client: httpx.AsyncClient, base_url: str, token: str, reach: Reach
 ) -> list[str]:
@@ -852,7 +893,7 @@ async def token_lines(
     try:
         await require_read_only(base_url, "verifier", token)
     except RefusedToken as e:
-        return [str(e)]
+        return [f"the verifier token is refused: {e.why}; {_mint_hint(reach)}"]
     try:
         r = await client.get(f"{base_url}/v1/whoami", headers={"Authorization": f"Bearer {token}"})
         r.raise_for_status()
@@ -868,8 +909,7 @@ async def token_lines(
         return []
     return [
         f"the verifier token reaches {_reach(org, namespaces)}; the judge spec declares "
-        f"{_reach(reach.org, reach.namespaces)}; mint a viewer token with exactly the "
-        "declared reach"
+        f"{_reach(reach.org, reach.namespaces)}; {_mint_hint(reach)}"
     ]
 
 
@@ -1060,6 +1100,16 @@ def gate(args: argparse.Namespace) -> int:
         rows_of = {arm: [r for r in rows if r.get("arm") == arm] for arm in (args.a, args.b)}
         if empty := [arm for arm, group in rows_of.items() if not group]:
             raise ValueError(f"{args.judgments}: no answers of arm {', '.join(empty)}")
+        twice = [
+            f"arm {arm} item {item} trial {trial}"
+            for arm, group in rows_of.items()
+            for (item, trial), n in Counter(
+                (r.get("item_id"), r.get("trial")) for r in group
+            ).items()
+            if n > 1
+        ]
+        if twice:
+            raise ValueError(f"{args.judgments}: judged twice: {'; '.join(twice)}")
         judged = require_one_fingerprint(
             *(
                 {"judge": rows_fingerprint(g, source=f"arm {arm}"), "source": f"arm {arm}"}
@@ -1120,6 +1170,13 @@ def _repeats(value: str) -> int:
     return n
 
 
+def _at_least_one(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("1 or more")
+    return n
+
+
 def _usd(value: str) -> float:
     usd = float(value)
     if not usd > 0:
@@ -1147,12 +1204,14 @@ def _parser() -> argparse.ArgumentParser:
         default=GATE_REPEATS,
         help=f"1 to {REPEATS_MAX}; default {GATE_REPEATS}",
     )
-    r.add_argument("--concurrency", type=int, default=4, help="answers and model requests at once")
+    r.add_argument(
+        "--concurrency", type=_at_least_one, default=4, help="answers and model requests at once"
+    )
     r.add_argument("--out", required=True, help="the folder judgments.jsonl and run.json go to")
     g.add_argument("--judgments", required=True, help="a run's judgments.jsonl")
     g.add_argument("--a", required=True, help="the base arm")
     g.add_argument("--b", required=True, help="the arm compared against it")
-    add_gate_arguments(g, repeats=False, credit=False)
+    add_gate_arguments(g, repeats=False, credit=False, verdict=False)  # it prints the verdict
     return ap
 
 

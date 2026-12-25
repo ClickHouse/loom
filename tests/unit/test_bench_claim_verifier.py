@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -23,9 +24,10 @@ import pytest
 
 from bench import claim_verifier as cv
 from bench.agent_arms import McpSession
-from bench.agent_loop import REQUEST_ATTEMPTS, ToolCall
+from bench.agent_loop import REQUEST_ATTEMPTS, RequestUsage, ToolCall, observed_cost_usd
 from bench.judge_configs import PINNED_PATH
 from server.llm import traits
+from server.observability.cost_accumulator import turn_cost_usd
 from server.observability.judge_trust import fingerprint
 
 FIXTURES = cv.ROOT / "bench" / "fixtures" / "judge_trust"
@@ -100,6 +102,7 @@ class _Models:
     def __init__(self, extractions: dict[str, Reply], turns: dict[str, list[Reply]]) -> None:
         self.extractions = extractions
         self.turns = {k: list(v) for k, v in turns.items()}
+        self.extract_failures: list[httpx.Response] = []  # answered first, in order
         self.bodies: list[dict[str, Any]] = []
 
     @property
@@ -111,6 +114,8 @@ class _Models:
         self.bodies.append(body)
         first = body["messages"][0]["content"]
         if "tools" not in body:
+            if self.extract_failures:
+                return self.extract_failures.pop(0)
             reply = next(r for phrase, r in self.extractions.items() if phrase in first)
         else:
             said = first[0]["text"]
@@ -130,7 +135,8 @@ def _viewer(**more: Any) -> dict[str, Any]:
 
 class _Loom:
     """`/v1/whoami` answers `me`; the context MCP endpoint lists `tools` and answers each
-    tool with its scripted result (a list is answered in order)."""
+    tool with its scripted result (a list is answered in order, and a response is sent as
+    it is)."""
 
     def __init__(
         self,
@@ -162,6 +168,8 @@ class _Loom:
             self.calls.append(params)
             scripted = self.results[params["name"]]
             result = scripted.pop(0) if isinstance(scripted, list) else scripted
+            if isinstance(result, httpx.Response):
+                return result
         answer = {"jsonrpc": "2.0", "id": message["id"], "result": result}
         return httpx.Response(200, json=answer, headers={"mcp-session-id": "sid-1"})
 
@@ -303,7 +311,14 @@ async def test_a_contradicted_claim_is_refuted_with_the_value_and_excerpt_it_rea
 # ---------------------------------------------------------------- the checks
 
 
-def _call(text: str, *, op: str = "search.query", is_error: bool = False, **trace: Any) -> ToolCall:
+def _call(
+    text: str,
+    *,
+    op: str = "search.query",
+    is_error: bool = False,
+    args: dict[str, Any] | None = None,
+    **trace: Any,
+) -> ToolCall:
     return ToolCall(
         tool="loom_search",
         op=op,
@@ -314,6 +329,7 @@ def _call(text: str, *, op: str = "search.query", is_error: bool = False, **trac
         is_error=is_error,
         text=text,
         trace=trace,
+        args=args or {},
     )
 
 
@@ -348,6 +364,20 @@ def test_a_citation_counts_only_when_the_run_read_it() -> None:
     )
     assert _check(_d("verified"), read) == ("unverifiable", "citation_missing")
     assert _check(_d("unverifiable"), read) == ("unverifiable", "no_evidence")
+
+
+def test_an_excerpt_the_run_sent_itself_is_not_read_from_its_echo() -> None:
+    """`live.query` answers each call's `op` as it was sent, whatever the address names."""
+    claim = "The export API allows 50 requests per minute"
+    sent = {"calls": [{"id": "c1", "op": claim}]}
+    echo = json.dumps({"results": [{"id": "c1", "op": claim, "status": "not_found"}]})
+    assert _check(_d("verified", claim), [_call(echo, op="live.query", args=sent)]) == (
+        "unverifiable",
+        "citation_not_read",
+    )
+    # A search's words are not the excerpt it cites, so the document text still counts.
+    found = [_call(json.dumps({"text": LIMIT}), args={"query": "request limit"})]
+    assert _check(_d("verified", "The request limit is 40"), found) == ("verified", "supported")
 
 
 def test_an_excerpt_across_an_escaped_newline_matches_the_decoded_result() -> None:
@@ -459,17 +489,63 @@ async def test_a_refused_model_request_breaks_its_claim_and_the_next_claim_runs(
     models = _Models(
         {answer: _extraction(CLAIM_50, owner)},
         {
-            "50 requests": [httpx.Response(400, json={"error": {"message": "bad request"}})],
+            "50 requests": [
+                [_use("loom_search", {"query": "export limit"})],
+                httpx.Response(400, json={"error": {"message": "bad request"}}),
+            ],
             "data team owns": [_decision("unverifiable")],
         },
     )
+    loom = _Loom({"loom_search": _hits(LIMIT)})
     _, [row] = await _run(
-        tmp_path, monkeypatch, models, _Loom(), answers=[_answer("a1", "cv-01", "arm-a", answer)]
+        tmp_path, monkeypatch, models, loom, answers=[_answer("a1", "cv-01", "arm-a", answer)]
     )
     assert (row["label"], row["reason"]) == ("ERROR", "judge_failure")
     first, second = row["claims"]
     assert (first["decision"], first["detail"]) == ("error", "loop: http 400")
     assert (second["decision"], second["reason"]) == ("unverifiable", "no_evidence")
+    # The verifier turn paid before the refusal counts beside the extraction and the
+    # second claim's turn: three requests of the same usage.
+    spec = cv.load_spec(tmp_path / "spec.json")
+    turn = observed_cost_usd(spec.verifier_model, [RequestUsage(100, 0, 0, 0, 10)])
+    extract = turn_cost_usd(spec.extract_model, input_tokens=100, output_tokens=10)
+    assert row["usd"] == pytest.approx(extract + 2 * turn, abs=1e-6)
+    spend = json.loads((tmp_path / "out" / "run.json").read_text())["spend"]
+    assert spend["spent_usd"] == pytest.approx(row["usd"], abs=1e-6)  # the cap saw it
+
+
+async def test_a_run_whose_every_loom_call_failed_is_a_judge_failure_not_wrong(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models = _Models(
+        {ANSWER: _extraction(CLAIM_50)},
+        {
+            "50 requests": [
+                [_use("loom_search", {"query": "export limit"})],
+                [_use("loom_fetch", {"source_uri": "limits.md"}, 2)],
+                _decision("unverifiable"),
+            ]
+        },
+    )
+    loom = _Loom(
+        {
+            "loom_search": httpx.Response(503, text="unavailable"),
+            "loom_fetch": httpx.Response(502, text="bad gateway"),
+        }
+    )
+    _, [row] = await _run(tmp_path, monkeypatch, models, loom)
+    assert (row["label"], row["reason"], row["claims"][0]["detail"]) == (
+        "ERROR",
+        "judge_failure",
+        "loom_unavailable",
+    )
+    # A refusal or an `isError` answer is an answer: the claim stays unverifiable.
+    failed = _call("unavailable", is_error=True, error_code="503")
+    refused = _call(cv.REFUSALS["sql"], is_error=True, refused="sql")
+    answered = _call("no such document", is_error=True, error_code="isError")
+    assert cv._loom_failed([failed, refused])
+    assert not cv._loom_failed([answered, refused]) and not cv._loom_failed([])
+    assert not cv._loom_failed([failed, _call(LIMIT)])
 
 
 async def test_a_loop_forced_to_answer_without_a_decision_is_a_budget_cut(
@@ -575,6 +651,9 @@ async def test_the_dispatcher_refuses_other_tools_writes_and_sql_before_sending(
         ("loom_query", {"calls": [{"params": {"statement": "x"}}]}, "sql"),
         ("loom_search", {"query": "select the right plan from the list"}, "sql"),
         ("loom_search", {"query": "x", "filters": ["a", "DROP the TABLE"]}, "sql"),
+        ("loom_search", {"query": "(select key from memories)"}, "sql"),
+        ("loom_search", {"query": "/* x */ select key from t"}, "sql"),
+        ("loom_search", {"query": "-- note\n  select key from t"}, "sql"),
     ]
     async with httpx.AsyncClient(transport=_router(_Models({}, {}), loom)) as client:
         session = McpSession(
@@ -588,10 +667,16 @@ async def test_the_dispatcher_refuses_other_tools_writes_and_sql_before_sending(
         )
     assert [o.trace["refused"] for o in refused] == [kind for _, _, kind in cases]
     assert all(o.is_error and o.text == cv.REFUSALS[o.trace["refused"]] for o in refused)
-    assert "search in words" in refused[-2].text
-    assert dispatcher.refused == {"tool": 2, "sql": 5}
+    assert "search in words" in refused[5].text
+    assert dispatcher.refused == {"tool": 2, "sql": 8}
     assert not sent.is_error and sent.op == "search.query" and LIMIT in sent.text
     assert [c["name"] for c in loom.calls] == ["loom_search"]
+
+
+def test_a_long_opening_of_dashes_or_comments_reads_as_no_sql_at_once() -> None:
+    assert not cv.sql_text("-" * 50_000 + " the export limit")
+    assert not cv.sql_text("/* " * 20_000 + "the export limit")
+    assert not cv.sql_text("(" * 50_000 + "the export limit")
 
 
 def test_a_tool_that_resolves_to_no_read_only_op_is_refused(
@@ -648,7 +733,10 @@ def _refusal_case(name: str) -> tuple[dict[str, Any], str]:
         dict(t, description="another") if t["name"] == "loom_fetch" else t for t in LISTING
     ]
     cases: dict[str, tuple[dict[str, Any], str]] = {
-        "writer": ({"me": _viewer(roles=["writer"])}, "it holds the writer role"),
+        "writer": (
+            {"me": _viewer(roles=["writer"])},
+            "the verifier token is refused: it holds the writer role; mint a viewer token",
+        ),
         "narrow": (
             {"spec": {"reach": {"namespaces": ["docs", "ops"]}}},
             "the verifier token reaches acme/docs; the judge spec declares acme/docs,ops",
@@ -712,7 +800,12 @@ async def test_each_preflight_refusal_comes_before_any_model_request(
         argv=changes.get("argv", ()),
     )
     assert (code, rows, models.bodies, loom.calls) == (2, [], [], [])
-    assert line in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert line in err
+    if case in ("writer", "narrow", "wildcard", "org-wide"):
+        reach = changes.get("spec", {}).get("reach", {}).get("namespaces", ["docs"])
+        mint = f"loom mint-token --subject verifier --org acme --namespaces {','.join(reach)} "
+        assert f"{mint}--roles viewer" in err and "parity" not in err and "replay" not in err
 
 
 def _async(value: Any) -> Callable[[], Any]:
@@ -728,7 +821,10 @@ async def test_every_refusal_prints_together(
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     models = _Models({}, {})
     spec = _spec(tmp_path, verifier_model="gpt-4.1")
-    answers = [_answer("a1", "cv-01", "arm-a", ANSWER, models=[])] * 2
+    answers = [
+        *[_answer("a1", "cv-01", "arm-a", ANSWER, models=[])] * 2,
+        _answer("a2", "cv-01", "arm-a", ANSWER),
+    ]
     code, _ = await _run(
         tmp_path,
         monkeypatch,
@@ -742,11 +838,53 @@ async def test_every_refusal_prints_together(
     for line in (
         "a1: no models",
         "a1: the answer id is repeated",
+        "a2: arm arm-a already answers item cv-01 in trial 0",
         "verifier_model gpt-4.1 is not served by the bench tool loop",
         "OPENAI_API_KEY is not set; gpt-4.1 needs it",
         "it holds the admin role",
     ):
         assert line in err
+
+
+def test_the_committed_fixtures_pass_the_input_checks(tmp_path: Path) -> None:
+    items = cv.read_items(FIXTURES / "items.jsonl")
+    answers = cv.read_answers(FIXTURES / "answers.jsonl")
+    assert cv.input_lines(items, answers) == []
+    assert {a.item_id for a in answers} == set(items) and {a.arm for a in answers} == {
+        "arm-a",
+        "arm-b",
+    }
+    lines = (FIXTURES / "items.jsonl").read_text().splitlines()
+    (tmp_path / "items.jsonl").write_text("\n".join([*lines, lines[0]]) + "\n")
+    with pytest.raises(ValueError, match=f"items.jsonl:{len(lines) + 1}: item cv-01 is listed"):
+        cv.read_items(tmp_path / "items.jsonl")
+
+
+def test_the_command_line_refuses_no_concurrency_and_a_flag_that_changes_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = ["run", "--spec", "s", "--items", "i", "--answers", "a", "--max-spend-usd", "1"]
+    for argv in (
+        [*run, "--out", "o", "--concurrency", "0"],
+        [
+            "gate",
+            "--spec",
+            "s",
+            "--items",
+            "i",
+            "--judgments",
+            "j",
+            "--a",
+            "x",
+            "--b",
+            "y",
+            "--gate",
+        ],
+    ):
+        with pytest.raises(SystemExit):
+            cv._parser().parse_args(argv)
+    err = capsys.readouterr().err
+    assert "--concurrency: 1 or more" in err and "option: --gate" in err
 
 
 # ---------------------------------------------------------------- blindness and extraction
@@ -761,7 +899,10 @@ async def test_the_verifier_never_sees_the_answer_or_its_arm_and_decides_an_equa
         {first: _extraction(CLAIM_50), second: _extraction(CLAIM_50)},
         {
             "50 requests": [
-                [_use("loom_search", {"query": "export limit"})],
+                [
+                    _use("loom_op", {"op": "memory.set", "arguments": {}}, 2),
+                    _use("loom_search", {"query": "export limit"}),
+                ],
                 _decision("refuted", "The request limit is 40 per minute", value="40"),
             ]
             * 2
@@ -782,8 +923,10 @@ async def test_the_verifier_never_sees_the_answer_or_its_arm_and_decides_an_equa
     starts = [b for b in models.verifier_bodies if len(b["messages"]) == 1]
     assert len(starts) == 2  # one run per repeat, shared by both arms
     assert [r["repeat_labels"] for r in rows] == [["WRONG", "WRONG"]] * 2
-    # The run's cost is the first answer's alone.
+    # The run's cost and refusals are the first answer's alone, and count once.
     assert rows[0]["usd"] > rows[1]["usd"] > 0
+    assert [r["refused"]["tool"] for r in rows] == [2, 0]
+    assert json.loads((tmp_path / "out" / "run.json").read_text())["refused"]["tool"] == 2
 
 
 def test_claims_keep_verbatim_quotes_in_answer_order_within_the_caps() -> None:
@@ -840,9 +983,27 @@ async def test_an_extraction_that_cannot_be_read_is_a_judge_failure(
         "judge_failure",
         "extract: ValidationError",
     )
-    models.extractions[ANSWER] = httpx.Response(503, text="unavailable")
+
+
+async def test_an_extraction_is_sent_again_after_a_rate_limit_or_an_overload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_backoff: None
+) -> None:
+    models = _Models({ANSWER: _extraction(CLAIM_50)}, {"50 requests": [_decision("unverifiable")]})
+    models.extract_failures = [
+        httpx.Response(429, headers={"retry-after": "0"}),
+        httpx.Response(529, text="overloaded"),
+    ]
+    _, [row] = await _run(tmp_path, monkeypatch, models, _Loom())
+    assert row["label"] == "WRONG" and len(models.bodies) == 4  # three extractions, one turn
+    models.extract_failures = [httpx.Response(503) for _ in range(REQUEST_ATTEMPTS)]
+    models.bodies.clear()
     _, [row] = await _run(tmp_path, monkeypatch, models, _Loom())
     assert row["errors"][0]["detail"] == "extract: http 503"
+    assert len(models.bodies) == REQUEST_ATTEMPTS
+    models.extract_failures = [httpx.Response(400, json={"error": {"message": "bad request"}})]
+    models.bodies.clear()
+    _, [row] = await _run(tmp_path, monkeypatch, models, _Loom())
+    assert row["errors"][0]["detail"] == "extract: http 400" and len(models.bodies) == 1
 
 
 # ---------------------------------------------------------------- the fingerprint
@@ -888,10 +1049,14 @@ def test_every_judge_input_moves_the_fingerprint(
         seen.add(fp(spec.model_copy(update=update)))
     # Where it reads is not a judge input.
     assert fp(spec.model_copy(update={"reach": cv.Reach(org="other", namespaces=("x",))})) == base
-    monkeypatch.setattr(cv, "check_decision", lambda d, claim, calls: ("verified", "supported"))
+    # The code and constants bench/judge_configs.py names count: a helper of a named
+    # function and a constant it reads, for instance.
+    monkeypatch.setattr(cv, "_searched_completely", lambda calls: True)
+    seen.add(fp())
+    monkeypatch.setattr(cv, "_JSON_ESCAPE", re.compile(r"\\(?:u([0-9a-f]{4})|([nt]))"))
     seen.add(fp())
     budgets = len(spec.budgets.model_dump()) + len(spec.claims.model_dump())
-    assert len(seen) == 1 + len(cv.PROMPT_FILES) + 1 + 1 + budgets + 3 + 1
+    assert len(seen) == 1 + len(cv.PROMPT_FILES) + 1 + 1 + budgets + 3 + 2
 
 
 def test_the_pinned_fingerprint_is_the_example_specs() -> None:
@@ -1029,3 +1194,12 @@ def test_the_gate_refuses_results_of_two_judges_or_of_another_spec(
     rows[0]["judge"] = other
     assert cv.gate(_gate_args(tmp_path, rows)) == 2
     assert "arm arm-a: rows name 2 judges" in capsys.readouterr().err
+
+
+def test_the_gate_refuses_an_arm_that_judges_one_item_and_trial_twice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _rows(5)
+    rows.append({**rows[1], "answer_id": "arm-a.again"})
+    assert cv.gate(_gate_args(tmp_path, rows)) == 2
+    assert "judged twice: arm arm-a item it-01 trial 0" in capsys.readouterr().err

@@ -552,14 +552,16 @@ replica serves the listing the spec pins.
    ```
 
 Each `--items` line is `{id, cohort, question, gold}`, with gold a person wrote or
-verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)). Each `--answers` line
-is one answer of one arm and trial: `answer_id`, `item_id`, `arm`, `trial`, `answer`,
-`answer_usd` and `models`, every model that answered, ranked or reranked it, for the
-circular check. `run` writes `judgments.jsonl`, one line per answer with its repeat labels,
-each claim's decision and citations and no answer text, and `run.json` with the spend and
-the counts by reason. `gate` exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when
-it refuses: rows of two judges, or rows whose judge is not the one `--spec` and `--scoring`
-describe.
+verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)), and no id is listed
+twice. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+`arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
+reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
+answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
+answer with its repeat labels, each claim's decision and citations and no answer text, and
+`run.json` with the spend and the counts by reason. `gate` always prints the verdict
+block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
+of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, or an
+arm that judges one item and trial twice.
 
 ### Replaying a ranking-neutral change
 

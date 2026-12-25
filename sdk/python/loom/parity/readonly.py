@@ -19,13 +19,16 @@ _VIEWER: Final = ROLE_RANK["viewer"]
 
 
 class RefusedToken(Exception):
-    """A token the replay will not run under, named by its principal label."""
+    """A token the replay will not run under, named by its principal label; `why` says
+    what is wrong with it in words that name no command."""
 
     def __init__(self, label: str, why: str) -> None:
         super().__init__(
-            f"parity: the token for principal '{label}' is refused: {why}; {VIEWER_TOKEN_HINT}"
+            f"parity: the token for principal '{label}' is refused: {why}; the replay needs a "
+            f"viewer token it has checked; {VIEWER_TOKEN_HINT}"
         )
         self.label = label
+        self.why = why
 
 
 def _above_viewer(role: object) -> bool:
@@ -70,11 +73,7 @@ async def require_read_only(base_url: str, label: str, token: str) -> None:
     try:
         me = await _whoami(t)
     except LoomError as e:  # a 5xx or no answer after the retries, a 429 past its budget
-        raise RefusedToken(
-            label,
-            f"/v1/whoami could not be read ({type(e).__name__}); the replay runs only under "
-            "a token it has checked",
-        ) from e
+        raise RefusedToken(label, f"/v1/whoami could not be read ({type(e).__name__})") from e
     finally:
         await t.close()
     if me.get("authenticated") is not True:
@@ -85,10 +84,7 @@ async def require_read_only(base_url: str, label: str, token: str) -> None:
             raise RefusedToken(label, f"/v1/whoami answered {name} that is not a list")
         if held := next((r for r in roles if _above_viewer(r)), None):
             role = str(held).lower()
-            raise RefusedToken(label, f"it holds the {role} role; the replay needs a viewer token")
+            raise RefusedToken(label, f"it holds the {role} role")
     for ns, role in _scoped_roles(label, me, token):
         if _above_viewer(role):
-            raise RefusedToken(
-                label,
-                f"it holds {role.lower()} on namespace '{ns}'; the replay needs a viewer token",
-            )
+            raise RefusedToken(label, f"it holds {role.lower()} on namespace '{ns}'")

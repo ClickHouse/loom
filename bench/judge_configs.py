@@ -18,8 +18,9 @@ counts only when it is named too. A harness keeps its prompt text in constants o
 its budgets in int constants, and its pinned judge model in a literal constant, so the pin
 never depends on the shell that computes it.
 
-A judge whose configuration is a spec file a run names (`SPEC_JUDGES`) builds its own
-configuration from the spec, and its pin is that of the example spec it commits.
+A judge configured by a spec file each run names (`SPEC_JUDGES`) takes its models, prompt
+and rubric files and budgets from the spec; its entry names its code and constants as a
+registered judge's entry does, and its pin is that of the example spec it commits.
 """
 
 from __future__ import annotations
@@ -57,9 +58,6 @@ PINNED_VERSION: Final = 1
 # this placeholder model and fixes every other input at the catalogue's defaults.
 ONLINE_JUDGE: Final = "online_answer_judge"
 PLACEHOLDER_MODEL: Final = "-"
-# Judges configured by a spec file each run names, and the module that reads it: its
-# `pinned_config()` is the configuration of the example spec it commits.
-SPEC_JUDGES: Final[Mapping[str, str]] = {"claim_verifier": "bench.claim_verifier"}
 # The request of every judge that goes through bench/judges.py: it fixes the
 # temperature and the JSON-object mode.
 _ACHAT: Final = "bench.judges:achat"
@@ -338,6 +336,61 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
     ),
 }
 
+# Judges configured by a spec file each run names, which holds their models, prompt and
+# rubric files and budgets. The entry names the rest: every function that builds a prompt,
+# sends a request or reads a reply on the way from an answer to its label, the constants
+# they read and the fixed budgets. The module's `pinned_config()` is the configuration of
+# the example spec it commits.
+SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
+    "claim_verifier": JudgeSpec(
+        "bench.claim_verifier",
+        prompt_functions=("load_prompts", "render", "render_claim"),
+        budgets=(
+            ("extract_max_tokens", "EXTRACT_MAX_TOKENS"),
+            ("request_attempts", "REQUEST_ATTEMPTS"),
+            ("request_waits_429", "REQUEST_WAITS_429"),
+        ),
+        scoring=(
+            "Verifier._judge",
+            "Verifier._extract",
+            "_retried",
+            _ACHAT,
+            "json_object_text",
+            "kept_claims",
+            "Verifier._decision",
+            "claim_key",
+            "Verifier.verify_claim",
+            "bench.agent_loop:run_loop",
+            "bench.agent_loop:_payload",
+            "VerifierDispatcher.call",
+            "VerifierDispatcher._refuse",
+            "sql_text",
+            "bench.agent_arms:mcp_text",
+            "bench.agent_arms:mcp_error",
+            "bench.agent_arms:as_claude_code_json",
+            "decide",
+            "_loom_failed",
+            "check_decision",
+            "_searched_completely",
+            "read_haystacks",
+            "normalized",
+            "answer_label",
+        ),
+        constants=(
+            "VERIFIER_TOOLS",
+            "VERIFIER_EFFORT",
+            "SQL_KEYS",
+            "REFUSALS",
+            "_OPENS_WITH_SQL",
+            "_UPPER_SQL",
+            "_JSON_ESCAPE",
+            "_UNESCAPED",
+            "_SLOT",
+            "bench.agent_arms:ERROR_EXCERPT_CHARS",
+        ),
+    ),
+}
+
 # Bench modules that name a judge without being one, and why; `package.module:name` clears
 # one name of a module an entry reads from. A module that grades through a registered
 # judge records that judge's fingerprint with its run's model.
@@ -457,11 +510,17 @@ def config_of(name: str, *, models: Sequence[str] | None = None) -> JudgeConfig:
     if name == ONLINE_JUDGE:
         return _online_config(models)
     if name in SPEC_JUDGES:
-        config: JudgeConfig = importlib.import_module(SPEC_JUDGES[name]).pinned_config()
+        config: JudgeConfig = importlib.import_module(SPEC_JUDGES[name].module).pinned_config()
         return config if models is None else dataclasses.replace(config, models=tuple(models))
     spec = REGISTRY.get(name)
     if spec is None:
         raise ValueError(f"no registered judge {name!r}: one of {', '.join(judge_names())}")
+    return config_from(spec, models=models)
+
+
+def config_from(spec: JudgeSpec, *, models: Sequence[str] | None = None) -> JudgeConfig:
+    """The configuration of the inputs `spec` names. `models` replaces the pinned models.
+    ValueError for a named object that is missing or of the wrong kind."""
     pinned = tuple(_constant(spec, n, str) for n in spec.models)
     prompts = [_constant(spec, n, str) for n in spec.prompts]
     prompt_functions = [_function(spec, n) for n in spec.prompt_functions]

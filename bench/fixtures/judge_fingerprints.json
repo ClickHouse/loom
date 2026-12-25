@@ -11,7 +11,7 @@
       ]
     },
     "claim_verifier": {
-      "fingerprint": "jf1:d9430f91929fcc5564acefa18b145350",
+      "fingerprint": "jf1:073cfa4057822a7ae6ffe624eb4a8e19",
       "models": [
         "claude-haiku-4-5",
         "claude-sonnet-4-6"

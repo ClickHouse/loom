@@ -120,8 +120,10 @@ with the bounds on the question and the excerpts, its scoring table with the rul
 reads a reply, its model and its two budgets (`answer_judge_max_input_tokens` and the
 `answer_judge` entry of the output budgets). That judge's model is a setting, so its pin
 holds the placeholder model `-` and the catalogue's default budgets. A judge configured by
-a spec file each run names, such as the [claim verifier](#claim-verifier), is listed in
-`SPEC_JUDGES` and builds its configuration from the spec; its pin is the example spec's.
+a spec file each run names, such as the [claim verifier](#claim-verifier), takes its
+models, prompt and rubric files and budgets from the spec, and its `SPEC_JUDGES` entry
+names its code and constants as a registered judge's entry does; its pin is the example
+spec's.
 `bench/fixtures/judge_fingerprints.json` pins every fingerprint, and
 `tests/unit/test_judge_fingerprints.py` fails when an input changes without a new pin:
 
@@ -234,21 +236,22 @@ must be a viewer token whose reach is exactly the spec's `reach`.
 
 Each decision is checked against the text of the tool results the run read, after the
 result cut. An excerpt counts when, with each run of whitespace made one space, it is in a
-result, as written or with its JSON string escapes decoded; an error result counts as
-unread.
+result, as written or with its JSON string escapes decoded. An error result counts as
+unread, and so does an excerpt the run's own call arguments hold, since a result may echo
+them: `loom_query` answers each call's `op` as it was sent.
 
-| Decision       | Reason                     | When                                                                                   |
-| -------------- | -------------------------- | -------------------------------------------------------------------------------------- |
-| `verified`     | `supported`                | every excerpt it cites was read; an absence also needs a complete search               |
-| `refuted`      | `contradicted`             | every excerpt it cites was read, and one holds the `corrected_value`                   |
-| `unverifiable` | `no_evidence`              | the verifier found nothing either way                                                  |
-| `unverifiable` | `citation_missing`         | a verification cites no excerpt                                                        |
-| `unverifiable` | `citation_not_read`        | an excerpt is in no result the run read                                                |
-| `unverifiable` | `refutation_without_value` | a refutation names no `corrected_value`                                                |
-| `unverifiable` | `refutation_unsupported`   | no cited excerpt holds the `corrected_value`                                           |
-| `unverifiable` | `absence_not_exhaustive`   | an absence with no `loom_search` of the run whose coverage reads `complete`            |
-| `error`        | `judge_failure`            | a model request failed, or a reply or extraction could not be read                     |
-| `error`        | `budget_cut`               | the run's tool calls or turns ran out before a decision, or the item or run budget did |
+| Decision       | Reason                     | When                                                                                                  |
+| -------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `verified`     | `supported`                | every excerpt it cites was read; an absence also needs a complete search                              |
+| `refuted`      | `contradicted`             | every excerpt it cites was read, and one holds the `corrected_value`                                  |
+| `unverifiable` | `no_evidence`              | the verifier found nothing either way                                                                 |
+| `unverifiable` | `citation_missing`         | a verification cites no excerpt                                                                       |
+| `unverifiable` | `citation_not_read`        | an excerpt is in no result the run read                                                               |
+| `unverifiable` | `refutation_without_value` | a refutation names no `corrected_value`                                                               |
+| `unverifiable` | `refutation_unsupported`   | no cited excerpt holds the `corrected_value`                                                          |
+| `unverifiable` | `absence_not_exhaustive`   | an absence with no `loom_search` of the run whose coverage reads `complete`                           |
+| `error`        | `judge_failure`            | a model request failed, no call of the run answered because Loom failed, or a reply could not be read |
+| `error`        | `budget_cut`               | the run's tool calls or turns ran out before a decision, or the item or run budget did                |
 
 An answer is `ERROR` when any decision errored, `CORRECT` when every operative claim is
 verified, and `WRONG` otherwise; supporting claims never move the label, and refuted ones
@@ -263,13 +266,22 @@ models, the budgets and the digest of the three tools' definitions. Each claim's
 repeat reserves `cost_micro_usd_per_item` of the run's `--max-spend-usd` before it starts.
 A run past its tool calls or turns is made to answer, and a reply with no decision is a
 `budget_cut` (`loop_limit`); an answer past its budget sends no more claims
-(`item_budget`); an answer the cap cannot reserve is not judged (`spend_cap`).
+(`item_budget`); an answer the cap cannot reserve is not judged (`spend_cap`). A model
+request is sent again after a 429, a 5xx or a transport error, as the tool loop's are; one
+that still fails, or that the API refuses, is a `judge_failure` of its claim alone, and
+the turns paid before it count against the cap. A run in which no call answered because
+Loom failed (a transport, HTTP or JSON-RPC error) is a `judge_failure`
+(`loom_unavailable`), never an unverifiable claim.
 
-The fingerprint covers the two models, the prompt files under `bench/rubrics/claim_verifier/`
-with the code that fills them, the rubric, every budget, the scoring file with the code and
-reply schemas that read the replies, and the tools' digest. The spec's `reach` and where
-the files sit do not count. `bench/fixtures/judge_fingerprints.json` pins the example
-spec's fingerprint as `claim_verifier`; a run writes its own on every row.
+The fingerprint covers the two models, the prompt files under `bench/rubrics/claim_verifier/`,
+the rubric, every budget, the scoring file with the reply schemas, and the tools' digest.
+It also covers the code and constants the `claim_verifier` entry of `SPEC_JUDGES` in
+`bench/judge_configs.py` names: every function from filling the prompts and sending the
+requests (`bench/judges.py`'s request and the tool loop's) to reading the replies and
+labelling the answer, with the effort, the retry counts, the refusal rules and the
+patterns they read. The spec's `reach` and where the files sit do not count.
+`bench/fixtures/judge_fingerprints.json` pins the example spec's fingerprint as
+`claim_verifier`; a run writes its own on every row.
 
 The gate prints each arm's mean answer length and cost, the judge's spend, its errors by
 reason and the verifier's refusals beside the verdict. None of them is scored.

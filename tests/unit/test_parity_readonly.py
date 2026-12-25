@@ -72,6 +72,8 @@ async def test_a_token_above_viewer_or_not_accepted_is_refused(
     assert said.startswith("parity: the token for principal 'bot' is refused: ")
     assert why in said
     assert said.endswith(VIEWER_TOKEN_HINT)
+    # Another caller words its own refusal around `why`, which names no replay or command.
+    assert why in e.value.why and "replay" not in e.value.why and "loom " not in e.value.why
     assert srv.paths() == ["/v1/whoami"]
 
 
