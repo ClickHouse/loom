@@ -1502,7 +1502,8 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         metavar="ISO_TIMESTAMP",
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
-        "the previous build ran, and any erasure whose census a read receipt landed after. "
+        "the previous build ran, and any erasure whose census a read receipt or citation "
+        "credit landed after. "
         "Counted: their orphan row links (entity_triple_rows, entity_edge_rows, "
         "entity_type_rows and memory_event_refs rows whose memory has no live row and no "
         "row written since the census), the read receipts and citation credits that landed "

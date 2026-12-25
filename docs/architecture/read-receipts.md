@@ -1805,9 +1805,10 @@ answer.
 
 A credit never fails its call, and is written like a receipt: it joins the process's read
 batch, so a slow store loses credits, never a call. None is written for an answer made
-under private work or for a mirrored session, and none for an item under a reserved name,
-which the table refuses with every row of its insert
-(`CONSTRAINT ordinary_namespaces_only`). Nothing is written until every live replica runs
+under private work or for a mirrored session, and none for an item under a reserved name:
+the table refuses a mirror's or a code store's name with every row of its insert
+(`CONSTRAINT ordinary_namespaces_only`), and the writer drops a derived shadow's name,
+which the gate admits no token to, too. Nothing is written until every live replica runs
 the table's migration (`409_citation_credits.sql`, `MIGRATION` in the store), since an
 older build's erasure has no step for it. The gate does not reach the credits already
 written: after a rollback below that migration, an erasure the older build completes

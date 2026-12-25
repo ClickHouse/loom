@@ -26,6 +26,7 @@ from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.knowledge.domain.citation_credits import CreditItem
+from server.observability import degradations
 from server.operations import toolsets
 from server.operations.base import Role
 from server.settings import settings
@@ -393,11 +394,12 @@ async def test_a_credit_read_that_could_not_verify_a_grant_leaves_the_label_unma
     world: World, monkeypatch: pytest.MonkeyPatch, raises: bool
 ) -> None:
     """A read beneath the credit's (the label scope of a document read) that hides a row
-    because a grant could not be read marks nothing: the credit does not decide the
-    label, whose own checks passed."""
+    because a grant could not be read, or notes a partial read (unread copy stamps),
+    marks nothing: the credit does not decide the label, whose own checks passed."""
 
     async def unverified(org: str, namespace: str, items: Any) -> set[tuple[str, str]]:
         fail_closed.note_answered_unverified()
+        degradations.partial("knowledge", "copy_stamps_unread")
         if raises:
             raise RuntimeError("the store")
         return set()
@@ -405,9 +407,11 @@ async def test_a_credit_read_that_could_not_verify_a_grant_leaves_the_label_unma
     monkeypatch.setattr(feedback.citation_credits, "live_items", unverified)
     monkeypatch.setattr(feedback.citation_credits, "record_failure", lambda *_: None)
     world.answers(_answer_row(citations=CITED))
+    degradations.begin()
     await world.submit(_auth("bo@example.com"), label="correct")
     assert len(world.labels()) == 1
     assert not fail_closed.answered_unverified()
+    assert degradations.current() == []
 
 
 async def test_a_label_request_marked_before_its_credit_stays_marked(

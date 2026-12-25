@@ -45,6 +45,7 @@ from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.knowledge.domain.citation_credits import CreditItem
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -208,14 +209,17 @@ async def label_credits(org: str, record: AnswerRecord) -> list[CreditItem]:
 
 async def _credit_label(org: str, record: AnswerRecord, labeler: Labeler) -> None:
     """Credit what a person's label stands behind against the answer's run, under the
-    person. Never fails the label, which is stored already, nor marks the request
-    unverified: the label's own checks ran before, and a read beneath the credit's (the
-    label scope a document read takes, a memory row read) that could not verify a grant
-    credits nothing there without deciding the label."""
+    person. Never fails the label, which is stored already, nor marks its request: the
+    label's own checks ran before, and a read beneath the credit's (the label scope a
+    document read takes, a memory row read) that could not verify a grant or read in
+    full credits less without deciding the label. So the unverified mark is put back as
+    the label's checks left it, and the reads' `degraded` notes stay in a list of their
+    own, which no response shows."""
     bag = request_work.current()
     unverified = bag is not None and bag.answered_unverified
     try:
-        items = await label_credits(org, record)
+        with degradations.scoped():
+            items = await label_credits(org, record)
     except Exception as e:  # noqa: BLE001 — a credit must not fail the label
         citation_credits.record_failure("person_label", e)
         return

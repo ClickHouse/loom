@@ -213,12 +213,12 @@ table the last census found rows in runs again even if the checkpoint lists it a
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
 census ran at or after that time instead of the failed ones (UTC unless the timestamp
 names an offset): after a rollout, the erasures the previous build ran, and any erasure
-whose census a read receipt landed after. For those it counts, and with `--resume`
-deletes, in the saga's scope: the orphan row links (rows of `entity_triple_rows`,
-`entity_edge_rows` and `entity_type_rows` whose memory has no live row and no row
-written since the saga's census), the read receipts and citation credits that landed
-after the census: a namespace's stamped before the second its census finished in, a
-user's stamped up to the second the erasure was recorded in
+whose census a read receipt or citation credit landed after. For those it counts,
+and with `--resume` deletes, in the saga's scope: the orphan row links (rows of
+`entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
+row and no row written since the saga's census), the read receipts and citation credits
+that landed after the census: a namespace's stamped before the second its census
+finished in, a user's stamped up to the second the erasure was recorded in
 ([read receipts](../architecture/read-receipts.md#erasure),
 [citation credits](../architecture/read-receipts.md#citation-credits)), and the rows of
 the history of shared copies (`loom.shared_versions`) stamped before the second the
