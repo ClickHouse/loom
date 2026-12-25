@@ -12,6 +12,7 @@ the read a request takes is `namespace_labels.item_sets`.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable
 from typing import Final
 
@@ -22,6 +23,12 @@ TABLE: Final = "loom.label_item_sets"
 # The sets that hold one of the items asked, through the two item indexes.
 _HOLDING_SQL: Final = f"""
 SELECT DISTINCT item_set_id
+FROM {TABLE}
+WHERE org = {{org:String}} AND (mirror, source_uri) IN {{items:Array(Tuple(String, String))}}
+"""
+# The same sets, each with the items asked that it holds.
+_HELD_SQL: Final = f"""
+SELECT DISTINCT item_set_id, mirror, source_uri
 FROM {TABLE}
 WHERE org = {{org:String}} AND (mirror, source_uri) IN {{items:Array(Tuple(String, String))}}
 """
@@ -57,6 +64,22 @@ async def sets_holding(org: str, items: Iterable[ItemRef]) -> list[int]:
             )
             held.update(int(r["item_set_id"]) for r in rows)
     return sorted(held)
+
+
+async def items_held(org: str, items: Iterable[ItemRef]) -> dict[int, frozenset[ItemRef]]:
+    """Each set that holds one of `items`, with those of `items` it holds, read as
+    `sets_holding` reads the sets: what attributes a row whose label carries one of a
+    person's items to the items it carries."""
+    wanted = sorted({(i.mirror, i.source_uri) for i in items})
+    held: defaultdict[int, set[ItemRef]] = defaultdict(set)
+    with ch.query_tag("labels.items_held"), ch.sequential_reads():
+        for part in ch_params.chunks(wanted):
+            rows = await ch.get_client().query_all(
+                _HELD_SQL, {"org": org, "items": part}, settings=ch.decision_settings()
+            )
+            for r in rows:
+                held[int(r["item_set_id"])].add(ItemRef(str(r["mirror"]), str(r["source_uri"])))
+    return {set_id: frozenset(found) for set_id, found in held.items()}
 
 
 async def retired(org: str, item_set_id: int) -> bool:

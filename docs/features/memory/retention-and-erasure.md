@@ -1266,8 +1266,11 @@ answers, per namespace:
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are;
 - the documents, memories and shadow rows built from the listed items (their recorded
-  `derived_from` link or edge) that quote the person's words from those items, or only
-  name them, each with its basis and path, 500 of each kind listed. Those the erasure
+  `derived_from` link or edge), or from the person's copies behind a mirror line (a
+  document's `derived_from` link, or a shadow row whose label carries the copy; listed for
+  review, as the line is, since the erasure keeps a row built only from such copies),
+  that quote the person's words from those items, or only name them, each with its basis
+  and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
   its reach in `derived_outside_scope`. A row stored in a mirror, or whose label carries
@@ -1336,8 +1339,9 @@ words from those items, or, for one its writer deleted, any version it still sto
 removes from the ones it keeps the earlier versions that quote them;
 `include_naming_decisions` extends both to the rows that only name the person. A
 derived row is judged against the person's words in the items it records as its
-sources only, so a row built from other items, or from an item the request leaves out,
-is kept, and a row written again after its judgement is judged again on its new text.
+sources only, so a row built from other items, from an item the request leaves out or
+from a copy behind a mirror line, which the erasure leaves, is kept, and a row written
+again after its judgement is judged again on its new text.
 It keeps the person's turns out of every later sync, upload, turn backfill and move into
 those namespaces. It does not remove the memories, documents or agent conversations the
 person wrote: a user erasure does. Mentions of the person by other speakers stay.
