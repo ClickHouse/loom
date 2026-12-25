@@ -1,6 +1,6 @@
 """Assistant answer records for the answer feedback tests: an answer row seeded as a
 finished answer would leave it (`server.assistant.store.feedback.answer_row`), label and
-judge rows seeded beside it, a label sent over HTTP and a list read over HTTP."""
+judge rows seeded beside it, a label sent, a list read and a label closed over HTTP."""
 
 from __future__ import annotations
 
@@ -137,4 +137,27 @@ async def list_answers(
     sent = {"org": org, "namespace": namespace, **body}
     return await past_rate_limit(
         lambda: client.post("/v1/assistant.feedback.list", json=sent, headers=headers)
+    )
+
+
+async def close_label(
+    client: httpx.AsyncClient, token: str, org: str, run_id: str, labeler: str
+) -> httpx.Response:
+    """`assistant.feedback.close` of `labeler`'s label on `run_id`, as `token`."""
+    body = {"org": org, "run_id": run_id, "labeler": labeler}
+    headers = {"Authorization": f"Bearer {token}"}
+    return await past_rate_limit(
+        lambda: client.post("/v1/assistant.feedback.close", json=body, headers=headers)
+    )
+
+
+async def answer_reports(
+    client: httpx.AsyncClient, token: str, org: str, namespace: str, **body: Any
+) -> httpx.Response:
+    """`namespace.worklist` of `namespace`'s answer reports, as `token`, read after the
+    caller's own writes."""
+    headers = {"Authorization": f"Bearer {token}"}
+    sent = {"org": org, "namespace": namespace, "kinds": ["answer_report"], "fresh": True}
+    return await past_rate_limit(
+        lambda: client.post("/v1/namespace.worklist", json={**sent, **body}, headers=headers)
     )

@@ -3,7 +3,9 @@
 
 Every statement of the table is here. A row is inserted without `ts` and `version`: the
 column defaults stamp both with the server's clock, which the erasure census compares
-with when the erasure was recorded. Every read keeps a row within both retention bounds:
+with when the erasure was recorded. A close is the one exception: it copies its label's
+`ts` and writes the label's version plus one, so a newer label from the same labeler,
+stamped now, still replaces it. Every read keeps a row within both retention bounds:
 the live setting, so a lowered one applies at once, and the row's own stamp, so a raised
 one never shows a row past it that a merge has not dropped yet.
 """
@@ -16,6 +18,7 @@ from typing import Any, Final
 
 from server.assistant.domain.feedback import EPOCH, AnswerRecord, FinishedAnswer
 from server.core import ch
+from server.core.datetimes import naive_utc_now
 
 TABLE: Final = "loom.answer_feedback"
 # schemas/migrations/408_answer_feedback.sql: nothing writes the table until every live
@@ -54,6 +57,36 @@ WHERE org = {{org:String}} AND run_id = {{run_id:String}} AND kind = 'answer'
 LIMIT 1
 """
 
+# One labeler's label of a run, every column, as a close copies it.
+_LABEL_OF_SQL: Final = f"""
+SELECT *
+FROM {TABLE} FINAL
+WHERE org = {{org:String}} AND run_id = {{run_id:String}} AND kind = 'label'
+  AND labeler = {{labeler:String}}
+  AND {LIVE_ROWS_SQL}
+LIMIT 1
+"""
+
+# A label that waits for the home namespace's admins as an answer report: a person's
+# `wrong`, `partly_correct` or `unsure` (`domain.feedback.REPORT_LABELS`) with a note, not
+# closed. A condition on a column outside the sort key is read after FINAL merges (no
+# `optimize_move_to_prewhere_if_final`), so a closed copy hides the open version it
+# replaces: keep these in WHERE or HAVING, never in PREWHERE.
+OPEN_REPORT_SQL: Final = (
+    "kind = 'label' AND labeler_kind = 'person'"
+    " AND label IN ('wrong', 'partly_correct', 'unsure')"
+    " AND note != '' AND closed_at = toDateTime64(0, 3)"
+)
+_OPEN_REPORTS_WHERE: Final = f"""
+FROM {TABLE} FINAL
+WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {OPEN_REPORT_SQL}
+  AND {LIVE_ROWS_SQL}"""
+_COUNT_OPEN_REPORTS_SQL: Final = f"SELECT count() AS n{_OPEN_REPORTS_WHERE}"
+_OPEN_REPORTS_SQL: Final = f"""
+SELECT run_id, labeler, label, ts{_OPEN_REPORTS_WHERE}
+ORDER BY ts ASC, run_id ASC, labeler ASC
+LIMIT {{limit:UInt32}}"""
+
 
 # The list's runs: one row per run of a home namespace that holds a label or a judge row,
 # newest first, with the label it counts by `domain.feedback.effective_label`'s precedence
@@ -86,6 +119,7 @@ _ONE_RUN: Final = " AND run_id = {run_id:String}"
 _AFTER: Final = " AND (answered_at, run_id) < ({after_at:DateTime64(3)}, {after_run:String})"
 _LABELS: Final = " AND has({labels:Array(String)}, effective)"
 _LABELER_KIND: Final = " AND effective_kind = {labeler_kind:String}"
+_OPEN_ONLY: Final = f" AND countIf({OPEN_REPORT_SQL}) > 0"
 _PAGE_ORDER: Final = """
 ORDER BY answered_at DESC, run_id DESC
 LIMIT {limit:UInt32}"""
@@ -185,6 +219,14 @@ def label_row(
     }
 
 
+def closed_row(label: dict[str, Any]) -> dict[str, Any]:
+    """`label`, a stored label row as `label_of` read it, closed now. It keeps the label's
+    `ts`, so the erasure census counts it as it counts the label, and carries the label's
+    version plus one: it replaces that label, and a newer label of the same labeler, whose
+    version is the time it was stored, replaces it."""
+    return {**label, "closed_at": naive_utc_now(), "version": int(label["version"]) + 1}
+
+
 async def insert_rows(rows: Sequence[dict[str, Any]]) -> None:
     """Insert `rows` as built; the column defaults stamp `ts` and `version`."""
     await ch.get_client().insert(TABLE, list(rows), required_columns=REQUIRED)
@@ -203,6 +245,41 @@ async def answer_by_run(org: str, run_id: str, *, retention: int) -> dict[str, A
     return rows[0] if rows else None
 
 
+async def label_of(org: str, run_id: str, labeler: str, *, retention: int) -> dict[str, Any] | None:
+    """`labeler`'s label of `run_id` within both retention bounds, every column; None for
+    none. It decides whether a close settles a report, so it is a decision read that
+    sees the caller's own writes."""
+    with ch.own_write_reads(), ch.decision_reads():
+        rows = await ch.get_client().query_all(
+            _LABEL_OF_SQL,
+            params={"org": org, "run_id": run_id, "labeler": labeler, "retention": retention},
+            settings=dict(FINAL_SETTINGS),
+        )
+    return rows[0] if rows else None
+
+
+async def count_open_answer_reports(org: str, namespace: str, *, retention: int) -> int:
+    """How many labels of `namespace`'s answers wait as answer reports (`OPEN_REPORT_SQL`)."""
+    rows = await ch.get_client().query_all(
+        _COUNT_OPEN_REPORTS_SQL,
+        params={"org": org, "ns": namespace, "retention": retention},
+        settings=dict(FINAL_SETTINGS),
+    )
+    return int(rows[0]["n"]) if rows else 0
+
+
+async def open_answer_reports(
+    org: str, namespace: str, *, limit: int, retention: int
+) -> list[dict[str, Any]]:
+    """At most `limit` labels of `namespace`'s answers that wait as answer reports, the
+    oldest first: each its `run_id`, `labeler`, `label` and `ts`, never its note."""
+    return await ch.get_client().query_all(
+        _OPEN_REPORTS_SQL,
+        params={"org": org, "ns": namespace, "limit": limit, "retention": retention},
+        settings=dict(FINAL_SETTINGS),
+    )
+
+
 async def page_runs(
     org: str,
     namespace: str,
@@ -215,13 +292,15 @@ async def page_runs(
     after: tuple[datetime, str] | None,
     limit: int,
     retention: int,
+    open_only: bool = False,
 ) -> list[dict[str, Any]]:
     """At most `limit` runs of `namespace` answered in [since, until) that hold a label
     or a judge row and pass the filters, newest first, from just past `after` (the
     `answered_at` and run id of the last run read): each with its `answered_at`,
     `run_id`, `effective` label and `effective_kind`. `labels` keeps the runs whose
     effective label is one of them, `labeler_kind` the runs whose effective label is of
-    that kind, `run_id` the one run; empty keeps all."""
+    that kind, `run_id` the one run; empty keeps all. `open_only` keeps the runs holding a
+    label that waits as an answer report."""
     where, having = "", ""
     params: dict[str, Any] = {
         "org": org,
@@ -243,6 +322,8 @@ async def page_runs(
     if labeler_kind:
         having += _LABELER_KIND
         params["labeler_kind"] = labeler_kind
+    if open_only:
+        having += _OPEN_ONLY
     sql = (
         f"{_PAGE_SELECT}{where}\nGROUP BY answered_at, run_id\n"
         f"HAVING effective != ''{having}{_PAGE_ORDER}"

@@ -25,6 +25,8 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
+from server.assistant.app import feedback as feedback_app
+from server.assistant.store import feedback as feedback_store
 from server.auth import agents
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
@@ -199,6 +201,7 @@ FIXED_ORDER = [
     "stale_section",
     "stale_term",
     "report",
+    "answer_report",
     "stale_verification",
     "review",
     "discussion_decision",
@@ -472,6 +475,23 @@ def no_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(suggestions_store, "pending_count", count)
     monkeypatch.setattr(suggestions_store, "pending_page", page)
+
+
+@pytest.fixture(autouse=True)
+def answer_reports(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The labels of the namespace's assistant answers that wait as answer reports, as the
+    feedback store counts and pages them: none until a test adds one."""
+    rows: list[dict[str, Any]] = []
+
+    async def count(org: str, namespace: str, **_: Any) -> int:
+        return len(rows)
+
+    async def page(org: str, namespace: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
+        return rows[:limit]
+
+    monkeypatch.setattr(feedback_store, "count_open_answer_reports", count)
+    monkeypatch.setattr(feedback_store, "open_answer_reports", page)
+    return rows
 
 
 @pytest.fixture(autouse=True)
@@ -1072,6 +1092,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "stale_section",
         "stale_term",
         "report",
+        "answer_report",
         "stale_verification",
         "discussion_decision",
         "proposal",
@@ -1176,6 +1197,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
+        ("answer_report", 0),
         ("stale_verification", 0),
         ("discussion_decision", 0),
         ("proposal", 1),
@@ -1352,6 +1374,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
+        ("answer_report", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("discussion_decision", 0),
@@ -1750,6 +1773,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         assert [n.model_dump() for n in out.not_listed] == [
             {"kind": "stale_term", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "answer_report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "duplicate", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""},
@@ -1771,6 +1795,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
     withheld_below_admin = [
         "stale_term",
         "report",
+        "answer_report",
         "duplicate",
         "curator_draft",
         "suite_draft",
@@ -1854,6 +1879,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "user_contradicted": ("viewer", "memory.update_by_id", "writer", 1),
         # The report queue is its admins' to list and to settle.
         "report": ("admin", "knowledge.reports.update", "admin", 1),
+        # An answer report is its namespace's admins' to list and to close.
+        "answer_report": ("admin", "assistant.feedback.close", "admin", 1),
         "review": ("viewer", "stewardship.review", "writer", 1),
         # A draft is its writers' to read and an admin's to decide.
         "skill_draft": ("writer", "skill.decide", "admin", 1),
@@ -1889,6 +1916,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_app.LISTERS["channel_pending_notice"] is knowledge_worklist.channels_waiting
     assert "channel_pending_notice" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
+    # The answer reports' read names no caller: every admin of the namespace reads the same.
+    assert worklist_app.LISTERS["answer_report"] is feedback_app.answer_reports_waiting
+    assert "answer_report" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
     assert worklist_app.LISTERS["document_draft"] is knowledge_worklist.document_drafts_waiting
@@ -2292,10 +2322,14 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     decision_queue: _DecisionQueue,
     slack_sources: _SlackSources,
     stale_terms: _StaleTerms,
+    answer_reports: list[dict[str, Any]],
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
+    answer_reports.append(
+        {"run_id": "assistant-" + "a" * 32, "labeler": "ada", "label": "wrong", "ts": AT}
+    )
     slack_sources.waiting("eng-slack", "C0API")
     stale_terms.flag("customer", "changed")
     drafts.rows.append(_draft(1))
@@ -2325,6 +2359,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         }
 
     assert asyncio.run(scenario()) == {
+        "answer_report": 1,
         "channel_pending_notice": 1,
         "curator_draft": 1,
         "definition_dispute": 1,
@@ -2639,6 +2674,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("stale_section", 0),
         ("stale_term", 0),
         ("report", 0),
+        ("answer_report", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("discussion_decision", 0),
@@ -2798,6 +2834,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "stale_section",
         "stale_term",
         "report",
+        "answer_report",
         "stale_verification",
         "review",
         "discussion_decision",
@@ -3111,11 +3148,13 @@ def test_window_and_limit_bounds() -> None:
         NamespaceWorklistInput(org="o", namespace="n", **good)
     default = NamespaceWorklistInput(org="o", namespace="n")
     assert (default.window_days, default.limit, default.kinds) == (30, 10, None)
-    # At most 20 names of at most 64 characters, so an echoed unknown name stays small.
-    for bad in (["k"] * 21, ["k" * 65]):
+    # At most 32 names of at most 64 characters, so an echoed unknown name stays small,
+    # and a list naming every kind fits.
+    for bad in (["k"] * 33, ["k" * 65]):
         with pytest.raises(ValidationError):
             NamespaceWorklistInput(org="o", namespace="n", kinds=bad)
-    NamespaceWorklistInput(org="o", namespace="n", kinds=["k" * 64] * 20)
+    NamespaceWorklistInput(org="o", namespace="n", kinds=["k" * 64] * 32)
+    NamespaceWorklistInput(org="o", namespace="n", kinds=[k.kind for k in worklist_rules.KINDS])
 
 
 def test_the_wire_text_names_no_op() -> None:

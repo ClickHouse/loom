@@ -590,6 +590,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "answer run lookup": lambda c: feedback_store.answer_by_run(
         "acme", "assistant-" + "0" * 32, retention=365
     ),
+    # Whether a close settles an answer report is decided on the label it reads.
+    "answer label lookup": lambda c: feedback_store.label_of(
+        "acme", "assistant-" + "0" * 32, "ada@example.com", retention=365
+    ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
     "public grant dry run": lambda c: public_previews.recorded(

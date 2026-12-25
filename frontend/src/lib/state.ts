@@ -159,12 +159,16 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
+  // `view=answers` is the Reports tab's Answers view, and `answer_run` the answer it is
+  // filtered to: Runs owns `run`.
   "admin:review_queue": [
     "tab",
     "key",
     "source_uri",
     "report",
     "filed",
+    "view",
+    "answer_run",
     "correction",
     "for_report",
     ...STEWARDSHIP_ITEM_KEYS,
@@ -434,6 +438,8 @@ export const SWITCH_CLEARS = [
   "run",
   // The namespace of the open run, when it is not the page's.
   "run_namespace",
+  // The answer the Reports tab's Answers view is filtered to.
+  "answer_run",
   "suite",
   "agent",
   "served_key",

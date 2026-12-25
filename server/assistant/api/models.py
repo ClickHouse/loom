@@ -1,6 +1,7 @@
 """Wire models of `assistant.ask`, one question to the Loom assistant answered whole, of
-`assistant.feedback.submit`, a label on an answer's run, and of `assistant.feedback.list`,
-the labelled answers of a namespace."""
+`assistant.feedback.submit`, a label on an answer's run, of `assistant.feedback.list`, the
+labelled answers of a namespace, and of `assistant.feedback.close`, an admin settling a
+label that waits as an answer report."""
 
 from __future__ import annotations
 
@@ -216,6 +217,11 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
+    # Review drafts (open knowledge reports on the items the answer cited) this label holds:
+    # filed now or by an earlier submit of it; 0 for any label but a person's wrong.
+    drafts_opened: int = 0
+    # True when the label waits for the home namespace's admins as an answer report.
+    answer_report: bool = False
 
 
 class AssistantFeedbackListInput(AudienceInput):
@@ -225,7 +231,7 @@ class AssistantFeedbackListInput(AudienceInput):
         None,
         description=(
             "Answers finished at or after this time; default 30 days before `until`, or "
-            "answer_feedback_retention_days before it when `run_id` is set."
+            "answer_feedback_retention_days before it when `run_id` or `open_only` is set."
         ),
     )
     until: datetime | None = Field(
@@ -254,6 +260,14 @@ class AssistantFeedbackListInput(AudienceInput):
             "otherwise its label comes with note_withheld."
         ),
     )
+    open_only: bool = Field(
+        False,
+        description=(
+            "Only answers with a label that waits as an answer report (a person's label other "
+            "than correct, with a note, not closed); `since` then defaults to the retention "
+            "window."
+        ),
+    )
     limit: int = Field(50, ge=1, le=MAX_LIST_LIMIT, description="Answers per page, at most 200.")
     cursor: str = Field(
         "", max_length=512, description="next_cursor of the previous page; empty for the first."
@@ -278,6 +292,9 @@ class AnswerLabelItem(BaseModel):
     note_withheld: bool = False
     # True once an admin closed the label; a newer label from the same labeler reopens it.
     closed: bool = False
+    # True when this label waits for the home namespace's admins as an answer report: a
+    # person's label other than correct, with a note, not closed.
+    waiting: bool = False
 
 
 class EffectiveLabel(BaseModel):
@@ -317,3 +334,20 @@ class AssistantFeedbackListOutput(AudienceEcho):
     items: list[AnswerFeedbackItem] = Field(default_factory=list)
     # Pass as `cursor` for the next page; '' on the last.
     next_cursor: str = ""
+
+
+class AssistantFeedbackCloseInput(BaseModel):
+    org: str
+    run_id: str = Field(..., pattern=RUN_ID_PATTERN, description="The answer's run id.")
+    labeler: str = Field(
+        ...,
+        min_length=1,
+        max_length=320,
+        description="The labeler of the label to close, as the list and the worklist name it.",
+    )
+
+
+class AssistantFeedbackCloseOutput(BaseModel):
+    # False when that labeler's label on the run waits as no answer report: it is not a
+    # person's wrong, partly_correct or unsure with a note, or it is closed already.
+    closed: bool

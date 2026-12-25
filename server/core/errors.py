@@ -546,7 +546,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
     caller acts for is refused (revoked, deprovisioned, or an `sa:` subject naming no
     active bot), and `assistant.feedback.submit` with it when the directory ties the
-    token's person to two accounts. The assistant answers it with `reason`: `org_wide` for
+    token's person to two accounts. `assistant.feedback.close` answers it with `reason:
+    note_unreadable` to an admin of the answer's namespace who does not read every
+    namespace the answer read, naming none of them. The assistant answers it with
+    `reason`: `org_wide` for
     an org-wide token, `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.

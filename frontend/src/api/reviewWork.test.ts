@@ -46,6 +46,18 @@ describe("readReviewWork", () => {
     });
   });
 
+  // Fails if the read stops asking for the answer reports, or names more kinds than the
+  // server takes in one read.
+  it("counts the answer reports into an admin's badge", async () => {
+    const fetchMock = answer({ kinds: [{ kind: "answer_report", total: 2, settle_role: "admin" }] });
+    const work = await readReviewWork({ org: "acme", namespace: "team" });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).kinds).toContain("answer_report");
+    expect(REVIEW_KINDS.length).toBeLessThanOrEqual(32);
+    expect(reviewBadge(work, "admin")).toBe(2);
+    expect(reviewBadge(work, "writer")).toBe(0);
+  });
+
   // Fails if the read stops asking for the Slack channels waiting for their notice, or an
   // admin's badge leaves them out.
   it("counts the channels waiting for their notice into an admin's badge", async () => {

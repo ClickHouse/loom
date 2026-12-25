@@ -308,6 +308,7 @@ type AnswerLabelItem struct {
 	Note         *string `json:"note,omitempty"`
 	NoteWithheld *bool   `json:"note_withheld,omitempty"`
 	Closed       *bool   `json:"closed,omitempty"`
+	Waiting      *bool   `json:"waiting,omitempty"`
 }
 
 // AppendBatchEntry is a model used by Loom operations.
@@ -499,6 +500,22 @@ type AssistantCitation struct {
 	SQLDigest  *string                              `json:"sql_digest,omitempty"`
 }
 
+// AssistantFeedbackCloseInput is the request to assistant.feedback.close.
+type AssistantFeedbackCloseInput struct {
+	Org     string `json:"org"`
+	RunID   string `json:"run_id"`
+	Labeler string `json:"labeler"`
+}
+
+// AssistantFeedbackCloseOutput is the response from assistant.feedback.close.
+type AssistantFeedbackCloseOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Closed      bool               `json:"closed"`
+}
+
 // AssistantFeedbackListInput is the request to assistant.feedback.list.
 type AssistantFeedbackListInput struct {
 	Audience     Optional[string] `json:"audience,omitempty"`
@@ -510,6 +527,7 @@ type AssistantFeedbackListInput struct {
 	LabelerKind  Optional[string] `json:"labeler_kind,omitempty"`
 	RunID        *string          `json:"run_id,omitempty"`
 	IncludeNotes *bool            `json:"include_notes,omitempty"`
+	OpenOnly     *bool            `json:"open_only,omitempty"`
 	Limit        *int64           `json:"limit,omitempty"`
 	Cursor       *string          `json:"cursor,omitempty"`
 }
@@ -535,14 +553,16 @@ type AssistantFeedbackSubmitInput struct {
 
 // AssistantFeedbackSubmitOutput is the response from assistant.feedback.submit.
 type AssistantFeedbackSubmitOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	RunID       string             `json:"run_id"`
-	Label       string             `json:"label"`
-	LabelerKind string             `json:"labeler_kind"`
-	RecordedAt  string             `json:"recorded_at"`
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	RunID        string             `json:"run_id"`
+	Label        string             `json:"label"`
+	LabelerKind  string             `json:"labeler_kind"`
+	RecordedAt   string             `json:"recorded_at"`
+	DraftsOpened *int64             `json:"drafts_opened,omitempty"`
+	AnswerReport *bool              `json:"answer_report,omitempty"`
 }
 
 // AssistantMessage is a model used by Loom operations.

@@ -13016,6 +13016,15 @@ in ClickHouse as before.
      build's `audit.list` of the dry run's record, which holds no field the caller's
      reach or read scope decides and not the hash N answered.
 
+596. **The worklist takes up to 32 kinds a read** (no migration). N's dashboard counts its
+     Review queue with one `namespace.worklist` read that names 21 kinds, its new
+     `answer_report` among them; N-1 refuses a `kinds` list of more than 20 with 422. While
+     N-1 serves, a count the dashboard asks of an N-1 replica fails, and the sidebar badge
+     and the Review queue's counts show no number until a later read lands on N. A client
+     that names at most 20 kinds is answered alike by both builds, and N-1 names
+     `answer_report` in `unknown_kinds`. No gate holds the rollout: the cost is those missed
+     counts while N-1 serves. `tests/unit/test_namespace_worklist.py` checks N's bound.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

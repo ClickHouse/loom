@@ -55,6 +55,7 @@ OpName = Literal[
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.close",
     "assistant.feedback.list",
     "assistant.feedback.submit",
     "audit.list",
@@ -632,6 +633,7 @@ OP_NAMES: tuple[str, ...] = (
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.close",
     "assistant.feedback.list",
     "assistant.feedback.submit",
     "audit.list",
@@ -1244,6 +1246,18 @@ OPS: dict[str, OpSpec] = {
         False,
         replays=False,
     ),
+    "assistant.feedback.close": OpSpec(
+        "assistant.feedback.close",
+        "AssistantFeedbackCloseInput",
+        "AssistantFeedbackCloseBody",
+        "AssistantFeedbackCloseOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
     "assistant.feedback.list": OpSpec(
         "assistant.feedback.list",
         "AssistantFeedbackListInput",
@@ -1265,7 +1279,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        400,
+        1500,
         False,
         False,
     ),
@@ -8921,6 +8935,22 @@ class AssistantCitation(TypedDict, total=False):
     sql_digest: NotRequired[str]
 
 
+class AssistantFeedbackCloseInput(TypedDict, total=False):
+    org: Required[str]
+    run_id: Required[str]
+    labeler: Required[str]
+
+
+class AssistantFeedbackCloseBody(TypedDict, total=False):
+    org: NotRequired[str]
+    run_id: NotRequired[str]
+    labeler: Required[str]
+
+
+class AssistantFeedbackCloseOutput(TypedDict, total=False):
+    closed: Required[bool]
+
+
 class AssistantFeedbackListInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -8931,6 +8961,7 @@ class AssistantFeedbackListInput(TypedDict, total=False):
     labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
     run_id: NotRequired[str]
     include_notes: NotRequired[bool]
+    open_only: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
 
@@ -8945,6 +8976,7 @@ class AssistantFeedbackListBody(TypedDict, total=False):
     labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
     run_id: NotRequired[str]
     include_notes: NotRequired[bool]
+    open_only: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
 
@@ -8979,6 +9011,7 @@ class AnswerLabelItem(TypedDict, total=False):
     note: NotRequired[str]
     note_withheld: NotRequired[bool]
     closed: NotRequired[bool]
+    waiting: NotRequired[bool]
 
 
 class AnswerCitedItem(TypedDict, total=False):
@@ -9007,6 +9040,8 @@ class AssistantFeedbackSubmitOutput(TypedDict, total=False):
     label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
     labeler_kind: Required[Literal["person", "automation"]]
     recorded_at: Required[str]  # date-time as ISO-8601 text
+    drafts_opened: NotRequired[int]
+    answer_report: NotRequired[bool]
 
 
 class AuditListInput(TypedDict, total=False):

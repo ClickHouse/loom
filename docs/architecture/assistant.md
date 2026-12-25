@@ -871,6 +871,35 @@ check that cannot be verified withholds the note or hides the item and adds
 `include_notes` reads no note from the store. MCP does not serve the operation: an admin
 reads answer labels outside the chat.
 
+### Review drafts and answer reports
+
+A person's `wrong` opens a review draft on each memory and document the answer cited that
+one of its reads verified at a known version: an open `incorrect`
+[knowledge report](knowledge-reports.md) in the namespace that holds the item, at most 16
+a label. Each draft is filed under the server's own actor `process:answer-feedback` with
+`source_class` `derived`, and with the labeler as its reporter, so the labeler finds it
+again and a user erasure removes it. Its problem text names the run and where a note can
+be read, never the note or the namespace the answer was asked in. An item is skipped when
+the labeler does not read its namespace now, or when a read of it now no longer finds the
+cited version (or the cited copy of a document). The same label repeated files nothing
+new, as the problem text is the same. The submit answers `drafts_opened`, how many of
+those drafts exist. Automation's and the judge's labels open none.
+
+A person's `wrong`, `partly_correct` or `unsure` with a note is an answer report: it
+waits in the home namespace's worklist (`namespace.worklist` kind `answer_report`, listed
+to its admins, each entry keyed by the run id with the labeler as `ref`), and the submit
+answers `answer_report: true`. `assistant.feedback.list` marks such a label `waiting`, and
+`open_only` lists only the answers that hold one, over the whole retention, so a report
+older than the default window is still found. An admin closes one with
+`assistant.feedback.close`, which writes a closed copy of the label; the close needs an
+admin of the home namespace who reads every namespace the answer read, as the note shows
+only to such a caller. Any other caller, and a caller of another org, is answered as for a
+label nobody recorded (404), except an admin of the home namespace who does not read them
+all, who is refused with 403 `note_unreadable`, naming no namespace. A close of a label
+that does not wait answers `closed: false`. A newer label by the same labeler replaces the
+closed one and waits again when it is a report. MCP does not serve the close: only a
+person settles a label.
+
 ## Stored data and erasure
 
 Live answer state consists of request-owned tasks, bounded messages and receipts. It
@@ -954,8 +983,10 @@ Migration 408 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing w
 table until every live replica runs that migration, since an older replica's erasure has
 no step for it: until then an answer streams with no record (`feedback_recorded` false,
 counted in `loom.answer.record_failures`) and `assistant.feedback.submit` answers 503
-`rollout_incomplete` with a 30-second retry. A build N-1 answers the operation as unknown,
-and a label on a run it answered is missing, as that run has no record. Historical
+`rollout_incomplete` with a 30-second retry; `assistant.feedback.close` waits the same way.
+A build N-1 answers either operation as unknown, and a label on a run it answered is
+missing, as that run has no record. A build N-1 ignores `open_only` and names it in
+`ignored_args`, and names the worklist kind `answer_report` in `unknown_kinds`. Historical
 additive migrations and retained metadata stay readable by an older build. Runtime replacement is a capability cutover, not proof
 that old and new assistant implementations can share every deployment setting.
 Keep the assistant disabled during a mixed serving fleet until its native path is

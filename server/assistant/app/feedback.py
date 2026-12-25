@@ -1,17 +1,23 @@
 """`assistant.feedback.submit`: a person, or a token with no person behind it, labels an
 assistant answer's run; `assistant.feedback.list`: an admin pages the labelled answers of
-a namespace (docs/architecture/assistant.md, "Answer feedback").
+a namespace; `assistant.feedback.close`: an admin settles a label that waits as an answer
+report (docs/architecture/assistant.md, "Answer feedback").
 
 Who labels comes from the credential alone, never the body: the person it stands for,
 folded onto one spelling, else the token's own principal as automation. A caller may label
 a run it asked, a run whose audience holds it, or a run whose every namespace it reads; any
 other run, a run of another org and a missing run all answer as missing. A labeler's newer
 label replaces their earlier one, and the label keeps the answer's hash, the namespaces it
-read and the online judge's fingerprint in force.
+read and the online judge's fingerprint in force. A person's `wrong` files a review draft
+on each item the answer cited that the person reads now (`reports.file_answer_drafts`), and
+a person's `wrong`, `partly_correct` or `unsure` with a note waits for the home namespace's
+admins as an answer report, which the worklist lists (`answer_reports_waiting`) until one
+closes it.
 
 The list names no namespace its caller does not read: the namespaces an answer read are a
 count, a cited item shows only in a namespace the caller reads, and a note only to a caller
-who reads every namespace the answer read.
+who reads every namespace the answer read. Only such a caller closes a report: a close
+settles a note its caller must be able to read.
 """
 
 from __future__ import annotations
@@ -26,6 +32,8 @@ from server.assistant.api.models import (
     AnswerCitedItem,
     AnswerFeedbackItem,
     AnswerLabelItem,
+    AssistantFeedbackCloseInput,
+    AssistantFeedbackCloseOutput,
     AssistantFeedbackListInput,
     AssistantFeedbackListOutput,
     AssistantFeedbackSubmitInput,
@@ -42,8 +50,10 @@ from server.assistant.domain.feedback import (
     LabelerKind,
     LabelRow,
     audience_admits,
+    draft_targets,
     effective_label,
     note_visible,
+    opens_answer_report,
 )
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
@@ -61,9 +71,11 @@ from server.core.errors import (
 )
 from server.core.principals import USER, principal_id
 from server.identity.app.request_scope import request_narrowed
+from server.knowledge.app import reports
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
+from server.memory.domain.worklist import ANSWER_REPORT, Caller, Entry
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -72,6 +84,10 @@ log = logging.getLogger(__name__)
 
 # The classes a label counts in; a row of any other is no run's label.
 _RANKED: frozenset[str] = frozenset(get_args(EffectiveKind))
+# A close by an admin who does not read every namespace the answer read: it names none.
+CLOSE_NOTE_UNREADABLE = (
+    "only an admin who reads every namespace this answer read can close its report"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,12 +257,90 @@ async def handle_assistant_feedback_submit(
         ),
     )
     await feedback_store.insert_rows([row])
+    drafts = 0
+    if labeler.kind == "person" and input.label == "wrong":
+        drafts = await reports.file_answer_drafts(
+            input.org, input.run_id, draft_targets(record.citations), labeler=labeler.key
+        )
     return AssistantFeedbackSubmitOutput(
         run_id=input.run_id,
         label=input.label,
         labeler_kind=labeler.kind,
         recorded_at=naive_utc_now(),
+        drafts_opened=drafts,
+        answer_report=opens_answer_report(
+            labeler_kind=labeler.kind, label=input.label, has_note=bool(note), closed=False
+        ),
     )
+
+
+async def handle_assistant_feedback_close(
+    input: AssistantFeedbackCloseInput,
+) -> AssistantFeedbackCloseOutput:
+    """Close the labeler's label on the run when it waits as an answer report. A caller
+    who does not administer the answer's home namespace, a run of another org and a
+    missing label are answered alike, as missing. An admin of it who does not read every
+    namespace the answer read, as the label's note asks, is refused 403 `note_unreadable`
+    before the label's state is told, naming no namespace: the list already shows that
+    admin the run, with its note withheld."""
+    await machines.require_fleet(ch.get_client(), feedback_store.ANSWER_FEEDBACK_MIGRATION)
+    row = await feedback_store.label_of(
+        input.org,
+        input.run_id,
+        input.labeler,
+        retention=settings.answer_feedback_retention_days,
+    )
+    if row is None or not await authz.row_in_scope(
+        input.org, str(row["namespace"]), Role.ADMIN, files_row=True
+    ):
+        raise NotFoundError(f"answer run {input.run_id!r} has no such label")
+    # A run's labels copy the answer's namespaces read.
+    read = [str(n) for n in row["namespaces_read"]]
+    reach = await _reach_of(input.org, read)
+    if not note_visible(admin_of_home=True, reach=reach, namespaces_read=read):
+        raise AuthInsufficientError(CLOSE_NOTE_UNREADABLE, reason="note_unreadable")
+    if not opens_answer_report(
+        labeler_kind=str(row["labeler_kind"]),
+        label=str(row["label"]),
+        has_note=bool(row["note"]),
+        closed=row["closed_at"] > EPOCH,
+    ):
+        return AssistantFeedbackCloseOutput(closed=False)
+    await feedback_store.insert_rows([feedback_store.closed_row(row)])
+    return AssistantFeedbackCloseOutput(closed=True)
+
+
+async def answer_reports_waiting(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's labels that wait as answer reports: the whole count, and at most
+    `limit` of them, the oldest first. The kind's listing role already asked the caller
+    for admin, and every such caller is answered the same. An entry names the run and the
+    labeler, the settling op's arguments, and the label; never the note."""
+    retention = settings.answer_feedback_retention_days
+    total = await feedback_store.count_open_answer_reports(org, namespace, retention=retention)
+    if limit == 0:
+        return total, False, []
+    rows = await feedback_store.open_answer_reports(
+        org, namespace, limit=limit, retention=retention
+    )
+    entries = [
+        Entry(
+            kind=ANSWER_REPORT,
+            target_kind="answer",
+            target_key=str(r["run_id"]),
+            agent="-",
+            # The labeler, which the settling op takes with the run.
+            ref=str(r["labeler"]),
+            revision=None,
+            state="open",
+            label=str(r["label"]),
+            waiting_since=r["ts"],
+        )
+        for r in rows
+    ]
+    # The count reads every open report, so it is exact.
+    return total, False, entries
 
 
 async def handle_assistant_feedback_list(
@@ -258,8 +352,10 @@ async def handle_assistant_feedback_list(
     until = to_naive_utc(input.until) if input.until else naive_utc_now()
     retention = settings.answer_feedback_retention_days
     # One run is a key read, so it looks over the whole retention: a link to an answer
-    # older than the default window still finds it.
-    window = timedelta(days=retention if input.run_id else LIST_WINDOW_DAYS)
+    # older than the default window still finds it. So do the waiting reports, which the
+    # worklist counts over the retention.
+    wide = input.run_id or input.open_only
+    window = timedelta(days=retention if wide else LIST_WINDOW_DAYS)
     since = to_naive_utc(input.since) if input.since else until - window
     if since >= until:
         raise ValidationError("since must be before until", reason="window_empty")
@@ -276,6 +372,7 @@ async def handle_assistant_feedback_list(
         after=after,
         limit=input.limit + 1,
         retention=retention,
+        open_only=input.open_only,
     )
     page = read[: input.limit]
     if not page:
@@ -406,6 +503,12 @@ def _item(
                 # Only a list that asked for notes says one is withheld.
                 note_withheld=include_notes and not shows and bool(row["has_note"]),
                 closed=label.closed,
+                waiting=opens_answer_report(
+                    labeler_kind=label.labeler_kind,
+                    label=label.label,
+                    has_note=bool(row["has_note"]),
+                    closed=label.closed,
+                ),
             )
             for row, label in labelled
         ],

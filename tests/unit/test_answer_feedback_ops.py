@@ -1,7 +1,9 @@
 """`assistant.feedback.submit`: the note is checked before any read, the fleet gate before
 the run is read, and a run the caller may not label answers as a missing one. The label
 row copies the answer's hash, namespaces read, retention and partition, and keeps the
-judge fingerprint in force. CH-free (`tests/unit/ch_fake.py`)."""
+judge fingerprint in force. A person's `wrong` files review drafts on the cited items, and
+a person's label other than `correct` with a note waits as an answer report. CH-free
+(`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ from pydantic import ValidationError as WireError
 from server.assistant.api.models import AssistantFeedbackSubmitInput
 from server.assistant.api.ops import assistant_feedback_submit
 from server.assistant.app import feedback
-from server.assistant.domain.feedback import EPOCH
+from server.assistant.domain.feedback import EPOCH, CitedItem
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
 from server.auth.context import current_auth_var
@@ -83,6 +85,8 @@ class World:
         self.readable: set[str] = {HOME, READ}
         self.held: list[str] | Exception = []
         self.checked: list[str] = []
+        # Each draft filing: the run, its targets and the labeler.
+        self.drafted: list[tuple[str, list[CitedItem], str]] = []
 
         async def fleet_at(ch: Any, migration: int) -> bool:
             assert migration == feedback_store.ANSWER_FEEDBACK_MIGRATION
@@ -101,10 +105,18 @@ class World:
         async def folded(org: str, subject: str) -> str:
             return "" if subject.startswith("sa:") else subject.lower()
 
+        async def file_answer_drafts(
+            org: str, run_id: str, targets: list[CitedItem], *, labeler: str
+        ) -> int:
+            assert org == ORG
+            self.drafted.append((run_id, list(targets), labeler))
+            return len(targets)
+
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
         monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
         monkeypatch.setattr(sharing, "principals", principals)
         monkeypatch.setattr(feedback, "folded_person", folded)
+        monkeypatch.setattr(feedback.reports, "file_answer_drafts", file_answer_drafts)
         monkeypatch.setattr(feedback.answer_judge, "fingerprint_in_force", lambda: JUDGE)
 
     def answers(self, *rows: dict[str, Any]) -> World:
@@ -156,6 +168,11 @@ async def test_the_asker_stores_a_label_that_copies_the_answer(world: World) -> 
     world.answers(_answer_row())
     out = await world.submit(_auth(ASKER), label="wrong", note="  Off by a week.  ")
     assert (out.run_id, out.label, out.labeler_kind) == (RUN, "wrong", "person")
+    # The person's wrong files a draft on the cited item, and with its note waits.
+    assert (out.drafts_opened, out.answer_report) == (1, True)
+    assert world.drafted == [
+        (RUN, [CitedItem("memory", READ, "refunds/window", 3, -1, True, "")], ASKER)
+    ]
     assert world.labels() == [
         {
             "answered_at": ANSWERED,
@@ -242,6 +259,46 @@ async def test_a_viewer_of_every_namespace_read_labels(world: World) -> None:
     await world.submit(_auth("bo@example.com"), label="partly_correct")
     assert world.checked == [HOME, READ]
     assert world.labels()[0]["labeler"] == "bo@example.com"
+
+
+@pytest.mark.parametrize(
+    ("subject", "label", "note", "drafts", "waits"),
+    [
+        (ASKER, "wrong", "", 1, False),
+        (ASKER, "partly_correct", "Half of it.", 0, True),
+        (ASKER, "unsure", "Which policy?", 0, True),
+        (ASKER, "unsure", "", 0, False),
+        (ASKER, "correct", "Spot on.", 0, False),
+        ("sa:triage", "wrong", "Off by a week.", 0, False),
+    ],
+)
+async def test_only_a_persons_wrong_drafts_and_a_persons_thumbs_down_note_waits(
+    world: World, subject: str, label: str, note: str, drafts: int, waits: bool
+) -> None:
+    world.answers(_answer_row())
+    auth = _auth(subject, is_service_account=subject.startswith("sa:"), namespaces=(HOME, READ))
+    out = await world.submit(auth, label=label, note=note)
+    assert (out.drafts_opened, out.answer_report) == (drafts, waits)
+    assert len(world.drafted) == drafts
+
+
+async def test_a_wrong_files_one_draft_per_verified_cited_version(world: World) -> None:
+    world.answers(
+        _answer_row(
+            citations=[
+                ("document", READ, "kb://acme/refunds.md", 4, 2, 1, "d-1"),
+                ("document", READ, "kb://acme/refunds.md", 4, 5, 1, "d-1"),
+                ("memory", HOME, "refunds/window", 0, -1, 1, ""),
+                ("memory", HOME, "refunds/cutoff", 2, -1, 0, ""),
+            ]
+        )
+    )
+    out = await world.submit(_auth(ASKER), label="wrong")
+    assert out.drafts_opened == 1
+    ((_, targets, _),) = world.drafted
+    assert [(t.kind, t.item_key, t.version, t.doc_id) for t in targets] == [
+        ("document", "kb://acme/refunds.md", 4, "d-1")
+    ]
 
 
 # How each run is out of the caller's reach: its answer row, if any, what the caller
