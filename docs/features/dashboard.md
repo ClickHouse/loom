@@ -824,10 +824,11 @@ server's limit, the namespace itself counted, every unticked box is unavailable 
 <limit> namespaces, this one included.", and a save over the limit says the same. **Save
 changes** sends the set through `namespace.register` or `collection.settings_set`; until
 every replica runs the release that stores it, a save is refused with the upgrade's words,
-and a server a release behind that ignores the field is said, the change kept. The owner
-completing a namespace's registration, who manages it without administering it, is served
-only the members they read, so the set is locked for them under "Only an admin of the
-namespace changes this set."
+and a server a release behind that ignores the field is said, the change kept. Where
+`namespace.get` served the set filtered to the members the caller reads, as it does to the
+owner completing a namespace's registration, who manages it without administering it, and
+to an admin whose admin check it could not read, the set is locked under "Only an admin of
+the namespace changes this set."
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that

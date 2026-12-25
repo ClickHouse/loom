@@ -2,7 +2,7 @@
  *  checklist of the namespaces its admin reads, a stored member their namespaces do not list
  *  marked, bounded by the server's limit, saved through `namespace.register` or
  *  `collection.settings_set`, shown only to whoever manages the subject, and locked for one
- *  who does not administer it. */
+ *  who does not administer it or whom `namespace.get` served the set filtered. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { MyNamespaceEntry, NamespaceInfo } from "../../api";
@@ -11,6 +11,7 @@ import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState } from "../../test/renderAsRoles";
 import { act, fireEvent, render, screen, within } from "../../test/rtl";
+import { CollectionSettingsDialog } from "../CollectionSettingsDialog";
 import { NamespaceSettingsDialog } from "../NamespaceSettingsDialog";
 import { AnswersTab } from "./AnswersTab";
 import type { SettingsSubject } from "./tabs";
@@ -29,6 +30,8 @@ const INFO: NamespaceInfo = {
   visibility: "private",
   assistant_default_namespaces: ["docs-public", "docs-restricted"],
   assistant_max_namespaces: 16,
+  // Served to an admin alone, as the whole default set is.
+  attribution_opt_out: [],
   created_at: "",
   updated_at: "",
 };
@@ -178,7 +181,7 @@ describe("the Answers tab", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
     await userEvent.click(save());
     await settle();
-    expect(screen.getByRole("alert")).toHaveTextContent("Up to 3 namespaces, this one included.");
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Up to 3 namespaces, this one included\. Request id req-7\.$/);
   });
 
   it("keeps the row read-only on a server that does not serve it", async () => {
@@ -188,22 +191,50 @@ describe("the Answers tab", () => {
     expect(screen.getByText("This server does not serve this setting yet.")).toBeInTheDocument();
   });
 
+  // Fails when a set `namespace.get` served filtered to what the caller reads can be saved:
+  // the save would drop every member the caller was not shown.
   it.each([
-    [NAMESPACE, "namespace"],
-    [COLLECTION, "collection"],
-  ] as const)(
-    "locks the set for a caller who does not administer the %s, so no save drops a member",
-    async (subject, kind) => {
-      // Served as a non-admin is: only the members the caller reads, here one their list lacks.
-      await tab(subject, { ...INFO, assistant_default_namespaces: ["docs-public", "elsewhere"] }, false);
-      expect(field()).toHaveTextContent(`Only an admin of the ${kind} changes this set.`);
-      for (const option of within(field()).getAllByRole("checkbox")) expect(option).toBeDisabled();
-      fireEvent.click(box("docs-public"));
-      fireEvent.click(box("elsewhere (not in your namespaces)"));
-      expect(box("docs-public")).toBeChecked();
-      expect(box("elsewhere (not in your namespaces)")).toBeChecked();
-      expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
-      expect(posted()).toEqual([]);
+    ["namespace", "the dashboard reads no admin role", NAMESPACE, false, true],
+    ["namespace", "namespace.get serves no opt-out list", NAMESPACE, true, false],
+    ["collection", "namespace.get serves no opt-out list", COLLECTION, true, false],
+  ] as const)("locks the %s's set when %s, so no save drops a member", async (kind, _why, subject, admin, served) => {
+    // Served as a non-admin is: only the members the caller reads, here one their list lacks.
+    await tab(
+      subject,
+      {
+        ...INFO,
+        assistant_default_namespaces: ["docs-public", "elsewhere"],
+        attribution_opt_out: served ? [] : null,
+      },
+      admin,
+    );
+    expect(field()).toHaveTextContent(`Only an admin of the ${kind} changes this set.`);
+    for (const option of within(field()).getAllByRole("checkbox")) expect(option).toBeDisabled();
+    fireEvent.click(box("docs-public"));
+    fireEvent.click(box("elsewhere (not in your namespaces)"));
+    expect(box("docs-public")).toBeChecked();
+    expect(box("elsewhere (not in your namespaces)")).toBeChecked();
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+    expect(posted()).toEqual([]);
+  });
+
+  // The collection's dialog opens for its admin alone, so what namespace.get served decides.
+  it.each([false, true])(
+    "the collection's dialog locks the set (%s) when namespace.get serves no opt-out list",
+    async (locked) => {
+      stored = {
+        ...INFO,
+        namespace: "col-plans",
+        assistant_default_namespaces: ["docs-public"],
+        attribution_opt_out: locked ? null : [],
+      };
+      const collection = { namespace: "col-plans", parent: "", personal: false, role: "admin" as const };
+      render(<CollectionSettingsDialog org="dev" collection={collection} open onOpenChange={() => {}} />);
+      await settle();
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Answers" }));
+      expect(screen.queryByText("Only an admin of the collection changes this set.") !== null).toBe(locked);
+      expect(box("docs-public")).toHaveProperty("disabled", locked);
+      expect(box("scratch")).toHaveProperty("disabled", locked);
     },
   );
 
@@ -224,7 +255,7 @@ describe("the Answers tab", () => {
   });
 
   it("locks the set for the owner completing a namespace's registration", async () => {
-    stored = { ...INFO, assistant_default_namespaces: [], completes_registration: true };
+    stored = { ...INFO, assistant_default_namespaces: [], completes_registration: true, attribution_opt_out: null };
     const open = () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />;
     await renderAsRoles(open, ["writer"], async (_role, view) => {
       await settle();

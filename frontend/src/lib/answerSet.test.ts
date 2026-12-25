@@ -68,6 +68,17 @@ describe("pickerGroups", () => {
       { label: "Personal and working namespaces", names: ["team"] },
     ]);
   });
+
+  it("puts each unlisted name after the listed ones of its kind, in its order, once", () => {
+    const mine = [row("docs"), row("team"), row("col-b", { kind: "collection" })];
+    const unlisted = ["zeta", "col-gone", "alpha", "zeta", "team", "docs"];
+    expect(pickerGroups(mine, "docs", titlesOf(mine), unlisted)).toEqual([
+      { label: "Collections", names: ["col-b", "col-gone"] },
+      { label: "Personal and working namespaces", names: ["team", "zeta", "alpha"] },
+    ]);
+    // A group only unlisted names fill is kept.
+    expect(pickerGroups([], "docs", new Map(), ["col-gone"])).toEqual([{ label: "Collections", names: ["col-gone"] }]);
+  });
 });
 
 describe("preselected", () => {

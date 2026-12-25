@@ -15,7 +15,6 @@ import {
   ANSWERS_TAB_HELP,
   ANSWERS_TAB_LIST_FAILED,
 } from "../../lib/answerSetWords";
-import { isCollectionName } from "../../lib/namespace";
 import { preferredEntries } from "../../lib/sourceArchive";
 import { useStore } from "../../lib/state";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
@@ -38,9 +37,10 @@ export interface FieldControlProps {
   subject: SettingsSubject;
   /** The subject's settings as `namespace.get` answered them. */
   info: NamespaceInfo;
-  /** The caller administers the subject. Only an admin reads and changes the attribution
-   *  opt-out list, which `namespace.get` answers anyone else as null, and changes the default
-   *  answer set, which it serves anyone else filtered to what they read. */
+  /** The caller administers the subject, as the dashboard reads its roles. Only an admin
+   *  reads and changes the attribution opt-out list, which `namespace.get` answers anyone
+   *  else as null, and changes the default answer set, which it serves anyone else filtered
+   *  to what they read. */
   admin: boolean;
   /** The server does not serve the field, or a save is out. */
   disabled: boolean;
@@ -172,32 +172,25 @@ function TextControl({ field, text, edit, disabled }: FieldControlProps) {
  * subject, its draft the checked names as text. A stored member the caller's namespaces do
  * not list is listed too, in its kind's group and marked, so an admin, who reads the stored
  * set whole, can take it off. The server's limit, the subject counted, bounds it as Ask AI's
- * picker. Anyone else, as the owner completing a namespace's registration, is served only the
- * members they read: a save of theirs would drop the others unseen, so it is locked and says
- * only an admin changes it.
+ * picker. `namespace.get` serves the whole set only to a caller it reads as an admin, the
+ * one it serves the attribution opt-out list (null to anyone else): a set served without
+ * that list holds only the members the caller reads, and a save would drop the others
+ * unseen, so it is locked and says only an admin changes it.
  */
 function ChecklistControl({ field, subject, info, admin, text, edit, disabled }: FieldControlProps) {
   const mine = useStore((s) => s.myNamespaces);
   const settled = useStore((s) => s.membershipSettled);
   const home = subject.kind === "namespace" ? subject.namespace : subject.address;
   const stored: unknown = info[field.name];
+  // The server's own admin check decides, not the dashboard's reading of the roles: where
+  // that check failed or disagrees, the set came filtered.
+  const whole = admin && info.attribution_opt_out != null;
   const { held, titles, groups, unlisted } = useMemo(() => {
     const held = Array.isArray(stored) ? stored.filter((n): n is string => typeof n === "string") : [];
     const titles = titlesOf(mine);
-    const readable = pickerGroups(mine ?? [], home, titles);
-    const listed = new Set(readable.flatMap((g) => g.names));
-    const unlisted = new Set(held.filter((n) => n !== home && !listed.has(n)));
-    // Each unlisted member goes last in its kind's group, by its name.
-    const groups = (["Collections", "Personal and working namespaces"] as const)
-      .map((label) => ({
-        label,
-        names: [
-          ...(readable.find((g) => g.label === label)?.names ?? []),
-          ...[...unlisted].filter((n) => isCollectionName(n) === (label === "Collections")),
-        ],
-      }))
-      .filter((g) => g.names.length > 0);
-    return { held, titles, groups, unlisted };
+    const listed = new Set(pickerGroups(mine ?? [], home, titles).flatMap((g) => g.names));
+    const unlisted = held.filter((n) => n !== home && !listed.has(n));
+    return { held, titles, groups: pickerGroups(mine ?? [], home, titles, unlisted), unlisted: new Set(unlisted) };
   }, [stored, mine, home]);
   const chosen = preferredEntries(text);
   const change = (name: string, on: boolean) => {
@@ -209,7 +202,7 @@ function ChecklistControl({ field, subject, info, admin, text, edit, disabled }:
     <fieldset className="m-0 min-w-0 space-y-2 border-0 p-0">
       <legend className="mb-1 p-0 text-sm font-medium">{field.label}</legend>
       <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_HELP}</p>
-      {!admin && <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_ADMIN_ONLY(subject.kind)}</p>}
+      {!whole && <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_ADMIN_ONLY(subject.kind)}</p>}
       {mine === null ? (
         <p className="m-0 text-xs text-text-muted">{settled ? ANSWERS_TAB_LIST_FAILED : ANSWER_SET_LOADING}</p>
       ) : (
@@ -219,7 +212,7 @@ function ChecklistControl({ field, subject, info, admin, text, edit, disabled }:
           chosen={chosen}
           limit={info.assistant_max_namespaces ?? 0}
           onChange={change}
-          disabled={disabled || !admin}
+          disabled={disabled || !whole}
           unlisted={unlisted}
         />
       )}

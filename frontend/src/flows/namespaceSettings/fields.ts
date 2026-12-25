@@ -12,7 +12,7 @@ import {
 } from "../../api";
 import { overLimit } from "../../lib/answerSet";
 import { ANSWER_SET_LIMIT } from "../../lib/answerSetWords";
-import { ApiError } from "../../lib/errors";
+import { ApiError, errorRequestId } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { commaEntries } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
@@ -222,11 +222,13 @@ export const rereadFailedLine = (e: unknown): string =>
 export const COLLECTION_SETTINGS_ABSENT = "This server does not serve collection settings yet.";
 
 /** A refused save in words: an older server without `collection.settings_set` says so, and
- *  a default answer set over the server's limit names it. */
+ *  a default answer set over the server's limit names it, before the request id. */
 export function refusalWords(e: unknown, subject: SettingsSubject): string {
   if (subject.kind === "collection" && isOpAbsent(e)) return COLLECTION_SETTINGS_ABSENT;
   const limit = overLimit(e);
-  return limit === null ? errorLine(e) : ANSWER_SET_LIMIT(limit);
+  if (limit === null) return errorLine(e);
+  const rid = errorRequestId(e);
+  return rid ? `${ANSWER_SET_LIMIT(limit)} Request id ${rid}.` : ANSWER_SET_LIMIT(limit);
 }
 
 /** Why a row whose setting the server answered as unread cannot be set. */

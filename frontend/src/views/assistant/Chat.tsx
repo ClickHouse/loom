@@ -30,7 +30,7 @@ import {
   useChat,
   type Turn,
 } from "./chatStore";
-import { AnswerSetPicker } from "./NamespacePicker";
+import { AnswerSetPicker } from "./AnswerSetPicker";
 import { Sources } from "./Sources";
 import { MAX_MESSAGE_CHARS, contextLength, pageContext, withContext } from "./pageContext";
 

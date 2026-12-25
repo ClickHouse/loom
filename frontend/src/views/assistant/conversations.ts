@@ -22,7 +22,7 @@ import {
   type Owner,
   type StoredIndex,
 } from "../../lib/assistantStorage";
-import { isOwner, readIndex } from "./storedIndex";
+import { isOwner, readIndex, storedSets } from "./storedIndex";
 import {
   amountOf,
   coverageOf,
@@ -139,14 +139,7 @@ function isChosen(v: unknown): v is ChosenEntry {
 }
 
 /** The stored chosen sets, newest first; none when missing, unreadable or refused. */
-function readSets(): ChosenEntry[] {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(SETS_KEY) || "[]");
-    return Array.isArray(raw) ? raw.filter(isChosen) : [];
-  } catch {
-    return [];
-  }
-}
+const readSets = (): ChosenEntry[] => storedSets().filter(isChosen);
 
 function writeSets(entries: ChosenEntry[]): void {
   try {

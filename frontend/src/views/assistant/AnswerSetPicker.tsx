@@ -31,7 +31,7 @@ import { useScopedRead } from "./useScopedRead";
  * this browser, and "Use default" forgets it. Until both reads answer, or after one failed,
  * nothing is chosen: an ask then sends no set, and the server reads the home's default set.
  * Against a server a release behind, which reads the home alone, the popover offers the home
- * alone. Not the header's namespace switcher (components/NamespacePicker.tsx).
+ * alone.
  */
 export function AnswerSetPicker({ home }: { home: string }) {
   const org = useStore((s) => s.identity?.org ?? "");

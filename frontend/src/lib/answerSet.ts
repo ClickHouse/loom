@@ -5,6 +5,7 @@ import type { MyNamespaceEntry } from "../api";
 import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT } from "./answerSetWords";
 import { looksRepeated } from "./collections";
 import { ApiError } from "./errors";
+import { isCollectionName } from "./namespace";
 
 export interface PickerGroup {
   label: "Collections" | "Personal and working namespaces";
@@ -23,24 +24,34 @@ const titleOf = (name: string, titles: ReadonlyMap<string, string>): string => t
 
 /** The namespaces `mine` reads, active rows only, in two groups: collections, and every
  *  other kind (or none). Each is sorted by its title (`titlesOf(mine)`) then its name;
- *  `home` is left out, since an answer always reads it, and an empty group is dropped. */
+ *  `home` is left out, since an answer always reads it, and an empty group is dropped.
+ *  `unlisted`: names `mine` does not list (stored members the Answers tab still shows),
+ *  each after the listed ones of its kind (`isCollectionName`), in their order. */
 export function pickerGroups(
   mine: readonly MyNamespaceEntry[],
   home: string,
   titles: ReadonlyMap<string, string>,
+  unlisted: readonly string[] = [],
 ): PickerGroup[] {
-  const seen = new Set<string>();
+  const seen = new Set<string>([home]);
   const collections: string[] = [];
   const others: string[] = [];
   for (const m of mine) {
-    if (m.status === "pending" || m.namespace === home || seen.has(m.namespace)) continue;
+    if (m.status === "pending" || seen.has(m.namespace)) continue;
     seen.add(m.namespace);
     (m.kind === "collection" ? collections : others).push(m.namespace);
   }
   const byTitle = (a: string, b: string) => titleOf(a, titles).localeCompare(titleOf(b, titles)) || a.localeCompare(b);
+  collections.sort(byTitle);
+  others.sort(byTitle);
+  for (const n of unlisted) {
+    if (seen.has(n)) continue;
+    seen.add(n);
+    (isCollectionName(n) ? collections : others).push(n);
+  }
   const groups: PickerGroup[] = [
-    { label: "Collections", names: collections.sort(byTitle) },
-    { label: "Personal and working namespaces", names: others.sort(byTitle) },
+    { label: "Collections", names: collections },
+    { label: "Personal and working namespaces", names: others },
   ];
   return groups.filter((g) => g.names.length > 0);
 }

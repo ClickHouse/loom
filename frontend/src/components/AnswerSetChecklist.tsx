@@ -17,10 +17,11 @@ const FILTER_FROM = 8;
  * The namespaces an answer may read besides its home one, as checkboxes in their groups
  * (`pickerGroups`), each named by its title (`titles`, from `titlesOf`) as the Library names
  * it, in a list of fixed height that scrolls, so a reader of hundreds of namespaces never
- * grows the page; a filter field above a list of more than FILTER_FROM names. Once `chosen`
- * reaches `limit`, the home counted, every unchecked box is disabled under the limit's line,
- * and a checked one still clears. `unlisted`: names marked as not among the reader's
- * namespaces. `before`: rows above the groups (the picker's home row).
+ * grows the page, with 4 px of room inside it for a checkbox's focus ring; a filter field
+ * above a list of more than FILTER_FROM names. Once `chosen` reaches `limit`, the home
+ * counted, every unchecked box is disabled under the limit's line, and a checked one still
+ * clears. `unlisted`: names marked as not among the reader's namespaces. `before`: rows
+ * above the groups (the picker's home row).
  */
 export function AnswerSetChecklist({
   groups,
@@ -62,7 +63,7 @@ export function AnswerSetChecklist({
       {labels.size > FILTER_FROM && (
         <TextField id={`${id}-filter`} label={ANSWER_SET_FILTER} value={q} onChange={setQ} />
       )}
-      <div className="max-h-64 space-y-3 overflow-y-auto">
+      <div className="max-h-64 space-y-3 overflow-y-auto p-1">
         {before}
         {shown.map((g) => (
           <fieldset key={g.label} className="m-0 min-w-0 space-y-1 border-0 p-0">

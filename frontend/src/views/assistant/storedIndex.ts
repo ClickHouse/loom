@@ -55,9 +55,9 @@ export function readIndex(): StoredIndex {
   return { entries: [], tombstones: {} };
 }
 
-/** The stored chosen sets (./conversations.ts reads them), unchecked; none when missing,
+/** The stored chosen sets (./conversations.ts checks each), unchecked; none when missing,
  *  unreadable or refused. */
-function storedSets(): unknown[] {
+export function storedSets(): unknown[] {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(SETS_KEY) || "[]");
     return Array.isArray(raw) ? raw : [];
