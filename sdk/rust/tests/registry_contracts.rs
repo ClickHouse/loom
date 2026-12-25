@@ -17924,6 +17924,11 @@ fn code_symbol() {
         "code.symbol:summary"
     );
     assert_eq!(
+        encoded["edit_budget"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.symbol:edit_budget"
+    );
+    assert_eq!(
         encoded["edit_targets"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.symbol:edit_targets"
@@ -18097,6 +18102,11 @@ fn code_edit_context() {
         encoded["summary"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.edit_context:summary"
+    );
+    assert_eq!(
+        encoded["edit_budget"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.edit_context:edit_budget"
     );
     assert_eq!(
         encoded["edit_targets"],

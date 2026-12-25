@@ -2110,16 +2110,15 @@ export interface CodeEditContextInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Name, path:symbol, path:line, or file with clues. */
+  /** Name, path:symbol, path:line or clue file. */
   name?: string;
-  /** Text fragments or exact declarations. */
+  /** Literal fragments. */
   clues?: string[];
-  /** Exact names or locations. */
   names?: string[];
-  /** Set false after reading extra bodies. */
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
+  /** Estimated tokens. */
   token_budget?: number;
   include_per_item?: boolean | "own" | null;
 }
@@ -2219,6 +2218,7 @@ export interface CodeSymbolOutput {
   neighbour_tokens?: number;
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
+  edit_budget?: Record<string, unknown>;
   edit_targets?: CodeEditContextTarget[];
   at_commit?: Record<string, unknown>;
   names_not_read?: string[];
@@ -3013,13 +3013,14 @@ export interface CodeReadInput {
   consumer?: string;
   ranges?: string[] | Array<CodeReadRangeInput | string> | number[][];
   path?: string | null;
+  expected_commit?: string;
   start_line?: number | null;
   end_line?: number | null;
-  /** Path prefix to read as one bundle ('' = whole repository); not with path or ranges. */
+  /** Read one bundle ('' = repository). */
   prefix?: string | null;
-  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
+  /** Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
   token_budget?: number | null;
-  /** With prefix: token counts per child directory and whether the bundle fits, no source. */
+  /** Bundle fit and tokens per child directory. */
   count_only?: boolean;
   include_per_item?: boolean | "own" | null;
 }

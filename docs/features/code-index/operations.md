@@ -261,6 +261,33 @@ expression can recover source from its qualified argument. It reports
 `resolved_by: file_argument` for a named file or `repository_argument` for a
 repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
+
+For one `name` or `clues` lookup, a positive `token_budget` counts the entire
+operation result as compact JSON, estimated at four characters per token.
+For example, request `{"name":"src/cart.py:80","token_budget":600}`.
+The default of zero keeps the ordinary answer. The estimate covers the result
+before transport metadata. An explicit lower `reply_chars` also limits the
+estimate. The transport can still cut a reply under its own ceiling.
+
+For a single complete definition with an indexed revision, a
+`granularity: window` body contains whole source lines around the resolved
+line, verified clue or declaration. Its `start_line` and `end_line` identify
+the delivered lines. `edit_budget.omitted_lines` lists the remaining inclusive
+line pairs. To continue, call `code.read` with the definition's `path`, those
+pairs as `ranges` and `edit_budget.indexed_commit` as `expected_commit`.
+The read refuses a mismatched or unavailable file revision. Resolve the edit
+again if the file changed. The check applies to each requested range and
+cannot be used with a prefix bundle.
+
+The window keeps up to three lines on each side before spending the rest on
+test examples, tests, callers, callees, related source, lessons and descriptions.
+Each list contributes up to eight rows in retrieval order when space is tight.
+`edit_budget.omitted` counts withheld rows or blocks. Remaining room expands
+the window. An ambiguous result, several definitions or a body without a
+verified extent cannot be cut to a single window. If required evidence exceeds
+the allowance, the error gives the estimate for a sufficient budget. Narrow
+the request or raise both limits as needed.
+
 When direct examples are absent, edit context can show tests that reach the
 definition through one indexed caller. Such examples carry `evidence:
 indirect_call` and a `via` source location. Loom ranks at most 50 candidate call
@@ -362,7 +389,7 @@ the 256 names a response lists.
   reads past it are listed in `names_not_read` with the others. Caller lessons and read
   sources are not counted (`include_related_source: false` leaves the read sources out),
   and every read up to the bound still runs. A `names` batch takes `token_budget` the
-  same way; with `name` or `clues` it is refused. A name past the cut that shares a kept
+  same way. A name past the cut that shares a kept
   name's read and has no candidates is answered with that read's definitions; the other
   names past the cut are listed in `names_not_read`.
 

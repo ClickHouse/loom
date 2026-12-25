@@ -437,6 +437,7 @@ async def _symbol_bodies(
     head: list[dict[str, Any]],
     *,
     expected_commit: str | None = None,
+    revisions: dict[str, str] | None = None,
     sent: SentLookup | None = None,
 ) -> list[tuple[str, list[dict[str, Any]], str, str]]:
     """Complete bodies by default; explicitly capped large containers use outlines. A
@@ -452,7 +453,7 @@ async def _symbol_bodies(
             )
         if input.include_body:
             if not input.token_budget or not _is_large_container(r):
-                if expected_commit is None:
+                if expected_commit is None and revisions is None:
                     text = await symbol_body(repo, org, ns, r)
                 else:
                     row = {
@@ -460,7 +461,14 @@ async def _symbol_bodies(
                         "_extent_commit": r.get("extent_commit") or r.get("indexed_commit"),
                         "_tier_ids": r.get("tier_ids"),
                     }
-                    text = await symbol_body(repo, org, ns, row, expected_commit=expected_commit)
+                    if revisions is None:
+                        text = await symbol_body(
+                            repo, org, ns, row, expected_commit=expected_commit
+                        )
+                    else:
+                        text = await symbol_body(
+                            repo, org, ns, row, expected_commit=expected_commit, revisions=revisions
+                        )
                 if text:
                     return text, [], "", "unit"
             if expected_commit is None and _is_large_container(r):
@@ -918,13 +926,20 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
     elif not input.name and not input.clues:
         raise ValidationError("code.edit_context requires a name or literal clues")
-    elif input.token_budget:
-        raise ValidationError(
-            "code.edit_context token_budget caps the answer of a diff or names; send one of them"
-        )
     if input.at_commit:
-        return await _edit_context_at_commit(input)
-    return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
+        answer = await _edit_context_at_commit(input)
+    elif input.names:
+        return await _batched_edit_context(input)
+    else:
+        answer = await _single_edit_context(input)
+    if input.token_budget and not input.names:
+        from server.code.app.symbol.edit_budget import pack_edit
+
+        budget = input.token_budget
+        if input.reply_chars:
+            budget = min(budget, max(1, (input.reply_chars - 3) // 4))
+        return pack_edit(answer, input.name, budget)
+    return answer
 
 
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -1163,7 +1178,9 @@ async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
         started = time.monotonic()
         target = await locate_edit_target(input)
         if target.declarations:
-            return await _batched_edit_context(input, located=target, started=started)
+            return await _batched_edit_context(
+                input.model_copy(update={"token_budget": 0}), located=target, started=started
+            )
     else:
         target = EditTarget(name=input.name)
     return await _edit_context_for_target(input, target)
@@ -1205,6 +1222,7 @@ async def _edit_context_for_target(
         match_witnesses=target.matches,
         related_test_names=related_test_names,
         standalone_edit=not in_batch,
+        budget_edit=bool(input.token_budget and not in_batch),
         include_related_source=input.include_related_source,
     )
     if target.picked_by:
@@ -1625,6 +1643,21 @@ def _shared_read_key(target: EditTarget) -> str:
     return repr((_parse_location(target.name) is not None, rest))
 
 
+def _edit_proof(
+    revisions: dict[str, str] | None, served: list[Any], matches: list[dict[str, Any]] | None
+) -> dict[str, Any]:
+    if revisions is None or len(served) != 1:
+        return {}
+    unit = served[0]
+    proof: dict[str, Any] = {"indexed_commit": revisions.get(unit.unit_id, "")}
+    if matches:
+        for match in matches:
+            if _matches_source(unit, [match]):
+                proof["match_line"] = match["line"]
+                break
+    return proof
+
+
 def _matches_source(unit: Any, matches: list[dict[str, Any]]) -> bool:
     """A resolved span must contain a literal match at its original source line."""
     lines = unit.body.split("\n")
@@ -1762,6 +1795,7 @@ async def handle_code_symbol(
     match_witnesses: list[dict[str, Any]] | None = None,
     related_test_names: tuple[str, ...] = (),
     standalone_edit: bool = False,
+    budget_edit: bool = False,
     include_related_source: bool = True,
 ) -> CodeSymbolOutput:
     require_code_intel()
@@ -1809,10 +1843,18 @@ async def handle_code_symbol(
         started=started,
         sent=sent,
     )
+    revisions: dict[str, str] | None = {} if budget_edit else None
     try:
         with code_span("symbol.bodies", results=len(head)):
             bodies = await _symbol_bodies(
-                repo, org, ns, input, head, expected_commit=expected_commit, sent=sent
+                repo,
+                org,
+                ns,
+                input,
+                head,
+                expected_commit=expected_commit,
+                sent=sent,
+                revisions=revisions,
             )
         hashes = await legs.hashes
         units = [_unit_with_body(r, b, hashes) for r, b in zip(head, bodies, strict=True)]
@@ -1898,24 +1940,7 @@ async def handle_code_symbol(
         tokens,
         started,
         op_name=op_name,
-        args=answer_args(
-            input,
-            "pr_number",
-            "uses_brief",
-            "uses",
-            "at_commit",
-            test_examples_only=(
-                True if input.include_examples and input.test_examples_only else None
-            ),
-            example_context_lines=(
-                (input.example_context_lines or None) if input.include_examples else None
-            ),
-            near_paths_n=len(input.near_paths) or None,
-            picked_by=picked_by or None,
-            shape=shape or None,
-            lead=False if not input.lead else None,
-            lead_unread=code_lead.unread_of(lead_rows) or None,
-        ),
+        args=_symbol_args(input, picked_by, shape, code_lead.unread_of(lead_rows)),
     )
     set_code_span_attributes(
         route=route,
@@ -1931,6 +1956,7 @@ async def handle_code_symbol(
     return CodeSymbolOutput(
         lead=lead,
         definitions=budgeted,
+        edit_budget=_edit_proof(revisions, budgeted, match_witnesses),
         read_sources=read_sources or None,
         lessons_left_out=lessons_left_out,
         ambiguous=ambiguous,
@@ -1978,6 +2004,25 @@ def _served_shape(input: CodeSymbolInput, brief: dict[str, Any]) -> str:
     if input.near_paths or input.pr_number:
         return "ranked"
     return "uses_brief" if brief else ""
+
+
+def _symbol_args(input: CodeSymbolInput, picked_by: str, shape: str, unread: Any) -> dict[str, Any]:
+    return answer_args(
+        input,
+        "pr_number",
+        "uses_brief",
+        "uses",
+        "at_commit",
+        test_examples_only=(True if input.include_examples and input.test_examples_only else None),
+        example_context_lines=(
+            (input.example_context_lines or None) if input.include_examples else None
+        ),
+        near_paths_n=len(input.near_paths) or None,
+        picked_by=picked_by or None,
+        shape=shape or None,
+        lead=False if not input.lead else None,
+        lead_unread=unread or None,
+    )
 
 
 def _symbol_trace(
