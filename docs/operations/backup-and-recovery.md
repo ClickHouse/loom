@@ -718,7 +718,8 @@ loom restore-carry apply --file <file> --point <the time the backup started> --b
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
 as usual once the apply exits 0, or exits 3 with nothing failed, each erasure it names
-sent again, each key it leaves deleted where its writer deleted it, and each grant it
+sent again (one whose user the copy ties other spellings only after
+[its own steps](#when-the-copy-ties-a-user-other-spellings)), each key it leaves deleted where its writer deleted it, and each grant it
 names ended or given an expiry ([below](#a-backup-from-before-a-delete)).
 
 Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
@@ -1940,10 +1941,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   such an erasure that is not carried says how many of the pinned emails the copy's
   directory does not tie to the user as verified. The file holds only their hashes: ask
   the user which emails they verified after the backup, and verify those for the user
-  again before either runs, on a server started with `LOOM_ERASURE_RECOVERY_ENABLED=false`
-  until they are, so its recovery worker resumes no saga first. Its steps and its census
-  read the user's other spellings from the copy's directory, as they do in the store: the
-  file's `spelling_hashes` are the hashes of every spelling the store's directory tied to
+  again before either runs, on a server with its workers off
+  (`LOOM_BACKGROUND_WORKERS=off`) at an address no other client is configured for. The
+  saga's steps and its census read the user's other spellings from the copy's directory, as
+  they do in the store: the file's `spelling_hashes` are the hashes of every spelling the store's directory tied to
   the user when the saga first ran, the user id and an email the account only claims
   among them, pinned before any step that unties them in the directory
   (`personal.retire`). When the copy's directory does not tie one of them to the user, such as an
@@ -1954,23 +1955,15 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   in the copy would delete the rows filed under it, which the store kept. Either way the entry is not carried, dry run
   included, whatever the copy holds under those spellings: the apply runs no step, writes
   nothing for it and exits 3, and its line says how many spellings the copy's directory
-  does not tie and how many only it ties, naming none. The file holds only their hashes:
-  find the missing ones in the store's directory or ask the user. Then, with
-  `LOOM_ERASURE_RECOVERY_ENABLED=false` on any server started on the copy, make there the
-  change the store's directory took since the backup: `loom sso link --email <address>`
-  puts that address in place of the account's email, `person.alias_add` and
-  `person.alias_remove` change an alias, and `loom claim-release` releases the account.
-  `loom sso unlink` unties nothing: it ends the address's sign-ins, and the account keeps
-  the email. Stop the server and run the apply again: it carries the erasure once the copy
-  ties the same spellings as the file, and refuses it until then. An `erasure.request` sent
-  instead has no such check and deletes by the spellings the copy's directory ties when it
-  runs, so send it only where those are the ones to delete by. A line not carried for another
-  reason says how many spellings of each kind a run in the copy misses or deletes by. A
+  does not tie and how many only it ties, naming none. Put the copy's directory right by
+  [the steps below](#when-the-copy-ties-a-user-other-spellings) and run the apply again,
+  before any `erasure.request` for that user. A line not carried for another reason says how many spellings of each kind a run in the copy misses or deletes by. A
   line that names none, from a saga of an older build that pinned none, or one an older
   build began and this build resumed after its `personal.retire` ran, when the directory
   no longer tied those spellings, runs by the copy's directory as it is: it may leave what
   the saga deleted under a spelling tied after the backup, and delete what the store kept
-  under one untied since. The line of an erasure whose request is older than the file's
+  under one untied since. Where that directory ties the user more than the user id, the
+  line of the dry run and of the apply says how many more. The line of an erasure whose request is older than the file's
   window (below) carries no pin and says none. A namespace erasure also deletes the rows other namespaces hold labelled with
   the erased name, those its request found its requester may delete: the line's
   `label_reach` is that plan (`org` for every such row, else the namespaces with the label
@@ -2073,7 +2066,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   refusals named it: its deletes are not carried. It then exits 3 once
   nothing failed: start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on
   an address no client is configured for, send `erasure.request` for the user, namespace
-  or session of each one named, stop it, and start the deployment as usual. A copy taken
+  or session of each one named, stop it, and start the deployment as usual. One whose user
+  the copy ties other spellings takes
+  [its own steps](#when-the-copy-ties-a-user-other-spellings) first. A copy taken
   before its deployment recorded an id records none, or another once a start records one:
   check it is this deployment's and pass `--other-deployment`.
 
@@ -2181,8 +2176,9 @@ store does, the label entries and removals that row carries, which its `memory.r
 takes too, the redaction's time and the store's mark as it is (its `memory.redact` row names
 the reason and the actor, split by the actor the store's row names, the row of the same
 call for a profile version the call marked; two calls that redacted versions of one memory
-in one second mark them with one time, and each version takes the row of its own call, or
-none when that call stopped before it wrote one; a mark whose call the audit log no longer holds
+in one second mark them with one time, and each version takes the row of its own call. When
+that call stopped before it wrote one, it takes that of another call that named the version
+in that second, or none; a mark whose call the audit log no longer holds
 is split at its one separator, or kept whole as the reason when it
 holds more, with no actor), naming in its trace the record schemas of the
 version's typed records and the shared copies of its key the file names, with the store's
@@ -2324,6 +2320,59 @@ skipped, the copy holding no such key or holding it deleted already, is not in i
 neither is an erasure the copy's ledger no longer keeps, but for a session's, whose
 completion the apply's run wrote to the copy's audit log. To restore a backup from before
 an earlier restore, apply the earlier restore's file first, then the later one.
+
+### When the copy ties a user other spellings
+
+The apply does not carry a user's erasure when the copy's directory ties the user other
+spellings than the store's did when the saga ran. Its line counts the spellings only the
+store tied and those only the copy ties, and names none: the file holds their hashes
+alone. An `erasure.request` sent for the user has no such check. It deletes by the
+spellings the copy ties when it runs, so while the copy ties one more, it deletes rows the
+store kept. With every server and worker still stopped, as for the apply:
+
+1. Find the account that differs. A user's spellings are the user id and, of each active
+   account whose owner or email is that id, the owner and the email, verified or not. A
+   person's verified alias is not one. This lists them in the copy; compare it with the
+   store, or ask the user which email the account had:
+
+   ```sql
+   SELECT namespace, owner_email, contact_email FROM loom.namespaces FINAL
+   WHERE org = '<org>' AND ifNull(active, true) AND contact_email != ''
+     AND (lower(owner_email) = lower('<user id>') OR lower(contact_email) = lower('<user id>'))
+   ```
+
+2. Make the store's change to that account in the copy. When the store had given it the
+   email it tied, in place of the copy's or of none, link that one, without `--apply`
+   first for a dry run. The command takes an active password account, with single sign-on
+   on in its settings (`LOOM_OAUTH_LOGIN_PROVIDER=oidc`):
+
+   ```bash
+   loom sso link --email <the email the store tied> --org <org> --namespace <namespace> --apply
+   ```
+
+   When the store had released the account or deleted its namespace, release it:
+
+   ```bash
+   loom claim-release --org <org> --namespace <namespace>
+   ```
+
+   `loom sso unlink` does not untie an email: it ends the address's sign-ins, and the
+   account keeps it.
+
+3. Run the apply again. Once both tie the same spellings it carries the erasure, or its
+   line gives another reason that it does not and what to send.
+
+4. When the line counts only spellings the copy does not tie, and the copy holds no
+   account to tie them to, as when the account was made after the backup, the apply cannot
+   carry the erasure. Send it again in the copy: start the server with its workers off
+   (`LOOM_BACKGROUND_WORKERS=off`) at an address no client is configured for, send
+   `erasure.request` for the user, and another with each missing spelling as its
+   `user_id`, and stop it. Each deletes every row of its scope that the copy holds, those
+   written since the erasure too. The apply still names the erasure when it is run again.
+
+A record that pins no spellings, from an older build's saga, is carried by the copy's
+directory as it is, and its line counts the spellings the copy ties beside the user id. Take
+steps 1 and 2 before `--apply` when the store tied others.
 
 ## Governance journal store
 

@@ -828,8 +828,15 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
         extra = "the copy's directory ties to the user spellings the store's did not when "
         assert (missing in rerun, extra in rerun) == (late or replaced, untied), rerun
         assert ": not carried: the copy's directory " in rerun, rerun
-        assert "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in rerun, rerun
+        assert restore_carry.SPELLINGS_DOC in rerun, rerun
         assert email not in out and handle not in out, out
+        if late:
+            # The guide's last step: a request for the user misses the email's rows, and
+            # one with the email as its user id deletes them.
+            for scope, kept in ((handle, 1), (email, 0)):
+                again = await o.call("erasure.request", erased | {"scope_value": scope})
+                assert again["status"] == "completed", again
+                assert _count(ch_client, misses, o.org, a=email) == kept
         if untied:
             # An unlink ends the email's sign-ins alone: the account still ties it.
             home = str(account["namespace"])

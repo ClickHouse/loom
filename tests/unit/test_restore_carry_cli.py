@@ -2010,8 +2010,12 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     The copy's directory may also tie one the store's no longer did when the saga ran, an
     email unlinked from the user since the backup: a run in the copy would delete the rows
     under it, which the store kept. That entry is not carried either, and its line counts
-    the extra spellings. Each such line says to put the copy's directory right and run the
-    apply again, which carries the erasure once both tie the same."""
+    the extra spellings. Each such line says to put the copy's directory right, by the
+    guide's steps, with every process stopped, and run the apply again, which carries the
+    erasure once both tie the same. The run's last line says so too, and not to send
+    `erasure.request` for it, which would delete what the store kept. The line of one that
+    pins none counts the spellings its run takes beside the user id."""
+    from server.core.paths import REPO_ROOT
     from server.erasure.app.saga_steps import pinned_spelling_hashes
 
     first = (POINT - timedelta(minutes=2)).replace(tzinfo=None)
@@ -2021,20 +2025,34 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     end = POINT + timedelta(minutes=4)
     pinned = sorted(person_hash("o", "form", s) for s in ("u1", "u1@acme.com"))
     untied = "not carried: the copy's directory does not tie to the user 1 of the spellings"
+    guide, _, anchor = restore_carry.SPELLINGS_DOC.partition("#")
+    titles = [x for x in (REPO_ROOT / guide).read_text().splitlines() if x.startswith("### ")]
+    assert anchor in {t.removeprefix("### ").lower().replace(" ", "-") for t in titles}
+    ended: list[str] = []
 
     def applied(entry: dict[str, Any], *, apply: bool = True, rc: int = 0) -> str:
         copy.issued.clear()
         copy.census_spellings.clear()
         assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch, backup_end=end) == rc
-        return capsys.readouterr().out
+        captured = capsys.readouterr()
+        ended[:] = [captured.err]
+        return captured.out
+
+    def put_right_first(out: str) -> bool:
+        """The line and the run's last one send the operator to the guide's steps before
+        any request."""
+        assert "with every server and worker still stopped" in out, out
+        assert "then run the apply again, which checks it again" in out, out
+        assert "1 erasures are not carried since the copy's directory ties" in ended[0], ended
+        assert "send `erasure.request` for each one named" not in ended[0], ended
+        return restore_carry.SPELLINGS_DOC in out and restore_carry.SPELLINGS_DOC in ended[0]
 
     # Completed after the backup, and 70 seconds into it, whose census would decide.
     after = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
     for entry in (after, _erasure(POINT + timedelta(seconds=70))):
         for apply in (False, True):
             out = applied(entry | {"spelling_hashes": pinned}, apply=apply, rc=3)
-            assert untied in out and "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in out, out
-            assert "then run the apply again" in out and "sso unlink" not in out, out
+            assert untied in out and put_right_first(out), out
             assert "u1@acme.com" not in out
             assert (copy.issued, copy.census_spellings) == ([], [])
     # The copy's directory ties the email, in another case: carried, its row keeping the pin.
@@ -2045,13 +2063,11 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     # Only the user id was pinned: the email, unlinked in the store since, is extra here.
     own, moved = [person_hash("o", "form", "u1")], "u1@other.example"
     extra = "the copy's directory ties to the user spellings the store's did not when its saga ran"
-    again = "then run the apply again, which carries the erasure once both tie the same"
     for entry in (after, _erasure(POINT + timedelta(seconds=70))):
         for apply in (False, True):
             out = applied(entry | {"spelling_hashes": own}, apply=apply, rc=3)
             assert f"not carried: {extra} (1, " in out and "untie the extra ones" in out, out
-            assert "`LOOM_ERASURE_RECOVERY_ENABLED=false`" in out and "tie the missing" not in out
-            assert again in out and "`loom sso unlink` does not" in out, out
+            assert put_right_first(out) and "tie the missing" not in out, out
             assert "acme.com" not in out.lower()
             assert (copy.issued, copy.census_spellings) == ([], [])
     # Untied here as in the store, the apply run again carries it.
@@ -2063,10 +2079,19 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     assert untied in out and extra in out and copy.issued == [], out
     assert "tie the missing ones to the user again and untie the extra ones" in out, out
     copy.tied.clear()
-    # A line that pins none, an older build's saga's, runs by the copy's directory.
-    applied(after)
+    # A line that pins none, an older build's saga's, runs by the copy's directory: where
+    # it ties an email too, the line says that its rows go, before the run and after it.
+    assert ": issued, residue 0\n" in applied(after)
     ((_, kwargs),) = copy.issued
     assert pinned_spelling_hashes(kwargs["row"]) is None
+    copy.tied["u1"] = [moved]
+    for apply, status in ((False, "would issue"), (True, "issued, residue 0")):
+        out = applied(after, apply=apply)
+        assert f": {status}; the record pins none of the spellings its saga found" in out, out
+        assert "beside the user id (1): check that the store's tied the same" in out, out
+        assert restore_carry.SPELLINGS_DOC in out and moved not in out, out
+        assert ended == [""]
+    copy.tied.clear()
     # Not carried as an earlier run's: the line says what a run in the copy misses.
     trusted.append(_ledger("completed", ["memory.tombstone"]) | {"completed_at": first})
     later = _erasure(POINT + timedelta(minutes=6))
@@ -2080,6 +2105,10 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     assert "not carried: the copy holds the completed row of an earlier run of it" in out
     assert "the store's did not when its saga ran (1), whose rows a run in the copy deletes" in out
     assert "untie the extra ones" in out and moved not in out, out
+    # ... or, where the record pins none, takes by the copy's directory.
+    out = applied(later, rc=3)
+    assert "not carried: the copy holds the completed row of an earlier run of it" in out
+    assert "the record pins none of the spellings" in out and moved not in out, out
 
 
 @pytest.mark.parametrize("resumed", [True, False])
@@ -6031,7 +6060,8 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
     of the call whose text it holds, its hash's when two calls hold the same. Calls whose
     actors both end the text are told apart so too, and an actor cut to the mark's length
     is matched as cut. A version two calls named in the second holds the later one's mark
-    and takes its row. A version whose own call stopped before its row takes none: not
+    and takes its row, and a copy the earlier one scrubbed, whose text is on no other
+    version since, the earlier one's. A version whose own call stopped before its row takes none: not
     another key's, nor another version's of its own key though that call's actor ends its
     text too, nor one from before its mark."""
     from server.memory.domain.expire_reasons import (
@@ -6057,7 +6087,7 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         row = {"org": "o", "namespace": "ns1", "event_type": "memory.redact"}
         calls.append(json.dumps(row | {"ts": ts, "actor": "x", "subject": json.dumps(subject)}))
 
-    ids = [str(uuid.UUID(int=n)) for n in range(1, 9)]
+    ids = [str(uuid.UUID(int=n)) for n in range(1, 11)]
     # k1: the later call's row lands first, and each call scrubbed a copy.
     version("k1", ids[0], 1, "first|alice", "a")
     version("k1", ids[0], 2, "second|team|bob", "b")
@@ -6077,9 +6107,11 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
     version("k3", ids[2], 3, "leak|alice", "b")
     call(ids[2], 1, "alice", f"{second}.100")
     call(ids[2], 2, "alice", f"{second}.600")
-    # k4: version 1, named by two calls, the later of which marked it again.
+    # k4: version 1, named by two calls, the later of which marked it again; each scrubbed
+    # a copy of its text.
     version("k4", ids[3], 1, "late|team|bob")
     version("k4", ids[3], 2, "late|team|bob")
+    version("k4", ids[3], 3, "early|alice")
     call(ids[3], 1, "alice", f"{second}.100")
     call(ids[3], 1, "team|bob", f"{second}.700")
     # k5: an actor longer than the mark keeps.
@@ -6096,6 +6128,14 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
     version("k8", ids[7], 1, "first|team|bob", "a")
     version("k8", ids[7], 2, "second|bob", "b")
     call(ids[7], 2, "bob", f"{second}.300")
+    # k9: as k4, both calls by one actor. k10: the later call stopped before its row.
+    version("k9", ids[8], 1, "late|alice")
+    version("k9", ids[8], 2, "early|alice")
+    call(ids[8], 1, "alice", f"{second}.100")
+    call(ids[8], 1, "alice", f"{second}.700")
+    version("k10", ids[9], 1, "late|bob")
+    version("k10", ids[9], 2, "early|alice")
+    call(ids[9], 1, "alice", f"{second}.100")
 
     sql = restore_carry._REDACTIONS.format(
         served=SERVED_VALUE,
@@ -6133,6 +6173,7 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         ("k3", 3): ("00.6", "leak", "alice"),
         ("k4", 1): ("00.7", "late", "team|bob"),
         ("k4", 2): ("00.7", "late", "team|bob"),
+        ("k4", 3): ("00.1", "early", "alice"),
         ("k5", 1): ("00.1", "a", "alice"),
         ("k5", 2): ("00.2", "b", long),
         ("k5", 3): ("00.2", "b", long),
@@ -6140,6 +6181,10 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         ("k7", 1): ("", "again", "alice"),
         ("k8", 1): ("", "first|team|bob", ""),
         ("k8", 2): ("00.3", "second", "bob"),
+        ("k9", 1): ("00.1", "late", "alice"),
+        ("k9", 2): ("00.1", "early", "alice"),
+        ("k10", 1): ("00.1", "late", "bob"),
+        ("k10", 2): ("00.1", "early", "alice"),
     }
 
 
