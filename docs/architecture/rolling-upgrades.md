@@ -19813,6 +19813,7 @@ in ClickHouse as before.
      needs no step: a request filed about a page stays readable and resolvable.
      `tests/unit/test_knowledge_reports.py`, `tests/unit/test_removal_requests.py` and
      `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 823. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
