@@ -969,6 +969,10 @@ store and `Session`) read back their own rows through it too, and warn with
 another user, than they read, which the default `warnings` filter shows once for each
 message and call site
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with
+`loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each
+row the answer kept outside that scope, and warns as the stores do with
+`loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`.
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 

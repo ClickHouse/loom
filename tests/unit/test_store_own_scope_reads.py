@@ -221,7 +221,11 @@ _TS_READ = re.compile(
     r'([\w.]+)\.(?:call|callRaw|callWithResponse|automaticRead)\(\s*"([a-z_.]+)",\s*'
     r"(\{[^{}]*?\.\.\.this\.perItem\(\))?"
 )
-_TS_TYPED_READ = re.compile(r"\.(?:recall|contextPack|ask)\(")
+# The Agent's typed reads, and the client's group reads (`client.memory.get(...)`).
+_TS_TYPED_READ = re.compile(
+    r"\.(?:recall|contextPack|ask"
+    r"|(?:memory|knowledge|conversation)\s*\.\s*(?:get|list|search|bulkGet|keys|threads))\("
+)
 
 JAVA = [
     ROOT / "sdk/java/src/main/java/com/clickhouse/loom/ConversationWindow.java",
@@ -296,9 +300,11 @@ def test_the_n8n_and_java_scans_see_every_unmarked_read() -> None:
             'this.reads.reader.call("memory.list", { ...this.perItem(), limit: 1 }, s);\n'
             'this.agent.call("memory.get", { memory_key: k }, s);\n'
             'this.reads.reader.call(\n  "memory.get",\n  { memory_key: k, ...this.perItem() });\n'
-            'this.agent.call("memory.set", {}); this.agent.recall("q");'
+            'this.agent.call("memory.set", {}); this.agent.recall("q");\n'
+            "this.agent.client.memory\n  .get({ memory_key: k }); this.agent.client.memory.set({});"
         )
     ) == [
+        ("", "-", False),
         ("", "-", False),
         ("this.agent", "memory.get", False),
         ("this.reads.reader", "memory.get", True),
@@ -567,3 +573,31 @@ def test_a_save_kept_where_the_store_does_not_read_warns() -> None:
     alice = {"withheld": _withheld("support", "alice")}
     assert _kept_saves(alice, {"written": [alice]}, "alice") == ["LoomStore"]
     assert _kept_saves(person, {"written": [person]}, "-") == ["LoomStore"]
+
+
+def test_a_kept_warning_raised_as_an_error_loses_no_turn_and_resends_no_flush() -> None:
+    kept = {"withheld": _withheld()}
+    agent, sent = _agent(
+        "own", {"conversation.append": kept, "memory.set_from_messages": {"written": [kept]}}
+    )
+    turn = {"role": "user", "content": "hi"}
+
+    async def go() -> None:
+        session = agent.session("thread-1", flush_every=0)
+        with pytest.raises(LoomKeptWriteWarning):
+            await session.append(turn)
+        assert (session.transcript_stored, session.buffered) == (True, [turn])
+        with pytest.raises(LoomKeptWriteWarning):
+            await session.flush()
+        assert session.buffered == []
+        assert await session.flush() is None
+        await agent.close()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LoomKeptWriteWarning)
+        asyncio.run(go())
+    assert [op for op, _, _ in sent] == [
+        "conversation.create",
+        "conversation.append",
+        "memory.set_from_messages",
+    ]

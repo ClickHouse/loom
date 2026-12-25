@@ -74,11 +74,16 @@ const OWN_SCOPE_READS = [
 
 const source = (file: string) => readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
 
-// The ops a source reads its own scope with through a plain call, which sends no mark.
-const plainReads = (text: string) =>
-  [...text.matchAll(/\.(?:call|callRaw|callWithResponse)\(\s*"([a-z_.]+)"/g)]
+// The ops a source reads its own scope with through a plain call or a typed group read
+// (`client.memory.get(...)`), neither of which sends a mark.
+const plainReads = (text: string) => [
+  ...[...text.matchAll(/\.(?:call|callRaw|callWithResponse)\(\s*"([a-z_.]+)"/g)]
     .map((m) => m[1])
-    .filter((op) => OWN_SCOPE_READS.includes(op));
+    .filter((op) => OWN_SCOPE_READS.includes(op)),
+  ...[...text.matchAll(/\.(memory|knowledge|conversation)\s*\.\s*(get|list|search|bulkGet|keys|threads)\(/g)].map(
+    (m) => `${m[1]}.${m[2].replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`,
+  ),
+];
 
 describe("the stores' own reads", () => {
   it.each(SOURCES)("%s reads its own scope unmarked only where a model or person chooses the read", (file) => {
@@ -91,9 +96,10 @@ describe("the stores' own reads", () => {
     expect(SOURCES).toEqual(expect.arrayContaining([...Object.keys(STORES), ...Object.keys(DELIBERATE)]));
     expect(
       plainReads(
-        'agent.call(\n  "memory.list", {}); agent.call("memory.set", {}); agent.automaticRead("memory.get", {})',
+        'agent.call(\n  "memory.list", {}); agent.call("memory.set", {}); agent.automaticRead("memory.get", {});\n' +
+          "agent.client.memory.bulkGet({}); client.conversation\n  .get({}); agent.client.memory.set({})",
       ),
-    ).toEqual(["memory.list"]);
+    ).toEqual(["memory.list", "memory.bulk_get", "conversation.get"]);
   });
 
   it.each(Object.entries(STORES))("%s reads its own scope only through automaticRead", (file, ops) => {
@@ -316,14 +322,16 @@ describe("the kept warning", () => {
     expect(await warners(person, "-")).toEqual(["LoomStore", "LoomMemoryStorage"]);
   });
 
-  it.each<[string, number]>([
-    ["alice@example.com", 1],
-    ["alice", 0],
-  ])("a Strands store scoped to a user warns of an add kept under %s %i times", async (keptUser, count) => {
+  it.each<[string, string, number]>([
+    ["alice", "alice@example.com", 1],
+    ["alice", "alice", 0],
+    // Under `-` it searches every user's rows, so it reads back a row kept under any.
+    ["-", "alice@example.com", 0],
+  ])("a Strands store scoped to %s warns of an add kept under %s %i times", async (userId, keptUser, count) => {
     const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     const { agent } = harness({ "memory.set": { version: 1, withheld: withheld("support", {}, keptUser) } });
     // It searches under its scope's user, so a row kept under another one is not read back.
-    await new LoomMemoryStore(agent, { scope: { userId: "alice" } }).add("Alice prefers aisle seats");
+    await new LoomMemoryStore(agent, { scope: { userId } }).add("Alice prefers aisle seats");
     const warned = emit.mock.calls.filter(([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING);
     expect(warned).toHaveLength(count);
   });

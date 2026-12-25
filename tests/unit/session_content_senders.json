@@ -531,7 +531,7 @@
     },
     "sdk/python/loom/session.py:<dynamic>:dce5dd0e345dc11d1b21:1": {
       "category": "delivery",
-      "reason": "Forwards the read history names, conversation.get of the session's thread with fixed limits, as a read the client makes on its own; the call is scanned separately."
+      "reason": "Forwards the reads resume and history name, context.pack of the session's scope and conversation.get of its thread with fixed limits, each as a read the client makes on its own; both calls are scanned separately."
     },
     "sdk/python/loom/session.py:context.fetch:92d5871182fbe6421b70:1": {
       "category": "explicit",
@@ -710,7 +710,7 @@
     "sdk/python/loom/integrations/openai_agents.py": "5bc63169df715b89b9338f088ae546d841f095469383404ec7d78bb42b3a4e15",
     "sdk/python/loom/memory.py": "d5b287aee73c8d390a36ec632ca01413e900a5b31a4852ab06f16d05827fd6db",
     "sdk/python/loom/run.py": "26da81b6e4f5d389578359d1cca67346acc60abdaf00ec5489cb034f1657b975",
-    "sdk/python/loom/session.py": "58b7d2ff31e0e3f11a11cb09b2da82c0a7579af22b51aa10eb3af426e10fb37d",
+    "sdk/python/loom/session.py": "2563cbc03e5747f7ec00ada0fd9c26723b4564a25b0a56d761b8e2c13afb515a",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
     "sdk/typescript/src/integrations/google-adk.ts": "e6fb7d5149c5eed76fd2b51110c36f6bf50f545956cdbb5882d865f17bd68fc2",
     "sdk/typescript/src/integrations/langchain.ts": "5fd19bcf471036599ae7bef597008423499697a29bd59c68f884bf07ca58a1db",

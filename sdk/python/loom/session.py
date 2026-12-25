@@ -158,10 +158,6 @@ class Session:
             out = await self._call(op, body)
             if write:
                 require_automatic_allowed(self.agent.transport.session_protection)
-                # `resume()`'s pack reads a flush's memories under the session's user when it
-                # names one, else every user's; `history()` reads turns by thread.
-                named = op == "memory.set_from_messages" and (self.user_id or SENTINEL) != SENTINEL
-                warn_kept(self, out, self.agent.namespace, self.user_id if named else None)
             return out
 
     @property
@@ -224,6 +220,7 @@ class Session:
         if not turns:
             return None
         with self._capture():
+            stored: list[dict[str, Any]] = []
             if self.transcript and self.transcript_stored is not False:
                 await self._ensure_thread()
                 for t in turns:
@@ -236,6 +233,7 @@ class Session:
                     if t.get("name"):
                         body["metadata"] = {"name": t["name"]}
                     res = await self._capture_call("conversation.append", body, write=True)
+                    stored.append(res)
                     if res.get("stored") is False and res.get("reason") == "logging_disabled":
                         self.transcript_stored = False
                         logger.warning(
@@ -249,6 +247,9 @@ class Session:
                         break
                     self.transcript_stored = True
             self._pending.extend(dict(t) for t in turns)
+            # Once the turns are recorded, so a warnings filter that raises loses none; their
+            # answers warn as one write of many. `history()` reads turns by thread.
+            warn_kept(self, {"written": stored}, self.agent.namespace)
             if self.flush_every and len(self._pending) >= self.flush_every:
                 return await self.flush()
         return None
@@ -278,6 +279,11 @@ class Session:
                 self._pending = batch + self._pending  # a clean ordinary failure can retry
             raise
         self._last_flushed = batch
+        # Warned once the batch is taken, so a warnings filter that raises never resends it.
+        # `resume()`'s pack reads its memories under the session's user when it names one,
+        # else every user's.
+        named = (self.user_id or SENTINEL) != SENTINEL
+        warn_kept(self, out, self.agent.namespace, self.user_id if named else None)
         return out
 
     async def offload(

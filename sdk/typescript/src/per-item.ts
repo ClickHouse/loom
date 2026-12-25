@@ -104,20 +104,20 @@ function emit(message: string, type: string, log: Logger): void {
 
 /** Where a write's answer kept a row it withheld from the namespace written to. */
 export interface KeptIn {
-  namespace?: string;
-  user_id?: string;
+  namespace: string;
+  user_id: string;
 }
 
-/** A way forward a write's answer offers for a row it kept elsewhere. */
+/** A way forward a write's answer offers for a row it withheld: a setting to change or a page to open. */
 export interface WayForward {
-  route?: string;
-  change?: string;
-  link?: string;
+  route: string;
+  change?: string | null;
+  link?: string | null;
 }
 
-/** What a write's answer says of a row it kept elsewhere. */
+/** What a write's answer says of a row it withheld: where it is kept (null on a labelled row) and the ways forward. */
 export interface Withheld {
-  kept_in: KeptIn;
+  kept_in?: KeptIn | null;
   ways_forward?: WayForward[];
 }
 
@@ -163,7 +163,7 @@ export function keptMessage(writer: string, kept: Withheld[]): string {
   }
   const rows = kept.length === 1 ? "1 saved row was" : `${kept.length} saved rows were`;
   const text =
-    `${writer}: ${rows} kept in namespace '${where.namespace}' under user '${where.user_id}', ` +
+    `${writer}: ${rows} kept in namespace '${where?.namespace}' under user '${where?.user_id}', ` +
     "a scope it does not read back";
   return ways.size ? `${text}; ways forward: ${[...ways].join(", ")}` : text;
 }
