@@ -829,10 +829,20 @@ def test_a_refused_call_begins_no_run(ledger: _Ledger, monkeypatch) -> None:
 def test_delete_route_is_wired() -> None:
     import inspect
 
-    import server.transport.mcp as mcp
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
 
-    attached = inspect.getsource(mcp.attach)
-    assert '"/mcp",\n        _session_end,\n        methods=["DELETE"],' in attached
+    import server.transport.mcp as mcp
+    from tests.unit.served_routes import flattened
+
+    app = FastAPI()
+    mcp.attach(app)
+    wired = {
+        (route.path, frozenset(route.methods), route.endpoint)
+        for route in flattened(app.routes)
+        if isinstance(route, APIRoute)
+    }
+    assert ("/mcp", frozenset({"DELETE"}), mcp._session_end) in wired
     src = inspect.getsource(mcp._session_end)
     assert "_mcp_runs.close_session(" in src and "_mcp_runs.subject_of(auth)" in src
     assert "pinned_user(auth)" in src

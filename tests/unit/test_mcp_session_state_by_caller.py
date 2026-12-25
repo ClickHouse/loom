@@ -1118,9 +1118,9 @@ _NOT_BY_SESSION = {
         "keyed by the op and its tenant: it holds no session id",
     ),
     "_PUBLIC_DIGESTS": (
-        "TtlCache[tuple[str, str | None, str | None], str]",
-        "keyed by a list method and the URL's selectors: it holds a listing alike for "
-        "every caller, and no session id",
+        "TtlCache[tuple[str, str, str], str]",
+        "keyed by a list method and the toolset and profile its URL resolves to: a "
+        "listing alike for every caller, and no session id",
     ),
 }
 

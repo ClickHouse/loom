@@ -45,6 +45,23 @@ LEGACY_ONLY_METHODS = frozenset(
 )
 # The methods whose `Mcp-Name` header repeats a body field, and the field.
 _NAMED_BY = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+# Every method the endpoint serves, on either revision: the closed set a refusal's log line
+# may name, so it carries no other text a caller sent.
+_SERVED_METHODS = frozenset(
+    {
+        *_NAMED_BY,
+        *LEGACY_ONLY_METHODS,
+        "server/discover",
+        "subscriptions/listen",
+        "notifications/cancelled",
+        "tools/list",
+        "prompts/list",
+        "resources/list",
+        "resources/templates/list",
+        "skills/list",
+        "skills/get",
+    }
+)
 # A header value that holds a Base64-encoded string.
 _BASE64_OPEN, _BASE64_CLOSE = "=?base64?", "?="
 # The HTTP status of each error a stateless answer can carry; any other answers 200.
@@ -127,9 +144,9 @@ def _stripped(raw: str | None) -> str | None:
 
 
 def _method_word(method: Any) -> str:
-    """A method the log may name: a fixed one, else `stateless` (a list or object too)."""
-    known = isinstance(method, str) and (method in _NAMED_BY or method in LEGACY_ONLY_METHODS)
-    return method if known else "stateless"
+    """A method the log may name: one the endpoint serves, else `stateless` (an unknown
+    name, a list or an object too)."""
+    return method if isinstance(method, str) and method in _SERVED_METHODS else "stateless"
 
 
 def modern_result(result: dict[str, Any]) -> dict[str, Any]:

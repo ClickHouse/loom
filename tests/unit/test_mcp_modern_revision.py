@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -27,7 +28,7 @@ from pydantic import BaseModel
 import server.transport.mcp as mcp
 from server.observability.run_context import claimed_run, current_ledger_run
 from server.settings import settings
-from server.transport import mcp_call
+from server.transport import mcp_call, mcp_modern
 from server.transport.mcp_config import (
     HEADER_MISMATCH,
     INVALID_PARAMS,
@@ -214,6 +215,27 @@ def test_a_header_outside_visible_ascii_is_malformed() -> None:
         assert refused is not None
         assert refused["error"]["message"].endswith("outside visible ASCII")
     assert header_refusal(request, {**headers, "Mcp-Name": " acme\t"}) is None
+
+
+@pytest.mark.parametrize(
+    ("method", "logged"),
+    [
+        ("tools/call", "tools/call"),
+        ("tools/list", "tools/list"),
+        ("server/discover", "server/discover"),
+        ("subscriptions/listen", "subscriptions/listen"),
+        ("acme/secret", "stateless"),
+        (["tools/list"], "stateless"),
+    ],
+)
+def test_a_refusal_logs_a_method_the_endpoint_serves_and_no_other_text(
+    caplog: pytest.LogCaptureFixture, method: Any, logged: str
+) -> None:
+    caplog.set_level(logging.INFO, logger=mcp_modern.log.name)
+    request = {**_rpc("tools/list", {"_meta": _meta()}), "method": method}
+    assert header_refusal(request, {"MCP-Protocol-Version": MODERN}) is not None
+    (record,) = caplog.records
+    assert record.getMessage() == f"mcp: refused a {logged} request: Mcp-Method is missing"
 
 
 def test_only_a_named_call_repeats_a_body_field_in_mcp_name() -> None:

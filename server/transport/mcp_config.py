@@ -89,18 +89,19 @@ def protocol_version_supported(version: Any, *, modern: bool) -> bool:
 
 # The value `warn_if_narrowed_past_clients` read last when it left out
 # `WIDELY_SPOKEN_VERSION`, else None: a live refresh warns once per changed value.
-_LAST_NARROWED: dict[str, str | None] = {"value": None}
+_last_narrowed: str | None = None
 
 
 def warn_if_narrowed_past_clients() -> None:
     """Log one warning when the served revisions leave out `WIDELY_SPOKEN_VERSION`: at
     start, and once per changed value as the live settings refresh."""
+    global _last_narrowed
     from server.settings import settings
 
     value = settings.mcp_protocol_versions
     narrowed = WIDELY_SPOKEN_VERSION not in served_versions()
-    last = _LAST_NARROWED["value"]
-    _LAST_NARROWED["value"] = value if narrowed else None
+    last = _last_narrowed
+    _last_narrowed = value if narrowed else None
     if not narrowed or value == last:
         return
     log.warning(

@@ -219,7 +219,7 @@ async def test_an_approval_holds_the_claims_a_build_without_bot_flags_seals_and_
     _auth, registrant, encoded, _raw = await _approval(state)
     frame = json.loads(unseal(registration.PURPOSE, encoded))
     every = {field.name for field in dataclasses.fields(AuthorizationClaims)}
-    assert set(frame["claims"]) == every - {"bot_flags", "ceiling_bound"}
+    assert set(frame["claims"]) == every - {"bot_flags", "org_admin_at_viewer", "ceiling_bound"}
     approval = registration.load(encoded, _SCOPE, registrant=registrant)
     assert approval.claims.bot_flags == NO_FLAGS
     await approval.validate()
