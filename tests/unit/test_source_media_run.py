@@ -416,6 +416,7 @@ def test_a_job_of_a_source_its_tier_holds_waits_at_each_step_until_the_tiers_agr
 # Fails when a run that finds its route down turns a stopped source's `source_busy` wait
 # into the route's: the queue's age leaves only the first out, so it would count the job
 # from its queue time, and a short transcriber outage would page `LoomTranscriberQueueOld`.
+# Fails too when a removed source's job waits on the route instead of ending.
 @pytest.mark.parametrize("stop", ["tier", "paused"])
 def test_a_stopped_sources_job_keeps_its_wait_while_its_route_is_down(
     world: World,  # noqa: F811
@@ -426,19 +427,23 @@ def test_a_stopped_sources_job_keeps_its_wait_while_its_route_is_down(
     stop: str,
 ) -> None:
     """With its route unreadable, a run reads the job's source again before it waits: one
-    its tier holds or that is paused waits `source_busy`, its attempt refunded, and a
-    released one waits on its route; neither opens its media."""
+    its tier holds or that is paused waits `source_busy`, its attempt refunded, a released
+    one waits on its route, and a removed one cancels the job `source_changed`. No run
+    opens its media or calls the transcriber."""
+    from server.knowledge.app import source_sync
+
     monkeypatch.setattr(settings, "environment_tier", "production")
-    stopped = {"now": True}
+    state = {"now": "stopped"}
 
     async def registered(job: dict[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
-        if not stopped["now"]:
+        if state["now"] == "gone":
+            raise source_sync.SourceGone()
+        if state["now"] == "released":
             return dataclasses.replace(_source(), tier="production")
         if stop == "tier":
             return dataclasses.replace(_source(), tier="staging")
         return dataclasses.replace(_source(), tier="production", paused=True)
 
-    monkeypatch.setattr(media_sources, "opened", OPENED)
     monkeypatch.setattr(media_sources, "_registered", registered)
     settings_override(document_extractors_json='{"audio": "http://down"}')
     extractors._declared.clear()
@@ -452,8 +457,12 @@ def test_a_stopped_sources_job_keeps_its_wait_while_its_route_is_down(
         return str(job["error_code"])
 
     assert waits() == "source_busy"
-    stopped["now"] = False
+    state["now"] = "released"
     assert waits() == "extractor_unavailable"
+    state["now"] = "gone"
+    _transcribe(world, job_id)
+    job = _job(world, job_id)
+    assert (job["state"], job["error_code"]) == ("cancelled", "source_changed")
     assert source.opened == [] and stt.calls == []
 
 

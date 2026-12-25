@@ -395,8 +395,9 @@ _SELECT = (
 UNEXPIRED = "updated_at >= now64(3) - INTERVAL 30 DAY"
 # The waits the queue's age leaves out until their `next_attempt_at`, a SQL list: a job its
 # namespace's own daily audio quota or spend share holds back, or one its source cannot take
-# now (`source_busy`: paused, held by its environment tier, or busy). Each waits whatever its
-# route, so a route outage beside it pages no one.
+# now (`source_busy`; in the transcribe lane, the only one the age reads, a source paused or
+# held by its environment tier, or a credential checkout that did not answer). Each waits
+# whatever its route, so a route outage beside it pages no one.
 AGE_EXEMPT_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}', '{Waits.SOURCE_BUSY}')"
 
 
