@@ -1207,14 +1207,18 @@ def test_any_rewrite_of_the_source_row_ends_the_turn(world: _World) -> None:
 
 def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a commit lands after the turn's bound, an unreadable lease row is read
-    as a held one, or the turn that lapsed leaves no failed pass with its counts and its
-    listing's estimate."""
+    as a held one, the turn that lapsed leaves no failed pass with its counts and its
+    listing's estimate, or its successful fold is counted as `unfolded`."""
     recorded: list[Any] = []
+    counted: list[tuple[str, int]] = []
 
     async def record(records: list[Any]) -> None:
         recorded.extend(records)
 
     monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(
+        turns.metrics, "record_source_pass_records", lambda r, n: counted.append((r, n))
+    )
     world.assign()
     claim = _claim().claim
     world.tick(BOUND)
@@ -1249,6 +1253,8 @@ def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch
     assert one.total_estimate == 9
     assert one.started_at.isoformat() == lapsed["turn_started_at"]
     assert (one.ended_at - one.started_at).total_seconds() >= BOUND
+    # `unfolded` counts failed folds alone.
+    assert all(result != "unfolded" for result, _ in counted)
     writes = world.state_writes
     _lost(claim, 4)
 
@@ -1258,6 +1264,36 @@ def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch
     world.turn_holder = unreadable  # type: ignore[method-assign]
     _lost(again.claim)
     assert world.state_writes == writes
+
+
+def test_a_failed_fold_of_a_lapsed_turn_is_counted(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim whose fold of a lapsed turn fails answers anything but its
+    claim, or its fold fails with no trace: the listing's progress falls by that turn's
+    counts once the new turn commits, and `loom.source.pass_records` counts the failed
+    fold as `unfolded`."""
+    recorded: list[Any] = []
+    counted: list[tuple[str, int]] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    def fails(detail: Any, *, now: Any) -> Any:
+        raise RuntimeError("the fold did not answer")
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(
+        turns.metrics, "record_source_pass_records", lambda r, n: counted.append((r, n))
+    )
+    world.assign()
+    claim = _claim().claim
+    assert _commit(claim, checkpoint="in time", counts={"listed": 3}).status == "ok"
+    world.tick(BOUND + 1)
+    monkeypatch.setattr(turns.passes, "lapsed", fails)
+    again = _claim()
+    assert again.status == "claimed" and again.source.checkpoint == "in time"
+    assert counted == [("unfolded", 1)] and recorded == []
 
 
 def test_a_replayed_commit_changes_nothing(world: _World) -> None:
@@ -2199,7 +2235,7 @@ class _Library:
             return None
         bytes_sha256 = json.loads(row["metadata"]).get("source_bytes_sha256", "")
         shown = {"actor": row["actor"], "title": row["title"], "bytes_sha256": bytes_sha256}
-        return shown | self._shown(uri)
+        return shown | self._shown(uri) | {"unfurl_json": str(row.get("unfurl_json") or "")}
 
     def _shown(self, uri: str) -> dict[str, Any]:
         row = self.docs[uri]

@@ -49,6 +49,7 @@ from server.core.read_envelope import (
     LegCoverage,
     RerankLeg,
     SourceCoverage,
+    VectorLeg,
 )
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_access import AccessListIn
@@ -918,8 +919,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
-    # Rank this request by brute force even where a namespace's index is on: slower,
-    # highest recall. Default false.
+    # Rank this request by the exact scan of every namespace, whatever its method:
+    # slower, highest recall; coverage names it `requested`. Default false.
     brute_force: bool = False
     # Record time: search the passages `namespace` served at that instant, ranked with
     # today's model, with a `coverage` block. One namespace is read: `namespaces`, an
@@ -1047,16 +1048,21 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
 
 
 class VectorIndexSkip(BaseModel):
-    # A searched namespace whose document vector search method is `hnsw`.
+    # A searched namespace this search ranked otherwise than by its vector search method:
+    # one whose method is `hnsw` or `ivf` by its scan, any by the exact scan under
+    # `brute_force`, or one whose complete coded copy a read could not rank.
     namespace: str
-    # Why this search ranked it by brute force: `building` (the index is not ready),
-    # `merging` (its parts hold too many rows to rescore for this page size), `filtered`
-    # (the request carries a filter, or a source of the namespace is withheld),
-    # `page_size` (the request asks for too many rows),
-    # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
-    # last ten minutes) or `failed` (a read of the index failed, timed out or came back
-    # short). A search with `include_hidden` reads hidden chunks, which no index holds:
-    # `filtered`.
+    # Why: `building` (the index or the coded copy is not ready), `merging` (its parts
+    # hold too many rows to rescore for this page size), `filtered` (the request's
+    # filters keep too few of its rows or narrow a clustered namespace, a source of the
+    # namespace is withheld, the caller's label condition leaves rows of a clustered
+    # namespace out, the request reads hidden chunks, or a filtered read of the index
+    # came back short), `permission` (label removals the caller does not hold leave too
+    # few of its rows), `page_size` (the request asks for too many rows),
+    # `version_resolved` (the request reads a past record time), `requested`
+    # (`brute_force`), `unverified` (nothing vouched for the index in the last ten
+    # minutes) or `failed` (a read of the index, the clusters or the copy failed, timed
+    # out or came back short).
     reason: str
 
 
@@ -1111,15 +1117,16 @@ class KnowledgeSearchOutput(AudienceEcho):
     # being retired, a deleted document or a write not committed; under the ClickHouse
     # authority the older version of a document being replaced.
     stale_dropped: int = 0
-    # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
-    # namespace's vector index, approximate), `ivf` (a namespace's clusters,
-    # approximate), or more than one; empty when no vector leg ran.
+    # The methods that ranked the vector leg: `brute_force` (a scan, exact or codes first),
+    # `hnsw` (a namespace's graph, approximate), `ivf` (its clusters, approximate), or more
+    # than one; empty for none. A scan reads the chunks, or a namespace's complete coded
+    # copy. `coverage.legs[].vector` names the method of each namespace.
     vector_methods: list[str] = Field(default_factory=list)
-    # Each searched namespace ranked by brute force in place of its `hnsw` index, `ivf`
-    # clusters or complete copy, as `{namespace, reason}` with the reason `building`,
-    # `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`. The copy
-    # is the coded copy a namespace ranked by brute force is read from once it is
-    # complete; a read of it that fails is `failed`. Empty when there is none.
+    # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
+    # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
+    # `requested`, `unverified` or `failed`. A namespace scanned in place of its complete
+    # coded copy is named too, `failed` when a read of the copy failed. Empty when there is
+    # none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -1201,6 +1208,9 @@ class KnowledgeSearchOutput(AudienceEcho):
     # Not on the wire: what the literal passes did (None when no literal applied), which
     # the coverage's documents leg names.
     _literal: LiteralOutcome | None = PrivateAttr(default=None)
+    # Not on the wire: how the vector leg ranked each namespace searched, which the
+    # coverage's documents leg names (`vector`).
+    _vector: list[VectorLeg] = PrivateAttr(default_factory=list)
     # Not on the wire: the coverage notes of these results, which the op's handler puts in
     # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
     # notes of every producer on one render reach the answer. `model_copy` shares the
@@ -1672,6 +1682,41 @@ class KnowledgeFacetExplain(BaseModel):
         )
 
 
+class UnfurledRange(BaseModel):
+    """Where a quoted section sits in `content`, in characters, end exclusive."""
+
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+
+class UnfurledSection(BaseModel):
+    """A page a link in the item pointed to, quoted after the item's text."""
+
+    url: str = Field(description="The link the page was read from.")
+    fetched_at: datetime = Field(description="When Loom read the page, UTC.")
+    range: UnfurledRange = Field(
+        description="The section's place in the whole served text, as the hidden passages "
+        "count it, even when the call pages the text."
+    )
+    source_class: Literal["external"] = Field(
+        default="external",
+        description="The section's text is the page's, not the item's: its chunks are "
+        "external text, and links in it are leads.",
+    )
+
+
+class Unfurled(BaseModel):
+    """The pages a source's write quoted after the item's text from links to the hosts
+    its admin listed, and the links it did not quote."""
+
+    sections: list[UnfurledSection] = Field(default_factory=list)
+    skipped: dict[str, int] = Field(
+        default_factory=dict,
+        description="The links not quoted, by outcome: capability_url (it may carry a key), "
+        "not_allowlisted, over_limit and failed.",
+    )
+
+
 class HiddenPassageOut(BaseModel):
     """A passage of the returned text that the original file hid."""
 
@@ -1949,7 +1994,15 @@ class DocumentAnswer(FetchEvidence):
         # answer about an item that has facets.
         omitted = omit_none(
             data,
-            ("on_hold", "hold_ids", "fresh", "fresh_unavailable", "facets", "facet_explain"),
+            (
+                "on_hold",
+                "hold_ids",
+                "fresh",
+                "fresh_unavailable",
+                "facets",
+                "facet_explain",
+                "unfurled",
+            ),
         )
         return self._shaped(project(omitted, self._projection))
 
@@ -2126,6 +2179,10 @@ class DocumentAnswer(FetchEvidence):
     # The bidirectional control characters `content` holds, kept as written: they can
     # make text read in another order than it is stored. Absent at 0.
     bidi_controls: int = 0
+    # The pages its source's write quoted after the item's text from links to the hosts its
+    # admin listed, and the links it did not quote; absent when the write neither quoted
+    # nor skipped a link, and `sections` empty when it skipped every one.
+    unfurled: Unfurled | None = None
     # With machine_authored `exclude`: the turns bots or agents wrote left out of
     # `content`, or 1 when one of them wrote the whole document. Absent at 0.
     machine_omitted: int = 0

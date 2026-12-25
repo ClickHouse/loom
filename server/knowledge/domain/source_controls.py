@@ -219,6 +219,10 @@ class Controls:
     # An assigned source's first-run backfill window: how many days before the source was
     # added an item with no stored copy is still read; None reads every item.
     backfill_days: int | None = None
+    # The source's unfurl option as stored (`server.knowledge.domain.unfurl.StoredUnfurl`),
+    # '' for off: carried as it is, never decoded here, so a value this build cannot read
+    # unfurls nothing and blocks nothing else.
+    unfurl_json: str = ""
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -339,6 +343,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         authors,
         bot_threads,
         backfill,
+        str(row.get("unfurl_json") or ""),
     )
     return StoredControls(controls, raw, version)
 

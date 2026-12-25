@@ -10056,6 +10056,7 @@ type FetchItemOut struct {
 	HiddenNote       *string                              `json:"hidden_note,omitempty"`
 	HiddenPassages   *[]HiddenPassageOut                  `json:"hidden_passages,omitempty"`
 	BidiControls     *int64                               `json:"bidi_controls,omitempty"`
+	Unfurled         Optional[Unfurled]                   `json:"unfurled,omitempty"`
 	MachineOmitted   *int64                               `json:"machine_omitted,omitempty"`
 	Discussion       Optional[DiscussionDocument]         `json:"discussion,omitempty"`
 	Truncated        *bool                                `json:"truncated,omitempty"`
@@ -12418,6 +12419,7 @@ type KnowledgeGetOutput struct {
 	HiddenNote            *string                              `json:"hidden_note,omitempty"`
 	HiddenPassages        *[]HiddenPassageOut                  `json:"hidden_passages,omitempty"`
 	BidiControls          *int64                               `json:"bidi_controls,omitempty"`
+	Unfurled              Optional[Unfurled]                   `json:"unfurled,omitempty"`
 	MachineOmitted        *int64                               `json:"machine_omitted,omitempty"`
 	Discussion            Optional[DiscussionDocument]         `json:"discussion,omitempty"`
 	Truncated             *bool                                `json:"truncated,omitempty"`
@@ -14135,6 +14137,7 @@ type KnowledgeSourceInspectOutput struct {
 	Derivation              Optional[KnowledgeSourceDerivation]         `json:"derivation,omitempty"`
 	Tier                    Optional[string]                            `json:"tier,omitempty"`
 	TierCheck               Optional[TierCheckView]                     `json:"tier_check,omitempty"`
+	Unfurl                  Optional[UnfurlView]                        `json:"unfurl,omitempty"`
 }
 
 // KnowledgeSourceKindOptions is a model used by Loom operations.
@@ -14535,6 +14538,8 @@ type KnowledgeSourceSync struct {
 	CopiesExpiredAt               *string                                 `json:"copies_expired_at,omitempty"`
 	LastFullAt                    *string                                 `json:"last_full_at,omitempty"`
 	FirstFullAt                   *string                                 `json:"first_full_at,omitempty"`
+	LastHintAt                    *string                                 `json:"last_hint_at,omitempty"`
+	HintShare                     Optional[float64]                       `json:"hint_share,omitempty"`
 	AbsentHeld                    *int64                                  `json:"absent_held,omitempty"`
 	Copies                        *int64                                  `json:"copies,omitempty"`
 	Silent                        *bool                                   `json:"silent,omitempty"`
@@ -14605,6 +14610,7 @@ type KnowledgeSourceSync struct {
 	FacetsDropped                 *int64                                  `json:"facets_dropped,omitempty"`
 	FacetRules                    *map[string]map[string]int64            `json:"facet_rules,omitempty"`
 	BlockIssues                   *[]KnowledgeSourceBlockIssue            `json:"block_issues,omitempty"`
+	Unfurl                        Optional[map[string]int64]              `json:"unfurl,omitempty"`
 	Skipped                       *int64                                  `json:"skipped,omitempty"`
 	Error                         *string                                 `json:"error,omitempty"`
 	ChecksHeld                    *[]DocumentChecksHeld                   `json:"checks_held,omitempty"`
@@ -14797,6 +14803,7 @@ type KnowledgeSourceUpdateInput struct {
 	Derivation           Optional[string]                       `json:"derivation,omitempty"`
 	Tier                 Optional[string]                       `json:"tier,omitempty"`
 	TierOverrideReason   Optional[string]                       `json:"tier_override_reason,omitempty"`
+	Unfurl               Optional[UnfurlInput]                  `json:"unfurl,omitempty"`
 	IncludePerItem       json.RawMessage                        `json:"include_per_item,omitempty"`
 }
 
@@ -20582,6 +20589,7 @@ type MemorySetOutput struct {
 	RetypedFrom              *string            `json:"retyped_from,omitempty"`
 	ConflictVerdict          *string            `json:"conflict_verdict,omitempty"`
 	Peers                    *[]MemorySetPeer   `json:"peers,omitempty"`
+	Older                    *[]OlderNote       `json:"older,omitempty"`
 	Next                     *string            `json:"next,omitempty"`
 	Noop                     *bool              `json:"noop,omitempty"`
 	DryRun                   *bool              `json:"dry_run,omitempty"`
@@ -22755,6 +22763,15 @@ type ObserveRecordOutput struct {
 	HasError          *bool              `json:"has_error,omitempty"`
 	NarrativeChars    *int64             `json:"narrative_chars,omitempty"`
 	SkippedReason     *string            `json:"skipped_reason,omitempty"`
+}
+
+// OlderNote is a model used by Loom operations.
+type OlderNote struct {
+	MemoryKey   string  `json:"memory_key"`
+	Excerpt     string  `json:"excerpt"`
+	Stated      string  `json:"stated"`
+	By          *string `json:"by,omitempty"`
+	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // OntologyDerivedRule is a model used by Loom operations.
@@ -25060,6 +25077,7 @@ type PushConfigureInput struct {
 	Namespace string  `json:"namespace"`
 	Name      string  `json:"name"`
 	Enabled   *bool   `json:"enabled,omitempty"`
+	Scheme    *string `json:"scheme,omitempty"`
 	Agent     *string `json:"agent,omitempty"`
 	UserID    *string `json:"user_id,omitempty"`
 	SessionID *string `json:"session_id,omitempty"`
@@ -25092,6 +25110,7 @@ type PushStatusOutput struct {
 	Enabled              *bool              `json:"enabled,omitempty"`
 	Status               *string            `json:"status,omitempty"`
 	Provider             *string            `json:"provider,omitempty"`
+	Scheme               *string            `json:"scheme,omitempty"`
 	Generation           *string            `json:"generation,omitempty"`
 	CallbackURL          *string            `json:"callback_url,omitempty"`
 	ProviderID           *string            `json:"provider_id,omitempty"`
@@ -25100,6 +25119,7 @@ type PushStatusOutput struct {
 	Channels             *int64             `json:"channels,omitempty"`
 	ExpiresAt            *float64           `json:"expires_at,omitempty"`
 	LastDeliveryAt       *string            `json:"last_delivery_at,omitempty"`
+	HintShare            Optional[float64]  `json:"hint_share,omitempty"`
 }
 
 // PushedSet is a model used by Loom operations.
@@ -30815,6 +30835,64 @@ type UIVitalsOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Recorded    *bool              `json:"recorded,omitempty"`
 	Route       *string            `json:"route,omitempty"`
+}
+
+// UnfurlInput is a model used by Loom operations.
+type UnfurlInput struct {
+	Hosts       []string        `json:"hosts"`
+	PerItem     Optional[int64] `json:"per_item,omitempty"`
+	TimeoutS    Optional[int64] `json:"timeout_s,omitempty"`
+	MaxChars    Optional[int64] `json:"max_chars,omitempty"`
+	KeyPatterns *[]string       `json:"key_patterns,omitempty"`
+}
+
+// UnfurlLimitsView is a model used by Loom operations.
+type UnfurlLimitsView struct {
+	PerItem  int64 `json:"per_item"`
+	TimeoutS int64 `json:"timeout_s"`
+	MaxChars int64 `json:"max_chars"`
+}
+
+// UnfurlStoredView is a model used by Loom operations.
+type UnfurlStoredView struct {
+	Hosts       []string        `json:"hosts"`
+	PerItem     Optional[int64] `json:"per_item,omitempty"`
+	TimeoutS    Optional[int64] `json:"timeout_s,omitempty"`
+	MaxChars    Optional[int64] `json:"max_chars,omitempty"`
+	KeyPatterns *[]string       `json:"key_patterns,omitempty"`
+}
+
+// UnfurlView is a model used by Loom operations.
+type UnfurlView struct {
+	Hosts           []string                   `json:"hosts"`
+	PerItem         int64                      `json:"per_item"`
+	TimeoutS        int64                      `json:"timeout_s"`
+	MaxChars        int64                      `json:"max_chars"`
+	KeyPatternCount int64                      `json:"key_pattern_count"`
+	Limits          UnfurlLimitsView           `json:"limits"`
+	Readable        *bool                      `json:"readable,omitempty"`
+	Active          *bool                      `json:"active,omitempty"`
+	Stored          Optional[UnfurlStoredView] `json:"stored,omitempty"`
+}
+
+// Unfurled is a model used by Loom operations.
+type Unfurled struct {
+	Sections *[]UnfurledSection `json:"sections,omitempty"`
+	Skipped  *map[string]int64  `json:"skipped,omitempty"`
+}
+
+// UnfurledRange is a model used by Loom operations.
+type UnfurledRange struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"`
+}
+
+// UnfurledSection is a model used by Loom operations.
+type UnfurledSection struct {
+	URL         string        `json:"url"`
+	FetchedAt   string        `json:"fetched_at"`
+	Range       UnfurledRange `json:"range"`
+	SourceClass *string       `json:"source_class,omitempty"`
 }
 
 // UnresolvedGroup is a model used by Loom operations.

@@ -1352,6 +1352,31 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     });
 
+    test("a source's Unfurl links dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+      const stored = { hosts: ["docs.example.com"], per_item: 2, timeout_s: null, max_chars: null, key_patterns: [] };
+      const unfurl = { ...stored, per_item: 2, timeout_s: 10, max_chars: 10000, key_pattern_count: 0 };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({
+          json: {
+            ...sources[0],
+            documents: [],
+            unfurl: { ...unfurl, limits, readable: true, active: true, stored },
+          },
+        }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "design-docs" })
+        .getByRole("button", { name: "Edit unfurl links" })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Unfurl links · design-docs" });
+      await expect(dialog.getByLabel("Unfurl hosts, one per line")).toHaveValue("docs.example.com");
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a source's Access section with an Explain access answer", async ({ page }) => {
       await installApi(page, {
         knowledgeRows: 4,

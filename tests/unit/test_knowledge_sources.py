@@ -762,10 +762,14 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     queued = {"revocation"}
     # A recording source's, from its governance state while it follows the store.
     governed = {"store_deleted_held"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged | queued
-    shown |= governed
+    # From the change notifications the state records, to a namespace admin: none here.
+    hinted = {"last_hint_at", "hint_share"}
+    # Left out while the last turn unfurled no link.
+    omitted = {"unfurl"}
+    shown = set(domain.SYNC_FIELDS) - omitted | assigned_only | derived | counted | judged | queued
+    shown |= governed | hinted
     assert set(sync) == shown and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only | derived | queued | governed)
+    assert not any(sync[field] for field in assigned_only | derived | queued | governed | hinted)
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,

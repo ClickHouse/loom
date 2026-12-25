@@ -242,19 +242,28 @@ Every pass over a source leaves one row in `loom.knowledge_source_passes` per na
 that holds its copies (`server/knowledge/domain/source_passes.py`): a native turn once it
 wrote its state, a worker subject's turn at its last commit, and a worker turn that ran
 past its bound without one, which the source's next claim folds in under the sources
-lease and records as `failed`. A source whose copies live in its namespace's mirror,
-native or assigned, records its counts in a row under the mirror and only its codes and
-times in a row under its own namespace, so no count read off a mirror's copies leaves
-it. The rows are inserted after the turn's leases are released, and only once every live
-replica runs the migration that adds the table, since an older build's namespace erasure
-has no step for it; an insert that fails is logged and counted
-(`loom.source.pass_records`) and never fails the turn. The namespace erasure deletes the
-rows under the namespace and those under its mirrors (`knowledge_source_passes.delete`).
+lease and records as `failed`. A fold that fails is logged and counted
+(`loom.source.pass_records`, `result` `unfolded`) and never fails the claim. The count is
+of failed folds, not of lost turns. A fold whose write was not answered may have landed;
+otherwise the state still names the lapsed turn. A later claim then folds it again if the
+new turn's worker dies before its first commit, and a claim retried after a failure past
+its fold, such as its budget lease, can count the same turn again. Once the new turn
+commits, the lapsed turn's counts are lost: it records no pass, and the listing's
+progress drops its pages and documents. A source whose
+copies live in its namespace's mirror, native or assigned, records its counts in a row
+under the mirror and only its codes and times in a row under its own namespace, so no
+count read off a mirror's copies leaves it. The rows are inserted after the turn's leases
+are released, and only once every live replica runs the migration that adds the table,
+since an older build's namespace erasure has no step for it; an insert that fails is
+logged and counted (`loom.source.pass_records`) and never fails the turn. The namespace
+erasure deletes the rows under the namespace and those under its mirrors
+(`knowledge_source_passes.delete`).
 
 The source's current listing lives in its sync state beside the full-listing time
 (`listing`): in the namespace row, or in the mirror row for a mirrored native source and
 a worker source whose owner's copy the sync keeps. Each turn that ends adds its pages and
-documents, so they only rise within a listing. Only a turn that lists the source from its
+documents, so they only rise within a listing, unless the claim after a lapsed turn fails
+to fold that turn's counts in (above). Only a turn that lists the source from its
 start begins a listing where none runs (`source_passes.begins_listing`): a native turn
 that is full or begins a walk over many turns (`TurnResult.walk_began`), as a Slack
 channel's, a Notion workspace's generation, a GitHub source's first listing, a Linear
@@ -711,6 +720,90 @@ with no tier on a deployment with none answers neither key. The sync pass over e
 source counts the held ones in `loom.knowledge.source.tier_held`; a held turn is no failure
 of the pass, and a held source is left out of the freshness gauges that
 `LoomSourceSyncBehind` reads, as a paused one is.
+
+### Quoted pages
+
+A source Loom syncs into its namespace, or one assigned to a worker subject, may quote
+the pages its items link to from hosts a namespace admin lists
+([unfurling links](../features/knowledge.md#unfurling-links-to-allowlisted-hosts)). The
+option is a column of the source's controls row
+(`knowledge_source_controls.unfurl_json`), read raw: a value this build cannot read
+unfurls nothing and blocks nothing else of the source. A sync turn's writes apply it
+from the turn's gate (`Gate.unfurl`), a worker's put and put batch from the controls the
+turn reads once for its secret policy; a put batch unfurls the entries it is about to
+write under one deadline for the call, and an entry whose fetches would end past it
+answers `not_attempted` with every entry after it. A put of text, of an original or of a
+transcript, and the media job that writes the transcript of a worker's audio or video
+original, quote through the one copy write (`source_worker_turns.write_copy`), which
+leaves alone the links in the passages an extracted file hid. A put that writes an
+original's copy again under a new title or tags sends the item's own text, the part
+before the pages, and quotes its links again as a text put's are. Every path checks the
+item's own text first: a sync turn runs the keep-out over it before any fetch, and under
+a `refuse` policy the screen too when it links to a listed host, as a worker's put
+screens and keeps out the upload first, so an item kept out or refused fetches nothing.
+A link on a listed host that the screen would edit is never fetched, nor named by a
+section.
+
+Each quoted page is appended after the item's text, so the item's hidden passages, turn
+map and description keep their offsets. The write records the sections in the row's
+`documents.unfurl_json`: `item_sha256`, the hash of the item's own title and text that
+the writer's unchanged check compares, as the screen left them for a worker's put and as
+converted for a sync turn, whose reconversion check reads the text before any screen;
+`content_sha256`, the hash of the stored text the ranges are over; `row_sha256`, the row's
+`content_sha256` column when it was written; each section's URL, read time and range; and
+the links skipped by outcome. The secret screen reads the whole text again, under the
+source's policy with `refuse` masking (`screening.masking_policy`): the item's own text
+has already passed the policy as it stands, and a value in a page the item's author did
+not write keeps no item out. The ranges are moved through the screen's edits. The item's
+original (a converted file's bytes) is dropped only when the screen of the item's own
+text changed it (`screening.quoted`): the original holds no page, so a value masked or
+held, or a link unsigned, in a page keeps it, and a stored copy's original is carried
+over. A person erasure's keep-out reads each page as fetched, before any screen, on every
+path (`Suppressor.held_pages`): a page that writes a form of a person an entry erased the
+document whole for is not quoted and counts `failed`, and the item, whose own text the
+keep-out read first, is written without it. The pages are read against the entries that
+check read, so they cost no read of their own. A page is text the item's author did not
+write, so it keeps no item out, as a value in it refuses none, and a stored item is never
+retired for a page its link pulled in. A reader ignores a value whose `content_sha256`
+is not that of the row's text, so a value an older build carried over new text is never
+applied; a worker's unchanged check compares the upload with `item_sha256` only while
+`row_sha256` is the row's, so an item whose own text did not change is not fetched or
+written again, whatever the option says now. A source's write states the sections it appended, none when it
+quoted no page, so a copy written with the option off, or after its item dropped a link,
+keeps no page its item no longer quotes. A rewrite of the same text (a reindex, a
+rechunk, a resend) keeps the sections, and a held value's release or purge moves them
+through its edits. A person's edit, which comes with no edit map, is read as one change
+between the longest prefix and suffix the two texts share, so edits in several places
+are one change from the first to the last: a section before it is kept, and one after it
+moves by the change in length. A section the change reaches into keeps its start when
+that is before the change, else starts where its header line now stands, and is dropped
+when its header is gone; the section before a dropped one, when it runs through the
+change, takes in what is left of it. With no such section, what is left of a dropped one
+after the change stays a section of that page: the text the two share at their ends
+cannot tell a page's rest from text the writer's new text happens to end with, so the
+doubt keeps it external and its links leads. A section is then kept only while the text
+still names its page, by its header line or by a link in the item's own text before the
+first section (`Sections.named`): a block an edit left under its header stays external
+whatever became of the link, and the rest of a page whose header and link are both gone
+is the writer's text. A speaker erasure, a retention cut and an attribution opt-out
+rewrite the turns with the sections moved the same way (`speaker_text.remove_turns`),
+and cut the block of each page whose link only the removed turns stated, its header line
+and URL with it (`unfurl.rewritten`): the link a person wrote and the page it pulled in
+go with their words. A page the item's own text no longer linked before the rewrite, a
+block an edit left under its header, is no removed turn's and stays. The sections kept
+record no `item_sha256`, since the item's own text is no longer the one they were quoted
+for. An instance import carries them with the row.
+
+The chunker cuts at every section edge (`hidden_text.row_ranges` holds them), so a chunk
+is wholly inside one section or outside all: a chunk inside one is stored with
+`source_class: external` and the page's URL and read time in its metadata. The parse
+record, the anchors and the headings see the sections blanked. The derive runs the
+source's contributors over the text a read serves of the item with the sections
+blanked, and block rules over the stored text with them blanked. The two contributors
+that read references in the text, the stated URLs and the reference extractors, also
+read the sections alone, with no tags or metadata: a link found there is a lead, never
+strong, and one the item's own text states keeps the item's; the sections' aliases are
+dropped.
 
 ### Source media jobs
 
@@ -1306,11 +1399,12 @@ retired in one bulk delete under the turn's lease, with one `knowledge.delete` a
 that carries the source id, the count and the reason `reported`, before the checkpoint
 is written: a checkpoint never moves past a removal that was not applied. A copy a legal
 hold covers is kept, with a deferral the hold's release runs. A reported copy has no
-retirement queue entry, so when the holds cannot be read, or a hold placed since the
-read refuses the delete, the commit is refused with 503 `HOLDS_UNREADABLE` before its
-checkpoint is written, and the next turn reads again from the checkpoint before it. A
-copy past the source's retention that the retention funnel already removed stays
-removed, and the retry no longer counts it. The answer's `retired` is the number of
+retirement queue entry, except on a revoked last commit, whose entry covers every copy of
+the source: so on any other commit, when the holds cannot be read, or a hold placed
+since the read refuses the delete, the commit is refused with 503 `HOLDS_UNREADABLE`
+before its checkpoint is written, and the next turn reads again from the checkpoint
+before it. A copy past the source's retention that the retention funnel already removed
+stays removed, and the retry no longer counts it. The answer's `retired` is the number of
 copies retired, and the source's `sync.removed` is the total its turn's commits retired.
 A worker reader whose upstream marks each document it deletes sends no `absent`
 observation at all, so a copy its listing no longer names stays: a table profile with
@@ -1430,8 +1524,8 @@ turn's lease and releases the lease. A retry of that commit is answered and leav
 lease to the request that retires. The `knowledge_source_retire` worker retires what is
 left, as for a removal. The copies such a commit's `observations` report go with the
 rest, once the status is written, so legal holds that cannot be read do not refuse it.
-Before the rest, the request removes those of them past the source's retention that no
-hold keeps through the retention funnel for good, as any other commit does. A copy a
+Before the rest, the request removes for good, through the retention funnel, those of
+them past the source's retention that no hold keeps, as any other commit does. A copy a
 hold covers stays, and the entry stays queued until the copy is gone: the request's own
 pass records a deferral for it, while on a mirrored source the worker's later passes
 record it `cancelled`. `sync.removed` counts every copy the source held when the entry
@@ -6746,6 +6840,10 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14                                                                                                                     |
 | `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off                                                                                                                 |
 | `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                                                                                                                                  |
+| `LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX`           | 3           | links one item's text may have quoted; 0 turns unfurl off for every source                                                                                                                                       |
+| `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S`                    | 10          | seconds the fetches of one item may take together                                                                                                                                                                |
+| `LOOM_KNOWLEDGE_UNFURL_MAX_CHARS`                    | 10000       | characters kept from one quoted page                                                                                                                                                                             |
+| `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS`                | unset       | hosts unfurl may reach on a private address and over http                                                                                                                                                        |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                                                                                                                         |
 | `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                                                                                                                              |
 | `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                                                                                                                          |

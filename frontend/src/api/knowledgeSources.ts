@@ -140,6 +140,18 @@ export interface KnowledgeSourceUpdateChanges {
    *  override reason that lets one of another tier sync; sent with no other change. */
   tier?: string;
   tier_override_reason?: string;
+  /** A namespace admin's unfurl option, whole, sent with no other change: the hosts whose
+   *  pages the links of the source's items are quoted from, each limit (null takes the
+   *  deployment's) and the key patterns; `{hosts: []}` turns it off. */
+  unfurl?: KnowledgeSourceUnfurlChange;
+}
+
+export interface KnowledgeSourceUnfurlChange {
+  hosts: string[];
+  per_item?: number | null;
+  timeout_s?: number | null;
+  max_chars?: number | null;
+  key_patterns?: string[];
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the

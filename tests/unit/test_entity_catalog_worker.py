@@ -757,6 +757,48 @@ async def test_a_pass_marks_removals_before_runs_that_fill_it(
     assert states.rows[gone].state == "removed"
 
 
+async def test_a_catalogue_declared_again_whose_rewrite_fails_stops_no_other_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewrite of a catalogue declared again escapes the removals: a lease
+    store that does not answer, or a state row this build cannot read, would then skip
+    the other catalogues' removals, the purge and every run of the pass."""
+    mark_removed = app.mark_removed
+    world = Pass(monkeypatch, [_ref(op="lease"), _ref(op="unread"), _ref(op="back")])
+    monkeypatch.setattr(worker.entity_catalog, "mark_removed", mark_removed)
+    states = States(monkeypatch)
+    retired = _retiring(monkeypatch)
+    lease, unread, back, gone = (
+        ("acme", "eng", f"inventory:{op}") for op in ("lease", "unread", "back", "gone")
+    )
+    missed = iso_utc_ms(NOW - timedelta(seconds=3600))
+    for key in (lease, unread, back, gone):
+        states.rows[key] = CatalogState(
+            state="fresh", spec_digest="d1", entity_kind="service", missing_since=missed
+        )
+    states.unreadable.add(unread)
+    holding = app.leases.holding
+
+    def lease_store_down(name: str, **kw: Any) -> Any:
+        if name == ec.state_lease(*lease):
+            raise leases.LeaseUnavailable("the lease store did not answer")
+        return holding(name, **kw)
+
+    monkeypatch.setattr(app.leases, "holding", lease_store_down)
+    world.states = states.rows
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_refresh_s", 3600)
+    await worker.run_pass()
+    assert states.rows[back].missing_since == ""
+    assert states.rows[lease].missing_since == missed
+    assert states.rows[gone].state == "removed" and len(retired) == 1
+    assert len(world.purges) == 1
+    assert world.ran == [
+        "acme/eng/inventory:lease",
+        "acme/eng/inventory:unread",
+        "acme/eng/inventory:back",
+    ]
+
+
 def test_the_run_lease_outlasts_every_step_of_a_run() -> None:
     assert worker.RUN_WORK_S > worker.RUN_DEADLINE_S + worker.APPLY_ATTEMPTS * app.STATE_WAIT_S
     assert worker.RUN_LEASE_TTL_S >= leases.claim_ttl_s(worker.RUN_WORK_S)
