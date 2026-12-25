@@ -482,6 +482,7 @@ async def _leased_slice(plan: RepoPass, result: CodeIngestResult, budget: PassBu
             logger.info(
                 "code_ingest: %s is being indexed elsewhere; its slice waits", plan.cfg.label
             )
+            result.held(plan.cfg)  # not served: its tier health stays as it was
             return
         await _bootstrap_leg(plan, result, budget)
 

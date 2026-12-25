@@ -187,6 +187,38 @@ def test_a_first_index_slice_holds_the_entry_s_refresh_lease(
     assert taken == ([] if refresh else ["code_refresh:o/code-b"])
 
 
+def test_a_slice_whose_lease_is_held_elsewhere_leaves_the_entry_s_tier_health(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A busy refresh lease skips the slice: the entry was not served, so the pass records
+    no ingest outcome that would clear an earlier failure."""
+    import contextlib
+    from collections.abc import AsyncIterator
+
+    from server.code.app.index import sandbox
+    from server.core import leases
+
+    monkeypatch.setattr(sandbox, "_available", True)  # a self-registered entry is served
+    b = _cfg("code-b", source="registry")
+    plans = {"code-b": ingest_budget.RepoPass(b, object(), "h", "", True, bootstrap=True)}
+    order = _wire_run(monkeypatch, [b], plans, _Clock())
+    recorded: dict[tuple[str, str, str], str] = {}
+
+    @contextlib.asynccontextmanager
+    async def cluster_lease(name: str, **_k: Any) -> AsyncIterator[None]:
+        raise leases.LeaseBusy(name)
+        yield None
+
+    async def record(outcomes: Any) -> None:
+        recorded.update(outcomes)
+
+    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
+    monkeypatch.setattr(w, "_record_tier_health", record)
+    asyncio.run(w.run_pass())
+    assert "bootstrap:code-b" not in order
+    assert ("o", "code-b", "ingest") not in recorded
+
+
 def test_a_spent_budget_stops_starting_units_the_pass_succeeds_partial_with_the_resume_point(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

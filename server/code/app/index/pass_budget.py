@@ -108,7 +108,8 @@ class CodeIngestResult:
         self.tier_failed(cfg, "fetch", why if refused else f"{step} {remote}: {why}")
 
     def held(self, cfg: RepoConfig) -> None:
-        """A held model call stopped the entry this pass: no failure, not served."""
+        """A held model call, or a refresh lease held elsewhere, stopped the entry this
+        pass: no failure, not served."""
         self.unserved.add((cfg.org, cfg.namespace))
 
     def cut(self, where: str, *, cfg: RepoConfig) -> None:
