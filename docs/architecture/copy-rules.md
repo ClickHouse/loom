@@ -162,7 +162,7 @@ Then it reads memory three times: the candidates, the destination's rows at thei
 
 ### Candidates
 
-One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope, ordered by key, agent and session. At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
+One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope and label scope, ordered by key, agent and session. A memory of the source whose removal lapsed for the caller is no candidate, as for a missing memory, so no answer names it. A memory of the source's derived shadow is never one: a rule never copies it, and the worker's scheduled run, which has no caller, reads none, so every run counts the same memories ([labels](labels.md#columns)). At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
 
 A memory filed under a user (`user_id` other than `-`) is never a candidate: its copy would be filed under no user, outside that user's erasure.
 
@@ -192,10 +192,11 @@ A match selects a memory for a proposal. It approves nothing and grants nothing.
 
 ### Exclusions
 
-A candidate that a rule never copies is reported `refused`, with the first code that applies:
+A candidate that a rule never copies is reported `refused`, with the first code that applies. An excluded candidate is refused before the bound of undecided proposals counts the new matches, so it takes none of the rule's 25 slots:
 
 | Code              | The source memory                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `labelled`        | Holds a label set or carries a removal, the destination's own included: its copy would read wider or label the destination.                                  |
 | `pending_review`  | Is a proposal, or a rejected one.                                                                                                                            |
 | `not_served`      | Is superseded, conflicted, a duplicate, expired, past its `valid_to`, or in a status other than `active`.                                                    |
 | `sensitive`       | Is graded `high`. Its `content_sha256` is blank in the answer.                                                                                               |
@@ -271,7 +272,7 @@ The evaluation is the preview's. A rule that selects more than 1,000 memories is
 
 Each `would_apply` candidate is written by itself, in candidate order, through the function `memory.copy_to` builds its row with. Before the write:
 
-1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, holds another text, is now excluded or no longer meets the conditions is `refused` with `changed`.
+1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, or another row than the one evaluated (another id, or the same id in the source's shadow), is `refused` with `changed`. A source found labelled is refused with 422 `LABELLED_COPY_REFUSED`, reported `refused` with `labelled_copy_refused`, before the destination is read. A source that holds another text, is now excluded or no longer meets the conditions is `refused` with `changed`.
 2. The head at the copy's identity is read with sequential consistency and judged again by the outcome table. An outcome that writes nothing is the row's outcome.
 3. The destination's blacklist is applied to the value.
 4. A lock on a live row the copy would replace refuses the write.

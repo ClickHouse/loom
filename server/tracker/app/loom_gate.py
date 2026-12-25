@@ -14,7 +14,8 @@ state that cannot be read does not refuse: the read leaves out what it could not
 where the withhold cards were not, each namespace's last whole answer serves for up to
 `WITHHOLD_CARDS_STALE_S`, and a namespace with none leaves out every document with a
 `source:` tag), and notes `copy_stamps_unread` or `source_withhold_unread` in its
-`degraded`.
+`degraded`. A links-audit state that cannot be read serves every extractor link as a lead
+and notes `extractor_links_lead`.
 `ReadScope.digest` hashes all of it, so the rows cache never serves one caller's rows to
 another. Every namespace the scope reads counts as one the reply serves from
 (`request_work.note_served`), cache hits included.

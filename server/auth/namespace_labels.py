@@ -219,15 +219,19 @@ async def bump_incarnation(org: str, namespace: str | Sequence[str], incarnation
         await ch.get_client().insert("loom.namespace_incarnations", rows)
 
 
-async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes: Any) -> None:
+async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes: Any) -> bool:
     """Write the namespace's label settings: its stored settings with `changes` over them,
-    as one full row, then move the org's watermark. Raises `ValueError` for a field
+    as one full row, then move the org's watermark; whether they changed. Settings that
+    `changes` leaves as stored write nothing. Raises `ValueError` for a field
     `NamespaceLabelFacts` does not hold, and for the incarnation, which only an erasure
     writes."""
     unknown = sorted(set(changes) - set(SETTINGS_FIELDS))
     if unknown:
         raise ValueError(f"not a label setting: {', '.join(unknown)}")
-    new = replace((await _load(org)).settings.get(namespace, _DEFAULT), **_coerced(changes))
+    stored = (await _load(org)).settings.get(namespace, _DEFAULT)
+    new = replace(stored, **_coerced(changes))
+    if new == stored:
+        return False
     row = {
         "org": org,
         "namespace": namespace,
@@ -242,6 +246,7 @@ async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes:
     with ch.quorum_writes():
         await ch.get_client().insert("loom.namespace_label_settings", [row])
     await grant_cache.changed(org, kind=KIND)
+    return True
 
 
 def _coerced(changes: Mapping[str, Any]) -> dict[str, Any]:

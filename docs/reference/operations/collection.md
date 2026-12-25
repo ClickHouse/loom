@@ -153,6 +153,7 @@ Change only the settings sent of a collection: its archive (the date it is archi
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `None` | `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows them, and null keeps the stored value. |
 | `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
+| `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace or collection from their runs' reads too. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -162,5 +163,6 @@ Change only the settings sent of a collection: its archive (the date it is archi
 | `preferred_namespaces` | `list[str]` | The stored replacements, only those the caller reaches. |
 | `archived_down_rank_factor` | `float \| None` | The stored down-rank factor; null uses the server's setting. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_person_writes. |
 
 <!-- prettier-ignore-end -->
