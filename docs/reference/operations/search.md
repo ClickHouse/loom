@@ -73,7 +73,7 @@ Search every plane of the caller's Loom content in one call.
 | `narrow_spans` | `bool` | `False` | Also return, per knowledge hit, the two-sentence window of the chunk nearest the query as `span`; default false. |
 | `collapse_sections` | `bool` | `True` | Keep one knowledge hit per (document, section), the best-ranked chunk, which counts the others it folded; false returns raw chunks. |
 | `session_ids` | `list[str]` | *(computed)* | Only documents written in one of these sessions; the other sections are skipped (`filtered_out`). |
-| `source_classes` | `list[str]` | *(computed)* | Only document chunks of these classes, e.g. ["asserted"]; the other sections are skipped (`filtered_out`). |
+| `source_classes` | `list[str]` | *(computed)* | Only chunks of documents that store one of these classes, e.g. ["asserted"]; a document that stores no class matches none, though its hits name `imported`. |
 | `formats` | `list[str]` | *(computed)* | Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with none); the other sections are skipped (`filtered_out`). |
 | `block_types` | `list[str]` | *(computed)* | Only document chunks of these block types (`heading`, `paragraph`, `code`, ...); the other sections are skipped (`filtered_out`). |
 | `brute_force` | `bool` | `False` | Rank the documents by brute force even where a namespace's index is on: slower, highest recall. |
