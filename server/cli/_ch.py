@@ -424,8 +424,21 @@ async def connect_verified(ch: CHClient) -> None:
     Operator-only commands may keep using the org-free checked composition.
     A store it cannot reach or open exits with one line (`ClickHouseUnreachable`).
     """
-    from server.core.chdb import ChdbUnavailable
     from server.core.pg_profile import check_configured
+
+    await _connect_checked_by(ch, check_configured)
+
+
+async def connect_migrating(ch: CHClient) -> None:
+    """`connect_verified` for `loom authority migrate`, which connects while ClickHouse
+    records `migrating` (`pg_profile.check_migrating`)."""
+    from server.core.pg_profile import check_migrating
+
+    await _connect_checked_by(ch, check_migrating)
+
+
+async def _connect_checked_by(ch: CHClient, check: Callable[[CHClient], Awaitable[None]]) -> None:
+    from server.core.chdb import ChdbUnavailable
 
     if not ch.connected:
         try:
@@ -438,7 +451,7 @@ async def connect_verified(ch: CHClient) -> None:
                 f"({e}): run this where the deployment's LOOM_CH_* settings are set"
             ) from None
     try:
-        await check_configured(ch)
+        await check(ch)
     except BaseException as e:  # Keep the pairing failure while closing its clients.
         with suppress(BaseException):
             await disconnect(ch)
@@ -495,10 +508,12 @@ def run_connected[T](
     *,
     orgs: Iterable[str | None] | None = None,
     org_free: OrgFree | None = None,
+    migrating: bool = False,
 ) -> T:
     """`asyncio.run(run(ch))` on a connected client (`connect_checked`, with the orgs the
     command writes), disconnected on every path — an open client at loop close leaks its
-    HTTP session. Ctrl-C reaches it at once (`run_interruptible`)."""
+    HTTP session. Ctrl-C reaches it at once (`run_interruptible`). `migrating`: for
+    `loom authority migrate`, which connects while ClickHouse records `migrating`."""
     from server import boot
     from server.auth.account_lifecycle import bind
     from server.core.background import register_buffer_drainer
@@ -512,7 +527,7 @@ def run_connected[T](
 
     async def _go() -> T:
         ch = get_client()
-        await connect_verified(ch)
+        await (connect_migrating if migrating else connect_verified)(ch)
         try:
             async with model_command():
                 await check_acceptance(orgs=named, org_free=org_free)
