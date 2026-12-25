@@ -17,6 +17,7 @@ from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
+from server.memory.domain.trust import attests
 from server.memory.store import blacklist_policy, pg_memory
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, _hydrate
@@ -127,7 +128,9 @@ async def current_summary_sources(
     with a pack's `rule` a digest of any memory the pack would not serve: a digest repeats
     its memories word for word. With `classed` each row comes back as a copy that names the
     class its text is served with (`source_class`): copied when any of its sources is
-    (`provenance.copied_of`), the class of each read from the head it was verified by."""
+    (`provenance.copied_of`), the class of each read from the head it was verified by; and
+    whether one of those heads is an `external` head no attestation covers
+    (`repeats_unattested_external`)."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
@@ -146,17 +149,26 @@ async def current_summary_sources(
             allowed.append(row)
     if not classed:
         return allowed
-    return [{**row, "source_class": _sources_class(row, heads, org, namespace)} for row in allowed]
+    return [_classed(row, heads, org, namespace) for row in allowed]
 
 
-def _sources_class(
-    row: Mapping[str, Any], heads: Mapping[IdentityKey, MemoryRow], org: str, namespace: str
-) -> str:
-    """The class the text of the verified digest `row` is served with: that of the heads
-    its key facts were checked against (`_verified`), copied when any of them is."""
-    return copied_of(
-        *(heads[(org, namespace, *_identity(row), key)].source_class for key in row["derived_from"])
-    )
+def _classed(
+    row: dict[str, Any], heads: Mapping[IdentityKey, MemoryRow], org: str, namespace: str
+) -> dict[str, Any]:
+    """The verified digest `row` with the class its text is served with, that of the heads
+    its key facts were checked against (`_verified`), copied when any of them is, and
+    whether one of them is an `external` head that does not attest its content
+    (`trust.attests`), which probation reads for the digest."""
+    sources = [heads[(org, namespace, *_identity(row), key)] for key in row["derived_from"]]
+    return {
+        **row,
+        "source_class": copied_of(*(h.source_class for h in sources)),
+        "repeats_unattested_external": any(
+            not attests(h.verified_by, h.verified_sha256, h.content_sha256)
+            for h in sources
+            if h.source_class == "external"
+        ),
+    }
 
 
 def _text_values(row: Mapping[str, Any]) -> list[str]:

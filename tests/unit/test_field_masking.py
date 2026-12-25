@@ -16,11 +16,11 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.auth import field_access
+from server.auth import authz, field_access, reach, sharing
 from server.core import label_scope
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.evidence import TextRange
-from server.core.field_classes import EVERY, MASKED, Declaration, Held
+from server.core.field_classes import EVERY, MASKED, Declaration, Held, OrgClasses
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis
 from server.knowledge.api.models_anchors import DraftOut
@@ -80,6 +80,7 @@ from server.operations.content import content_names
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit._field_class_world import ClassedWorld, classed_world
+from tests.unit.principals import acting_as, principal
 
 ORG = "acme"
 DECLARED = [Declaration("support", "customer", "customer_id", "facet:tickets/customer")]
@@ -1195,6 +1196,35 @@ async def test_a_caller_who_reads_the_class_or_an_item_with_no_value_is_not_refu
     world.held["support"] = Held(False, frozenset({"customer_id"}))
     await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
     await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+
+
+async def test_a_read_that_masks_nothing_refuses_an_admin_whose_audience_lacks_a_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read that masks nothing serves an admin of the namespace a request
+    narrowed to a group whose grants do not list a declared class, or refuses the admin's
+    request for itself. `field_access.held` is the real one here: the gate admits the
+    caller as admin, and the grants of the group's principals list no class."""
+
+    async def org_classes(org: str) -> OrgClasses:
+        return OrgClasses.build(DECLARED)
+
+    async def admitted(org: str, namespace: str, role: Role) -> bool:
+        return True
+
+    async def granted_classes(org: str, subjects: Any, namespace: str) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(field_masking, "org_classes", org_classes)
+    monkeypatch.setattr(authz, "row_reach", admitted)
+    monkeypatch.setattr(sharing, "granted_classes", granted_classes)
+    group = reach.Reach(ORG, audience=reach.Audience("group", "g", "group:g"))
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+        with reach.bound(group), pytest.raises(AuthInsufficientError) as refused:
+            await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    assert refused.value.extra["reason"] == "field_class_not_granted"
+    assert "customer_id" in refused.value.message
 
 
 async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_title(

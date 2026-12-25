@@ -9786,8 +9786,8 @@ document:
 - An interrupted `knowledge.restore` of a held document stays restored.
 
 When the holds can't be read, these calls answer 503 `HOLDS_UNREADABLE` and change
-nothing. A namespace admin's refusal names the holds; anyone else's says a namespace admin
-preserves the document.
+nothing. A namespace admin's refusal names the holds; anyone else's, and that of a request
+narrowed to an audience, says a namespace admin preserves the document.
 
 A move checks again under each document's claims. A hold placed while it runs, or holds
 it can't read then, refuses that document alone: the call answers 423 or 503 for it, its
