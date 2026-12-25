@@ -1322,15 +1322,17 @@ function ConflictsPanel() {
   // answered before the decision was visible. A later version is a new conflict (a write
   // flagged it again) and is offered.
   const decidedAt = useRef(new Map<string, number>());
-  // A restored copy keeps the source's memory ids.
+  // A restored copy keeps the source's memory ids. Different conflicts can also
+  // share a rounded nanosecond version in the browser.
   const decisionKey = (id: string) => `${queueKey}/${id}`;
-  const undecided = (c: ConflictRow) => c.version > (decidedAt.current.get(decisionKey(c.memory_id)) ?? -1);
+  const conflictKey = (c: ConflictRow) =>
+    JSON.stringify([decisionKey(c.memory_id), c.content_sha256, c.conflict_with, !!c.conflict_with_hidden]);
+  const undecided = (c: ConflictRow) => c.version > (decidedAt.current.get(conflictKey(c)) ?? -1);
   const rememberDecision = (c: ConflictRow) => {
-    if (undecided(c)) decidedAt.current.set(decisionKey(c.memory_id), c.version);
+    if (undecided(c)) decidedAt.current.set(conflictKey(c), c.version);
   };
-  // Each read out (the queue's, a Load more) collects the ids a decision takes meanwhile,
-  // for its own answer: a page the server read before the resolve wrote still lists them,
-  // at versions the resolve answer does not name.
+  // Only off-screen peers lack a version to compare. A read already in flight
+  // can still list them as conflicted after a decision.
   const readsOut = useRef(new Set<Set<string>>());
   // The count is read fresh (no replica's cache) and a resolve answers the namespace's
   // count after its writes, which the queue takes as is; a count read still out then is
@@ -1440,14 +1442,19 @@ function ConflictsPanel() {
     </div>
   );
 
-  /** Takes the rows in `gone` off every list; answers how many conflicts left the page. */
+  /** Remove only the versions submitted, even if a later visit already shows new conflicts. */
   const removeResolvedRows = (gone: Set<string>) => {
-    for (const out of readsOut.current) for (const id of gone) out.add(decisionKey(id));
+    for (const id of gone) {
+      const submitted = byId.get(id);
+      if (submitted) rememberDecision(submitted);
+      else for (const out of readsOut.current) out.add(decisionKey(id));
+    }
+    if (queueNow.current !== queueKey) return 0;
     const shown = rowsNow.current ?? [];
-    for (const c of shown) if (gone.has(c.memory_id)) rememberDecision(c);
+    const keep = (c: ConflictRow) => !gone.has(c.memory_id) || (byId.has(c.memory_id) && undecided(c));
     const before = conflictsOf(shown);
-    const after = conflictsOf(shown.filter((c) => !gone.has(c.memory_id)));
-    setRows((prev) => prev && prev.filter((c) => !gone.has(c.memory_id)));
+    const after = conflictsOf(shown.filter(keep));
+    setRows((prev) => prev && prev.filter(keep));
     // Keep the selected conflict if it survives, else the next one that keeps a memory, or
     // clamp to the previous one when the removal reached the end.
     setIndex((i) => follow(before, after, i));
@@ -1692,7 +1699,8 @@ function ConflictsPanel() {
   };
 
   const acceptSelected = async () => {
-    if (resolveReason || busy) return;
+    const signal = queueSignal.current;
+    if (resolveReason || busy || !signal || signal.aborted) return;
     const myVisit = visit.current;
     const myQueue = queueKey;
     const myOrg = identity.org;
@@ -1701,20 +1709,21 @@ function ConflictsPanel() {
     if (!items.length) return;
     const acceptResting = restingNow(identity, retiredKeys);
     const yes = await confirmAction({
+      signal,
       title: `Accept ${items.length} resolver suggestion${items.length === 1 ? "" : "s"}?`,
       message: `Each pair is accepted only while both memories are the revisions shown here. Changed or protected conflicts stay in the queue.${
         acceptResting ? ` ${acceptAdds(acceptResting.n, acceptResting.atLeast)}` : ""
       }`,
       confirmLabel: "Accept suggestions",
     });
-    if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
+    if (!yes || signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
     setBusy(true);
     try {
       const result = await acceptResolverSuggestions(
         { org: myOrg, namespace: myNamespace },
         items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
       );
-      if (visit.current !== myVisit || queueNow.current !== myQueue) return;
+      if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
       // Keep the labels the reviewer saw, including for rows about to leave the queue.
       setBulkResults(
         result.results.map((r) => {
@@ -1751,7 +1760,7 @@ function ConflictsPanel() {
         refreshCounts(myVisit, myQueue, true);
       }
     } catch (e) {
-      if (visit.current !== myVisit || queueNow.current !== myQueue) return;
+      if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
       toastError("Couldn't accept resolver suggestions", e);
     } finally {
       if (visit.current === myVisit && queueNow.current === myQueue) setBusy(false);
@@ -1810,15 +1819,17 @@ function ConflictsPanel() {
   const peerLabel = displayed ? comparisonLabel(displayed, current) : undefined;
 
   const decide = async (decision: ResolveDecision) => {
-    if (decideReason) return;
+    const signal = queueSignal.current;
+    if (decideReason || !signal || signal.aborted) return;
     const myVisit = visit.current;
     const myQueue = queueKey;
     // A contract deletes side A: it asks first, as every delete of a memory does.
     if (decision === "contract") {
       const resting = restingNow(identity, [current.memory_key]);
-      const scope = !allConflicts && peerLabel ? `${peerLabel} stays. ` : "";
+      const scope = pair && peerLabel ? `${peerLabel} stays. ` : "";
       const settles = allConflicts ? " This settles all open conflicts involving A. Only A is deleted." : "";
       const yes = await confirmAction({
+        signal,
         title: `Delete ${targetLabel}?`,
         // A peer keeps A in its conflict list: a restore brings A back conflicted while a
         // peer then in conflict names it, else active (`_standing` in memory.restore).
@@ -1826,29 +1837,32 @@ function ConflictsPanel() {
         confirmLabel: "Delete",
         danger: true,
       });
-      if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
+      if (!yes) return;
     } else if (allConflicts) {
       const keep = decision === "revise";
       const yes = await confirmAction({
+        signal,
         title: keep ? "Keep A in all its open conflicts?" : "Allow all related memories?",
         message: keep
           ? `Keeping ${targetLabel} retires every memory still flagged against it, including any outside this comparison.`
           : `This keeps ${targetLabel} and settles all open conflicts involving A. Memories still flagged against A become active. Loom can save exceptions for pairs with two different, nonempty keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
         confirmLabel: keep ? "Keep A in all conflicts" : "Allow all",
       });
-      if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
+      if (!yes) return;
     } else if (restate) {
       const exception =
         current.memory_key && peerKey && current.memory_key !== peerKey
-          ? " Loom can save an exception for these two texts."
+          ? " If both memories are active, Loom can save an exception for these two texts."
           : "";
       const yes = await confirmAction({
-        title: "Keep both statements?",
-        message: `This keeps the repeated claim in ${targetLabel} and the newer value in ${peerLabel ?? restate.successorKey}.${exception} If a new conflict involving A has arrived since you opened this page, this choice settles it too.`,
-        confirmLabel: "Both still hold",
+        signal,
+        title: "Keep this restatement?",
+        message: `This keeps the repeated claim in ${targetLabel}. It does not restore an earlier version of ${peerLabel ?? restate.successorKey}.${exception} This also settles any new conflicts involving A since you opened this page.`,
+        confirmLabel: "Keep this restatement",
       });
-      if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
+      if (!yes) return;
     }
+    if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
     setBusy(true);
     try {
       const res = await resolveConflict(
@@ -1871,12 +1885,11 @@ function ConflictsPanel() {
         setReason("");
         // The first reference can be settled already. Name only the peer the server wrote.
         const peers = res.affected_memory_ids.filter((id) => id !== current.memory_id);
-        const affected =
-          !peers.length && !restate
-            ? undefined
-            : peers.length === 1 && peers[0] !== peerId
-              ? byId.get(peers[0])
-              : displayed;
+        const affected = !peers.length
+          ? undefined
+          : peers.length === 1 && peers[0] !== peerId
+            ? byId.get(peers[0])
+            : displayed;
         const affectedLabel = affected ? comparisonLabel(affected, current) : undefined;
         toast(
           decidedLine(
@@ -1888,16 +1901,12 @@ function ConflictsPanel() {
           "ok",
         );
       }
-      // Remember the visible versions even when the answer arrives in a different
-      // namespace. Only the original queue can lose rows or counts.
       const gone = new Set([current.memory_id, ...res.affected_memory_ids]);
-      for (const id of gone) {
-        const row = byId.get(id);
-        if (row) rememberDecision(row);
-      }
-      if (queueNow.current !== myQueue) return;
       const dropped = removeResolvedRows(gone);
-      const counted = openConflicts(res);
+      if (queueNow.current !== myQueue) return;
+      // A newer conflict on screen means the count in this reply predates it.
+      const reflagged = rowsNow.current?.some((c) => gone.has(c.memory_id) && byId.has(c.memory_id) && undecided(c));
+      const counted = reflagged ? null : openConflicts(res);
       setLastDecision(counted === null ? "uncounted" : "counted");
       if (counted !== null) {
         // The resolve's own count, made after its writes, for the namespace on screen.
@@ -2113,7 +2122,7 @@ function ConflictsPanel() {
           <div className="mb-3 text-sm">
             <p className="m-0">
               {restate
-                ? "Keeping both can also create exceptions for earlier conflicts. Check the other memories named by A."
+                ? "Keeping this restatement can also create exceptions for earlier conflicts. Check the other memories named by A."
                 : "This decision applies to all open conflicts involving A. Keeping A retires every memory still flagged against it."}
             </p>
             {current.conflict_with_hidden && <p className="m-0">Some related memories are outside your access.</p>}
@@ -2131,7 +2140,7 @@ function ConflictsPanel() {
           peerKey !== undefined &&
           (!current.memory_key || !peerKey || current.memory_key === peerKey) && (
             <p className="m-0 mb-3 text-sm">
-              You can keep both memories. A saved exception requires two different, nonempty keys.
+              {pair && "You can keep both memories. "}A saved exception requires two different, nonempty keys.
             </p>
           )}
         {suggestionsAsked && !historyIncomplete && other && !restate && !suggestions.has(selectedPair) && (
@@ -2213,7 +2222,7 @@ function ConflictsPanel() {
             <>
               <Unavailable reason={decideReason}>
                 <Button type="secondary" htmlType="button" onClick={() => decide("allow")} disabled={busy}>
-                  Both still hold
+                  Keep this restatement
                 </Button>
               </Unavailable>
               <Unavailable reason={decideReason}>
@@ -2354,9 +2363,9 @@ function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
 /** What a decision did, for its notice: memory A by key, B by key when known, and `others`,
  *  how many memories besides A the resolve wrote. */
 export function decidedLine(decision: ResolveDecision, a: string, b: string | undefined, others: number): string {
-  if (others === 0 && !b) return decision === "contract" ? `Deleted ${a}` : `Kept ${a}`;
+  if (others === 0) return decision === "contract" ? `Deleted ${a}` : `Kept ${a}`;
   const rest = others > 1 ? `${others} memories` : (b ?? "the other memory");
-  if (decision === "revise") return others === 0 ? `Kept ${a}` : `Kept ${a}; ${rest} retired`;
+  if (decision === "revise") return `Kept ${a}; ${rest} retired`;
   if (decision === "contract") return `Deleted ${a}; ${rest} ${others > 1 ? "stay" : "stays"}`;
   return others > 1 ? `${a} and ${rest} stand` : `${a} and ${rest} both stand`;
 }
@@ -3528,7 +3537,12 @@ function MemoryKey({
         (memKey !== undefined && row.memory_key !== memKey) ||
         typeof row.agent !== "string"
       ) {
-        toast("This memory is no longer available here.", "error");
+        toast(
+          memKey
+            ? `Couldn't match this ID to one memory. In Memories, look up ${memKey} in this namespace and check the ID.`
+            : `Couldn't match this ID to one memory. In Memories, check for ${memoryId} in this namespace.`,
+          "error",
+        );
         return;
       }
       inspect(row.memory_key, {

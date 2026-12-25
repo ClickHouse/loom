@@ -3628,6 +3628,9 @@ The To decide tabs, in order:
   memory that no listed memory names back is a conflict of its own, and one flagged
   against by two memories is a conflict with each. Open either key to inspect
   that exact memory. A key starting with `hint:` also identifies a memory.
+  A restored copy can share a memory ID with the original. If you can read
+  both, an ID lookup can be ambiguous. In **Memories**, search for the key
+  in the intended namespace and check the ID before deciding.
   **Swap A and B** changes which memory the decision applies to.
   When both entries are loaded and flag each other, **Keep A** retires B and
   **Allow both** keeps both claims. A new conflict that arrives while you
@@ -3639,9 +3642,10 @@ The To decide tabs, in order:
   a decision can affect. **Keep A in all conflicts** retires the memories
   still flagged against A. **Allow all** can also save exceptions for earlier
   conflicts that have already been settled and proposals still on trial.
-  Those proposals stay on trial. This also applies to **Both still
-  hold** on a restatement. Only pairs with two different, nonempty keys can
-  have a saved exception.
+  Those proposals stay on trial. This also applies to **Keep this
+  restatement** when a memory repeats a replaced value. Keeping the repeated
+  claim does not restore a deleted memory. Only pairs with two
+  different, nonempty keys can have a saved exception.
   **Drop A** deletes A after confirmation. **Memories** → **Recently deleted**
   can restore A for 14 days. A restored memory returns to the queue if a live
   conflict still names it.
