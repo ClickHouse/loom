@@ -75,14 +75,21 @@ def codes_read(table: str, column: str = "embedding") -> bool:
 
 
 def shortlist_multiplier(limit: int, fetch_multiplier: float) -> float:
-    """The `vector_search_index_fetch_multiplier` a codes-first read of `limit` rows sends:
-    `fetch_multiplier`, raised so that the shortlist ClickHouse rescores, LIMIT x this,
-    holds at least `vector_search_quantized_min_shortlist` rows. A short LIMIT at a small
-    multiplier rescores too few rows to keep the exact top hits."""
+    """The `vector_search_index_fetch_multiplier` a codes-first read of `limit` rows sends
+    at this deployment's `vector_search_quantized_min_shortlist` (`shortlist_multiplier_at`)."""
     from server.settings import settings
 
+    return shortlist_multiplier_at(
+        limit, fetch_multiplier, settings.vector_search_quantized_min_shortlist
+    )
+
+
+def shortlist_multiplier_at(limit: int, fetch_multiplier: float, floor: int) -> float:
+    """The `vector_search_index_fetch_multiplier` a codes-first read of `limit` rows sends
+    under a shortlist floor of `floor` rows: `fetch_multiplier`, raised so that the
+    shortlist ClickHouse rescores, LIMIT x this, holds at least `floor` rows. A short LIMIT
+    at a small multiplier rescores too few rows to keep the exact top hits."""
     rows = max(limit, 1)
-    floor = settings.vector_search_quantized_min_shortlist
     # ClickHouse holds the multiplier as a Float32 and truncates LIMIT x it
     (held,) = struct.unpack("f", struct.pack("f", fetch_multiplier))
     if rows * held >= floor:

@@ -24,24 +24,26 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   the class's largest scope with the column re-declared under that codec, searched at
   each shortlist multiplier of `GRID_MULTIPLIERS` (at least the server's shortlist
   floor's; multipliers the floor raises to one value are one cell) against the exact
-  scan of the same rows. A cell passes at a mean recall@10 of 0.99 with no probe under
-  0.95; the chosen cell is the passing one of least median CPU. It stores
-  `vector_codes_first_multiplier_<class>`; a class with no passing cell plans its default
-  method `exact`. The codec is fixed when a table is created, so it is reported only.
+  scan of the scope's live rows, read once a class. A cell passes at a mean recall@10 of
+  0.99 with no probe under 0.95; the chosen cell is the passing one of least median CPU.
+  It stores `vector_codes_first_multiplier_<class>`; a class with no passing cell plans
+  its default method `exact`. The codec is fixed when a table is created, so it is
+  reported only.
 - `thresholds`: a ladder of scopes per class, each searched 300 times at 4 a second
   beside the load mix, once by the class's codes-first statement and once by its exact
-  statement, up to the first rung past both targets; straight lines fitted to CPU and
-  p95 against rows give the rows where either reaches the class's target, the lower
-  rounded down to 10,000 and stored as `vector_method_threshold_<class>` (codes first)
-  and `vector_method_threshold_exact_<class>` (exact). A fit with R² under 0.9 is
-  unresolved and stores nothing. `vector_method_not_helping_share` is not measured and
-  keeps its default.
+  statement, up to the first rung past both targets once three are held; straight lines
+  fitted to CPU and p95 against rows give the rows where either reaches the class's
+  target, the lower rounded down to 10,000 and stored as
+  `vector_method_threshold_<class>` (codes first) and
+  `vector_method_threshold_exact_<class>` (exact). A fit with R² under 0.9 is unresolved
+  and stores nothing. `vector_method_not_helping_share` is not measured and keeps its
+  default.
 - `graph`: the graph's loaded bytes per quantization against the block model, the
   documents graph's recall and cost over `vector_hnsw_ef_search` x
   `vector_hnsw_rescore_multiplier` (stored: the smallest `ef`, then the smallest rescore
   multiplier, that meets the probe rule), the cold-load time, the merge-rebuild CPU and
   the parts a scope's graph takes.
-- `ivf`: the probe-list method's settings, when the server serves the method.
+- `ivf`: withheld as not built: the server serves no probe-list method.
 - `part-budget`: the planning and restart-load time of a scratch graph table at 500 to
   5,000 parts; stores the most parts planned within 25 ms and attached within 60 s as
   `vector_index_part_budget`.
@@ -51,29 +53,40 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   scope on its graph, beside the mix, over `vector_filter_postfilter_min_share` x
   `vector_filter_fetch_multiplier`; no graph statement may ask for more than
   `vector_index_candidate_ceiling` rows.
-- `concurrency`: scoped reads with and without concurrent reading, when the server has
-  `vector_scan_concurrent_read_min_rows`; the default is kept only where it is faster.
+- `concurrency`: withheld as not built: the server has no
+  `vector_scan_concurrent_read_min_rows`.
 - `scoped`: each scoped class at ten times its largest scope, beside the mix, against
   its latency and CPU bars, and the memory write's statements against the conflict bar.
-- `ivf-vs-scan`: at class `100m` only, the probe-list method against the codes scan.
+- `ivf-vs-scan`: at class `100m` only, and withheld as not built there, as `ivf` is.
 - `stored-bytes`: the documents harness's leg of that name, when this checkout has it.
+
+The graph legs read each answer's `vector_methods` and `vector_index_skipped`: a search
+the graph did not rank measured the scan, and withholds the sweep or rung it belongs to
+(in the filter sweep, a filter that keeps too few of the graph's rows reads the scan as
+asked). An exact search that returns nothing for a probe withholds its leg.
 
 Settings. Each leg's measured values form a plan (`plan`), every one a live setting:
 each is written through `POST /v1/admin/settings.set` with the value in force as
 `expected`, so a change made during the run is never overwritten and every write shows in
 the settings history. Without `--apply-settings` the plan is printed and nothing changes.
-A sweep restores each setting it moved in a `finally`.
+A sweep restores each setting it moved in a `finally`; a setting it cannot set back is
+named in the report (`restore_failed`) and fails the run.
+
+The server. Before any leg the run searches a documents scope it loaded through the
+server, and refuses a server that returns no hit: every leg moves the settings of that
+server, and `--apply-settings` stores there what was measured on this ClickHouse.
 
 The graph legs wait for builds and the scoped leg reads the threshold report, both made
 by background workers: the server runs them (`LOOM_BACKGROUND_WORKERS=on`) or has a
 worker process beside it.
 
 Scratch tables live in the database `loom_bench`, each created under a name no table
-holds and dropped by that name. Scopes are namespaces of the bench org and stay for later
-runs.
+holds and dropped by that name; the database stays, so a table another run creates in it
+is never dropped with it. Scopes are namespaces of the bench org and stay for later runs.
 
-Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
-token or the store refuses the setup, 3 for a refused admission or a withheld run.
+Exit 0 when every row passes, 1 on a failed or unresolved row or a setting left moved,
+2 when the server, a token or the store refuses the setup, 3 for a refused admission or a
+withheld run.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -84,21 +97,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import itertools
 import math
 import os
 import random
 import re
 import statistics
-import struct
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType, TracebackType
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, NamedTuple, get_args
 
 import httpx
 
@@ -107,6 +119,7 @@ from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
 from bench import vector_loaded_bytes as vlb
 from bench._gate import Verdict, worst
+from bench.documents_scale_remedy import probe_recalls
 from bench.scale_load import (
     BASE_TS,
     EMBED_MODEL,
@@ -120,7 +133,6 @@ from bench.scale_load import (
     op_reads,
     open_loop_at,
     rate_shortfall,
-    saturated_qps,
     schedule,
 )
 from server.core.ch_errors import error_code
@@ -128,7 +140,8 @@ from server.core.schema import vector_index_ddl
 from server.core.schema.vector_codec_ddl import CODEC_SETTING
 from server.core.vectors.index import arena, build
 from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, VectorClass
-from server.core.vectors.index.domain import INDEX_INSERT_SETTINGS, neighbours_found
+from server.core.vectors.index.domain import HNSW, INDEX_INSERT_SETTINGS
+from server.core.vectors.search_settings import shortlist_multiplier_at
 
 ClassName = Literal["10m", "100m"]
 CAPACITY_CLASSES: Final[tuple[ClassName, ...]] = get_args(ClassName)
@@ -210,6 +223,7 @@ LADDER: Final = (50_000, 200_000, 500_000, 1_000_000, 2_000_000, 4_000_000)
 LADDER_SEARCHES: Final = 300
 LADDER_RATE: Final = 4.0
 FIT_R2: Final = 0.9
+FIT_RUNGS: Final = 3  # the fewest rungs a line is fitted to
 THRESHOLD_STEP: Final = 10_000
 # Each scan the ladder searches by, and the setting its threshold is stored as.
 THRESHOLD_SETTINGS: Final = {
@@ -220,9 +234,6 @@ GRAPH_EF: Final = (64, 128, 256, 512)
 GRAPH_RESCORE: Final = (4, 8, 16)
 GRAPH_PARTS: Final = 8
 LOADED_BAND: Final = 0.05
-IVF_PROBES: Final = (16, 32, 64, 128)
-IVF_CODES: Final = (10, 20, 50)
-IVF_CLUSTER_ROWS: Final = (5_000, 10_000, 20_000)
 PART_COUNTS: Final = (500, 1_000, 2_500, 5_000)
 # The probe table's active parts at which an insert is delayed or refused: above every
 # rung, so no rung's inserts are.
@@ -236,16 +247,13 @@ FILTER_QUERIES: Final = 100
 FILTER_P95_MS: Final = 1500.0
 POSTFILTER_SHARES: Final = (0.1, 0.2, 0.3, 0.5)
 FILTER_FETCH: Final = (5, 10, 20)
-CONCURRENCY_ROWS: Final = (100_000, 1_000_000)
-CONCURRENCY_CLIENTS: Final = (1, 4, 16)
-CONCURRENCY_SEARCHES: Final = 50
 CONCURRENT_SETTING: Final = "vector_scan_concurrent_read_min_rows"
-CONCURRENT_STATEMENT: Final = "merge_tree_min_rows_for_concurrent_read"
+# The skip reason a filtered search of a graph namespace reads the scan by, as its filter
+# setting asks: the metadata-filter leg's searches may name it.
+FILTERED: Final = "filtered"
 SCOPED_RATE: Final = 2.0
 CONFLICT_RATE: Final = 0.2
 CONFLICT_KEY: Final = "conflict-probe-"  # outside the memory loader's keys
-SATURATION_RATES: Final = (1.0, 2.0, 4.0, 8.0, 16.0, 32.0)
-SATURATION_S: Final = 60.0
 POLL_S: Final = 30.0
 # The worker that builds and verifies a documents graph, and the one that writes the
 # threshold report.
@@ -260,11 +268,16 @@ MAX_IN_FLIGHT: Final = 128
 SPEND_CAP: Final = "spend cap reached"
 NOT_EVIDENCE: Final = "not evidence"
 ADMISSION: Final = "a class run for admission needs a listed corpus with real vectors"
-IVF_PROBES_SETTING: Final = "vector_ivf_probes"
+NO_IVF: Final = "the server serves no probe-list (ivf) method"
 
 
 class SetupRefused(Exception):
-    """The server, a token or the store refuses the run's setup (exit 2)."""
+    """The server, a token or the store refuses the run's setup (exit 2): checked before
+    the legs run."""
+
+
+class SettingRefused(Exception):
+    """The settings op refuses a value a sweep sets: the leg fails."""
 
 
 class SpendCapReached(Exception):
@@ -313,7 +326,7 @@ def admits(corpus: cf.CorpusSpec, dim: int) -> str:
 
 @dataclass(frozen=True)
 class Recall:
-    """Recall@10 of each probe query, by key with ties (`neighbours_found`)."""
+    """Recall@10 of each probe query, by key with ties (`probe_recalls`)."""
 
     probes: tuple[float, ...]
 
@@ -354,11 +367,17 @@ class Recall:
 
 def recall_of(found: Sequence[Mapping[Any, float]], exact: Sequence[Mapping[Any, float]]) -> Recall:
     """Each probe's recall of its exact neighbours, by key with ties."""
-    probes = []
-    for got, want in zip(found, exact, strict=True):
-        hits, wanted = neighbours_found(got, want)
-        probes.append(hits / wanted if wanted else 1.0)
-    return Recall(tuple(probes))
+    return Recall(tuple(probe_recalls(found, exact)))
+
+
+def ground_truth(exact: list[dict[str, float]], where: str) -> list[dict[str, float]]:
+    """`exact`, each probe's exact neighbours in `where`; Withheld when a probe has none:
+    a probe with no neighbour to miss has a recall of 1.0, so any cell would pass."""
+    if empty := sum(not e for e in exact):
+        raise Withheld(
+            f"the exact search of {where} returned no hit for {empty} of {len(exact)} probes"
+        )
+    return exact
 
 
 # --- the codes grid -----------------------------------------------------------------------
@@ -393,23 +412,13 @@ class GridCell:
         }
 
 
-def effective_multiplier(m: float, floor: int) -> float:
-    """The multiplier a codes-first read of `TOP_K` rows sends for `m` on a server whose
-    shortlist floor is `floor`: `shortlist_multiplier`'s rule at the server's floor, not
-    this process's. ClickHouse holds the multiplier as a Float32."""
-    (held,) = struct.unpack("f", struct.pack("f", m))
-    if TOP_K * held >= floor:
-        return m
-    return min((floor + 0.5) / TOP_K, 1000.0)
-
-
 def grid_multipliers(floor: int) -> dict[float, tuple[float, ...]]:
-    """Each multiplier the grid sends under the shortlist floor `floor`, with the
-    multipliers of `GRID_MULTIPLIERS` that send it: those the floor raises to one value
-    are one cell."""
+    """Each multiplier a codes-first read of `TOP_K` rows sends under the server's
+    shortlist floor `floor` (`shortlist_multiplier_at`), with the multipliers of
+    `GRID_MULTIPLIERS` that send it: those the floor raises to one value are one cell."""
     out: dict[float, tuple[float, ...]] = {}
     for m in GRID_MULTIPLIERS:
-        eff = effective_multiplier(m, floor)
+        eff = shortlist_multiplier_at(TOP_K, m, floor)
         out[eff] = (*out.get(eff, ()), m)
     return out
 
@@ -536,8 +545,8 @@ def fit_threshold(
     failed row, when the ladder gives none."""
     xs = [r.rows for r in rungs]
     shown = [asdict(r) for r in rungs]
-    if len(rungs) < 3:
-        return None, row("unresolved", "fewer than 3 rungs fit no line", rungs=shown)
+    if len(rungs) < FIT_RUNGS:
+        return None, row("unresolved", f"fewer than {FIT_RUNGS} rungs fit no line", rungs=shown)
     cpu = linear_fit(xs, [r.cpu_ms for r in rungs])
     p95 = linear_fit(xs, [r.p95_ms for r in rungs])
     fits = {"cpu_fit": asdict(cpu), "p95_fit": asdict(p95), "rungs": shown}
@@ -579,7 +588,7 @@ def ladder(size: ClassSize, cls: VectorClass) -> list[int]:
     return [n for n in LADDER if n <= cap]
 
 
-# --- the part budget, concurrency, filters, the comparison -------------------------------
+# --- the part budget and filters ---------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -604,27 +613,6 @@ def choose_part_budget(timings: Sequence[PartTiming]) -> int | None:
     return max(fit, default=None)
 
 
-def keeps_concurrent_default(default_p95_ms: float, zero_p95_ms: float) -> bool:
-    """Whether the concurrent-read default stays: only where it is faster."""
-    return default_p95_ms < zero_p95_ms
-
-
-def statement_setting_misses(values: Iterable[str | None], expected: int) -> list[str]:
-    """Statements that carry no `merge_tree_min_rows_for_concurrent_read`, or another
-    value than the setting's."""
-    got = list(values)
-    missing = sum(v in (None, "") for v in got)
-    other = sorted({v for v in got if v not in (None, "") and v != str(expected)})
-    out = []
-    if not got:
-        out.append("no statement was read")
-    if missing:
-        out.append(f"{missing} statements carry no {CONCURRENT_STATEMENT}")
-    if other:
-        out.append(f"statements carry {CONCURRENT_STATEMENT} {', '.join(other)}, not {expected}")
-    return out
-
-
 _LIMIT = re.compile(r"\bLIMIT\s+(\d+)", re.IGNORECASE)
 
 
@@ -636,10 +624,6 @@ def limits_over(statements: Iterable[str], ceiling: int) -> list[int]:
         if found and int(found[-1]) > ceiling:
             out.append(int(found[-1]))
     return out
-
-
-def ivf_vs_scan_withheld(cls: ClassName) -> str:
-    return "" if cls == "100m" else "runs at class 100m only"
 
 
 # --- the settings plan --------------------------------------------------------------------
@@ -691,12 +675,16 @@ def _server_says(r: httpx.Response) -> str:
     return str(detail or r.text)[:300]
 
 
-def apply(planned: Sequence[Measured], http: httpx.Client) -> list[Row]:
+def apply(
+    planned: Sequence[Measured], http: httpx.Client, unrestored: Mapping[str, Row] | None = None
+) -> list[Row]:
     """Store the plan, each setting with the value in force as `expected`: a 409
     (changed during the run) withholds it and the apply goes on; any other refusal fails
-    it and stops the apply. A setting the server does not list (no value in force) is
+    it and stops the apply. A 409 of a setting a sweep could not set back (`unrestored`)
+    names that leftover. A setting the server does not list (no value in force) is
     withheld unsent. Each set's history entry is kept."""
     out: list[Row] = []
+    unrestored = unrestored or {}
     stopped = ""
     for m in planned:
         named = {"name": m.name, "value": m.value, "leg": m.leg}
@@ -710,7 +698,10 @@ def apply(planned: Sequence[Measured], http: httpx.Client) -> list[Row]:
         body = {"name": m.name, "value": m.value, "expected": m.current}
         r = http.post("/v1/admin/settings.set", json=body)
         if r.status_code == 409:
-            out.append(row("withheld", "changed during the run", **named))
+            why = "changed during the run"
+            if m.name in unrestored:
+                why = f"a sweep left it moved: {unrestored[m.name]['reason']}"
+            out.append(row("withheld", why, **named))
             continue
         if r.status_code != 200:
             stopped = m.name
@@ -735,7 +726,7 @@ class Scratch:
 
     def create(self, name: str, ddl: str, settings: Mapping[str, Any] | None = None) -> str:
         """Create `BENCH_DB.<name>` with `ddl` (which names it) and keep its name;
-        SetupRefused when a table of that name exists."""
+        Withheld when a table of that name exists."""
         if not re.fullmatch(r"[a-z0-9_]+", name):
             raise ValueError(f"{name!r} is no scratch table name")
         table = f"{BENCH_DB}.{name}"
@@ -745,7 +736,7 @@ class Scratch:
             parameters={"db": BENCH_DB, "t": name},
         ).result_rows[0][0]
         if held:
-            raise SetupRefused(
+            raise Withheld(
                 f"{table} exists: another class run uses it, or an earlier one left it; "
                 "drop it once no run does"
             )
@@ -759,17 +750,11 @@ class Scratch:
         self.created.remove(table)
 
     def drop_all(self) -> None:
-        """Drop every table the run created and has not dropped, then the database when
-        nothing else is in it."""
+        """Drop every table the run created and has not dropped. The database stays: a
+        table another run creates in it meanwhile is never dropped with it."""
         for table in reversed(self.created):
             self.ch.command(f"DROP TABLE IF EXISTS {table} SYNC")
         self.created.clear()
-        left = self.ch.query(
-            "SELECT count() FROM system.tables WHERE database = {db:String}",
-            parameters={"db": BENCH_DB},
-        ).result_rows[0][0]
-        if not left:
-            self.ch.command(f"DROP DATABASE IF EXISTS {BENCH_DB} SYNC")
 
 
 @dataclass
@@ -820,6 +805,8 @@ class ClassRun:
     mirrored: tuple[Any, cf.Reader] | str = ""
     settings: dict[str, dict[str, Any]] = field(default_factory=dict)
     measured: list[Measured] = field(default_factory=list)
+    # Each setting a sweep moved and could not set back, with its failed row.
+    unrestored: dict[str, Row] = field(default_factory=dict)
     chosen: dict[str, Any] = field(default_factory=dict)
     # The codecs ClickHouse serves and those it refuses, probed once (`served_codecs`).
     codecs: tuple[tuple[str, ...], tuple[str, ...]] | None = None
@@ -888,6 +875,9 @@ class ClassRun:
 
     def http(self) -> httpx.Client:
         return httpx.Client(base_url=self.base_url, timeout=600, headers=self.admin)
+
+    def async_http(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url=self.base_url, timeout=600, headers=self.admin)
 
     def multiplier(self, cls: VectorClass) -> float:
         """The shortlist multiplier the codes grid chose for the class, else the
@@ -996,25 +986,26 @@ async def statement_stream(
 
 def mix_plan(run: ClassRun, seconds: float) -> dsl.Plan:
     """The load mix at its design rates, one sustained segment of `seconds`."""
-    parts = tuple(dsl.segments(seconds, [], 0.0, 3.0, 10.0))
+    parts = tuple(dsl.segments(seconds, [], 0.0, dsl.SEARCH_RATE, dsl.BURST_RATE))
     left = max(0.0, run.spend.cap_usd - run.spend.total_usd)
-    return dsl.Plan(parts, dsl.MIX, 3.0, 100_000 / 3600, left, 512)
+    return dsl.Plan(
+        parts,
+        dsl.MIX,
+        dsl.PEAK_RATE,
+        dsl.BACKFILL_DOCS_PER_HOUR / 3600,
+        left,
+        dsl.MAX_IN_FLIGHT,
+    )
 
 
 def under_mix[T](run: ClassRun, seconds: float, extra: Callable[[], Awaitable[T]]) -> tuple[Row, T]:
     """`extra` beside the load mix for `seconds`: the mix's row (`mix_row`) and what
-    `extra` returned. Without the mix (no load run) the row is withheld. The spend is
-    read once the mix ends, so a mix the cap stopped stops the leg."""
-    if run.load is None:
-        got = asyncio.run(_alone(extra))
-        return row("withheld", "the load mix did not run"), got
+    `extra` returned. The spend is read once the mix ends, so a mix the cap stopped stops
+    the leg."""
+    assert run.load is not None, "the run attaches the load mix for every leg of MIXED"
     report, got = asyncio.run(dsl.run_mix(run.load, mix_plan(run, seconds), run.mirrored, extra))
     run.charge()
     return mix_row(report), got
-
-
-async def _alone[T](extra: Callable[[], Awaitable[T]]) -> T:
-    return await extra()
 
 
 def mix_row(report: Mapping[str, Any]) -> Row:
@@ -1062,13 +1053,29 @@ def hits_of(answer: Mapping[str, Any]) -> dict[str, float]:
     }
 
 
+class Ranked(NamedTuple):
+    """What ranked one search's vector leg: its `vector_methods`, and the reason of each
+    namespace it ranked otherwise than by its method (`vector_index_skipped`)."""
+
+    methods: tuple[str, ...]
+    skipped: tuple[str, ...]
+
+    @classmethod
+    def of(cls, answer: Mapping[str, Any]) -> Ranked:
+        return cls(
+            tuple(answer.get("vector_methods") or ()),
+            tuple(s["reason"] for s in answer.get("vector_index_skipped") or ()),
+        )
+
+
 @dataclass
 class Searched:
-    """What a stream of searches answered: each body's hits and latency (None when it
-    failed), the failures, and the op's statements per call."""
+    """What a stream of searches answered: each body's hits, latency and what ranked it
+    (None when it failed), the failures, and the op's statements per call."""
 
     hits: list[dict[str, float] | None]
     latency_ms: list[float | None]
+    ranked: list[Ranked | None]
     failed: dict[str, int]
     reads: dict[str, Any]
     started: float
@@ -1082,37 +1089,56 @@ class Searched:
     def p95_ms(self) -> float:
         return self.p95()
 
+    def off_graph(self, allowed: Collection[str] = ()) -> dict[str, int]:
+        """The answered searches the graph did not rank, counted by why: each skip reason
+        the answer names outside `allowed`, else the methods that ranked it. A search
+        skipped only for reasons of `allowed` read the scan as its settings ask."""
+        out: Counter[str] = Counter()
+        for got in self.ranked:
+            if got is None:
+                continue
+            if off := [r for r in got.skipped if r not in allowed]:
+                out.update(off)
+            elif not got.skipped and HNSW not in got.methods:
+                out[f"ranked by {'+'.join(got.methods) or 'no vector leg'}"] += 1
+        return dict(out)
+
+
+def off_graph_says(off: Mapping[str, int]) -> str:
+    """Why searches of a graph measure no graph, from `Searched.off_graph`; '' for none."""
+    if not off:
+        return ""
+    said = ", ".join(f"{why} {n}" for why, n in sorted(off.items()))
+    return f"the graph did not rank {sum(off.values())} searches ({said})"
+
 
 async def _searches(
-    run: ClassRun, bodies: Sequence[dict[str, Any]], rate: float | None, clients: int
+    run: ClassRun, bodies: Sequence[dict[str, Any]], rate: float | None
 ) -> Searched:
     hits: list[dict[str, float] | None] = [None] * len(bodies)
     lat: list[float | None] = [None] * len(bodies)
-    failed: dict[str, int] = {}
-    async with httpx.AsyncClient(base_url=run.base_url, timeout=600, headers=run.admin) as http:
+    ranked: list[Ranked | None] = [None] * len(bodies)
+    failed: Counter[str] = Counter()
+    async with run.async_http() as http:
 
         async def one(i: int) -> None:
             t = time.perf_counter()
             try:
                 r = await http.post(f"/v1/{ds.SEARCH}", json=bodies[i])
             except httpx.HTTPError as e:
-                failed[type(e).__name__] = failed.get(type(e).__name__, 0) + 1
+                failed[type(e).__name__] += 1
                 return
             if r.status_code != 200:
-                failed[str(r.status_code)] = failed.get(str(r.status_code), 0) + 1
+                failed[str(r.status_code)] += 1
                 return
             lat[i] = (time.perf_counter() - t) * 1000
-            hits[i] = hits_of(r.json())
+            answer = r.json()
+            hits[i], ranked[i] = hits_of(answer), Ranked.of(answer)
 
         t0 = time.time()
         if rate is None:
-            queue = iter(range(len(bodies)))
-
-            async def worker() -> None:
-                for i in queue:
-                    await one(i)
-
-            await asyncio.gather(*(worker() for _ in range(clients)))
+            for i in range(len(bodies)):
+                await one(i)
         else:
             await open_loop_at(
                 schedule([(len(bodies) / rate, rate)]),
@@ -1121,15 +1147,15 @@ async def _searches(
                 span_s=len(bodies) / rate,
             )
         t1 = time.time()
-    return Searched(hits, lat, failed, {}, t0, t1)
+    return Searched(hits, lat, ranked, dict(failed), {}, t0, t1)
 
 
 def searches(
-    run: ClassRun, bodies: Sequence[dict[str, Any]], *, rate: float | None = None, clients: int = 1
+    run: ClassRun, bodies: Sequence[dict[str, Any]], *, rate: float | None = None
 ) -> Searched:
-    """Each body through `knowledge.search`: open loop at `rate`, or `clients` at a time
-    one after another; with the op's statements per call."""
-    got = asyncio.run(_searches(run, bodies, rate, clients))
+    """Each body through `knowledge.search`: open loop at `rate`, or one after another;
+    with the op's statements per call."""
+    got = asyncio.run(_searches(run, bodies, rate))
     flush_logs(run.ch, log="query_log")
     got.reads = op_reads(run.ch, ds.SEARCH, got.started, got.ended, len(bodies))
     return got
@@ -1138,12 +1164,13 @@ def searches(
 def exact_hits(
     run: ClassRun, namespace: str, probes: Sequence[cf.Query], **extra: Any
 ) -> list[dict[str, float]]:
-    """The exact scan's hits of each probe in `namespace` (`brute_force`)."""
+    """The exact scan's hits of each probe in `namespace` (`brute_force`); Withheld when
+    a probe has none (`ground_truth`)."""
     bodies = [search_body(namespace, q.text, brute_force=True, **extra) for q in probes]
     got = searches(run, bodies)
     if got.failed:
         raise NotBuilt(f"the exact searches failed: {got.failed}")
-    return [h or {} for h in got.hits]
+    return ground_truth([h or {} for h in got.hits], namespace)
 
 
 def found_recall(got: Searched, exact: Sequence[Mapping[str, float]]) -> Recall:
@@ -1153,7 +1180,8 @@ def found_recall(got: Searched, exact: Sequence[Mapping[str, float]]) -> Recall:
 class Sweep:
     """Settings moved through the settings op for a leg, each set with the value in force
     as `expected` and put back as it was when the leg ends: its starting override set
-    again, or the override removed where none was set."""
+    again, or the override removed where none was set. A setting that cannot be put back
+    is kept in the report (`restore_failed`) and in `ClassRun.unrestored`."""
 
     def __init__(self, run: ClassRun, names: Sequence[str]) -> None:
         self.run = run
@@ -1172,9 +1200,11 @@ class Sweep:
                 "/v1/admin/settings.set",
                 json={"name": name, "value": value, "expected": self.now[name]},
             )
+        if r.status_code == 409:
+            raise Withheld(f"{name} changed during the run: {_server_says(r)}")
         if r.status_code != 200:
-            raise SetupRefused(
-                f"settings.set {name}={value} answered {r.status_code}: {r.text[:200]}"
+            raise SettingRefused(
+                f"settings.set {name}={value} answered {r.status_code}: {_server_says(r)}"
             )
         self.now[name] = value
         # Another process applies an override within the refresh interval.
@@ -1193,9 +1223,23 @@ class Sweep:
                 body.update(
                     {"value": start["value"]} if start["source"] == "override" else {"clear": True}
                 )
-                r = http.post("/v1/admin/settings.set", json=body)
+                try:
+                    r = http.post("/v1/admin/settings.set", json=body)
+                except httpx.HTTPError as e:
+                    self._unrestored(
+                        name, start["value"], f"settings.set raised {type(e).__name__}"
+                    )
+                    continue
                 if r.status_code != 200:
-                    print(f"{name} is left at {self.now[name]}: set it back by hand", flush=True)
+                    why = f"settings.set answered {r.status_code}: {_server_says(r)}"
+                    self._unrestored(name, start["value"], why)
+
+    def _unrestored(self, name: str, start: Any, why: str) -> None:
+        """Keep a setting the sweep could not put back: it fails the run."""
+        said = f"left at {self.now[name]}, not set back to {start} ({why}): set it back by hand"
+        print(f"{name} is {said}", flush=True)
+        self.run.unrestored[name] = row("fail", said, value=self.now[name], start=start)
+        self.run.keep(f"restore_failed.{name}", self.run.unrestored[name])
 
 
 SCAN: Final = "brute_force"  # a documents namespace's scan, codes first where coded
@@ -1222,16 +1266,20 @@ def worker_idle(run: ClassRun, name: str, *, grace_s: float = 0.0) -> str:
 
 
 def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
-    """Set the documents namespace's method after its dry run, and wait until it serves
-    (at once for the scan); NotBuilt when the server refuses it, or no worker builds it."""
+    """Set the documents namespace's method, a graph after its dry run, and wait until it
+    serves (at once for the scan); NotBuilt when the server refuses it, or no worker
+    builds it. A dry run's `refusal` is the one a graph would be refused with: the scan is
+    never refused, so it takes none."""
     scope = {"org": ds.ORG, "namespace": namespace}
     with run.http() as http:
-        dry = http.post(
-            "/v1/knowledge.vector_search_set", json={**scope, "method": method, "dry_run": True}
-        )
-        refusal = _server_says(dry) if dry.status_code != 200 else dry.json().get("refusal")
-        if refusal:
-            raise NotBuilt(f"{method} on {namespace}: {refusal}")
+        if method != SCAN:
+            dry = http.post(
+                "/v1/knowledge.vector_search_set",
+                json={**scope, "method": method, "dry_run": True},
+            )
+            refusal = _server_says(dry) if dry.status_code != 200 else dry.json().get("refusal")
+            if refusal:
+                raise NotBuilt(f"{method} on {namespace}: {refusal}")
         r = http.post("/v1/knowledge.vector_search_set", json={**scope, "method": method})
         if r.status_code != 200:
             raise NotBuilt(f"{method} on {namespace} answered {r.status_code}: {_server_says(r)}")
@@ -1302,7 +1350,7 @@ def served_codecs(run: ClassRun) -> tuple[tuple[str, ...], tuple[str, ...]]:
                     "ENGINE = MergeTree ORDER BY tuple()",
                     {CODEC_SETTING: 1},
                 )
-            except Exception as e:
+            except Exception as e:  # a codec refusal means not served; any other error re-raises
                 if error_code(e) not in CODEC_REFUSALS:
                     raise
                 refused.append(codec)
@@ -1345,16 +1393,16 @@ def grid_class(run: ClassRun, cls: VectorClass) -> Row:
         raise NotBuilt(f"ClickHouse refuses the live codec {live} at {run.dim} dimensions")
     namespace = run.scope(cls, largest_scope(run.size, cls))
     multipliers = grid_multipliers(run.floor())
+    # The exact scan of the scope's live rows, which each codec's copy holds: once a class.
+    exact_sql = base_sql(cls, codes=False, multiplier=None, comment=f"bench.class.grid.{cls}.exact")
+    found = [ranked(run.ch, exact_sql, run, namespace, q.vector) for q in run.probes()]
+    exact = ground_truth(found, namespace)
+    run.charge()
     cells: list[GridCell] = []
     for codec in served:
         table = codes_copy(run, cls, codec, namespace)
         try:
             sql = {"table": table, "column": "embedding", "key": "k"}
-            exact_sql = vector_sql(
-                **sql, codes=False, multiplier=None, comment=f"bench.class.grid.{cls}.exact"
-            )
-            exact = [ranked(run.ch, exact_sql, run, namespace, q.vector) for q in run.probes()]
-            run.charge()
             for eff, ms in multipliers.items():
                 comment = f"bench.class.grid.{cls}.{codec}.{ms[0]:g}"
                 cell_sql = vector_sql(**sql, codes=True, multiplier=eff, comment=comment)
@@ -1383,7 +1431,8 @@ def ladder_rungs(run: ClassRun, cls: VectorClass, eff: float | None) -> list[Run
     """The class's ladder searched beside the load mix by its codes-first statement at
     the multiplier `eff`, or by its exact statement when `eff` is None: a rung per scope
     up to the first past both the CPU target and the p95 bar (a larger scope only costs
-    more), or the withheld row of the first rung that gives no figure."""
+    more) once the `FIT_RUNGS` a line needs are held, or the withheld row of the first
+    rung that gives no figure."""
     scan = "exact" if eff is None else "codes"
     target = cpu_target_ms(cls)
     rungs: list[Rung] = []
@@ -1404,7 +1453,11 @@ def ladder_rungs(run: ClassRun, cls: VectorClass, eff: float | None) -> list[Run
         if not stats:
             return row("withheld", f"at {n:,} rows: no statement was logged")
         rungs.append(Rung(n, stats["p95_ms"], stats["cpu_ms_median"]))
-        if rungs[-1].p95_ms > VECTOR_P95_MS and rungs[-1].cpu_ms > target:
+        if (
+            len(rungs) >= FIT_RUNGS
+            and rungs[-1].p95_ms > VECTOR_P95_MS
+            and rungs[-1].cpu_ms > target
+        ):
             break
     return rungs
 
@@ -1413,7 +1466,7 @@ def threshold_class(run: ClassRun, cls: VectorClass) -> Row:
     """Both scan thresholds of the class: the codes-first scan's at the multiplier the
     codes grid chose, and the exact scan's, each fitted to its own ladder."""
     m = run.multiplier(cls)
-    eff = effective_multiplier(m, run.floor())
+    eff = shortlist_multiplier_at(TOP_K, m, run.floor())
     scans: dict[str, Row] = {}
     for scan, multiplier in (("codes", eff), ("exact", None)):
         name = THRESHOLD_SETTINGS[scan].format(cls)
@@ -1490,7 +1543,7 @@ def warm_search(run: ClassRun, table: str) -> float:
 def loaded_bytes_row(run: ClassRun, q: str, rows: int, parts: int, namespace: str) -> Row:
     """The cache's growth when the graphs of a scratch table load, against the block
     model of its parts, off by a share of the loaded bytes as `vector_loaded_bytes`
-    counts it; with one part, also the cold load's seconds per million rows and the
+    counts it, and the cold load's seconds per million rows; with one part, also the
     merge-rebuild CPU of 1% more rows."""
     table = graph_copy(run, q, rows, parts, namespace)
     try:
@@ -1541,6 +1594,8 @@ def merge_cpu(run: ClassRun, table: str, rows: int) -> float:
 
 
 def graph_cell(run: ClassRun, bodies: list[dict[str, Any]], exact: list[dict[str, float]]) -> Row:
+    """One cell of the graph sweep: recall, p95 and CPU, the failures, the rules missed,
+    and why the graph ranked no search it should have ('' when it ranked every one)."""
     got = searches(run, bodies)
     recall = found_recall(got, exact)
     return {
@@ -1549,26 +1604,33 @@ def graph_cell(run: ClassRun, bodies: list[dict[str, Any]], exact: list[dict[str
         "cpu_ms": got.reads["clickhouse_cpu_ms_per_call"],
         "failed": got.failed,
         "misses": recall.misses() + ([f"searches failed: {got.failed}"] if got.failed else []),
+        "off_graph": off_graph_says(got.off_graph()),
     }
 
 
 def graph_sweep(run: ClassRun, namespace: str) -> Row:
     """The documents graph of the largest scope over `GRAPH_EF` x `GRAPH_RESCORE`: the
-    smallest `ef`, then the smallest multiplier, that meets the recall rules."""
-    status = set_method(run, namespace, "hnsw")
+    smallest `ef`, then the smallest multiplier, that meets the recall rules. A cell with
+    a search the graph did not rank (a graph not ready, cold or unverified) measured the
+    scan: the sweep stops there and is withheld."""
+    status = set_method(run, namespace, HNSW)
     exact = exact_hits(run, namespace, run.probes())
     bodies = [search_body(namespace, q.text) for q in run.probes()]
-    cells = []
+    cells: list[Row] = []
+    figures = {"cells": cells, "parts": status.get("parts"), "table": status.get("table")}
     names = ("vector_hnsw_ef_search", "vector_hnsw_rescore_multiplier")
     with Sweep(run, names) as sweep:
         for ef in GRAPH_EF:
             sweep.set(names[0], ef)
             for rescore in GRAPH_RESCORE:
                 sweep.set(names[1], rescore)
-                cells.append({"ef": ef, "rescore": rescore, **graph_cell(run, bodies, exact)})
+                cell = {"ef": ef, "rescore": rescore, **graph_cell(run, bodies, exact)}
+                cells.append(cell)
+                if cell["off_graph"]:
+                    why = f"at ef {ef} and multiplier {rescore}, {cell['off_graph']}"
+                    return row("withheld", why, **figures)
                 run.charge()
     chosen = next((c for c in cells if not c["misses"]), None)
-    figures = {"cells": cells, "parts": status.get("parts"), "table": status.get("table")}
     if chosen is None:
         return row("fail", "no cell meets the recall rules", **figures)
     run.measured += [
@@ -1628,52 +1690,8 @@ def graph(run: ClassRun, put: Put) -> None:
     put("quantization", declared_quantizations(run))
 
 
-def ivf(run: ClassRun, put: Put) -> None:
-    run.setting(IVF_PROBES_SETTING)
-    namespace = run.scope("documents", run.size.largest)
-    set_method(run, namespace, "ivf")
-    exact = exact_hits(run, namespace, run.probes())
-    bodies = [search_body(namespace, q.text) for q in run.probes()]
-    names = ("vector_ivf_probes", "vector_ivf_codes_multiplier", "vector_ivf_target_cluster_rows")
-    cells = []
-    with Sweep(run, names) as sweep:
-        for probes in IVF_PROBES:
-            sweep.set(names[0], probes)
-            for codes in IVF_CODES:
-                sweep.set(names[1], codes)
-                cells.append({"probes": probes, "codes": codes, **graph_cell(run, bodies, exact)})
-                run.charge()
-        passing = [c for c in cells if not c["misses"]]
-        if not passing:
-            put("documents", row("fail", "no cell meets the recall rules", cells=cells))
-            return
-        chosen = min(passing, key=lambda c: c["cpu_ms"])
-        sweep.set(names[0], chosen["probes"])
-        sweep.set(names[1], chosen["codes"])
-        sizes = []
-        for target in IVF_CLUSTER_ROWS:
-            sweep.set(names[2], target)
-            set_method(run, namespace, "ivf")
-            sizes.append({"cluster_rows": target, **graph_cell(run, bodies, exact)})
-            run.charge()
-    run.measured += [
-        Measured(names[0], chosen["probes"], "ivf"),
-        Measured(names[1], chosen["codes"], "ivf"),
-    ]
-    sized = [c for c in sizes if not c["misses"]]
-    if sized:
-        best = min(sized, key=lambda c: c["cpu_ms"])
-        run.measured.append(Measured(names[2], best["cluster_rows"], "ivf"))
-    put(
-        "documents",
-        row(
-            "pass",
-            f"{chosen['probes']} probes at codes multiplier {chosen['codes']}",
-            chosen=chosen,
-            cells=cells,
-            cluster_rows=sizes,
-        ),
-    )
+def ivf(_run: ClassRun, _put: Put) -> None:
+    raise NotBuilt(NO_IVF)
 
 
 def planning_ms(run: ClassRun, table: str, parts: int) -> float:
@@ -1753,8 +1771,10 @@ def part_budget(run: ClassRun, put: Put) -> None:
 
 
 def min_chunks(run: ClassRun, put: Put) -> None:
+    """The first rung where the graph beats the scan on p95 and CPU. A rung where the
+    graph did not rank every graph search measures no graph: the leg is withheld there."""
     name = "knowledge_vector_index_min_chunks"
-    rungs = []
+    rungs: list[Row] = []
     chosen = None
     with Sweep(run, [name]) as sweep:
         sweep.set(name, 0)
@@ -1764,10 +1784,14 @@ def min_chunks(run: ClassRun, put: Put) -> None:
             set_method(run, namespace, SCAN)
             scan = searches(run, bodies, rate=LADDER_RATE)
             try:
-                set_method(run, namespace, "hnsw")
+                set_method(run, namespace, HNSW)
                 hnsw = searches(run, bodies, rate=LADDER_RATE)
             finally:
                 set_method(run, namespace, SCAN)
+            if off := off_graph_says(hnsw.off_graph()):
+                why = f"at {n:,} rows, {off}"
+                put("documents", row("withheld", why, dim=run.dim, rungs=rungs))
+                return
             costs = {
                 arm: {"p95_ms": got.p95_ms, "cpu_ms": got.reads["clickhouse_cpu_ms_per_call"]}
                 for arm, got in (("scan", scan), ("hnsw", hnsw))
@@ -1837,7 +1861,7 @@ def filter_cell(
     bodies = [search_body(namespace, q.text, **f) for f in FILTERS.values() for q in probes]
     since = time.time()
     mix, got = under_mix(
-        run, len(bodies) / LADDER_RATE, lambda: _searches(run, bodies, LADDER_RATE, 1)
+        run, len(bodies) / LADDER_RATE, lambda: _searches(run, bodies, LADDER_RATE)
     )
     flush_logs(run.ch, log="query_log")
     reads = op_reads(run.ch, ds.SEARCH, since, got.ended, len(bodies))
@@ -1854,12 +1878,15 @@ def filter_cell(
         "failed": got.failed,
         "over_ceiling": over,
         "mix": mix,
+        # A filter that keeps too few of the graph's rows reads the scan, as the cell's
+        # settings ask; any other reason is a graph that did not serve.
+        "off_graph": off_graph_says(got.off_graph(allowed=(FILTERED,))),
     }
 
 
 def metadata_filter(run: ClassRun, put: Put) -> None:
     namespace = run.scope("documents", run.size.largest)
-    set_method(run, namespace, "hnsw")
+    set_method(run, namespace, HNSW)
     ceiling = int(run.setting("vector_index_candidate_ceiling"))
     probes = run.probes()[:FILTER_QUERIES]
     exact = {name: exact_hits(run, namespace, probes, **f) for name, f in FILTERS.items()}
@@ -1872,7 +1899,7 @@ def metadata_filter(run: ClassRun, put: Put) -> None:
                 sweep.set(names[1], fetch)
                 cell = filter_cell(run, namespace, exact, ceiling)
                 cells.append({"postfilter_min_share": share, "fetch_multiplier": fetch, **cell})
-    withheld = [mix_withholds(c["mix"]) for c in cells if mix_withholds(c["mix"])]
+    withheld = [why for c in cells if (why := mix_withholds(c["mix"]) or c["off_graph"])]
     over = sorted({n for c in cells for n in c["over_ceiling"]})
     if withheld:
         put("documents", row("withheld", withheld[0], cells=cells))
@@ -1910,53 +1937,8 @@ def metadata_filter(run: ClassRun, put: Put) -> None:
     )
 
 
-def statement_settings(run: ClassRun, since: float, until: float) -> list[str | None]:
-    """The concurrent-read setting each vector statement of the window carried."""
-    rows = run.ch.query(
-        f"SELECT Settings['{CONCURRENT_STATEMENT}'] FROM system.query_log "
-        "WHERE type = 'QueryFinish' AND startsWith(log_comment, {op:String}) "
-        "AND position(query, {m:String}) > 0 "
-        "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
-        "AND fromUnixTimestamp64Micro({b:Int64})",
-        parameters={"op": ds.SEARCH, "m": ds.VECTOR, "a": int(since * 1e6), "b": int(until * 1e6)},
-    ).result_rows
-    return [str(r[0]) if r[0] else None for r in rows]
-
-
-def concurrency(run: ClassRun, put: Put) -> None:
-    default = int(run.setting(CONCURRENT_SETTING))
-    keep = True
-    for n in CONCURRENCY_ROWS:
-        namespace = run.scope("documents", n)
-        measured: dict[int, dict[int, float]] = {}
-        misses: list[str] = []
-        with Sweep(run, [CONCURRENT_SETTING]) as sweep:
-            for value in (default, 0):
-                if sweep.now[CONCURRENT_SETTING] != value:
-                    sweep.set(CONCURRENT_SETTING, value)
-                for clients in CONCURRENCY_CLIENTS:
-                    texts = [q.text for q in run.probes()]
-                    bodies = [
-                        search_body(namespace, texts[i % len(texts)])
-                        for i in range(CONCURRENCY_SEARCHES * clients)
-                    ]
-                    got = searches(run, bodies, clients=clients)
-                    measured.setdefault(value, {})[clients] = got.p95_ms
-                    misses += statement_setting_misses(
-                        statement_settings(run, got.started, got.ended), value
-                    )
-                    run.charge()
-        top = CONCURRENCY_CLIENTS[-1]
-        faster = keeps_concurrent_default(measured[default][top], measured[0][top])
-        keep = keep and faster
-        figures = {"p95_ms": {str(v): c for v, c in measured.items()}, "default": default}
-        if misses:
-            put(f"documents.{n}", row("fail", "; ".join(dict.fromkeys(misses)), **figures))
-        else:
-            said = "kept: faster" if faster else "0 is faster"
-            put(f"documents.{n}", row("pass", f"the default at {top} clients is {said}", **figures))
-    if not keep:
-        run.measured.append(Measured(CONCURRENT_SETTING, 0, "concurrency"))
+def concurrency(_run: ClassRun, _put: Put) -> None:
+    raise NotBuilt(f"the server has no setting {CONCURRENT_SETTING}")
 
 
 def report_entry(run: ClassRun, cls: VectorClass, namespace: str) -> dict[str, Any] | None:
@@ -1975,8 +1957,8 @@ async def conflict_writes(run: ClassRun, namespace: str, n: int) -> dict[str, An
     against its candidates. Their keys are outside the loader's, so the scope still
     counts as loaded on the next run (`ScopeLoader.own`)."""
     probes = run.probes()
-    failed: dict[str, int] = {}
-    async with httpx.AsyncClient(base_url=run.base_url, timeout=600, headers=run.admin) as http:
+    failed: Counter[str] = Counter()
+    async with run.async_http() as http:
 
         async def one(i: int) -> None:
             body = {
@@ -1987,9 +1969,13 @@ async def conflict_writes(run: ClassRun, namespace: str, n: int) -> dict[str, An
                 "memory_type": "semantic",
                 "value": probes[i % len(probes)].text,
             }
-            r = await http.post("/v1/memory.set", json=body)
+            try:
+                r = await http.post("/v1/memory.set", json=body)
+            except httpx.HTTPError as e:
+                failed[type(e).__name__] += 1
+                return
             if r.status_code != 200:
-                failed[str(r.status_code)] = failed.get(str(r.status_code), 0) + 1
+                failed[str(r.status_code)] += 1
 
         t0 = time.time()
         await open_loop_at(
@@ -1998,7 +1984,7 @@ async def conflict_writes(run: ClassRun, namespace: str, n: int) -> dict[str, An
             one,
             span_s=n / CONFLICT_RATE,
         )
-    return {"writes": n, "failed": failed, "started": t0, "ended": time.time()}
+    return {"writes": n, "failed": dict(failed), "started": t0, "ended": time.time()}
 
 
 def conflict_row(run: ClassRun, writes: dict[str, Any]) -> Row:
@@ -2030,7 +2016,7 @@ def scoped_class(run: ClassRun, cls: VectorClass) -> Row:
         method = f"no threshold report: {idle}; the class default serves"
     else:
         method = "the report recommends nothing: the class default serves"
-    eff = effective_multiplier(run.multiplier(cls), run.floor())
+    eff = shortlist_multiplier_at(TOP_K, run.multiplier(cls), run.floor())
     comment = f"bench.class.scoped.{cls}"
     sql = base_sql(cls, codes=True, multiplier=eff, comment=comment)
     n = int(run.scoped_s * SCOPED_RATE)
@@ -2073,71 +2059,18 @@ def scoped(run: ClassRun, put: Put) -> None:
     each_class(run, put, tuple(SCOPED), scoped_class)
 
 
-async def saturate(run: ClassRun, bodies: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """The search rate the server sustains: one client for every send, the probe
-    searches in turn."""
-    turn = itertools.cycle(bodies)
-    async with httpx.AsyncClient(
-        base_url=run.base_url,
-        timeout=600,
-        headers=run.admin,
-        limits=httpx.Limits(max_connections=MAX_IN_FLIGHT),
-    ) as http:
-
-        async def send() -> None:
-            (await http.post(f"/v1/{ds.SEARCH}", json=next(turn))).raise_for_status()
-
-        return await saturated_qps(
-            send, SATURATION_RATES, SATURATION_S, max_in_flight=MAX_IN_FLIGHT
-        )
-
-
 def ivf_vs_scan(run: ClassRun, put: Put) -> None:
-    if why := ivf_vs_scan_withheld(run.cls):
-        put("comparison", row("withheld", why))
+    if run.cls != "100m":
+        put("comparison", row("withheld", "runs at class 100m only"))
         return
-    run.setting(IVF_PROBES_SETTING)
-    namespace = run.scope("documents", run.size.largest)
-    exact = exact_hits(run, namespace, run.probes())
-    bodies = [search_body(namespace, q.text) for q in run.probes()]
-    variants: dict[str, dict[str, Any]] = {}
-    for method in ("ivf", SCAN):
-        set_method(run, namespace, method)
-        got = searches(run, bodies, rate=LADDER_RATE)
-        recall = found_recall(got, exact)
-        qps = asyncio.run(saturate(run, bodies))
-        variants[method] = {
-            **recall.figures(),
-            "misses": recall.misses(),
-            "p95_ms": got.p95_ms,
-            "reads": got.reads,
-            "saturated": qps,
-        }
-        run.charge()
-    with_prefix = variants["ivf"]
-    misses = list(with_prefix["misses"])
-    cpu_s = with_prefix["reads"]["clickhouse_cpu_ms_per_call"] / 1000
-    if cpu_s > DOCUMENTS_CPU_S:
-        misses.append(f"{cpu_s:.3f} CPU-s a search is over {DOCUMENTS_CPU_S}")
-    put(
-        "with_prefix",
-        row("fail" if misses else "pass", "; ".join(misses) or "meets recall and CPU", **variants),
-    )
-    put(
-        "without_prefix",
-        row(
-            "withheld",
-            "the server's probe statements are not replayed on a copy without the tenant prefix",
-        ),
-    )
+    raise NotBuilt(NO_IVF)
 
 
 def stored_bytes(run: ClassRun, put: Put) -> None:
     leg = ds.SPECIAL.get("stored-bytes")
     if leg is None:
         raise NotBuilt("this checkout has no stored-bytes leg")
-    if run.load is None:
-        raise NotBuilt("the leg runs on the load run's documents")
+    assert run.load is not None, "the run attaches the load mix for every leg of MIXED"
     put("documents", leg(run.load.docs, lambda _row: None))
 
 
@@ -2250,6 +2183,25 @@ def attach_mix(run: ClassRun, tokens: dict[str, str], shape: ds.Shape) -> None:
     run.mirrored = dsl.mirror_reader(run.load, min(ds.TARGET_ROWS, held), corpus)
 
 
+def reads_loaded_store(run: ClassRun) -> None:
+    """Refuse a server that does not read the run's ClickHouse: a semantic search of the
+    smallest documents scope, loaded there, returns a hit through it. Every leg moves the
+    server's settings, and `--apply-settings` stores there what was measured here."""
+    try:
+        namespace = run.scope("documents", LADDER[0])
+    except cf.ScopeRefused as e:
+        raise SetupRefused(f"no documents scope to check the server against: {e}") from e
+    with run.http() as http:
+        r = http.post(f"/v1/{ds.SEARCH}", json=search_body(namespace, run.probes()[0].text))
+    where = f"a search of {ds.ORG}/{namespace} through {run.base_url}"
+    if r.status_code != 200:
+        raise SetupRefused(f"{where} answered {r.status_code}: {_server_says(r)}")
+    if not r.json().get("results"):
+        raise SetupRefused(
+            f"{where} returned no hit: the server does not read the store this run loaded"
+        )
+
+
 def stage_corpus(ch: Any, corpus: cf.CorpusSpec, args: argparse.Namespace) -> None:
     if corpus.random:
         cf.stage(ch, corpus)
@@ -2257,6 +2209,12 @@ def stage_corpus(ch: Any, corpus: cf.CorpusSpec, args: argparse.Namespace) -> No
     if args.corpus_dir is None:
         raise SetupRefused(f"corpus {corpus.name} needs --corpus-dir")
     cf.stage(ch, cf.check(corpus.name, args.corpus_dir), args.corpus_dir)
+
+
+def run_verdict(run: ClassRun, verdicts: Iterable[str]) -> Verdict:
+    """The worst of `verdicts`, or `fail` when a sweep left a setting moved, whatever the
+    legs gave: a withheld run would hide that the deployment was left changed."""
+    return "fail" if run.unrestored else worst(verdicts)
 
 
 def run_class(args: argparse.Namespace) -> int:
@@ -2299,22 +2257,24 @@ def run_class(args: argparse.Namespace) -> int:
         out=out,
         result=header(args, corpus, refusal, server),
     )
+    reads_loaded_store(run)
     run.read_settings()
     if MIXED & set(legs):
         attach_mix(run, tokens, run.shape)
     try:
-        verdict = run_legs(run, legs, admitted=not refusal)
+        verdicts = [run_legs(run, legs, admitted=not refusal)]
         planned = plan(run.measured, {n: s["value"] for n, s in run.settings.items()})
         run.keep("plan", [asdict(m) for m in planned])
         if args.apply_settings:
             with run.http() as http:
-                applied = apply(planned, http)
+                applied = apply(planned, http, run.unrestored)
             run.keep("applied", applied)
-            verdict = worst([verdict, *(a["verdict"] for a in applied)])
+            verdicts += [a["verdict"] for a in applied]
         else:
             print(plan_table(planned), flush=True)
     finally:
         run.scratch.drop_all()
+    verdict = run_verdict(run, verdicts)
     run.keep("verdict", verdict)
     print(f"class run {args.capacity_class}: {verdict}; wrote {out}")
     return {"pass": 0, "withheld": 3}.get(verdict, 1)

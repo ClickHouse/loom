@@ -1065,18 +1065,20 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class
     --spend-cap-usd <cap> --admission
 ```
 
-Point it at a ClickHouse the run may load, and at a server from source with auth on, the
-corpus's embedding model and background workers on (`LOOM_BACKGROUND_WORKERS=on`), or
-with a worker process beside it: the graph legs wait for a build, and the scoped leg
-reads the threshold report. A graph leg is withheld at once when the worker that builds
-graphs is off or stalled. `--tokens` is the load mix's
-tokens file ([documents load mix](#documents-load-mix)); its `admin` token is a platform
-admin's, which the settings ops need. `--leg` runs one leg, and may be repeated; the
-legs `thresholds`, `metadata-filter`, `scoped` and `stored-bytes` run beside the load
-mix, so the corpus that `--shape` names (`full` by default) is loaded first. A scope's
-namespace stays for the next run, so a second run of the same class loads nothing. The
-report is written as each row is judged, to `bench/out/documents_scale/class-<class>.json`
-unless `--out` names another file.
+Point it at a ClickHouse the run may load, and at a server from source that reads that
+ClickHouse, with auth on, the corpus's embedding model and background workers on
+(`LOOM_BACKGROUND_WORKERS=on`), or with a worker process beside it: the graph legs wait
+for a build, and the scoped leg reads the threshold report. The run first searches a
+documents scope it loaded through the server, and refuses a server that returns no hit
+(exit 2). A graph leg is withheld at once when the worker that builds graphs is off or
+stalled. `--tokens` is the load mix's tokens file
+([documents load mix](#documents-load-mix)); its `admin` token is a platform admin's,
+which the settings ops need. `--leg` runs one leg, and may be repeated; the legs
+`thresholds`, `metadata-filter`, `scoped` and `stored-bytes` run beside the load mix, so
+the corpus that `--shape` names (`full` by default) is loaded first. A scope's namespace
+stays for the next run, so a second run of the same class loads nothing. The report is
+written as each row is judged, to `bench/out/documents_scale/class-<class>.json` unless
+`--out` names another file.
 
 The run prints its plan, each setting with the value in force and the measured one, and
 changes nothing. To store the plan, run again with `--apply-settings`: the run writes

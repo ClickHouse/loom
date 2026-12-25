@@ -141,6 +141,9 @@ def test_a_short_limit_shortlists_at_least_the_floor(settings_override) -> None:
                 assert _rescored(limit, sent) == rows, (floor, limit, multiplier)
     settings_override(vector_search_quantized_min_shortlist=0)
     assert search_sql.shortlist_multiplier(10, 4.0) == 4.0
+    # The rule at another floor than the deployment's, as a harness reads a server's.
+    assert search_sql.shortlist_multiplier_at(10, 4.0, 90) == 9.05
+    assert search_sql.shortlist_multiplier_at(10, 4.0, 30) == 4.0
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
