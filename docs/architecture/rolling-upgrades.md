@@ -20803,6 +20803,28 @@ in ClickHouse as before.
      `tests/integration/test_document_purge.py` check N's side; the mixed-version gate
      runs no purge by N-1.
 
+859. **A source worker puts originals** (`425_worker_originals_gate.sql`, no statement;
+     `worker_originals.WORKER_ORIGINALS_MIGRATION`; the claim mode of
+     `POST /v1/knowledge.upload`, `payload_kind` `original` and `transcript` on
+     `knowledge.source.worker.put`, and the source media jobs of kind `table` they
+     queue). N lists `originals` among a claim answer's `server_features`, and takes a
+     claim upload and a put of an original or a transcript, only once `machines.fleet_at`
+     says every live process runs the marker (503 `OVERLOADED`, reason
+     `rollout_incomplete`, `retry_after_s` 30 until then), so no N-1 process stores an
+     original's put as text, refuses its fields, or runs a `table` job, which N-1 fails
+     `unsupported_source`. The put's new fields are optional and its new statuses are
+     answered only to a put that sent an original; a worker that sees no `originals`
+     sends text, which both builds take. A claim upload holds its own admission pool,
+     `claim_upload_bytes`, five times `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`
+     (1.25 GiB at the default) a process, taken only while a worker's body is read or a
+     put reads a transcript original back.
+
+     Rolled back to N-1, an open `table` job ends `unsupported_source` with nothing
+     written, the claim upload it held expires, and the worker, whose claims no longer
+     list `originals`, sends text again. The copies N wrote stay as the source's copies.
+     `tests/unit/test_worker_originals.py` and `tests/unit/test_schema_baseline.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -10259,6 +10259,64 @@ transcription options. The upload was cancelled; nothing was stored.", keeping t
 to send again. A job that published in the moment before the cancel stays listed, and the
 line says instead that the file was already added without them.
 
+### A source worker's originals
+
+A source worker that holds a turn of its source puts a file as the source's copy instead
+of the text it read, once the claim's `server_features` lists `originals` (every live
+process runs a build that takes them). It uploads the bytes under the turn's claim:
+`POST /v1/knowledge.upload?org=&namespace=&filename=&source=<name>` with the claim in the
+`X-Loom-Source-Claim` header, never in the query. For the same reason `filename` names
+only the format, `original.` and the file's extension (`original.pdf`, `original.mp3`,
+`original.transcript.json`), and the file's own name goes in the put's `filename`; the
+upload row keeps that neutral name whatever the query sends. The upload is refused
+`409 CLAIM_LOST` unless the claim is the caller's current turn of that source,
+`503 OVERLOADED` (reason `rollout_incomplete`, `Retry-After: 30`) before every live
+process takes originals, `503 BACKEND_UNAVAILABLE` (`Retry-After: 5`) for a mirrored
+source when the deployment's mirror latch, set before a mirror is written, cannot be set,
+and `413` past `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` (256 MiB by default). The file is stored where the source's copies live, the namespace or
+a mirrored source's mirror, and the answer names the request's namespace. A source
+worker's put in that same place that names the upload's `upload_id` reads it, and the id
+is answered to the uploader alone. The upload expires as any other.
+
+`knowledge.source.worker.put` with `payload_kind` `original` names the file (`filename`,
+`media_type`, `content_sha256`, `size_bytes`). Without an `upload_id` it asks whether the
+bytes are needed: a copy read from the same bytes answers `unchanged` (at another revision
+its row alone is written again), or `stored` when the put names a new title, or new tags
+at another revision: its text is written again under them with no new extraction. A
+transcription of the same bytes still open answers `queued`, one that ended failed or
+cancelled and is not submitted again yet `extraction_failed` with its code (a code a
+raised bound or the day's wait lets through is queued again), a format no extractor or
+transcriber here reads `no_extractor`, else `upload_required`. A transcript file is read
+whole in the put, so one larger than `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` answers
+`too_large`, and while it is read and converted it holds the claim upload pool as an
+upload of its size does (`claim_upload_bytes`). With the `upload_id` a document format is
+extracted in the put and stored with the file as its original, an audio or video format is
+queued for transcription and its transcript stored as the copy once it is ready (the
+recording's `participants` fill the transcript's participant list and no labelled speaker
+is tied to one), and an upload whose size or SHA-256 differs answers `object_mismatch`,
+storing nothing. A document whose extraction failed leaves no job to remember the failure:
+each listing that names it uploads and extracts it again, and counts it again, until the
+file or its row is fixed. The put's `labels` and `derived_from_run` label the copy as a
+text put's: the probe that asks for the bytes refuses a declaration the put would refuse,
+and an audio or video file's copy is stored with the label computed when its put queued
+the transcription. Its `links` and `facets` are kept with the copy as a text put's are,
+and its answer counts what was left out the same way, once a document: the probe's
+`upload_required` counts none, nor does an answer that stores no copy, such as
+`no_extractor`, `extraction_failed` or `object_mismatch`, and the put that sends the bytes
+counts them; an audio or video file's copy is derived when its transcript is written, so
+its put counts only the declared values it left out. A source's
+open transcriptions count toward its `max_documents`, so a put past the cap answers
+`over_cap` before anything is transcribed. `payload_kind`
+`transcript` carries Loom's transcript JSON ([transcript uploads](#transcript-uploads)) in
+`payload`. A transcript's copy goes through the namespace's speaker suppression and
+attribution opt-out as a source's meeting does, and keeps no original
+([source worker boundary](../architecture/mcp-source-worker-boundary.md#the-sync-worker)).
+The transcription job of an audio or video original holds the copy's title, tags and
+metadata, its access list with the readers' email addresses, and the recording's
+participants, their names and emails, in its own row, written as the sync worker
+(`user_id` `-`): erasing one user's data does not reach them. The row lasts until the
+job's 30-day expiry or the namespace's erasure.
+
 ### Many files from the dashboard
 
 An empty collection the person writes also accepts files and folders in its **Drop files

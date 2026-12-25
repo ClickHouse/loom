@@ -79,9 +79,7 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.app import (
     catalog_tags,
     extractors,
-    item_links_write,
     screening,
-    source_profile,
     source_push_turns,
     writes,
 )
@@ -118,12 +116,6 @@ _DEPENDENCY = (
     ProviderUnavailableError,
     PostgresUnavailableError,
     HoldsUnreadableError,
-)
-# The results that count no declared link or facet value of their entry: a failed or
-# unattempted one is sent again and counts them then, and one whose text was not read,
-# too large or with no extraction, stores no copy for them, as a put's `too_large`.
-_UNCOUNTED = frozenset(
-    {"failed", "not_attempted", "too_large", "no_extractor", "extraction_failed"}
 )
 
 
@@ -251,13 +243,13 @@ class _Lane:
     def output(self) -> KnowledgeSourceWorkerPutBatchOutput:
         """One result an entry. An entry answered once its upload was checked counts what
         of it its copy does not keep and its copy's derive did not store
-        (`turns.upload_counts`), unless its result is `_UNCOUNTED`, and one answered
-        before (such as `access_missing`) counts none."""
+        (`turns.upload_counts`) when its result is one of `turns.COUNTED_ANSWERS`, and one
+        answered before (such as `access_missing`) counts none."""
         results = []
         for i, r in enumerate(self.results):
             if r is None or i > self.stop:
                 r = Result(status="not_attempted")
-            elif r.status not in _UNCOUNTED and i in self.invalid:
+            elif r.status in turns.COUNTED_ANSWERS and i in self.invalid:
                 counts = self.derive_counts.get(r.source_uri)
                 r = r.model_copy(update=turns.upload_counts(*self.invalid[i], counts))
             results.append(r)
@@ -444,7 +436,7 @@ def _holds_bytes(
         and bool(held["searchable"])
         and held["bytes_sha256"] == entry.text_sha256
         and held["title"] == upload.title
-        and turns.same_copy(lane.turn, held, entry.revision, permissions, lane.now)
+        and turns.same_copy(lane.turn.bound_s, held, entry.revision, permissions, lane.now)
     )
 
 
@@ -508,7 +500,7 @@ async def _decided(
     then the entry's label from one read of the request's run evidence, its removal
     entries stored first. The entries to write, up to the first that failed."""
     turn, src = lane.turn, lane.turn.src
-    room = turns.CopyRoom(turn, lane.home)
+    room = turns.CopyRoom.of(turn, lane.home)
     out: list[_ToWrite] = []
     with write_labels.one_call():
         for p, seen in zip(planned, screens, strict=False):
@@ -522,7 +514,7 @@ async def _decided(
                 if (
                     held is not None
                     and turns.same_content(held, seen)
-                    and turns.same_copy(turn, held, p.revision, p.permissions, lane.now)
+                    and turns.same_copy(turn.bound_s, held, p.revision, p.permissions, lane.now)
                     and held["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
                 ):
                     lane.results[p.i] = Result(status="unchanged", source_uri=p.uri)
@@ -572,10 +564,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     src.org, lane.home, uris, include_superseded=True
                 )
             }
-        with (
-            item_links_write.counts_into(lane.derive_counts),
-            source_profile.pass_profiles(turns.turn_profiles(turn)),
-        ):
+        with turns.derive_counted(turn, lane.derive_counts):
             done = await writes.store_source_batch(
                 KnowledgeBulkAddInput(
                     org=src.org, namespace=lane.home, source_class="imported", entries=entries
