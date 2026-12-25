@@ -119,6 +119,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import note_document
+from server.memory.domain.provenance import fenced_class
 from server.observability import audit
 from server.observability.metrics import record_extractor_matches
 from server.settings import settings
@@ -1665,7 +1666,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                         row.title,
                         o,
                         keys[i] if keying else None,
-                        source_class=row.source_class,
+                        source_class=fenced_class(row.source_class),
                         stripped=strips[i],
                         refetch=_refetch(row, entries),
                     ):

@@ -7,11 +7,10 @@ MCP, against a live server that requires a bearer
 The audience org is `_audience_world`'s: everyone reads P (`internal`), and K and S are
 read by the members their grants name (`members`). The labelled org (`labelled_namespaces`)
 is seeded before any read of it: a restricted namespace, a collection granted to the
-public, and a namespace holding a document stored before its class was kept. An end user's
-own collection reads `personal`, and a thread a monitoring app started reads
-`machine_authored` where the reply serves the app's turn. The fail-closed case runs the
-real router in this process (`tests/integration/_archived.py`), its classification read
-made to fail.
+public, and a namespace holding a document that stores no class. An end user's own
+collection reads `personal`, and a thread a monitoring app started reads `machine_authored`
+where the reply serves the app's turn. The fail-closed case runs the real router in this
+process (`tests/integration/_archived.py`), its classification read made to fail.
 """
 
 from __future__ import annotations
@@ -175,7 +174,7 @@ def test_mcp_results_carry_each_items_label_outside_the_models_text(
 @dataclass
 class Labelled:
     """The labelled org: `vault` restricted, `handbook` a collection granted to the public,
-    and `team` holding `old_uri`, stored before its class was kept, beside `doc_uri`."""
+    and `team` holding `old_uri`, which stores no class, beside `doc_uri`."""
 
     base: str
     org: str
@@ -291,15 +290,15 @@ def test_a_restricted_namespace_and_a_public_collection_name_their_labels(
         _labelled(got, label)
 
 
-def test_a_document_stored_before_its_class_was_kept_reads_unknown(
+def test_a_document_that_stores_no_class_reads_imported(
     labelled_namespaces: Labelled,
 ) -> None:
-    """The row's own `source_class` is served as stored (''); its label says `unknown`,
-    never `asserted`."""
+    """The answer names the class the document's text is read by, `imported`, and so
+    does its label, never `asserted`."""
     w = labelled_namespaces
     got = w.ok("knowledge.get", {"namespace": w.team, "source_uri": w.old_uri})
-    assert got["found"] is True and got["source_class"] == ""
-    assert got["_meta"]["ifc"]["source_class"] == "unknown"
+    assert got["found"] is True and got["source_class"] == "imported"
+    assert got["_meta"]["ifc"]["source_class"] == "imported"
     _labelled(got, "members")
 
 

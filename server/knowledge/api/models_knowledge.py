@@ -563,7 +563,8 @@ class _SearchHit(Evidence):
     alternates: list[Alternate] = Field(default_factory=list)
     # The document's provenance: the agent and session that wrote it ('-' for
     # none) and its class (`asserted` for a writer's own content; `derived`,
-    # `external` or `imported` as the writer declared; '' before it was kept).
+    # `external` or `imported` as the writer declared; `imported` for a document
+    # that stores none or one Loom does not know).
     agent: str = "-"
     session_id: str = "-"
     source_class: str = ""
@@ -1984,7 +1985,8 @@ class DocumentAnswer(FetchEvidence):
     # The source's revision (1, 2, ... per source_uri); 0 for a document no write numbered.
     revision: int | None = None
     # Where the text came from: `asserted` (a writer's own), `derived`, `external` (read
-    # from an upstream) or `imported` (copied from a source); '' before it was kept.
+    # from an upstream) or `imported` (copied from a source, and the class of a document
+    # that stores none or one Loom does not know).
     source_class: str | None = None
     # Who wrote the text: `person`, `bot` or `agent`; '' when unknown.
     author_kind: str | None = None

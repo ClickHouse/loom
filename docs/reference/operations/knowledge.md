@@ -749,7 +749,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `superseded` | `bool \| None` | True when the returned version is soft-deleted or superseded. |
 | `doc_id` | `str \| None` | Id of the returned document version. |
 | `revision` | `int \| None` | The source's revision (1, 2, ... per source_uri); 0 for a document no write numbered. |
-| `source_class` | `str \| None` | Where the text came from: `asserted` (a writer's own), `derived`, `external` (read from an upstream) or `imported` (copied from a source); '' before it was kept. |
+| `source_class` | `str \| None` | Where the text came from: `asserted` (a writer's own), `derived`, `external` (read from an upstream) or `imported` (copied from a source, and the class of a document that stores none or one Loom does not know). |
 | `author_kind` | `str \| None` | Who wrote the text: `person`, `bot` or `agent`; '' when unknown. |
 | `evidence_class` | `str \| None` | How its writer knows the text: `firsthand`, `reported` or `inferred`; '' when unknown. |
 | `format` | `str \| None` | For a file Loom extracted (knowledge.ingest): the format it was extracted as. |

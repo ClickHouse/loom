@@ -72,6 +72,7 @@ from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow, RevisionHead
 from server.memory.app.read_receipts import note_document
 from server.memory.app.search import pg_validation
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.use_guidance import document_guidance
 from server.settings import settings
 
@@ -435,7 +436,7 @@ async def _identified(
         ingested_at=max(r["ingested_at"] for r in ingestion),
         superseded=retired is not None,
         doc_id=head.doc_id,
-        source_class=str(ingestion[0]["source_class"]),
+        source_class=fenced_class(str(ingestion[0]["source_class"])),
         revision=newest.revision,
         as_recorded="identified",
         passages=shown,

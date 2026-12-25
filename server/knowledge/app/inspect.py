@@ -118,6 +118,7 @@ from server.knowledge.store import past_time as past_store
 from server.memory.app import decision_lineage
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 from server.settings import settings
 
@@ -1179,7 +1180,7 @@ class _Inspect:
             doc = InspectDocument(
                 source_uri=uri,
                 title=str(r["title"]),
-                source_class=str(r["source_class"]),
+                source_class=fenced_class(str(r["source_class"])),
                 format=str(r["doc_format"]),
                 source_scheme=str(r["source_scheme"]),
                 version=int(r["version"]),
@@ -1322,7 +1323,7 @@ class _Inspect:
         doc = InspectDocument(
             source_uri=str(r["source_uri"]),
             title=str(r["title"]),
-            source_class=str(r["source_class"]),
+            source_class=fenced_class(str(r["source_class"])),
             format=str(r["doc_format"]),
             source_scheme=str(r["source_scheme"]),
             version=int(r["version"]),
