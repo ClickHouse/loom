@@ -673,3 +673,21 @@ def honours_read_scope(op_name: str) -> bool:
     if op_name in SCOPED_OPS or op_name in NARROW_SAFE_OPS:
         return True
     return any(k.endswith(".") and op_name.startswith(k) for k in NARROW_SAFE_OPS)
+
+
+# Ops a read cut to an audience may call though a token bounded to one user may not, with
+# the reason: they read no user's rows, and admit each namespace they read through the
+# request's reach, which the audience narrows. A token pinned to one user is still refused
+# them (`honours_read_scope`): their rows carry no user to narrow by.
+AUDIENCE_SCOPED_OPS: dict[str, str] = {
+    # A call to an operation in a namespace the audience does not read answers as one that
+    # names nothing (`not_found`), its close matches and every handle page are read through
+    # the same reach, and a leg that reads a person's account is skipped with `audience`
+    # (`server.live.app.broker`).
+    "live.query": "live source rows; each call's namespace is admitted for the audience",
+}
+
+
+def keeps_audience(op_name: str) -> bool:
+    """Whether `op_name` may be served under an audience that narrows the read."""
+    return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS

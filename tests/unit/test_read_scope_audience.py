@@ -1,6 +1,7 @@
 """The read scope under an audience: a narrowed read serves the rows of no one user, a
 call that names a user's rows is refused, and an op that cannot keep its answer to the
-scope is refused; for the caller alone nothing changes."""
+scope is refused, but for one that admits each namespace for the audience itself; for the
+caller alone nothing changes."""
 
 from __future__ import annotations
 
@@ -13,9 +14,11 @@ import pytest
 from server.auth import reach
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import (
+    AUDIENCE_SCOPED_OPS,
     WHOLE_NAMESPACE,
     ReadFilters,
     clear_request_read_filters,
+    honours_read_scope,
     request_read_filters,
 )
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -67,6 +70,34 @@ def test_an_op_that_cannot_keep_to_the_scope_is_refused() -> None:
     with pytest.raises(AuthInsufficientError) as refused:
         _call(op)
     assert refused.value.extra["reason"] == "audience_unsupported"
+
+
+def test_a_live_read_is_served_for_the_audience_but_not_to_a_pinned_token() -> None:
+    """`live.query` admits each call's namespace for the audience itself, so a narrowed
+    read reaches it; a token pinned to one user is still refused it, with an audience or
+    without one."""
+    op = OPERATIONS_BY_NAME["live.query"]
+    assert _call(op) == ReadFilters(scope="own_user", user_id="-", session_id=None)
+    pinned = principal("viewer", read_scope="own_user", read_user_id="alice")
+    with pytest.raises(AuthInsufficientError) as refused:
+        _call(op, auth=pinned)
+    assert refused.value.extra["reason"] == "audience_user_rows"
+    with pytest.raises(AuthInsufficientError):
+        _call(op, auth=pinned, bound=reach.Reach(org=ORG))
+
+
+def test_a_record_query_stays_refused_under_an_audience() -> None:
+    """Its label scope drops a record the audience cannot read with no count of it, so
+    an answer would leave records out unannounced."""
+    with pytest.raises(AuthInsufficientError) as refused:
+        _call(OPERATIONS_BY_NAME["memory.record.query"])
+    assert refused.value.extra["reason"] == "audience_unsupported"
+
+
+def test_each_audience_only_op_is_registered_and_refused_to_a_pinned_token() -> None:
+    for name in AUDIENCE_SCOPED_OPS:
+        assert name in OPERATIONS_BY_NAME, name
+        assert not honours_read_scope(name), name
 
 
 def test_the_caller_alone_reads_as_before() -> None:

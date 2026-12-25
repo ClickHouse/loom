@@ -264,7 +264,9 @@ Under any other audience a read also leaves out:
   who wrote it, so a document is read as its namespace is;
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`, or `partial` with it when the
-  live sources' search operations of the namespaces read were searched;
+  live sources' search operations of the namespaces read were searched, and a
+  `live.query` call to a source that reads a person's account answers `skipped` with
+  reason `audience`;
 - the legal hold fields of documents and sources, the holds a source's revocation purge
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold)).
@@ -272,8 +274,14 @@ Under any other audience a read also leaves out:
 The gate decides the audience after the caller, in every form it takes
 (`authz.check_authorized`, `row_reach`, `row_in_scope`, the cached gate). A namespace the
 caller reads and the audience does not is refused in the words of a namespace that does
-not exist, and a read over many namespaces drops it. What the audience reads is read once
-per request from the cached grant maps, never per namespace. Each search leg an audience
+not exist, and a read over many namespaces drops it. `live.query` names a namespace in
+each call's address rather than in a field and checks each against the caller and the
+audience (`LiveReach.admits`): a call to an operation in a namespace the audience does
+not read answers `not_found`, as an operation that does not exist does, and runs nothing.
+A live source's rows carry no user, so a token pinned to one user is refused
+`live.query`, while a read for an audience, which serves the rows of no one user, is
+served (`read_scope.AUDIENCE_SCOPED_OPS`). What the audience reads is read once per
+request from the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
 search, count instead: their ranked reads also rank the namespaces the audience cut,

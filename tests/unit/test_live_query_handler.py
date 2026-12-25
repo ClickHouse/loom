@@ -1,7 +1,8 @@
 """`live.query` resolves each call without a read upstream, runs the calls in parallel
-through the broker and answers them in request order. An address in a namespace the caller
-cannot read answers exactly as a missing one, close matches come only from namespaces the
-caller reads, and a refused call says why in fixed words that name the parameter at fault."""
+through the broker and answers them in request order. An address in a namespace the caller,
+or the request's audience, cannot read answers exactly as a missing one, close matches come
+only from namespaces the caller reads, and a refused call says why in fixed words that name
+the parameter at fault."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach as auth_reach
 from server.clients import upstream_draw
 from server.code.domain import units
 from server.core import ratelimit, read_envelope
@@ -39,10 +41,12 @@ from server.live.domain.model import (
 from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.specs import ActiveOp
+from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration, source_row
 from tests.fixtures.live.registrations import ScriptedReach, reach
+from tests.unit.principals import principal
 
 OP = ch_operation(
     params=(Param("service", "string", required=True), Param("limit", "int", min=1, max=100))
@@ -777,6 +781,78 @@ async def test_coverage_names_one_leg_per_call(caller: ScriptedReach, store: Sto
         "live:team/nowhere/daily": "not_found",
     }
     assert not out.coverage.complete
+
+
+# ---- an audience
+
+
+def _for_group(monkeypatch: pytest.MonkeyPatch) -> auth_reach.Reach:
+    """A viewer of every namespace, read for `group:g`, which reads `team` alone: the
+    request's own reach, narrowed by the audience the gate binds."""
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        return True
+
+    async def reads(org: str, audience: Any) -> frozenset[str]:
+        return frozenset({"team"})
+
+    monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
+    monkeypatch.setattr(auth_reach, "_namespaces", reads)
+    monkeypatch.setattr(query, "current_auth", lambda: principal("viewer", subject="sa:reader"))
+    group = auth_reach.Audience("group", name="g", sent="group:g")
+    return auth_reach.Reach(org="acme", audience=group)
+
+
+async def test_under_an_audience_a_call_runs_only_where_the_audience_reads(
+    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ops` is the caller's and not the audience's: its call answers exactly as an
+    operation that does not exist, its registration is never read and nothing runs."""
+    with auth_reach.bound(_for_group(monkeypatch)):
+        out = await query.handle_live_query(
+            _input(_call(id="in"), _call("ops/jobs/daily", id="cut"), _call("ops/nowhere/daily"))
+        )
+    served, cut, missing = out.calls
+    assert (served.status, served.row_count) == ("ok", 1)
+    assert cut.status == missing.status == "not_found"
+    assert cut.model_dump(exclude={"id", "op", "rewrite"}) == missing.model_dump(
+        exclude={"id", "op", "rewrite"}
+    )
+    assert cut.rewrite is not None and missing.rewrite is not None
+    assert cut.rewrite["text"].replace("ops/jobs", "ops/nowhere") == missing.rewrite["text"]
+    assert ("ops", "jobs") not in store.read
+    assert [leg.id for leg in engine.calls] == ["in"]
+    assert out.coverage is not None and "audience" not in out.coverage.withheld
+
+
+async def test_under_an_audience_a_person_s_account_is_skipped_and_counted_in_coverage(
+    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source that reads a person's account runs for that person alone, never for an
+    audience: its call is `skipped` with `audience`, its leg keeps the answer incomplete,
+    and the summary names nothing the audience was cut from."""
+    mail = replace(clickhouse_registration("mail"), credential_mode="connected", owner="ana")
+    store.held[("team", "mail")] = mail
+    with auth_reach.bound(_for_group(monkeypatch)):
+        out = await query.handle_live_query(_input(_call(), _call("team/mail/daily")))
+    served, skipped = out.calls
+    assert served.status == "ok"
+    assert (skipped.status, skipped.reason, skipped.row_count) == ("skipped", "audience", 0)
+    assert [leg.id for leg in engine.calls] == ["c0"]
+    assert out.coverage is not None
+    legs = {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
+    assert legs["live:team/mail"] == ("skipped", "audience")
+    assert not out.coverage.complete
+    assert "mail" not in out.coverage.summary
+
+
+async def test_for_the_caller_alone_the_same_calls_read_every_namespace_it_reads(
+    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _for_group(monkeypatch)
+    with auth_reach.bound(auth_reach.Reach(org="acme")):
+        out = await query.handle_live_query(_input(_call(), _call("ops/jobs/daily")))
+    assert [c.status for c in out.calls] == ["ok", "ok"]
 
 
 async def test_the_answer_names_the_legs_its_calls_served_for_their_receipts(

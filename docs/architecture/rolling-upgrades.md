@@ -20010,6 +20010,22 @@ in ClickHouse as before.
      `tests/unit/test_record_reads_name_their_class.py` check N's side; the mixed-version
      gate does not check this rule.
 
+831. **`live.query` is served for an audience that narrows the read** (no migration; no
+     wire field added or removed). N runs a call of `live.query` (`loom_query` over MCP)
+     sent for such an audience only in a namespace both the caller and the audience read:
+     a call to an operation in any other answers `not_found`, as an operation that does
+     not exist does, and sends nothing to its source, and a call to a source that reads a
+     person's account answers `skipped` with reason `audience`. N-1 refuses the whole
+     request 403 `audience_unsupported` before any call runs. So while both builds serve,
+     the same request reads rows kept to the audience from N and is refused by N-1, and
+     neither serves a row the audience does not read. A token pinned to one user is
+     refused `live.query` on both builds. A handle N stores for such a request is bound
+     to a principal set that folds in the audience: N-1 refuses a page of it sent with the
+     audience and answers `handle_not_found` to one sent without it. Nothing is stored in
+     another form, so a rollback needs no step. `tests/unit/test_read_scope_audience.py`
+     and `tests/unit/test_live_query_handler.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
