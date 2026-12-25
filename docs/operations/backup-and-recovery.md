@@ -982,7 +982,9 @@ says; then:
    that text.
    A record holds the version of the head its removal read: a document written at the
    address above that version is not the purged document's, so its head is kept, its
-   delivery is sent, and the reconcile of a ClickHouse restore publishes it.
+   delivery is sent, and the reconcile of a ClickHouse restore publishes it, or, past the
+   [horizon](#the-postgres-journal-and-a-clickhouse-restore), handles it as that section
+   says.
    After the count the command lists the heads it matched by commit time alone, each at
    the address of a record that holds no such version, the first twenty and a count of
    the rest, in the dry run too: have the source of a document written at such an
@@ -1297,12 +1299,14 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   and ClickHouse holds no row of the address at or above its version. A document written
   at the address above the version the record holds, or since the purge, is kept, and
   the reconcile of a ClickHouse restore holds it, and publishes it unless its delivery
-  is one a publication does not send (below); under a head committed before the purge
-  that is kept, the deliveries and published copies of older versions are deleted. At
-  the address of a record that holds no version, a document written between the removal
-  and the purge whose row ClickHouse holds is kept, and one whose delivery ClickHouse has
-  not taken carries another id, was committed before the record entered `purged` and has
-  no row in ClickHouse, so its head, that delivery and its key are deleted.
+  is one a publication does not send (below), or, where its text is past the
+  [horizon](#the-postgres-journal-and-a-clickhouse-restore), handles it as that section
+  says; under a head committed before the purge that is kept, the deliveries and
+  published copies of older versions are deleted. At the address of a record that holds
+  no version, a document written between the removal and the purge whose row ClickHouse
+  holds is kept, and one whose delivery ClickHouse has not taken carries another id, was
+  committed before the record entered `purged` and has no row in ClickHouse, so its
+  head, that delivery and its key are deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
   restore's reconcile) judges a delivery as this step judges a head: it sends no
   delivery at such an address whose row carries the document id the record names, or a

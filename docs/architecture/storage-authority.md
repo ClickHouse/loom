@@ -3156,8 +3156,9 @@ entered `purged` at a version at or below the one the record holds, whatever Cli
 holds: the record names the id of the text it removed, and a restore can bring back the
 head of an earlier text. A document written at the address above that version was
 written after the removal read the head, and one written since the purge is committed
-later, so both keep their heads, and the reconcile of a ClickHouse restore holds them
-and publishes each one whose delivery its publication sends (item 3 above). A head whose
+later, so both keep their heads, and the reconcile of a ClickHouse restore holds and
+publishes each one whose delivery its publication sends (item 3 above), and handles one
+past the restore horizon as [published copies](#published-copies) says. A head whose
 commit time is its row's version (one the authority copy wrote, or one a reconcile moved
 onto ClickHouse's row) is judged by that version, so a document written since the purge
 at a version at or below the one the record holds is taken for the purged document's.

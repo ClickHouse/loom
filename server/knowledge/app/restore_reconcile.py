@@ -9,7 +9,7 @@ leave the head of a purged document out, and its publication parks a delivery of
 document unsent (`pg_delivery.publish_due`). A head or a delivery that carries another
 document id than the record names, above the version of the head the removal read (the
 record's `removed_version`), is not the purged document's by that record: the head is kept
-and held, and the delivery is sent. A delivery that carries
+and those steps take it as any other, and the delivery is sent. A delivery that carries
 `pg_documents.PURGED_NOT_PUBLISHED` is left as it is by the holds, and a publication that
 claims it parks it again. After a restore of either store, every document vector index is
 built again."""
@@ -187,18 +187,18 @@ class PurgedHeads(NamedTuple):
 
 async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> PurgedHeads:
     """After a Postgres restore: each head, live or deleted, of a document whose privacy
-    removal record reads `purged` (`purged_heads`), deleted with every delivery of its
-    address and its source's content key and taken from the org's document count
-    (`pg_documents.drop_purged`), a page of heads at a time. Under a head a record
-    matches that is kept (one written above the version the record holds, or at the
-    address of a record that holds none while ClickHouse holds a row at or above it), the
-    deliveries of older versions, which the purge deleted, go. Each delete of a key marks
-    its org owed a retirement of its wrap, which the key retirement worker runs. With
-    `apply` False nothing is deleted. Returns the heads found, or with `apply` deleted,
-    and of them the heads their commit time alone matched (`_matched_by_purges`), which
-    the same read tells apart: at the address of a record that holds no version, the head
-    of a document written between a removal and its purge, whose delivery ClickHouse has
-    not taken, is one."""
+    removal record reads `purged` (`purged_heads`), deleted with every delivery and
+    published copy of its address and its source's content key and taken from the org's
+    document count (`pg_documents.drop_purged`), a page of heads at a time. Under a head
+    a record matches that is kept (one written above the version the record holds, or at
+    the address of a record that holds none while ClickHouse holds a row at or above it),
+    the deliveries and published copies of older versions, which the purge deleted, go.
+    Each delete of a key marks its org owed a retirement of its wrap, which the key
+    retirement worker runs. With `apply` False nothing is deleted. Returns the heads
+    found, or with `apply` deleted, and of them the heads their commit time alone matched
+    (`_matched_by_purges`), which the same read tells apart: at the address of a record
+    that holds no version, the head of a document written between a removal and its
+    purge, whose delivery ClickHouse has not taken, is one."""
     done = more = 0
     by_time: list[Key] = []
     after: Key | None = None
@@ -281,7 +281,9 @@ async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
     nanoseconds, then their sources' heads. With `apply` each such head follows the newer
     row (`documents.follow_newest`), owed or not: a restored delivery of its older version
     still publishes, which changes no read, and keeps no copy, since the head is no longer
-    at that version. How many it found, or with `apply` moved."""
+    at that version. How many it found, or with `apply` moved; the dry run leaves out the
+    heads of purged documents (`purged_heads`), which an applied run deletes before this
+    step (`delete_purged_heads`)."""
     rows = await ch.query_all(
         "SELECT org, namespace, source_uri, max(version) AS v FROM loom.documents "
         "WHERE version >= {since:UInt64} GROUP BY org, namespace, source_uri "
@@ -299,11 +301,14 @@ async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
             for uri, h in heads.items()
             if int(h.row["version"]) < newest[uri]
         }
-        if not apply:
-            found += len(behind)
-        elif behind:
+        if not behind:
+            continue
+        if apply:
             moved, _ = await documents.follow_newest(org, namespace, behind, ch)
             found += len(moved)
+        else:
+            purged = await purged_heads(ch, [(org, namespace, uri) for uri in sorted(behind)])
+            found += len(behind) - len(purged)
     return found
 
 

@@ -834,13 +834,14 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
 
 async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
     """After a Postgres restore, the head of each document whose privacy removal record
-    reads `purged` deleted with its deliveries and its source's content key, and taken
-    from its org's document count (`restore_reconcile.delete_purged_heads`): the record is
-    in ClickHouse, which the restore left as it was. The dry run counts the heads. Either
-    names, after the count, the first twenty heads its commit time alone matched, each
-    at the address of a record that holds no version of the head its removal read, and
-    counts the rest (`_time_matched_lines`). False, with the failure printed, when the
-    heads were not all deleted or counted; then nothing else runs."""
+    reads `purged` deleted with its deliveries, its published copies and its source's
+    content key, and taken from its org's document count
+    (`restore_reconcile.delete_purged_heads`): the record is in ClickHouse, which the
+    restore left as it was. The dry run counts the heads. Either names, after the count,
+    the first twenty heads its commit time alone matched, each at the address of a record
+    that holds no version of the head its removal read, and counts the rest
+    (`_time_matched_lines`). False, with the failure printed, when the heads were not all
+    deleted or counted; then nothing else runs."""
     from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
 

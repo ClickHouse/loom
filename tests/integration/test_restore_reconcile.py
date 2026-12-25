@@ -2743,6 +2743,7 @@ async def _purged_then_restored(
     *,
     text_written_again: bool = False,
     written_since_the_purge: str = "",
+    before_the_restore: Any = None,
 ) -> tuple[Any, str, str, str, datetime, tuple[Any, int]]:
     """(admin, org, namespace, address, point, head and count): a Postgres restore drill
     of one org, to a point before its one document was removed for privacy and purged.
@@ -2752,7 +2753,8 @@ async def _purged_then_restored(
     before the removal: the record names the id of that later text, and the head the
     restore brings back carries the earlier one. With `written_since_the_purge`, a
     document of that text was written at the address after the purge: ClickHouse holds
-    its row, above the head the restore brings back."""
+    its row, above the head the restore brings back. `before_the_restore` is awaited with
+    the point once the purge and that write are done, before the rows are put back."""
     from server.core import pg
     from tests.integration.test_erasure_legal_holds import _admin, _rows
 
@@ -2786,6 +2788,8 @@ async def _purged_then_restored(
         assert written["written"]
         assert _rows(ch_client, "loom.documents", org, ns, uri) > 0
 
+    if before_the_restore is not None:
+        await before_the_restore(point)
     await _put_back(org, copy, tables=tables)
     assert await _head_and_count(org, ns, uri) == before
     return api, org, ns, uri, point, before
@@ -2813,6 +2817,14 @@ def _purged_heads_said(out: str, verb: str) -> int:
     """How many heads of purged documents a reconcile printed that it found, `verb` being
     `to delete` for a dry run and `deleted` for an applied one: those of every org."""
     start = f"  heads of documents whose privacy removal is purged, {verb}: "
+    (line,) = [line for line in out.splitlines() if line.startswith(start)]
+    return int(line.removeprefix(start))
+
+
+def _heads_to_move_said(out: str) -> int:
+    """How many document heads behind ClickHouse's row a dry run printed that it would
+    move onto it: those of every org."""
+    start = "  document heads behind ClickHouse's row, to move onto it: "
     (line,) = [line for line in out.splitlines() if line.startswith(start)]
     return int(line.removeprefix(start))
 
@@ -3148,11 +3160,22 @@ async def test_the_postgres_reconcile_deletes_the_head_of_an_earlier_text_under_
     then removed for privacy and purged, and a document written at its address after the
     purge. The head the restore brings back carries the id of the earlier text, another
     id than the `purged` record names, at a version below the one the record holds, and
-    ClickHouse holds the later document's row above it. With `--apply` the reconcile
-    deletes that head with its deliveries, takes it from the org's document count and
-    names it on no line; a read answers the text written last. Fails when a head at or
-    below the version a record holds is kept because ClickHouse holds a newer row."""
+    ClickHouse holds the later document's row above it. The dry run counts that head
+    among the heads of purged documents to delete and not among the heads to move onto
+    ClickHouse's row: each count of every org is read before the restore brings the head
+    back and after. With `--apply` the reconcile deletes that head with its deliveries,
+    takes it from the org's document count and names it on no line; a read answers the
+    text written last. Fails when a head at or below the version a record holds is kept
+    because ClickHouse holds a newer row, or when the dry run counts a head the
+    purged-heads step deletes as one to move."""
     last = "A document written at the address after the purge."
+    dry_runs: list[str] = []
+
+    async def dry_run(point: datetime) -> None:
+        capsys.readouterr()
+        assert await reconciled_live("postgres", point, apply=False, ch=stores) == 0
+        dry_runs.append(capsys.readouterr().out)
+
     api, org, ns, uri, point, _ = await _purged_then_restored(
         control_plane_url,
         mint_test_token,
@@ -3160,9 +3183,16 @@ async def test_the_postgres_reconcile_deletes_the_head_of_an_earlier_text_under_
         "restorepgearlier",
         text_written_again=True,
         written_since_the_purge=last,
+        before_the_restore=dry_run,
     )
     held = await _source_rows(org, ns, uri)
     assert held["knowledge_heads"] == 1
+    await dry_run(point)
+    before, restored = dry_runs
+    assert _heads_to_move_said(restored) == _heads_to_move_said(before)
+    purged_before = _purged_heads_said(before, "to delete")
+    assert _purged_heads_said(restored, "to delete") == purged_before + 1
+    assert await _source_rows(org, ns, uri) == held
 
     capsys.readouterr()
     assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
@@ -3180,8 +3210,8 @@ async def _owed_and_due(org: str, ns: str, *uris: str) -> None:
     """A due delivery of the head of each address, under a lease that ran out. A delivery
     of the head's version keeps its own row; a new one carries the head's row with the
     text of that version's newest published copy, as a hold builds it
-    (`pg_documents._hold`), or the head's row alone, which holds no text, where no copy
-    of that version is left."""
+    (`pg_documents._hold`), or the head's row alone, which holds no text, where that
+    version has no copy."""
     from server.core import pg
     from server.knowledge.domain.document_heads import TEXT_KEYS
 
@@ -3207,7 +3237,7 @@ async def _owed_and_due(org: str, ns: str, *uris: str) -> None:
 
 async def _numbered_now(org: str, ns: str, uri: str) -> None:
     """The head of the address at a version drawn from the clock now, as a write of this
-    moment numbers one; the row keeps its document id and its text."""
+    moment numbers one; the row keeps its document id."""
     from server.core import pg
 
     await pg.execute(
@@ -3260,8 +3290,8 @@ async def test_a_publication_parks_the_delivery_of_a_document_whose_removal_read
     and send nothing of the other: ClickHouse holds no row at its address, and its
     delivery is parked with the text an operator reads. The reconcile of a Postgres
     restore, with `--apply`, then deletes that head and delivery, and the live document
-    reads as written. Fails when a publication inserts a `loom.documents` row at the
-    address."""
+    reads as written. Fails when a publication does not park that delivery with that
+    text; the delivery holds no text, so no row of it can reach ClickHouse."""
     from server.core import pg
     from server.knowledge.app import pg_delivery
     from server.knowledge.store import pg_documents
@@ -3336,7 +3366,8 @@ async def test_a_delivery_parked_for_a_purged_removal_stays_parked_once_its_reco
     delivery pass claims it, or the reconcile of a ClickHouse restore runs its holds and
     its publication over it: the delivery is parked with the text an operator reads, by
     what its own row carries, and ClickHouse holds no row at its address. Fails when a
-    publication inserts a `loom.documents` row at the address."""
+    publication does not park the delivery with that text; the delivery holds no text,
+    so no row of it can reach ClickHouse."""
     from server.core import pg
     from server.knowledge.app import document_removals as removal_ops
     from server.knowledge.app import pg_delivery
