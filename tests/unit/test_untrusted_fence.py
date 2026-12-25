@@ -4501,7 +4501,8 @@ def test_a_loom_written_document_whose_text_holds_a_marker_is_measured_with_the_
     a passage or a graph without that line: a page is planned on a skeleton whose text is
     a stand-in, and a passage and a graph are measured apart from the answer. Each one
     holding a marker measures as the same one holding none, plus the line; over HTTP no
-    line is written."""
+    line is written. A marker in the text earlier pages served adds no line to a later
+    page."""
     from server.core.read_envelope import ReplyBudget
     from server.knowledge.api.models_knowledge import (
         DocumentPassage,
@@ -4519,8 +4520,8 @@ def test_a_loom_written_document_whose_text_holds_a_marker_is_measured_with_the_
     uri = "notes/kept.md"
     request = KnowledgeGetInput(org="acme", namespace="team", source_uri=uri)
 
-    def page(said: str, budget: ReplyBudget) -> int:
-        text = f"Kept from a read: {said}\n" * 20
+    def page(said: str, budget: ReplyBudget, *, served: int = 0) -> int:
+        text = f"Kept from a read: {said}\n" + "A line read before.\n" * 19
         out = KnowledgeGetOutput(
             found=True,
             source_uri=uri,
@@ -4530,7 +4531,7 @@ def test_a_loom_written_document_whose_text_holds_a_marker_is_measured_with_the_
             line_count=20,
         )
         out._served = hidden_text.Served(text, 0, (), False)
-        req = fetch_page.PageRequest(0, len(text))
+        req = fetch_page.PageRequest(0, len(text), offset=served)
         return document_reads._without_text(out, request, req, budget)
 
     def passage(said: str, budget: ReplyBudget) -> int:
@@ -4551,6 +4552,8 @@ def test_a_loom_written_document_whose_text_holds_a_marker_is_measured_with_the_
     for measure in (page, passage, graph):
         assert measure(marker, mcp) == measure(plain, mcp) + note, measure.__name__
         assert measure(marker, http) == measure(plain, http), measure.__name__
+    later = len(f"Kept from a read: {marker}\n")
+    assert page(marker, mcp, served=later) == page(plain, mcp, served=later)
 
 
 def test_a_copied_meeting_cut_for_its_depth_is_planned_with_its_nulls(

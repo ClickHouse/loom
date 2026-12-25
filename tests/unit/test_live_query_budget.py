@@ -579,3 +579,39 @@ async def test_over_mcp_a_csv_call_whose_cells_hold_a_fence_marker_counts_the_no
     assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
     assert query._measure(out, budget) == len(text)
     assert len(tool_text(LiveQueryOutput, {**sent, **_largest_hint()})) <= chars
+
+
+async def test_over_mcp_a_csv_call_refused_for_a_marked_first_row_serves_it_at_its_least(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A csv call whose first row holds a data fence marker is refused under a budget its
+    first row passes, naming the least budget that serves it. Fails when the skeleton
+    that sets that least is measured without the line MCP writes on the markers, which
+    the filled reply counts: sent back at that least, the reply ends one line over and
+    the call is cut to no rows, with a `next` that reads from where it started. At its
+    least the call serves its first row, and the text MCP writes fits beside the room a
+    page keeps."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+
+    marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+    rows = [[1000, f"{marker} " + "x" * 4000], *([1001 + i, "y"] for i in range(50))]
+    _serve(monkeypatch, engine, large=rows)
+    calls = [_call("large", format="csv")]
+
+    async def ask(chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
+        budget = _over_mcp(calls, chars)
+        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+        with read_envelope.bind_budget(budget):
+            return await query.handle_live_query(request), budget
+
+    out, _ = await ask(2000)
+    [c] = out.calls
+    assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+    assert c.rewrite is not None
+    least = c.rewrite["min_reply_chars"]
+    assert len(str(least)) == len("2000"), "the echoed reply_chars keeps its length"
+    out, budget = await ask(least)
+    [c] = out.calls
+    assert c.status == "ok" and c.row_count >= 1, (c.row_count, c.cut)
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least

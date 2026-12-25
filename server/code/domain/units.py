@@ -18,7 +18,7 @@ import tokenize
 from collections.abc import Callable, Sequence
 from itertools import islice
 from pathlib import PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -143,15 +143,19 @@ def reply_chars(payload: Any) -> int:
     return len(json.dumps(payload, default=str))
 
 
-def note_chars(fenced: Any, count: int, *, noted: bool = False) -> int:
-    """The line `lean_results.tool_text` writes before the JSON to say what the markers
-    mean, with its line break, for `fenced`, a value as the transport fences it, in which
-    the fence fenced `count` strings: when it fenced any, with `noted`, or when the value
-    holds a marker (`prompt_fence.has_fence`), one an op wrote on a line or one its text
-    holds as read, such as a csv cell or a Loom-written document; else 0. A transport that
-    fences copied text (`ReplyBudget.fences_copied_text`, MCP) alone writes the line."""
-    if count or noted or prompt_fence.has_fence(json_literal(fenced, default=str)):
-        return len(prompt_fence.UNTRUSTED_NOTE) + 1
+# The line `lean_results.tool_text` writes before the JSON to say what the markers mean,
+# with its line break.
+NOTE_LINE_CHARS: Final = len(prompt_fence.UNTRUSTED_NOTE) + 1
+
+
+def note_chars(fenced: Any, count: int) -> int:
+    """The line on the markers (`NOTE_LINE_CHARS`) for `fenced`, a value as the transport
+    fences it, in which the fence fenced `count` strings: when it fenced any, or when the
+    value holds a marker (`prompt_fence.has_fence`), one an op wrote on a line or one its
+    text holds as read, such as a csv cell or a Loom-written document; else 0. A transport
+    that fences copied text (`ReplyBudget.fences_copied_text`, MCP) alone writes the line."""
+    if count or prompt_fence.has_fence(json_literal(fenced, default=str)):
+        return NOTE_LINE_CHARS
     return 0
 
 
@@ -166,12 +170,13 @@ def text_block_chars(
     fences copied text (`ReplyBudget.fences_copied_text`, MCP), the JSON is measured fenced
     (`prompt_fence.fence_untrusted`) with the line on the markers as `note_chars` counts
     it; `noted` counts that line whatever `sent` holds, as for the skeleton of an answer
-    whose items or text are measured apart. When the transport writes the coverage
-    sentence on a line of its own (`ReplyBudget.writes_coverage_line`), that line too."""
+    whose items or text hold a marker and are measured apart. When the transport writes
+    the coverage sentence on a line of its own (`ReplyBudget.writes_coverage_line`), that
+    line too."""
     lead = 0
     if budget.fences_copied_text:
         sent, count = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
-        lead += note_chars(sent, count, noted=noted)
+        lead += NOTE_LINE_CHARS if noted else note_chars(sent, count)
     if budget.writes_coverage_line and coverage is not None and coverage.summary:
         lead += len(coverage.summary) + 1
     return reply_chars(sent) + lead

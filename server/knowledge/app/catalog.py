@@ -1455,13 +1455,14 @@ def _page(
     """The page of `every` after `position`, at most CATALOG_ENTRIES_MAX entries in what
     `budget` leaves once the page's `skeleton` is measured (no bound with no budget). A
     budget that holds not the first entry is refused with the least that serves it."""
+    measure, header = catalog_page.measures(budget)
     fill = functools.partial(
         catalog_fill.fill,
         every,
         start=position.place if position is not None else None,
         most=CATALOG_ENTRIES_MAX,
-        measure=catalog_page.measure(budget),
-        header=catalog_page.measure_header(),
+        measure=measure,
+        header=header,
     )
     if budget.chars is None:
         return fill(room=None)

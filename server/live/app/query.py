@@ -1190,13 +1190,15 @@ async def _plan(
     reply with no rows at all (the skeleton) is measured once, with each call that can
     store its rows answered as a cut whose handle and `next` are as long as any it is
     given, so the cuts never take the reply past the budget, and with the line that says
-    what the fences mean when a row is fenced; a call that answers whole leaves that room
-    unused. What the skeleton leaves is shared by `fairshare.allocate`. A call within its
-    share answers whole; another answers the whole rows that fit its share, found by
-    bisection, and `store` keeps all its rows for its `next`. A call whose first row
-    needs more than all that is left answers `reply_budget_too_small`, and its share goes
-    to the others. The filled reply is measured again, and what it is over taken from the
-    largest previews; a routed call arrives fitted to its own share and is never cut."""
+    what the fences mean when a row a reply can hold is fenced or holds a marker
+    (`_holds_marker`), so the least budget a refusal names serves its first row; a call
+    that answers whole leaves that room unused. What the skeleton leaves is shared by
+    `fairshare.allocate`. A call within its share answers whole; another answers the
+    whole rows that fit its share, found by bisection, and `store` keeps all its rows for
+    its `next`. A call whose first row needs more than all that is left answers
+    `reply_budget_too_small`, and its share goes to the others. The filled reply is
+    measured again, and what it is over taken from the largest previews; a routed call
+    arrives fitted to its own share and is never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
@@ -1212,15 +1214,18 @@ async def _plan(
         else:
             sizes = formats.row_sizes(d.table, d.fmt, d.constants)
         d.prefix = list(itertools.accumulate(sizes, initial=0))
-    fenced = False
-    # A csv text names no class, so the transport sends it as written.
-    if budget.fences_copied_text and (sent := [d for d in done if d.fmt != "csv"]):
-        fenced = await asyncio.to_thread(_add_fences, sent, budget.chars)
+    noted = False
+    if budget.fences_copied_text:
+        # A csv text names no class, so the transport sends it as written.
+        if sent := [d for d in done if d.fmt != "csv"]:
+            noted = await asyncio.to_thread(_add_fences, sent, budget.chars)
+        # A row the fence leaves as written can still hold a marker, a csv cell's too.
+        noted = noted or await asyncio.to_thread(_holds_marker, done, budget.chars)
     # The transport names what set every budget it binds; one that names nothing is the
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
     skeleton = _measure(
-        _fill(out, done, reason, placeholder=store is not None), budget, noted=fenced
+        _fill(out, done, reason, placeholder=store is not None), budget, noted=noted
     ) + _margin(budget)
     available = max(0, budget.chars - skeleton)
     for d in done:
@@ -1282,8 +1287,9 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
     measured as its text block is written (`units.text_block_chars`): fenced, as a page of
     a search cut's live hits is sent, with the line that says what the markers mean
     whenever the text holds a marker, a csv cell too; with `noted`, that line is counted
-    though `out` holds no fenced text, as for the skeleton of a reply whose rows are. The
-    mentor's hint follows from the answer: the room `_margin` keeps holds it."""
+    though `out` holds no marker, as for the skeleton of a reply whose rows are fenced or
+    hold one. The mentor's hint follows from the answer: the room `_margin` keeps holds
+    it."""
     payload = out.model_dump(mode="json")
     if budget.sent_adds is not None:
         payload = budget.sent_adds(payload)
@@ -1299,6 +1305,20 @@ def _margin(budget: ReplyBudget) -> int:
     MCP, for the mentor's hint and a note taken after the reply is planned; none over
     HTTP, which adds no hint."""
     return PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
+
+
+def _holds_marker(done: Sequence[_Done], chars: int) -> bool:
+    """Whether a call's rows that a reply of `chars` can hold, as its answer writes them,
+    hold a data fence marker (`prompt_fence.has_fence`), as a cell that keeps text fenced
+    earlier does: MCP then writes the line that says what the markers mean though the
+    fence fenced nothing, a csv text's cells included (`lean_results.tool_text`). The rows
+    read are those `_add_fences` reads: the first always, whose size a refusal names."""
+    for d in done:
+        reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
+        rendered = formats.render(d.table, d.fmt, reach, d.constants)
+        if units.note_chars({"constants": rendered.constants, "rows": rendered.rows}, 0):
+            return True
+    return False
 
 
 def _add_fences(done: Sequence[_Done], chars: int) -> bool:

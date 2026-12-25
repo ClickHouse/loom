@@ -2084,6 +2084,51 @@ def test_over_mcp_a_live_operations_example_is_measured_as_loom_op_names_it(
     assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= least
 
 
+def test_over_mcp_a_card_whose_description_holds_a_marker_is_measured_with_the_note(
+    world: _World,
+) -> None:
+    """A card's description, as an upstream source writes it, can hold a data fence
+    marker, and MCP then writes the line that says what the markers mean before the JSON
+    (`lean_results.tool_text`). Fails when an entry is measured without that line: the
+    least budget a refusal names for such a card is the same as for a description as
+    long that holds none. It is that line longer, and the page served at it fits it as
+    MCP writes it, with the room a page keeps."""
+    from server.code.domain.units import NOTE_LINE_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+    from server.transport.lean_results import tool_text
+
+    marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+    plain = marker.replace("<<data ", "<<note ")
+    assert prompt_fence.has_fence(marker) and not prompt_fence.has_fence(plain)
+
+    @dataclass
+    class _Described(_ManyOperations):
+        description: str = ""
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            cards = await super().cards(org, namespaces, names=names)
+            return [c.model_copy(update={"description": self.description}) for c in cards]
+
+    def least(description: str) -> int:
+        provider.description = description
+        with pytest.raises(ReplyBudgetTooSmallError) as caught:
+            _ask_over_mcp(8000)
+        return int(caught.value.to_detail()["min_reply_chars"])
+
+    world.sources = {}
+    provider = _Described(sources=2)
+    catalog.register_provider(provider)
+    marked = least(marker)
+    assert marked == least(plain) + NOTE_LINE_CHARS
+    provider.description = marker
+    page, budget = _ask_over_mcp(marked)
+    assert [c.name for c in page.sources] == ["events0"] and page.next is not None
+    text = tool_text(KnowledgeCatalogOutput, budget.as_sent(page.model_dump(mode="json")))
+    assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
+    assert len(text) + PAGE_MARGIN_CHARS <= marked
+
+
 def test_over_mcp_a_page_sent_whole_keeps_every_card_the_transport_sends(
     world: _World,
 ) -> None:

@@ -2255,14 +2255,17 @@ def _without_text(
     every passage of the span at its offset in the text, and the longest `range`, count of
     controls and `cut` the read can name, none of them empty; a document copied from
     outside Loom with the fence its text sits in; and the line that says what the markers
-    mean when the span's text holds a marker, as a Loom-written text can, which the
-    stand-in does not. The `cut` names a `reply_chars` at the widest a call may send,
-    whether or not the call sent one, so the least budget a refusal names serves the call
-    when it is sent back as `reply_chars`."""
+    mean when the text the page can serve holds a marker, as a Loom-written text can,
+    which the stand-in does not. The `cut` names a `reply_chars` at the widest a call may
+    send, whether or not the call sent one, so the least budget a refusal names serves the
+    call when it is sent back as `reply_chars`."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
-    marked = served is not None and prompt_fence.has_fence(served.text[req.start : req.end])
+    # The page starts where earlier pages stopped (`fetch_page.plan_page`) and ends by the
+    # span's end.
+    page = served.text[req.start + req.offset : req.end] if served is not None else ""
+    marked = prompt_fence.has_fence(page)
     passages = served.passages if served is not None else ()
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = output.model_copy(

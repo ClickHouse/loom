@@ -19647,21 +19647,22 @@ in ClickHouse as before.
      check lines as written, without that sentence where nothing else is fenced. During
      the rollout the pages of one search can read fenced from N and unfenced from N-1.
      Over MCP N measures a `live.query` reply, a `knowledge.get` page, each passage and
-     graph it serves and each item of a read of several, and a `knowledge.catalog`
-     page's fields other than its entries, with the line that says what the markers mean
-     whenever the text measured holds a marker, also where nothing is fenced, such as a
-     csv cell or a Loom-written document that holds text fenced earlier. N-1 counts that
-     line for a `live.query` reply and a `knowledge.get` answer only where the transport
-     fenced text, and never for a `knowledge.catalog` page's fields. N's page can then
-     end earlier than N-1's and the least budget it names can be larger. A `next` of
-     either build names where its page stopped, which both read alike, so the pages N
+     graph it serves and each item of a read of several, and a `knowledge.catalog` page
+     with its entries, with the line that says what the markers mean whenever the text
+     measured holds a marker, also where nothing is fenced, such as a csv cell, a
+     Loom-written document or a card's description that holds text fenced earlier; the
+     least budget a refusal names counts that line when what it serves holds one. N-1
+     counts that line for a `live.query` reply and a `knowledge.get` answer only where
+     the transport fenced text, and never for a `knowledge.catalog` page. N's page can
+     then end earlier than N-1's and the least budget it names can be larger. A `next`
+     of either build names where its page stopped, which both read alike, so the pages N
      and N-1 serve in turn join. Over HTTP both builds measure a reply alike. The coding
      plugins' file hook leaves out a row it already gave whose line holds check lines
      from 1.2.730 on, against either build. Nothing is stored, so a rollback needs no
      step. `tests/unit/test_unconfirmed_decision_surfaces.py`,
-     `tests/unit/test_live_query_budget.py`, `tests/unit/test_reply_budget.py` and
-     `tests/unit/test_untrusted_fence.py` check N's side; the mixed-version gate does
-     not check this rule.
+     `tests/unit/test_live_query_budget.py`, `tests/unit/test_reply_budget.py`,
+     `tests/unit/test_untrusted_fence.py` and `tests/unit/test_catalog_cards.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
