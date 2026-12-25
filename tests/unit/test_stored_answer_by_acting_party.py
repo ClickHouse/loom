@@ -214,8 +214,7 @@ def test_a_call_through_another_party_with_the_same_key_and_body_runs(
 ) -> None:
     """A call sent with a key through one party runs its handler and is answered with its
     own result, whatever a call of the same org and subject through another party, or
-    through none, stored under that key and body. A key that holds no party fails this at
-    the second call."""
+    through none, stored under that key and body."""
     assert callers.send(transport, first, "k") == ("ran", _THROUGH[first])
     assert callers.send(transport, second, "k") == ("ran", _THROUGH[second])
     assert callers.ran == [_THROUGH[first], _THROUGH[second]]
@@ -236,8 +235,7 @@ def test_each_party_gets_its_own_stored_answer(
 ) -> None:
     """After two parties each ran a call under one key, a repeat by either is answered from
     its own stored answer. Another body under a key is refused for the party that used the
-    key, and runs for the other. A key that holds no party fails this at the second party's
-    first call."""
+    key, and runs for the other."""
     first, second = parties
     for caller in parties:
         assert callers.send(transport, caller, "k") == ("ran", _THROUGH[caller])
@@ -277,8 +275,7 @@ def test_a_trusted_caller_and_a_delegation_token_of_one_bot_share_no_stored_answ
 ) -> None:
     """`impersonated_by` and `act` are two claims: a trusted caller's call and a delegation
     token's call for the same person through the same bot are two callers, in either order,
-    and each is then answered from its own stored answer. A key that holds the bot under no
-    claim fails this at the second caller's first call."""
+    and each is then answered from its own stored answer."""
     second = "delegation" if first == "trusted" else "trusted"
     for caller in (first, second):
         assert callers.send("http", caller, "k") == ("ran", _THROUGH[caller])
@@ -330,8 +327,7 @@ def test_an_answer_built_for_a_person_is_not_the_answer_of_a_call_through_a_bot(
 ) -> None:
     """A person who reads a field class and a bot that does not are two callers under one
     key and body: the person's call is answered in clear, the call through the bot runs and
-    is answered masked, and each repeat is answered from its own stored answer. A key that
-    holds no party fails this at the bot's first call."""
+    is answered masked, and each repeat is answered from its own stored answer."""
     assert by_class.send(transport, "u1", "k") == ("ran", "clear")
     assert by_class.send(transport, party, "k") == ("ran", MASKED)
     assert by_class.send(transport, "u1", "k") == ("replay", "clear")
