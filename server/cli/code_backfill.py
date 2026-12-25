@@ -31,7 +31,7 @@ from server.cli.code_run import (
     _repo_cfg,
     code_command,
 )
-from server.code.app.index.entry_lock import EntryLockLost
+from server.code.app.index.entry_lock import EntryLockLost, holding
 from server.code.app.index.grants import branch_claim
 from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import capture_repair
@@ -473,12 +473,16 @@ async def _backfill(args: argparse.Namespace) -> int:
 
 
 async def _serve_worker(args: argparse.Namespace, worker: Any, org: str, ns: str) -> int:
-    """One `--workers` process of a run. The parent holds the branch's claim for the run; its
-    route is this process's."""
+    """One `--workers` process of a run. For a shared branch it holds the parent's claim too
+    (`leases.joined`), renewed and fenced here as in the parent, and writes by its route: a
+    write is checked against the lease before each attempt, whatever became of the parent."""
     run = await worker_run(args, worker.head, worker.started)
-    route = getattr(args, "backfill_route", None)
-    with content_store.routed(org, ns, route) if route is not None else contextlib.nullcontext():
+    if (claim := getattr(args, "backfill_claim", None)) is None:
         return await code_backfill_workers.serve(run, worker)
+    handle, route = claim
+    async with holding(await leases.joined(*handle)):
+        with content_store.routed(org, ns, route):
+            return await code_backfill_workers.serve(run, worker)
 
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
@@ -535,10 +539,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
     # A branch that shares its repository's store holds it as its claim, for the whole run,
-    # its `--workers` processes included: they write by the route the claim read, which they
-    # are handed (`backfill_route`).
+    # its `--workers` processes included: they are handed the lease and the route it read
+    # (`backfill_claim`).
     claim = await stack.enter_async_context(branch_claim(org, ns))
-    args.backfill_route = None if claim is None else claim.values
+    args.backfill_claim = None if claim is None else (claim.lease.handle(), claim.values)
     if claim is None and not await _held_refresh_lease(stack, org, ns):
         return 1
 

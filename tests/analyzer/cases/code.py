@@ -5,6 +5,9 @@ and without the lexeme fallback, and the long tail of point readers."""
 
 from __future__ import annotations
 
+import contextlib
+import json
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -14,6 +17,7 @@ from tests.analyzer.corpus import Case, RecordingCH
 
 MODULE = "server.code.store.index"
 MODEL = "code-embed"
+STORE = "crs-" + "1" * 24  # the store of `NS`'s repository, where it shares
 
 
 def _repo(ch: RecordingCH) -> Any:
@@ -605,6 +609,81 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.chunk_embed_coverage(ORG, NS)
 
 
+@contextlib.contextmanager
+def _sharing() -> Iterator[None]:
+    """`NS` as a shared branch: its chunk reads go to its repository's store."""
+    from server.code.domain.index import repos
+
+    before = repos._content_stores
+    repos._content_stores = {(ORG, NS): STORE}
+    try:
+        yield
+    finally:
+        repos._content_stores = before
+
+
+async def _publication(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """code.branch.diff's checks of a publication and the paths a shipment adds, whose
+    retirements carry no model: a branch with rows of its own (a pinned one's among them), its
+    model in the default chunk table or mapped to another, and a shared one's member rows."""
+    repo = _repo(ch)
+    with _sharing() if c["shared"] else contextlib.nullcontext():
+        await repo.rows_after_head(ORG, NS, "a" * 40, "src/", MODEL)
+        await repo.has_retired_file_chunks(ORG, NS, ("src/a.py",), MODEL)
+        await repo.paths_written_since(ORG, NS, 1, MODEL, "treesitter")
+
+
+async def _shared_search(ch: RecordingCH, c: dict[str, Any]) -> None:
+    with _sharing():
+        await _search(ch, c)
+
+
+async def _shared_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    with _sharing():
+        await _point_readers(ch, c)
+        await _cross_repo(ch, c)
+        await _publication(ch, {"shared": True})
+
+
+async def _store(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements over a store and its member rows: what decides a configuration entry's
+    route, the pin's copy, retirements and deletes, the branches that name a stub, the lines of
+    a page's rows, a deleted file's members, the prefix twin's fill, the freeing and the list
+    of the stores, and the copy of an existing index."""
+    from server.code.app.index import store_fill, store_sweep
+    from server.code.store.index import content_store
+    from server.code.store.index.prefix_twin import fill_twin
+
+    repo, table, ids = _repo(ch), "loom.code_chunks", ["00000000-0000-0000-0000-000000000001"]
+    await content_store.holds_own_rows(ch, ORG, NS)
+    await content_store.holds_member_rows(ch, ORG, NS)
+    await content_store.own_chunk_rows(repo, ORG, NS, table, STORE)
+    await content_store.own_tombstones(repo, ORG, NS)
+    await content_store.drop_chunk_rows(repo, ORG, NS, table)
+    row = {"chunk_id": ids[0], "start_line": 1}
+    await content_store.naming_branches(repo, ORG, [row], [NS])
+    src = content_store.ChunkSource(ORG, NS, STORE)
+    await content_store.with_member_lines(ch, src, [row])
+    await repo.live_member_rows_for_path(ORG, NS, "src/a.py")
+    await fill_twin(ch, ORG, NS, f"prefix:3:{MODEL}")
+    await store_sweep._free_claimed(ch, ORG, STORE, [NS])
+    for org in (ORG, None):
+        await store_sweep.held_stores(ch, org)
+    await store_fill._newest(repo, ORG, NS, [table])
+    await store_fill._next_batch(repo, ORG, NS, [table], 1, 10)
+    await store_fill._page(repo, ORG, NS, STORE, [table], ["src/a.py"])
+    await store_fill._copy_rows(
+        repo, ORG, NS, STORE, table, MODEL, ["src/a.py"], [(ids[0], ids[0])]
+    )
+
+
+# A count of one row, so that a copy or a delete that is skipped on none is sent.
+_ONE_ROW = rows_by_substring({"count() AS n": [{"n": 1}]})
+# A model mapped to a table of its own; any chunk table the migrated schema has.
+_MAPPED = json.dumps({MODEL: {"table": "loom.code_chunks_prefix", "dim": 0}})
+_TWIN = json.dumps({f"prefix:3:{MODEL}": {"table": "loom.code_chunks_prefix", "dim": 3}})
+
+
 async def _diagram(ch: RecordingCH, c: dict[str, Any]) -> None:
     """code.diagram's module reads: the directory tree, the call edges out of the scope
     (the root scope reads them with no path predicate) and the callees' paths."""
@@ -831,6 +910,30 @@ def cases() -> list[Case]:
         Case("code_repo.person_rows", MODULE, _person_rows, {}, rows=_PAST_BOUND),
         Case("code_run_links.reads", "server.code.store.run_links", _run_links, {}),
         Case("code_repo.point_readers", MODULE, _point_readers, {"variant": (False, True)}),
+        Case(
+            "code_repo.publication",
+            MODULE,
+            _publication,
+            {"shared": (False, True), "code_vector_tables": ("", _MAPPED)},
+        ),
+        Case(
+            "code_repo.shared_search",
+            MODULE,
+            _shared_search,
+            {
+                "scope": ("none", "globs", "regex"),
+                "path_prefix": (False, True),
+                "token_gate": ("words", "underscores"),
+            },
+        ),
+        Case("code_repo.shared_readers", MODULE, _shared_readers, {"variant": (False, True)}),
+        Case(
+            "code_repo.store",
+            "server.code.store.index.content_store",
+            _store,
+            {"code_vector_tables": (_TWIN,)},
+            rows=_ONE_ROW,
+        ),
         Case("code_repo.diagram", MODULE, _diagram, {"prefix": ("", "src/")}),
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
         Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),

@@ -618,20 +618,30 @@ async def _members(repo: Any, ns: str, chunk_id: str) -> list[dict[str, Any]]:
     )
 
 
+@pytest.mark.parametrize("left", [1, 0], ids=["a chunk left", "no chunk left"])
 async def test_a_repair_settled_by_its_member_receipts_stays_settled_after_a_pin(
-    pin_env: Any,
+    pin_env: Any, left: int
 ) -> None:
     """A repair of the shared branch retires a chunk at the head and records its member row's
-    tombstone, which names no model. After the pin the retirement is a tombstone of the
-    branch's own row under its model; the receipt settles it as before."""
+    tombstone, which names no model. The file keeps another chunk: the pin leaves the settled
+    retirement behind, so the head reads as finished under any model, also one that has no row
+    of the file. With no chunk of the file left the retirement is kept, receipt or not: the
+    file row still says there are some."""
     from server.code.store.index.repair_evidence import RetiredRow
+    from server.code.store.index.rows import build_row
 
     repo, cfg, _written, monkeypatch = pin_env
     ns = cfg.namespace
     monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
     kept, retired = _row(ns, 0, "a.py", 1, "zero"), _row(ns, 1, "a.py", 5, "one")
     await write_chunk_rows(repo, ORG, ns, new=[kept, retired])
-    tombstones = retired_after_head("code_chunk_members", await _members(repo, ns, IDS[1]))
+    file = {"path": "a.py", "chunk_count": 1, "indexed_commit": "a" * 40, "version": BEFORE_HEAD}
+    await repo.insert_rows("code_files", [build_row("code_files", org=ORG, namespace=ns, **file)])
+    tombstones = [
+        t
+        for i in (IDS[1], *([] if left else [IDS[0]]))
+        for t in retired_after_head("code_chunk_members", await _members(repo, ns, i))
+    ]
     await write_chunk_rows(repo, ORG, ns, gone=tombstones)
     await repo.set_repair_done(
         ORG,
@@ -643,14 +653,20 @@ async def test_a_repair_settled_by_its_member_receipts_stays_settled_after_a_pin
         },
     )
 
-    async def after_head() -> bool:
-        return await repo.rows_after_head(ORG, ns, "a" * 40, "", MODEL)
+    async def reads() -> set[tuple[bool, bool]]:
+        return {
+            (
+                await repo.rows_after_head(ORG, ns, "a" * 40, "", model),
+                await repo.has_retired_file_chunks(ORG, ns, ("a.py",), model),
+            )
+            for model in (MODEL, "next-model")
+        }
 
-    assert not await after_head(), "the receipt settles the shared branch's retirement"
+    assert await reads() == {(False, not left)}, "the receipt settles the shared branch's"
     await store_pin.pin(cfg)
     monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
 
-    assert not await after_head(), "and the pinned branch's"
+    assert await reads() == {(False, not left)}, "and the pinned branch's"
 
 
 async def test_a_retried_pin_clears_a_copy_left_in_a_table_the_mapping_no_longer_names(

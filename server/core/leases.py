@@ -460,6 +460,10 @@ class Lease:
         key's TTL runs from no earlier than this."""
         return self._renewed
 
+    def handle(self) -> tuple[str, float, str, uuid.UUID | None]:
+        """What a child process of the holder joins the lease by (`joined`)."""
+        return self.name, self.ttl_s, self.holder, getattr(self, "nonce", None)
+
     async def attempt(self) -> bool:
         """One try at taking the lease."""
         sent = time.monotonic()
@@ -808,6 +812,29 @@ ROW_TOKENS_PAST_RESTORE = (
     "SELECT setval('loom.lease_tokens', GREATEST(last_value, "
     "(extract(epoch FROM clock_timestamp()) * 1000000)::bigint)) FROM loom.lease_tokens"
 )
+
+
+async def joined(name: str, ttl_s: float, holder: str, nonce: uuid.UUID | None) -> Lease:
+    """The lease another process of the same operation holds (`Lease.handle`), renewed and
+    judged in this one too, on its own clock: `held` here is false once no renewal of this
+    process landed for half the TTL, whatever the other process does. It is the holder's to
+    release. LeaseLost when it is no longer the holder's."""
+    lease = (
+        Lease(name, ttl_s=ttl_s, holder=holder)
+        if nonce is None
+        else RowLease(name, ttl_s=ttl_s, holder=holder, nonce=nonce)
+    )
+    give_up = time.monotonic() + ttl_s / 6
+    while True:
+        try:
+            if not await lease.renew():
+                raise LeaseLost(name)
+            return lease
+        except Exception as e:
+            # Another process of the operation renewed the key in the same moment.
+            if not lost_race(e) or time.monotonic() >= give_up:
+                raise
+            await asyncio.sleep(_pause(0.2, True))
 
 
 class RowLease(Lease):

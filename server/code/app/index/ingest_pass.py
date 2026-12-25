@@ -58,7 +58,7 @@ from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import leases, org_registry, pg, pg_registry
-from server.core.errors import caller_text
+from server.core.errors import ValidationError, caller_text
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
@@ -301,8 +301,11 @@ class _Claims:
         neither shares nor is held in a store: upstream's entries take no lease here."""
         from server.code.app import ingest
         from server.code.app.index import grants
-        from server.code.domain.index.repos import content_store_of
+        from server.code.domain.index.repos import content_store_of, still_listed
 
+        if (cfg.content_store or _in_store(cfg)) and not still_listed(cfg.org, cfg.namespace):
+            logger.info("code_ingest: %s was removed; skipped", cfg.label)
+            return False  # removed since the pass chose it: it has no route, not its own rows
         if not await grants.route_decided(cfg.org, cfg.namespace):
             logger.info("code_ingest: %s: its route is not decided; it waits", cfg.label)
             return False
@@ -334,6 +337,9 @@ class _Claims:
             )
             return False
         except Exception as e:  # noqa: BLE001 - the branch waits, as for a lease that cannot be taken
+            if isinstance(e, ValidationError) and e.extra.get("code") == "NOT_A_REPO":
+                logger.info("code_ingest: %s was removed; skipped", cfg.label)
+                return False
             _unread(cfg, self._result, e)
             return False
         self._held[(cfg.org, cfg.namespace)] = stack

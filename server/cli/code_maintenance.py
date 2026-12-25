@@ -29,7 +29,7 @@ from server.cli.code_run import (
     code_command,
 )
 from server.code.app.index.entry_lock import EntryLockLost
-from server.code.app.index.grants import branch_claim
+from server.code.app.index.grants import branch_claim, store_claim
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -362,18 +362,30 @@ async def _vector_twin(args: argparse.Namespace) -> int:
     targets = [(org, ns)]
     if args.all_namespaces:
         targets = [(c.org, c.namespace) for c in configured_repos() if c.org == org] or targets
-    # The rows of a shared branch are its repository's store's: the twin is filled there, once
-    # for all the branches that share it.
-    targets = sorted({(o, content_store_of(o, n) or n) for o, n in targets})
     live_total = 0
-    for o, n in targets:
-        t0 = time.perf_counter()
-        live = await fill_twin(ch, o, n, label)
-        live_total += live
-        print(
-            f"{o}/{n}: twin {label!r} live rows={live} ({time.perf_counter() - t0:.1f}s)",
-            flush=True,
-        )
+    stores: set[tuple[str, str]] = set()
+    try:
+        for o, n in sorted(set(targets)):
+            if (o, content_store_of(o, n)) in stores:
+                continue
+            t0 = time.perf_counter()
+            async with contextlib.AsyncExitStack() as held:
+                # The rows of a shared branch are its repository's store's: the twin is filled
+                # there, once for all the branches that share it, under the branch's claim, as
+                # any command writes for it, and the store's lease.
+                claim = await held.enter_async_context(branch_claim(o, n))
+                if store := claim.values if claim is not None else "":
+                    await held.enter_async_context(store_claim(o, store))
+                    stores.add((o, store))
+                live = await fill_twin(ch, o, store or n, label)
+            live_total += live
+            print(
+                f"{o}/{store or n}: twin {label!r} live rows={live} "
+                f"({time.perf_counter() - t0:.1f}s)",
+                flush=True,
+            )
+    except EntryLockLost as e:
+        return _refresh_lease_lost(e)
     # the fill reports live rows, not rows written: an upper bound
     await _compact_after_bulk(live_total, label)
     return 0

@@ -269,7 +269,7 @@ def test_a_command_that_loses_the_claim_of_a_shared_branch_exits_1_and_says_so(
 
     @contextlib.asynccontextmanager
     async def lost(_org: str, _ns: str) -> AsyncIterator[Any]:
-        yield SimpleNamespace(values="")
+        yield SimpleNamespace(values="", lease=leases.Lease(_NAME, ttl_s=180.0))
         raise EntryLockLost(f"entry lease {_NAME} lost")
 
     if command.startswith("backfill"):

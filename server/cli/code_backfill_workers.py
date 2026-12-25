@@ -22,6 +22,10 @@ command does; during a batch, the parent stopped or died, so the closing pipe ca
 the command's task as a SIGTERM or a Ctrl-C would, and the batch unwinds before the
 worker retires and exits non-zero. The parent reads every worker's exit code.
 
+For a branch that shares its repository's store a worker also holds the parent's claim on
+the branch (`leases.joined`): it renews the lease and checks it before each write itself, so
+its writes stop with the lease and not only with the pipe.
+
 Each worker caches what it reads of the index (header texts, the live path set, the
 resolver's layouts and listings), and another worker's writes do not reach those caches.
 A worker forgets them whenever it moves to the next group of batches: the sources once

@@ -282,8 +282,9 @@ async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -
 async def own_tombstones(repo: Any, org: str, ns: str) -> int:
     """Write the retirements `ns`'s member rows hold of a repair that did not finish as chunk
     tombstones of its own, so that the branch reads as unfinished after it is given rows of
-    its own too (`rows_after_head`, `has_retired_file_chunks`): those written after its head,
-    and those of a path with no live chunk left. They are read as the member rows stand, not
+    its own too (`rows_after_head`, `has_retired_file_chunks`): those written after its head
+    that no receipt of a finished repair settles, and those of a path with no live chunk left.
+    They are read as the member rows stand, not
     through the store's content, which the freeing deletes while the retirement stays, and
     keep the member row's `NO_MODEL`: they are read under whatever model is served. The
     tombstones written."""
@@ -291,8 +292,13 @@ async def own_tombstones(repo: Any, org: str, ns: str) -> int:
         "SELECT * REPLACE (toString(indexed_commit) AS indexed_commit)"
         " FROM loom.code_chunk_members FINAL WHERE org = {org:String}"
         " AND namespace = {ns:String} AND tombstoned_at IS NOT NULL"
-        " AND (version > (SELECT max(version) FROM loom.code_index_state"
+        " AND ((version > (SELECT max(version) FROM loom.code_index_state"
         " WHERE org = {org:String} AND namespace = {ns:String} AND state_key = 'git_head')"
+        " AND (path, toString(chunk_id), version) NOT IN"
+        " (SELECT path, row_id, version FROM loom.code_repair_done"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND source = 'code_chunks'"
+        " AND head = (SELECT argMax(state_value, version) FROM loom.code_index_state"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND state_key = 'git_head')))"
         " OR path NOT IN (SELECT path FROM loom.code_chunk_members FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL))",
         {"org": org, "ns": ns},

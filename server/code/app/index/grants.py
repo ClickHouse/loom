@@ -40,6 +40,7 @@ from typing import Any
 from server.code.app.index import entry_lock
 from server.code.store.index import content_store
 from server.core import leases
+from server.core.listed_names import quoted_name
 
 
 class Refused(Exception):
@@ -174,6 +175,20 @@ def refresh_claim[V](
     )
 
 
+def store_claim(org: str, store: str) -> contextlib.AbstractAsyncContextManager[Grant[Any]]:
+    """The lease of a repository's store, which a pin and a freeing hold: for a writer of its
+    rows that is not a branch's own write. Waited for as `refresh_claim` is, `BUSY` after."""
+    return _claim(
+        org,
+        store,
+        entry_lock.pass_lease_name("code_store", org, store),
+        None,
+        _grants_all,
+        refresh_wait_s(),
+        entry_lock.refresh_busy,
+    )
+
+
 def refresh_wait_s() -> float:
     """How long a claim waits for the refresh lease: as long as an ingest pass may hold it, and
     in a request at most until `HANDOFF_BEFORE_DEADLINE_S` before its write deadline, the
@@ -200,11 +215,16 @@ async def refresh_holder(org: str, namespace: str) -> leases.HolderRow | None:
 
 
 async def route_read(org: str, namespace: str) -> str:
-    """The store `namespace` reads and writes its chunk rows by, read strictly, now."""
+    """The store `namespace` reads and writes its chunk rows by, read strictly, now; "" for
+    rows of its own (a pinned branch). `NOT_A_REPO` for an entry removed meanwhile, which has no
+    route: its rows are erased, and a write would bring some back."""
     from server.code.app.index.repo_registry import refresh_db_repos
-    from server.code.domain.index.repos import content_store_of
+    from server.code.domain.index.repos import content_store_of, still_listed
+    from server.core.errors import ValidationError
 
     await refresh_db_repos(force=True, strict=True)
+    if not still_listed(org, namespace):
+        raise ValidationError(f"{quoted_name(namespace)} was removed", code="NOT_A_REPO")
     return content_store_of(org, namespace)
 
 

@@ -489,6 +489,17 @@ def content_store_of(org: str, namespace: str) -> str:
     return operator_store_of(org, namespace) if held is None else held
 
 
+def still_listed(org: str, namespace: str) -> bool:
+    """Whether the snapshot lists `namespace` as an active entry: a registry row's, or an
+    operator entry no page row has taken over or retired (no I/O). A removed entry and one with
+    rows of its own both name no store (`content_store_of`); this tells them apart."""
+    key = (org, namespace)
+    return key in _content_stores or (
+        key not in _page_namespaces
+        and any(c.org == org and c.namespace == namespace for c in config_entries())
+    )
+
+
 def route_undecided(org: str, namespace: str) -> bool:
     """Whether `namespace` is an operator entry whose route has not been decided in this
     process (`repo_registry.settle_operator_routes` has not run, or its read failed), with

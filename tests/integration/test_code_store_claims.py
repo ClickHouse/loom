@@ -12,6 +12,8 @@ Both authorities run the same tests (`LOOM_STORAGE_AUTHORITY`). `test_code_repo_
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,6 +39,7 @@ from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
 from server.core.ch import CHClient
 from server.core.errors import ValidationError
+from server.core.leases import LeaseLost
 from server.settings import settings
 from tests.integration.store_writes import write_chunk_rows
 from tests.integration.test_code_content_store_live import MODEL
@@ -260,6 +263,97 @@ async def _writer_loses_its_claim(s: Any) -> None:
     assert await _store_rows(s.repo, s.org, s.store) == {}
 
 
+async def _a_worker_process_holds_the_parents_lease(s: Any) -> None:
+    """A `--workers` process writes under the lease its parent took: it renews it itself, and
+    once the lease is another's, no write of it is sent, without a word from the parent."""
+    from server.cli import code_backfill, code_backfill_workers
+
+    async def opened(*_: Any) -> None:
+        return None
+
+    async def serve(_run: Any, _worker: Any) -> int:
+        await _written_by_claim(s)
+        assert await _count(s, "code_chunk_members", "shared") == 1, "it writes by the route"
+        lease = entry_lock._current.get()
+        assert lease is not None and lease.holder == s.held[-1].holder
+        # the store gives the name to another operation, while the parent has not noticed
+        await s.held[-1]._delete()
+        pin = await entry_lock.take_claim(s.org, "shared", lease.name)
+        assert not await lease.renew(), "refused: it is another's"
+        lease._renewed -= lease.ttl_s  # as after half the TTL with no renewal landed
+        with pytest.raises(EntryLockLost):
+            await content_store.write_chunk_rows(
+                s.repo, s.org, "shared", new=[_own(s.org, "b.py", "g", "beta", ns="shared")]
+            )
+        await pin.release()
+        return 0
+
+    s.mp.setattr(code_backfill, "worker_run", opened)
+    s.mp.setattr(code_backfill_workers, "serve", serve)
+    async with grants.branch_claim(s.org, "shared") as claim:
+        assert claim is not None
+        s.mp.setattr(content_store, "_granted_routes", {})  # a process of its own
+        args = SimpleNamespace(backfill_claim=(claim.lease.handle(), claim.values))
+        worker = SimpleNamespace(head="a" * 40, started=2)
+
+        async def process() -> int:  # with none of the parent's context, its fences included
+            work = code_backfill._serve_worker(args, worker, s.org, "shared")
+            return await asyncio.create_task(work, context=contextvars.Context())
+
+        assert await process() == 0
+        with pytest.raises(LeaseLost):  # and one that starts after the loss serves nothing
+            await process()
+    assert await _store_rows(s.repo, s.org, s.store) == {"alpha": 3072}
+
+
+async def _vector_twin_loses_the_stores_lease(s: Any) -> None:
+    """`loom code vector-twin` fills a store's twin under the branch's claim and the store's
+    lease; once either is lost it sends no row and exits 1."""
+    from server.code.store.index import prefix_twin
+
+    fill, held = prefix_twin.fill_twin, []
+
+    async def losing(*args: Any) -> int:
+        held.extend(lease.name for lease in s.held)
+        _lose(s.held)
+        return await fill(*args)
+
+    s.mp.setattr(prefix_twin, "fill_twin", losing)
+    assert await _vector_twin(s) == 1
+    assert held == [
+        refresh_lease_name(s.org, "shared"),
+        entry_lock.pass_lease_name("code_store", s.org, s.store),
+    ]
+
+
+async def _vector_twin(s: Any) -> int:
+    """`loom code vector-twin` for `shared`, whose store holds one vector and no twin of it."""
+    import argparse
+    import json
+
+    from server.cli import code_maintenance
+    from server.core.vectors import code_tables
+
+    s.mp.setattr(settings, "code_vector_tables", "")  # a write would fill the mapped twin
+    code_tables.reset()
+    await _put(s)
+    label = f"prefix:3:{MODEL}"
+    twin = {label: {"table": "loom.code_chunks_prefix", "dim": 3}}
+    s.mp.setattr(settings, "code_vector_tables", json.dumps(twin))
+    s.mp.setattr(code_maintenance, "connect_code_plane", AsyncMock())
+    s.mp.setattr(code_maintenance, "_compact_after_bulk", AsyncMock())
+    s.held.clear()
+    code_tables.reset()
+    try:
+        return await code_maintenance._vector_twin(
+            argparse.Namespace(
+                org=s.org, namespace="shared", embedding_model=label, all_namespaces=False
+            )
+        )
+    finally:
+        code_tables.reset()
+
+
 async def _freeing_loses_a_branchs_claim(s: Any) -> None:
     await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha")])
     await store_fill.fill_when_owed(s.own, s.repo, pass_budget())
@@ -313,6 +407,8 @@ LOST: dict[str, Driver] = {
     "the freeing, as it deletes": _freeing_loses_its_claim_as_it_deletes,
     "the embedding recovery, as it writes to the store": _recovery_loses_the_stores_lease,
     "a writer of the branch (backfill, re-embed, describe, heal)": _writer_loses_its_claim,
+    "a `--workers` process of a backfill": _a_worker_process_holds_the_parents_lease,
+    "vector-twin": _vector_twin_loses_the_stores_lease,
     "the freeing's claim on a branch": _freeing_loses_a_branchs_claim,
     "the worker pass (poller, refresh, both authorities)": _pass_loses_a_branchs_claim,
 }
@@ -367,6 +463,21 @@ async def test_a_registry_row_is_not_sent_once_a_lease_of_its_operation_is_lost(
     assert await repo.code_repo_row(org, "shared") is None
 
 
+async def test_the_processes_of_one_backfill_join_its_lease_together(scene: Any) -> None:
+    """Sixteen workers renew one name at once: a renewal that loses the race for the key is
+    tried again, and every process ends up holding the lease."""
+    from server.core import leases
+
+    s = scene
+    async with grants.refresh_claim(s.org, "shared") as claim:
+        handle = claim.lease.handle()
+        joined = await asyncio.gather(*(leases.joined(*handle) for _ in range(16)))
+        assert all(lease.held for lease in joined)
+        for lease in joined:
+            await lease.release()  # the parent's to give up, not a worker's
+        assert await claim.lease.renew()
+
+
 # -- 2. A pin between the snapshot and the write ----------------------------------------------
 
 
@@ -378,6 +489,46 @@ async def _writer_follows_the_route_the_claim_read(s: Any) -> None:
     assert await _count(s, "code_chunks", "shared") == 1, "rows of its own"
     assert await _count(s, "code_chunk_members", "shared") == 0
     assert await _store_rows(s.repo, s.org, s.store) == {}
+
+
+def _strictly_read_as_removed(s: Any) -> None:
+    """The registry, read strictly under a claim, no longer lists `shared`: its row is inactive."""
+
+    async def read(**_: Any) -> list[Any]:
+        repos.set_registry_repos([], frozenset({(s.org, "shared")}))
+        return []
+
+    for name in ("_registry_repos", "_registry_namespaces", "_page_namespaces"):
+        s.mp.setattr(repos, name, getattr(repos, name))  # put back after the test
+    s.mp.setattr(repos, "_registry_loaded", True)
+    s.mp.setattr(reg, "refresh_db_repos", read)
+
+
+async def _nothing_of(s: Any, ns: str) -> None:
+    assert await _count(s, "code_chunks", ns) == 0
+    assert await _count(s, "code_chunk_members", ns) == 0
+    assert await _store_rows(s.repo, s.org, s.store) == {}
+
+
+async def _a_writer_of_a_removed_entry_gets_no_grant(s: Any) -> None:
+    _strictly_read_as_removed(s)
+    with pytest.raises(ValidationError, match="was removed") as refused:
+        async with grants.branch_claim(s.org, "shared"):
+            raise AssertionError("a removed entry was granted")
+    assert refused.value.to_detail()["code"] == "NOT_A_REPO"
+    assert all(not lease._sent for lease in s.held), "the lease is given back"
+    await _nothing_of(s, "shared")
+
+
+async def _the_pass_skips_a_removed_entry(s: Any) -> None:
+    _strictly_read_as_removed(s)
+    result = CodeIngestResult()
+    polling = ingest_pass._Claims(result, takes=True)
+    assert await polling.take(s.shared) is False, "removed after the pass chose it"
+    # A code.refresh and a Postgres pass read the registry again before they serve.
+    refreshing = ingest_pass._Claims(result, takes=False)
+    assert await refreshing.take(s.shared) is False
+    assert result.errors == [], "a removal is no error of the pass"
 
 
 async def _the_pass_follows_the_route_the_claim_read(s: Any) -> None:
@@ -433,6 +584,8 @@ ROUTED: dict[str, Driver] = {
     "the worker pass (poller, refresh, both authorities)": (
         _the_pass_follows_the_route_the_claim_read
     ),
+    "a writer of an entry removed meanwhile": _a_writer_of_a_removed_entry_gets_no_grant,
+    "the worker pass, of an entry removed meanwhile": _the_pass_skips_a_removed_entry,
     "any write of a shared branch without a claim": _a_shared_branch_without_a_claim_is_refused,
     "an operator entry whose route is not decided": _an_undecided_operator_entry_is_refused,
 }
@@ -518,6 +671,21 @@ async def _copy_while_held(s: Any) -> None:
     assert await _members(s.repo, s.org, "own") == set()
 
 
+async def _vector_twin_while_held(s: Any) -> None:
+    for name in (
+        refresh_lease_name(s.org, "shared"),
+        entry_lock.pass_lease_name("code_store", s.org, s.store),
+    ):
+        holder = await entry_lock.take_claim(s.org, "shared", name)
+        with pytest.raises(ValidationError, match="retry shortly"):
+            await _vector_twin(s)
+        await holder.release()
+        assert await _count(s, "code_chunks_prefix", s.store) == 0
+    assert await _vector_twin(s) == 0
+    assert await _count(s, "code_chunks_prefix", s.store) == 1, "the store's twin, once"
+    assert await _count(s, "code_chunks_prefix", "shared") == 0
+
+
 async def _freeing_while_held(s: Any) -> None:
     await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha")])
     await store_fill.fill_when_owed(s.own, s.repo, pass_budget())
@@ -533,6 +701,7 @@ BUSY: dict[str, Driver] = {
     "a writer of the branch (backfill, re-embed, describe, heal)": _writer_while_held,
     "the worker pass (poller, refresh, both authorities)": _pass_while_held,
     "the copy into the store": _copy_while_held,
+    "vector-twin": _vector_twin_while_held,
     "the freeing's step on a branch": _freeing_while_held,
 }
 
@@ -548,7 +717,6 @@ async def test_a_request_waits_for_the_lease_no_longer_than_its_write_deadline_a
     """With the wait of a whole pass (not shortened for the test), a pin in a request whose
     write deadline leaves a second past the share kept for the writes is refused busy at
     once, with nothing published, instead of holding the request for the pass."""
-    import asyncio
     import time
 
     from server.core import write_deadline
