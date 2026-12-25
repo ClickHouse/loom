@@ -23,7 +23,9 @@ of team deployments into a central one, with the same data read back after each.
    it stopped; the other, whose first org the base build seeds, is refused until it is
    upgraded in place, takes a second org from this build, and is stopped for each of its
    two absorbs, serving the second org in between, which `instance.absorb` then takes.
-   A third is merged in under another org name (`loom instance merge`).
+   A third is merged in under another org name (`loom instance merge`). Both absorbed
+   sources refuse to boot; the first, released, serves again and refuses its org, which
+   its own directory holds suspended.
 9. A team on ClickHouse and Postgres, seeded by the base build, is absorbed into a central
    deployment of that shape, with its originals and context offloads.
 
@@ -944,7 +946,8 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     own or under a prefix of its own in the central one's: the absorbed ones are copied
     into the central deployment's, so they read back once the teams' objects are gone.
     Every org then reads back on the central deployment, unrestarted: the absorbed ones
-    whole, history and code index included."""
+    whole, history and code index included. The teams' deployments refuse to boot, and
+    the first, released, refuses its absorbed org."""
     stage("Two team deployments into a central one (loom instance absorb)")
     s3 = stores.s3()
     central_ch = stores.clickhouse("central")
@@ -1099,6 +1102,8 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         central.stop()
     for d, *_ in teams.values():
         d.refuses("were absorbed into")
+    globex, _ch, _exp, globex_secret = teams["globex"]
+    _released_absorbed(globex, globex_secret)
 
 
 def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
@@ -1306,6 +1311,30 @@ def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
         raise GateFailed("the merge left its work directory behind after it applied")
     team.stop()
     return exp
+
+
+def _released_absorbed(d: Deployment, secret: str) -> None:
+    """A source released after an absorb took its only org: it serves again, but its own
+    directory still holds that org suspended, so it refuses it while the central
+    deployment serves it."""
+    said = d.loom("deployment", "move", "--release-source")
+    if "suspended here" not in said:
+        raise GateFailed(f"the release did not say the absorbed org stays suspended: {said}")
+    d.serve()
+    try:
+        r = httpx.post(
+            f"{d.url}/v1/memory.list",
+            json={"org": "globex", "namespace": "team", "agent": "agent-g", "limit": 1},
+            timeout=60,
+            headers={"Authorization": f"Bearer {mint(secret, org='globex')}"},
+        )
+    finally:
+        d.stop()
+    if r.status_code != 403 or "ORG_SUSPENDED" not in r.text:
+        raise GateFailed(
+            f"a released source served the org absorbed: {r.status_code} {r.text[:300]}"
+        )
+    print("✓ a released source serves again and refuses the org absorbed from it")
 
 
 def _partly_absorbed(d: Deployment, secret: str, kept: Path) -> None:

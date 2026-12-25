@@ -12,10 +12,11 @@ run it as often as wanted. The last run, `--apply` with every
 process of the source stopped, copies what changed since, lands those, and fences the
 source, which then refuses to start, under the ClickHouse authority with the orgs it gave
 suspended in its directory; a source that keeps other orgs serves them and refuses the
-absorbed ones. One deployment serves each org: `loom deployment move --release-source`
-undoes the fence to reuse the source, whose absorbed orgs are then deleted there, or once
-this deployment no longer serves them, which are then reactivated there; under the Postgres
-authority, where neither deployment lets an org go, only once this deployment is gone.
+absorbed ones. One deployment serves each org: where the source holds those orgs back
+(with auth on), `loom deployment move --release-source` undoes the fence to reuse the
+source, whose absorbed orgs are then deleted there, or once this deployment no longer
+serves them, which are then reactivated there; under the Postgres authority or with auth
+off, where nothing holds them back, only once this deployment is gone.
 `--abandon <id> --apply` undoes an absorb begun here that has not landed: it deletes what
 its passes copied here, then its record and its claim (`abandon`).
 
@@ -1450,7 +1451,7 @@ class _Landing:
 
     def _row(self, request: Request, source: Any, target: Any) -> dict[str, Any]:
         """The pass's record here, in state `copying`."""
-        shape = "clickhouse+postgres" if self.side is not None else "clickhouse"
+        shape = POSTGRES if self.side is not None else CLICKHOUSE
         return {
             "move_id": self.absorb_id,
             "role": "target",
@@ -2247,8 +2248,9 @@ class _Fence:
         row = {**landed, "role": "source", "updated_at": datetime.now(UTC)}
         if not left:
             if self.directory:
-                # First, so a release serves none of them until each is deleted there or
-                # reactivated once this deployment no longer serves it.
+                # So a release serves none of them, and before the record: a rerun returns
+                # once the row reads `moved`, so a crash after the record would leave them
+                # active for good.
                 _suspend(src, database, orgs, states)
             _record_move(src, database, {**row, "state": "moved"}, say)
             say("✓ absorbed. The source now refuses to start: its orgs are served here")

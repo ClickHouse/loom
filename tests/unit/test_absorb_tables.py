@@ -492,6 +492,7 @@ class _Source:
             for o, state in directory.items()
         }
         self.inserts: dict[str, list[dict[str, object]]] = {}
+        self.order: list[str] = []  # the tables inserted into, in order
 
     def query(
         self, sql: str, parameters: dict[str, object] | None = None, settings: object = None
@@ -516,6 +517,7 @@ class _Source:
         self, table: str, rows: list[list[object]], column_names: list[str], **_: object
     ) -> None:
         name = table.rsplit(".", 1)[-1]
+        self.order.append(name)
         self.inserts.setdefault(name, []).extend(
             dict(zip(column_names, r, strict=True)) for r in rows
         )
@@ -585,18 +587,12 @@ def test_a_source_with_no_active_org_left_is_fenced_whole() -> None:
         "moved",
         _LANDED["move_id"],
     )
-    # The orgs it gave are suspended first, so a release serves none of them; hooli,
-    # suspended already, is left as it is.
+    # The orgs it gave are suspended, so a release serves none of them; hooli, suspended
+    # already, is left as it is. The suspension comes first: a rerun returns once the
+    # source reads `moved`.
     (suspended,) = src.inserts["org_directory"]
     assert (suspended["org"], suspended["state"]) == ("initech", "suspended")
-
-
-def test_a_source_under_the_postgres_authority_is_fenced_whole_with_no_directory() -> None:
-    src = _Source(["initech"], {})
-    _fence(src, ["initech"], postgres=True)
-    (moved,) = src.inserts["deployment_moves"]
-    assert (moved["role"], moved["state"]) == ("source", "moved")
-    assert "org_directory" not in src.inserts
+    assert src.order == ["org_directory", "deployment_moves"]
 
 
 def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> None:

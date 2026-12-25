@@ -504,11 +504,12 @@ instead of replacing:
 - **Fencing the source.** Once no active org of the source is left, the source's
   `deployment_moves` takes the row a move writes (role `source`, state `moved`), and its
   boot refuses; under the ClickHouse authority the absorbed orgs are suspended in its own
-  org directory first, so a release (`--release-source`) serves none of them until each is
-  deleted there or, once this deployment no longer serves it, reactivated (the refusal and
-  the release say so; under the Postgres authority, with no directory on either side, the
-  refusal offers a release only once this deployment is gone). When it keeps other orgs,
-  the absorbed ones are suspended in its own org directory (`loom.org_directory`, as
+  org directory first, so with auth on a release (`--release-source`) serves none of them
+  until each is deleted there or, once this deployment no longer serves it, reactivated
+  (the refusal and the release say so, as they read `org_registry.gates_locally()`; under
+  the Postgres authority, with no directory on either side, or with auth off, the refusal
+  offers a release only once this deployment is gone). When it keeps other orgs, the
+  absorbed ones are suspended in its own org directory (`loom.org_directory`, as
   `org.update` would write them), which its gate and workers already refuse with auth on,
   and its row takes state `copied`, which no boot reads. An org of the source suspended
   there counts as given away only when this deployment holds it; one suspended for another

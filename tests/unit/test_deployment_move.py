@@ -31,7 +31,7 @@ from server import boot
 from server.cli import deployment_move as dm
 from server.cli import move_ch, move_pg
 from server.cli.move_ch import Column, MoveRefused, Partition, ServerAddress, Table
-from server.core import lite_command, moved_away
+from server.core import lite_command, moved_away, org_registry
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.settings import settings
 from tests.unit.schema_ddl import columns, ddl, engine, schema_text, tables
@@ -1637,14 +1637,16 @@ def test_a_release_keeps_where_the_move_went_and_when(
     # follows by the absorb's authority.
     fence = {"move_id": "absorb:team-dep:*", "role": "source", "state": "moved"}
     _stores(monkeypatch, source, _MoveStore(fence), _MoveStore())
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
     assert dm._release_source() == 0
     out = capsys.readouterr().out
     assert "but not the orgs absorbed into the deployment on ClickHouse https://default@new" in out
     assert "suspended here: delete them with org.delete to reuse these stores" in out
     assert "it moved to" not in out
-    _stores(monkeypatch, source, _MoveStore(fence | {"from_shape": dm.POSTGRES}), _MoveStore())
+    _stores(monkeypatch, source, _MoveStore(fence), _MoveStore())
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: False)
     assert dm._release_source() == 0
-    assert "stop that deployment for good" in capsys.readouterr().out
+    assert "that deployment must no longer serve them" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("shape", [dm.CLICKHOUSE, dm.LITE])
@@ -1676,7 +1678,7 @@ def test_a_move_refuses_stores_a_move_or_an_absorb_left_behind(
     with pytest.raises(dm.MoveRefused) as refused:
         dm._sides(argparse.Namespace(to_postgres=None))
     assert str(refused.value) == moved_away.refusal(
-        "m1", _MOVE_ROW["target"], at, release, postgres=False
+        "m1", _MOVE_ROW["target"], at, release, gates=False
     )
     assert "new:8443/loom at 2030-01-02T03:04:05.000Z: these stores hold" in str(refused.value)
     # An absorb that took every org fenced them: the refusal names who serves the orgs,
@@ -1684,10 +1686,12 @@ def test_a_move_refuses_stores_a_move_or_an_absorb_left_behind(
     there.rows[0]["move_id"] = "absorb:team-dep:acme"
     with pytest.raises(dm.MoveRefused, match=r"^this deployment's orgs were absorbed into"):
         dm._sides(argparse.Namespace(to_postgres=None))
-    there.rows[0]["from_shape"] = dm.POSTGRES
-    with pytest.raises(dm.MoveRefused, match=r"neither deployment lets an org go"):
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
+    with pytest.raises(dm.MoveRefused, match=r"suspended in this deployment's directory"):
         dm._sides(argparse.Namespace(to_postgres=None))
-    there.rows[0]["from_shape"] = dm.CLICKHOUSE
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: False)
+    with pytest.raises(dm.MoveRefused, match=r"Nothing here holds those orgs back"):
+        dm._sides(argparse.Namespace(to_postgres=None))
     there.rows[0]["state"] = "released"
     with pytest.raises(TargetRead):
         dm._sides(argparse.Namespace(to_postgres=None))
@@ -2511,29 +2515,27 @@ def test_a_boot_refuses_stores_moved_away_from_and_names_where_they_went(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target = "ClickHouse https://default@new:8443/loom"
-    moved = _Moves(
-        {"move_id": "m1", "target": target, "from_shape": "clickhouse", "updated_at": "now"}
-    )
+    moved = _Moves({"move_id": "m1", "target": target, "updated_at": "now"})
     with pytest.raises(RuntimeError, match="moved to ClickHouse https://default@new:8443/loom"):
         asyncio.run(boot.refuse_moved_away(moved))
     # Stores an absorb of every org fenced: their orgs are served on the absorbing
     # deployment's stores, which this process is not pointed at.
-    row = {"move_id": "absorb:team-dep:acme", "target": target, "updated_at": "now"}
-    ch_row = _Moves(row | {"from_shape": "clickhouse"})
-    refused = str(asyncio.run(moved_away.moved_refusal(ch_row)))
+    absorbed = _Moves({"move_id": "absorb:team-dep:acme", "target": target, "updated_at": "now"})
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
+    refused = str(asyncio.run(moved_away.moved_refusal(absorbed)))
     assert refused.startswith(
         f"this deployment's orgs were absorbed into the deployment on {target}"
     )
     assert "Point this process" not in refused and moved_away.RELEASE in refused
-    # Under the ClickHouse authority the orgs are suspended here: reuse deletes them here,
-    # and serving them here again waits until the other deployment let them go.
-    assert "those orgs suspended in its directory" in refused
+    # Where this process gates orgs by its directory, the orgs are suspended here: reuse
+    # deletes them here, and serving them here again waits until the other let them go.
+    assert "those orgs suspended in this deployment's directory" in refused
     assert "to reuse these stores for other orgs, then delete those orgs here" in refused
     assert "(org.update, then org.delete there), then reactivate them here" in refused
-    # Under the Postgres authority neither deployment lets an org go.
-    pg_row = _Moves(row | {"from_shape": "clickhouse+postgres"})
-    pg = str(asyncio.run(moved_away.moved_refusal(pg_row)))
-    assert f"neither deployment lets an org go, so run {moved_away.RELEASE} only once" in pg
+    # Elsewhere (the Postgres authority, or auth off) nothing holds them back.
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: False)
+    pg = str(asyncio.run(moved_away.moved_refusal(absorbed)))
+    assert f"(the Postgres authority, or auth off), so run {moved_away.RELEASE} only once" in pg
     assert "org.delete" not in pg and "suspended" not in pg
     # The release that lets the copy serve again: a Lite directory's runs under Lite.
     lite = moved_away.lite_release(settings.chdb_path)

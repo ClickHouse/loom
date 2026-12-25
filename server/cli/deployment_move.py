@@ -44,7 +44,7 @@ from typing import Any
 
 from server.cli import move_ch, move_pg
 from server.cli.move_ch import Endpoint, MoveRefused, ServerAddress
-from server.core import ch_errors, moved_away
+from server.core import ch_errors, moved_away, org_registry
 from server.core.absorbs_here import ABSORB_PREFIX
 from server.core.lite_command import lite_flags, lite_move, named
 from server.identity.domain.deployment_shapes import (
@@ -274,7 +274,7 @@ def check_not_moved_away(source: Side) -> None:
                 str(last["target"]),
                 last["updated_at"],
                 release,
-                postgres=last["from_shape"] == POSTGRES,
+                gates=org_registry.gates_locally(),
             )
         )
 
@@ -486,7 +486,7 @@ def _run(step: list[str], env: Mapping[str, str], what: str) -> None:
 def _moves(client: Any, database: str) -> list[dict[str, Any]]:
     try:
         rows = client.query(
-            f"SELECT move_id, role, source, target, from_shape, state, updated_at FROM "
+            f"SELECT move_id, role, source, target, state, updated_at FROM "
             f"`{database}`.{MOVES_TABLE} FINAL ORDER BY started_at"
         ).named_results()
     except Exception as e:  # a store without the table or database holds no move
@@ -623,11 +623,11 @@ def _release_source() -> int:
         )
         if not str(m["move_id"]).startswith(ABSORB_PREFIX):
             print(f"✓ released: this copy serves again (it moved to {m['target']})")
-        elif m["from_shape"] == POSTGRES:
+        elif not org_registry.gates_locally():
             print(
                 "✓ released: this copy serves again, its orgs too, which the deployment on "
-                f"{m['target']} took: stop that deployment for good, as one deployment serves "
-                "each org"
+                f"{m['target']} took: that deployment must no longer serve them (one deployment "
+                "serves each org); if it does, stop this copy again"
             )
         else:
             print(

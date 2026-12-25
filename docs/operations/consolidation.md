@@ -168,17 +168,18 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   nothing. Once no active org of the source is left, the source records that it moved and
   refuses to start
   (`this deployment's orgs were absorbed into the deployment on <target> at <time>`);
-  under the ClickHouse authority it first suspends those orgs in its own directory. A
-  build without `loom deployment move` does not read that record, so keep its servers
-  stopped rather than start an older image on its stores. One deployment serves each org,
-  so `loom deployment move --release-source` undoes the fence only to reuse the source for
+  under the ClickHouse authority it first suspends those orgs in its own directory, which
+  holds them back with auth on. A build without `loom deployment move` does not read that
+  record, so keep its servers stopped rather than start an older image on its stores. One
+  deployment serves each org, so with auth on under the ClickHouse authority
+  `loom deployment move --release-source` undoes the fence only to reuse the source for
   other orgs, whose absorbed orgs, still suspended, are then deleted there (`org.delete`),
   or once this deployment no longer serves those orgs (`org.update`, then `org.delete`
   here), after which they are reactivated there (`org.update`); under the Postgres
-  authority, where neither deployment lets an org go, only once this deployment is gone.
-  The orgs' copied request rows read `ingested_at` 1970-01-01 here, in
-  `sql_v1_agent_events` too: this deployment takes them at the epoch so that its own
-  roll-ups do not count them a second time.
+  authority, or with auth off, where nothing on the source holds those orgs back, only
+  once this deployment is gone. The orgs' copied request rows read `ingested_at`
+  1970-01-01 here, in `sql_v1_agent_events` too: this deployment takes them at the epoch
+  so that its own roll-ups do not count them a second time.
 - **One org at a time.** With `--org`, the source keeps serving its other orgs after the
   cutover. Its own org directory then holds each absorbed org suspended, so with auth on
   its processes answer 403 `ORG_SUSPENDED` for it and its workers take none of its items;
