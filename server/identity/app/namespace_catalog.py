@@ -350,9 +350,7 @@ async def write_category[Answer: BaseModel](
     # one insert; the TTL is margin for a slow read or insert.
     async with leases.holding(lease, ttl_s=30, wait_s=5.0) as held:
         if not held:
-            raise OverloadedError(
-                "another registration of this category is being saved; retry shortly"
-            )
+            raise OverloadedError("another write of this category is being saved; retry shortly")
         if check is not None:
             answer = await check()
             if answer is not None:
@@ -433,8 +431,10 @@ async def handle_namespace_remove_category(
     another id than a register derives from its name. No memory and no link is written.
 
     `memory.assign_category` and `memory.import` resolve a name to its live id and then
-    insert the link, with no claim on the name: a link inserted between the check under
-    the claim and the removal's insert stays stored and names a removed category."""
+    insert the link, with no claim on the name. A link whose category name was resolved
+    before the removal's row was readable, and which is inserted after the removal's last
+    count, stays stored and names a removed category; for an import that is as long as it
+    writes its entries."""
     ch = get_client()
     now = datetime.now(UTC).replace(tzinfo=None)
     row: dict[str, Any] = {
@@ -478,6 +478,21 @@ async def handle_namespace_remove_category(
 
     unwritten = await check() or await write_category(row, ch=ch, check=check)
     return unwritten or NamespaceRemoveCategoryOutput(removed=True, category_id=row["category_id"])
+
+
+def remove_category_audit_subject(
+    input: NamespaceRemoveCategoryInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """What a removal's audit row records: the name sent, whether the call removed a
+    category and the id it removed, empty when it removed none. Neither the description
+    nor its digest."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "name": input.name,
+        "removed": response["removed"],
+        "category_id": response["category_id"],
+    }
 
 
 async def _category_item_counts(org: str, namespace: str) -> dict[str, int]:

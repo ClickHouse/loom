@@ -254,8 +254,8 @@ async def test_a_removed_category_leaves_every_read_and_registers_again_under_it
         )
         assert unfiled.status_code == 404, unfiled.text
         assert unfiled.json()["detail"]["code"] == "CATEGORY_NOT_FOUND"
-        # A link stored under the removed category's id, as one written between the
-        # removal's check and its row: the list and a filtered search serve nothing through it.
+        # A link stored under the id of the removed category, as one inserted after the last
+        # count of the removal: the list and a filtered search serve nothing through it.
         ch_client.insert(
             "loom.memory_categories",
             [[ORG, ns, key, created["category_id"]]],

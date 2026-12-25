@@ -14943,7 +14943,11 @@ def test_remove_category_from_another_principal_is_refused_and_removes_nothing(
     for who, token in (("viewer", viewer), ("outsider", outsider), ("foreign", foreign)):
         r = ask(token, "namespace.remove_category", **removal)
         assert r.status_code == 403, f"{who}: {r.status_code} {r.text[:300]}"
-        assert canary not in r.text and "removed" not in r.json(), who
+        assert (
+            canary not in r.text
+            and removal["if_match_sha256"] not in r.text
+            and registered["category_id"] not in r.text
+        ), who
     assert listed() == [name]
 
     # Positive control: the same removal from the namespace's writer lands.

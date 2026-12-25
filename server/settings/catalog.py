@@ -10552,7 +10552,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # leaves owed items when they are held: it is never refused for a busy lease.
     "namespace.register_ontology": 250,
     # Two reads (the live category and the grouped link count), each made again under the
-    # name's claim, and one insert; no embedding.
+    # name's claim, the version read and one insert; no embedding.
     "namespace.remove_category": 300,
     "namespace.restore": 3000,
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.

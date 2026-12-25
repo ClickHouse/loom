@@ -97,6 +97,7 @@ from server.identity.app.namespace_catalog import (
     handle_namespace_remove_category,
     handle_namespace_search_categories,
     handle_namespace_taxonomy,
+    remove_category_audit_subject,
 )
 from server.identity.app.namespace_findings_history import handle_namespace_findings_history
 from server.identity.app.namespace_guide import (
@@ -396,6 +397,7 @@ namespace_remove_category = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,
+    audit_subject=remove_category_audit_subject,
 )
 
 

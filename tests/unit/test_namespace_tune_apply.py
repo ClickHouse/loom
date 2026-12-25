@@ -368,7 +368,7 @@ async def test_one_failing_proposal_does_not_stop_the_next(
     assert len(drafts["namespace.category"]) == 4
     writes.raise_once = {
         "billing": RuntimeError("INSERT INTO loom.categories VALUES ('stored text')"),
-        "ops": OverloadedError("another registration of this category is being saved"),
+        "ops": OverloadedError("another write of this category is being saved"),
         "sre": PreconditionFailedError("category 'sre' is already registered"),
     }
     token = request_id_var.set("req-1")
@@ -384,7 +384,7 @@ async def test_one_failing_proposal_does_not_stop_the_next(
     assert raised.detail == "RuntimeError: see the server log, request_id=req-1"
     assert raised.code == ""
     assert overloaded.code == "OVERLOADED"
-    assert overloaded.detail == ("OVERLOADED: another registration of this category is being saved")
+    assert overloaded.detail == "OVERLOADED: another write of this category is being saved"
     assert refused.code == "PRECONDITION_FAILED" and "sre" not in refused.detail
     assert (out.failed, out.refused, out.applied) == (2, 1, 2)
     assert world.categories == ["urgent"] and world.guide.revision == 1

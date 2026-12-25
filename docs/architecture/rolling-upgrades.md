@@ -288,10 +288,12 @@ in ClickHouse as before.
     does not hold on an N-1 replica, which attests or revokes the row it reads.
     `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
     replaces the category unguarded and takes no claim on its name, so its write can also
-    land between an N replica's check and insert. Its answer names the field in
-    `ignored_args` and carries no `written`, which is how a caller tells: N answers
-    `written` as `true` or `false` on every path, and each client decodes a missing
-    `written` as no value, never as `true`. N's conflict
+    land between an N replica's check and insert; `namespace.remove_category`'s checks do
+    not hold against it either, since N-1's register can land between an N replica's
+    check and its row, which then removes the category N-1 just wrote or is outranked by
+    it. Its answer names the field in `ignored_args` and carries no `written`, which is
+    how a caller tells: N answers `written` as `true` or `false` on every path, and each
+    client decodes a missing `written` as no value, never as `true`. N's conflict
     resolver does not read the `memory.unsupersede` record of an Undo made on an N-1
     replica, or before the upgrade: it carries neither the restored hash nor the restore
     version. The restored row then reads as a statement made at the Undo, newer than the

@@ -1241,8 +1241,8 @@ narrowed below the namespace (`read_scope`) cannot call it. Two preconditions re
 with 409 `PRECONDITION_FAILED`, each naming the category and carrying no stored text and
 no hash:
 
-- `reason: "category_moved"`: the live description is not the one the digest names. Read
-  the categories again.
+- `reason: "category_moved"`: the live description is not the one the digest names; the
+  summary is not compared. Read the categories again.
 - `reason: "category_in_use"`, with `item_count`: live links point at the category.
   `item_count` is the count `namespace.list_categories` answers, which counts a link
   whose memory was deleted since. Rescind each with `memory.assign_category` and
@@ -1251,13 +1251,18 @@ no hash:
 A name with no live category answers `removed: false` and writes nothing, so sending a
 removal again is safe. The removal takes the same claim on the name a register takes and
 answers 503 `OVERLOADED` when it does not get it within 5 seconds. Registering the name
-again brings the category back under the id `namespace.register_category` gave it.
-`memory.assign_category` and `memory.import` take no claim on the name, so a link either
-writes in the moment between a removal's last check and its row stays stored. The list,
-the category search and a search filtered by the name serve nothing through it;
-`memory.inspect` counts the filing under the category's id, and `namespace.tune` counts
-the memory as filed under a category. The link counts again once the name is registered
-again.
+again brings the category back under the id `namespace.register_category` derives from
+the name.
+
+`memory.assign_category` and `memory.import` take no claim on the name, so a link whose
+category name was resolved before the row of a removal was readable, and which is
+inserted after the last count of that removal, stays stored; for `memory.import` that is
+as long as the import writes its entries. The list, the category search and a search
+filtered by the name serve nothing through it; `memory.inspect` counts the filing under
+the id of the category, and `namespace.tune` counts the memory as filed under a
+category. For a category `namespace.register_category` registered, the link counts again
+once the name is registered again, since a register derives the same id from the name; a
+link left under another id, as that of an imported category, stays uncounted.
 
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in

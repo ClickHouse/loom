@@ -56,13 +56,25 @@ class _Embedder:
         return [0.1, 0.2, 0.3]
 
 
+class _Claims(list[str]):
+    """The lease names taken, in order; `held` is true while a claim is held."""
+
+    held = False
+
+
 class _CH:
     """`loom.categories` as a register reads it: the live category is the highest version
     of a name unless that row is tombstoned, and the version statement answers the later
     of the clock and one past the name's highest version. `links` is the live link count
-    of each category id, as the grouped read of `loom.memory_categories` answers it."""
+    of each category id, as the grouped read of `loom.memory_categories` answers it.
+    `under_claim` says, for each version read and each insert, whether the claim of the
+    `leased` fixture was held."""
 
-    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self, rows: list[dict[str, Any]] | None = None, claims: _Claims | None = None
+    ) -> None:
+        self.claims = claims
+        self.under_claim: list[tuple[str, bool]] = []
         self.inserted: list[dict[str, Any]] = []
         self.rows = rows or []
         self.params: dict[str, Any] = {}
@@ -77,8 +89,12 @@ class _CH:
         key = (org, namespace, name)
         return [r for r in self.stored if (r["org"], r["namespace"], r["name"]) == key]
 
+    def _note(self, step: str) -> None:
+        self.under_claim.append((step, self.claims is not None and self.claims.held))
+
     async def insert(self, table: str, rows: list[dict[str, Any]], **_k: Any) -> None:
         assert table == "loom.categories"
+        self._note("insert")
         self.inserted.extend(rows)
         self.stored.extend(rows)
 
@@ -96,6 +112,7 @@ class _CH:
         self.sequential.append(sequential_reads_var.get())
         if "max(version)" in sql:
             assert "FROM loom.categories WHERE org = " in sql
+            self._note("version")
             self.version_reads += 1
             versions = [int(r["version"]) for r in self._of(p["k0"], p["k1"], p["k2"])]
             return {"v": max(_CLOCK, max(versions, default=0) + 1)}
@@ -138,22 +155,26 @@ def embedder(monkeypatch: pytest.MonkeyPatch) -> _Embedder:
 
 
 @pytest.fixture
-def leased(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The lease names taken, each obtained at once."""
-    taken: list[str] = []
+def leased(monkeypatch: pytest.MonkeyPatch) -> _Claims:
+    """The lease names taken, each obtained at once; `held` is true inside a claim."""
+    taken = _Claims()
 
     @asynccontextmanager
     async def _held(name: str, **k: Any) -> AsyncIterator[bool]:
         assert k == {"ttl_s": 30, "wait_s": 5.0}
         taken.append(name)
-        yield True
+        taken.held = True
+        try:
+            yield True
+        finally:
+            taken.held = False
 
     monkeypatch.setattr(catalog.leases, "holding", _held)
     return taken
 
 
 @pytest.fixture
-def ch(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder, leased: list[str]) -> _CH:
+def ch(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder, leased: _Claims) -> _CH:
     fake = _CH(
         rows=[
             {
@@ -163,7 +184,8 @@ def ch(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder, leased: list[str]) 
                 "summary_excerpt": "how we bill",
                 "distance": 0.25,
             }
-        ]
+        ],
+        claims=leased,
     )
     monkeypatch.setattr(catalog, "get_client", lambda: fake)
     return fake
@@ -376,7 +398,7 @@ def test_a_lease_that_is_not_obtained_answers_overloaded_and_writes_nothing(
         with pytest.raises(OverloadedError) as busy:
             _register(description="mine", if_match_sha256=guard)
         assert busy.value.status_code == 503
-        assert "another registration of this category is being saved" in busy.value.message
+        assert "another write of this category is being saved" in busy.value.message
     assert ch.inserted == [] and ch.version_reads == 0
 
 
@@ -495,6 +517,9 @@ def test_a_removal_of_an_unused_category_writes_one_row_without_text_under_the_c
     assert (row["description"], row["summary"]) == ("", "")
     assert (row["embedding"], row["embedding_model"], row["embedding_dim"]) == ([], "", 0)
     assert leased == ['namespace-category:["o", "n", "billing"]']
+    assert ch.under_claim == [("version", True), ("insert", True)], (
+        "the row's version is read and the row is written while the claim is held"
+    )
     assert len(ch.live_reads) == 2, "checked before the claim and again under it"
     assert ch.count_reads == [True, True] and all(ch.sequential)
 
@@ -636,8 +661,8 @@ def test_a_removal_needs_the_hash_of_the_description_read(value: str) -> None:
 
 
 def test_the_removal_is_a_writers_audited_repeatable_op() -> None:
-    """The role of the write it undoes: a caller who may register a category may remove
-    one, and no caller below it."""
+    """The role of the write it undoes: a caller who may register a category with a token
+    that is not narrowed to a person may remove one, and no caller below the role."""
     from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -645,6 +670,30 @@ def test_the_removal_is_a_writers_audited_repeatable_op() -> None:
     register = OPERATIONS_BY_NAME["namespace.register_category"]
     assert op.required_role == register.required_role == Role.WRITER
     assert op.audit and op.idempotent and not op.read_only and op.maturity == "experimental"
+
+
+def test_the_audit_row_of_a_removal_records_what_the_call_removed(ch: _CH) -> None:
+    """The subject of a removal that landed names the id removed, and the subject of a
+    repeat says it removed nothing. Fails when the two calls leave one row, or when a row
+    holds the description or its digest."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["namespace.remove_category"]
+    assert op.audit_subject is not None
+    ch.stored.append(_stored("invoices", "how we bill"))
+    sent = NamespaceRemoveCategoryInput(
+        org="o", namespace="n", name="billing", if_match_sha256=_sha("invoices")
+    )
+    subjects = []
+    for _ in range(2):
+        out = asyncio.run(catalog.handle_namespace_remove_category(sent))
+        subjects.append(op.audit_subject(sent, out.model_dump(mode="json")))
+    named = {"org": "o", "namespace": "n", "name": "billing"}
+    assert subjects == [
+        {**named, "removed": True, "category_id": "live-id"},
+        {**named, "removed": False, "category_id": ""},
+    ]
+    assert _sha("invoices") not in str(subjects) and "invoices" not in str(subjects)
 
 
 def test_search_categories_answers_nearest_first_with_a_similarity(ch: _CH) -> None:
