@@ -20434,18 +20434,21 @@ in ClickHouse as before.
      field added or removed; no stored form). Under such an audience, N lists no
      operation of a `connected` or `obo` source, nor one in a namespace the live reach
      refuses (a bot's working namespace in its delegated or strict run that the audience
-     does not read), on its card (`knowledge.catalog`, and `knowledge.get` of the card's
-     `catalog://` address) or as a `search.query` hit; suggests no operation of a
-     `connected` or `obo` source among `live.query`'s close matches; and labels each
-     operation hit it serves with its namespace's `audience_label` as read for the
-     audience. N-1 lists and suggests those operations, each of whose calls answers
-     `skipped: audience` or `not_found`, and labels every operation hit `item_access`,
-     which a client posts to no audience. N's `knowledge.catalog` names in a cut page's
-     `next` the `audience` the request named by its field, the `X-Loom-Audience` header or
-     its token; N-1 names it only when the field did. While both builds serve, the same
-     search or `not_found` call under such an audience lists such an operation from N-1
-     and not from N, and an operation hit both serve reads the namespace's label from N
-     and `item_access` from N-1. A page of such a search that N-1 parked with such an
+     does not read) or cannot verify, on its card (`knowledge.catalog`, and
+     `knowledge.get` of the card's `catalog://` address) or as a `search.query` hit;
+     suggests no operation of a `connected` or `obo` source among `live.query`'s close
+     matches; and labels each operation hit it serves with its namespace's
+     `audience_label` as read for the audience. N-1 lists and suggests those operations,
+     each of whose calls answers `skipped: audience`, `not_found` or
+     `unavailable: reach_unverified`, and labels every operation hit `item_access`, which
+     a client posts to no audience. N's `knowledge.catalog` names in a cut page's `next`
+     the `audience` the request named by its field, the `X-Loom-Audience` header or its
+     token; N-1 names it only when the field did. While both builds serve, the same search
+     or `not_found` call under such an audience lists such an operation from N-1 and not
+     from N, one in a namespace whose reach cannot be read at that moment is listed from
+     N-1 and not from N while its call answers `unavailable: reach_unverified` on either
+     build, and an operation hit both serve reads the namespace's label from N and
+     `item_access` from N-1. A page of such a search that N-1 parked with such an
      operation hit is read on N with that hit counted in `withheld.changed_since_page`, as
      a card that no longer lists it; a page N parked holds no such hit, and N-1 reads it
      with the same count as N, labelling its operation hits `item_access`. Both builds
@@ -20695,8 +20698,33 @@ in ClickHouse as before.
      `frontend/src/views/admin/auditGroups.test.ts` check N's side; the mixed-version
      gate does not check this rule.
 
-855. **A GitHub entry's pull request history comes from the repository its remote names**
-     (`424_pr_history_source_gate.sql`, no statement;
+855. **A document source's environment tier is stored once every process runs the
+     migration that adds it** (`424_knowledge_source_tier.sql`, and under the Postgres
+     authority `168_knowledge_source_tier.sql`; `sources.TIER_MIGRATION`). N's
+     `knowledge.source.add` and `.update` take `tier` and `tier_override_reason`, and N
+     holds a source whose tier differs from `LOOM_ENVIRONMENT_TIER` with no override for
+     the pair: its sync turns record `blocked` with `tier_mismatch`, a worker's claim
+     skips it, and an upload on an older claim answers 409 `CLAIM_LOST`. N-1 holds no
+     source, and on ClickHouse its rewrite of a source row (an update, a
+     re-registration) resets the two columns: either would let a held source sync. So N
+     answers an add that stores a tier, and every tier update (`tier` or
+     `tier_override_reason`), with 503 `OVERLOADED` (`reason: "rollout_incomplete"`) and
+     writes nothing until `machines.fleet_at` says every live process runs migration 424;
+     an add without a tier and a dry run wait for nothing, and no tier or override exists
+     while an N-1 process runs. N-1 serves
+     the two fields as fields it does not know and names them in `ignored_args`, so an
+     SDK that sent one raises its not-applied error (`tier_check`). N-1's
+     `merge_blocked` drops a stored `tier_mismatch`, and none is stored before N is
+     everywhere. A `LOOM_ENVIRONMENT_TIER` change rewrites nothing: every turn and claim
+     checks again. Rolled back to N-1 with tiers stored: N-1 holds no source, so a held
+     source syncs again. On ClickHouse its next rewrite of a source row resets the tier
+     and its override, and once N is back a namespace admin sets that source's tier
+     again; under the Postgres authority N-1's upsert leaves both columns, a source N-1
+     adds again under the name included, and N checks them again.
+     `scripts/gates/mixed_version.py` checks the gate (`source_tier_across`).
+
+856. **A GitHub entry's pull request history comes from the repository its remote names**
+     (`425_pr_history_source_gate.sql`, no statement;
      `pr_history_source.PR_HISTORY_SOURCE_MIGRATION`). N-1 reads an entry's pull requests,
      issues and review comments from the repository the entry is named after, so an entry
      named `org/app` over the remote `fork/app` holds `org/app`'s. Before N reads such an

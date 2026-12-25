@@ -9529,6 +9529,97 @@ def test_a_sources_exclusion_rules_are_shown_to_its_namespaces_admins_only(
     assert [x["rule_id"] for x in after.json()["rules"]] == ["r_1"], after.text[:300]
 
 
+async def test_knowledge_source_list_tier_shows_the_override_reason_to_its_admins_alone(
+    mint_test_token, ch_client, monkeypatch
+) -> None:
+    """On a staging deployment in this process, a production source a namespace admin
+    overrode: its admin is shown the override's reason; a viewer of the namespace is shown
+    the check's state, both tiers and who recorded the override when, and never the
+    reason, in `knowledge.source.list` and `knowledge.source.inspect` alike; an admin of
+    another org is answered as for a missing namespace, with nothing of the override."""
+    from server.core import environment_tier
+    from server.settings import settings
+    from tests.integration._sources import CONFIG, put_source
+
+    org, nonce = unique_org("leak-tier"), _canary()
+    home = f"decks-{nonce[-6:]}"
+    name, by = f"s{nonce[-12:]}", "human:ana@acme.com"
+    override = environment_tier.TierOverride(
+        reason=nonce,
+        by=by,
+        at=datetime(2026, 3, 2, 9, tzinfo=UTC),
+        tier="production",
+        deployment_tier="staging",
+    )
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": home,
+            "name": name,
+            "source_id": str(uuid.uuid4()),
+            "kind": "gdrive",
+            "config_json": json.dumps(CONFIG),
+            "credential_enc": "not-sealed",
+            "created_by": "ana",
+            "active": True,
+            "credential_mode": "shared",
+            "tier": "production",
+            "tier_override": environment_tier.override_json(override),
+        },
+    )
+    human = {"is_service_account": False}
+    admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
+    reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
+    other_org = mint_test_token(
+        org=unique_org("leak-tier-other"), namespaces=["*"], roles=["admin"], **human
+    )
+    at = {"org": org, "namespace": home}
+    named = {**at, "name": name}
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+
+    async def answered(client: httpx.AsyncClient, token: str, op: str, body: dict[str, Any]) -> Any:
+        return await past_rate_limit(
+            lambda: client.post(
+                f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60.0
+            )
+        )
+
+    async def entries(client: httpx.AsyncClient, token: str) -> list[dict[str, Any]]:
+        listed = await answered(client, token, "knowledge.source.list", at)
+        assert listed.status_code == 200, listed.text[:300]
+        (entry,) = [s for s in listed.json()["sources"] if s["name"] == name]
+        inspected = await answered(client, token, "knowledge.source.inspect", named)
+        assert inspected.status_code == 200, inspected.text[:300]
+        return [entry, inspected.json()]
+
+    async with _in_process.served(monkeypatch) as client:
+        # Positive control: the namespace's admin is shown the reason.
+        for entry in await entries(client, admin):
+            assert entry["tier_check"]["override"]["reason"] == nonce, entry
+        for entry in await entries(client, reader):
+            check = entry["tier_check"]
+            assert (check["state"], check["tier"], check["deployment_tier"]) == (
+                "override",
+                "production",
+                "staging",
+            ), entry
+            shown = check["override"]
+            assert (shown["by"], bool(shown["at"]), shown.get("reason")) == (by, True, None)
+            assert nonce not in json.dumps(entry), entry
+        missing = await answered(
+            client, other_org, "knowledge.source.list", {"org": org, "namespace": f"{home}-gone"}
+        )
+        for op, body in (("knowledge.source.list", at), ("knowledge.source.inspect", named)):
+            r = await answered(client, other_org, op, body)
+            assert (r.status_code, r.json()["detail"]["code"]) == (
+                missing.status_code,
+                missing.json()["detail"]["code"],
+            ), f"{op}: {r.status_code} {r.text[:200]}"
+            assert r.status_code == 403, op
+            assert not any(s in r.text for s in (nonce, name, by)), f"{op}: {r.text[:200]}"
+
+
 async def _registered_sources(*found: Any) -> None:
     """Write each of `found` as a registry row, the way a registration leaves it: a
     connected one without a connection id gets one minted as an account's is, the only
@@ -23823,3 +23914,77 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
         labels.append({k: hit[k] for k in _LABEL_FIELDS})
     assert labels[0]["audience_label"] == "members", labels
     assert labels[1] == labels[0]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "change",
+    [
+        "revoke",
+        "detach",
+        "moved",
+        "narrowed_label",
+        "audience_dropped",
+        "public_revoke",
+        "public_target",
+        "readable_cleared",
+    ],
+)
+def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, change: str
+) -> None:
+    """A bot's row in `t` written from `n` carries a removal of `n`, and each change here
+    lapses it: a revoke of `everyone` on `n`, a detach of `n` from the parent granted to
+    everyone, a move of `n` from under it to a parent no such grant reaches, a cleared
+    default label on `t`, `public` dropped from the audience grants of the repository `n`, a
+    revoke of the grant to the public on the collection `n`, a grant to the public on the
+    collection `t`, and the repository `n`, org-readable by its deployment entry,
+    restricted. Fails when, before the change, a reader of `t` who cannot read `n` is not
+    served the row by key, by id, by search and in the list's count as a reader who holds
+    `n` is (but under the default label, which refuses `t` to that reader); when that reader
+    then finds the row any of those ways, or its text in any reply; when the reader who
+    holds `n` loses it; or, for a revoke, when its dry run names `t` to an admin of `n` who
+    does not read `t`, or leaves it out for one who does
+    (tests/integration/test_label_lapse.py)."""
+    from tests.integration import test_label_lapse as lapse
+
+    with lapse.lapsed_world(change, control_plane_url, mint_test_token, ch_client) as w:
+        wait_until(lambda: w.searched(w.holding), max_wait=60.0, description="searchable")
+        at = {"org": w.org, "namespace": w.t, "agent": "bot"}
+
+        def served(token: str) -> tuple[bool, bool, bool, int]:
+            """Whether `token` is served the row by key, by id and by search, and the list's
+            total."""
+            listed = _post(w.base, token, "memory.list", at)
+            assert listed.status_code == 200, listed.text[:300]
+            by_id = '"found":true' in w.by_id(token, w.memory_id).replace(" ", "")
+            return w.found(token), by_id, w.searched(token), int(listed.json()["total"])
+
+        if change != "narrowed_label":
+            assert served(w.lacking) == served(w.holding) == (True, True, True, 1)
+        if change in ("revoke", "public_revoke"):
+            subject = "everyone" if change == "revoke" else "public"
+            body = {"org": w.org, "namespace": w.n, "subject": subject, "dry_run": True}
+            for namespaces, named in (([w.n], []), ([w.n, w.t], [w.t])):
+                admin = mint_test_token(
+                    org=w.org, namespaces=namespaces, roles=["admin"], subject=w.owner_subject
+                )
+                r = _post(w.base, admin, "grants.revoke", body)
+                assert r.status_code == 200, r.text[:300]
+                assert [p["namespace"] for p in r.json()["withheld"]] == named, r.text[:300]
+                assert (w.t in r.text) is bool(named), r.text[:300]
+
+        within = lapse.lapse(change, w, ch_client)
+        wait_until(lambda: not w.listed(w.lacking), max_wait=within, description="the row withheld")
+        bodies = {
+            "memory.get": {**at, "memory_key": lapse._KEY},
+            "memory.search": {**at, "query": "quarterly plan goals"},
+            "memory.list": at,
+        }
+        replies = {op: _post(w.base, w.lacking, op, b) for op, b in bodies.items()}
+        for op, r in replies.items():
+            assert r.status_code == 200, (op, r.text[:300])
+            assert lapse._TEXT not in r.text and w.memory_id not in r.text, (op, r.text[:300])
+        assert served(w.lacking) == (False, False, False, 0)
+        assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
+        assert served(w.holding) == (True, True, True, 1)

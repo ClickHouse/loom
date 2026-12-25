@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, machines, namespace_labels, sharing
+from server.auth import authz, machines, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
@@ -35,6 +35,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.label_scope import TargetGrants
 from server.core.principals import personal_name
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
@@ -78,9 +79,9 @@ INGEST = SimpleNamespace(
     input_model=KnowledgeSourceWorkerPutInput,
 )
 MIRROR = "acl-0123456789abcdef01234567"
-# The real reads of the grants to everyone and of a cited document's head, kept before the
-# fixture replaces them.
-EVERYONE_GRANTED = namespace_labels.everyone_granted
+# The real reads of the grant facts and of a cited document's head, kept before the fixture
+# replaces them.
+TARGET_GRANTS = namespace_labels.target_grants
 READABLE_HEADS = document_reads.readable_heads
 # The real walk of a run's chain, kept before the fixture replaces it.
 LABEL_READS = run_reads.label_reads
@@ -156,9 +157,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def label_person_writes(org: str, namespace: str) -> bool:
         return namespace in w.person_writes
 
-    async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
+        if w.fail_state:
+            raise LabelStateUnavailable()
         asked = set(names)
-        return frozenset(asked & (w.everyone | w.org_readable)), frozenset(asked & w.org_readable)
+        return TargetGrants(
+            target=target,
+            default_label=frozenset(w.default_label),
+            granted_everyone=frozenset(asked & (w.everyone | w.org_readable)),
+            org_readable=frozenset(asked & w.org_readable),
+        )
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         w.reach_asked.append(namespace)
@@ -189,7 +197,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
     monkeypatch.setattr(labels.namespace_labels, "default_label", default_label)
     monkeypatch.setattr(labels.namespace_labels, "label_person_writes", label_person_writes)
-    monkeypatch.setattr(labels.namespace_labels, "everyone_granted", everyone_granted)
+    monkeypatch.setattr(labels.namespace_labels, "target_grants", target_grants)
 
     async def labels_ready() -> bool:
         return w.labels_ready
@@ -260,11 +268,11 @@ async def test_unreadable_label_state_is_derivation_pending(world: World) -> Non
 async def test_an_unread_grant_is_derivation_pending(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def down(org: str, principals: Any) -> set[str]:
+    async def down(org: str, names: Any, **_: Any) -> Any:
         raise TimeoutError("down")
 
-    monkeypatch.setattr(labels.namespace_labels, "everyone_granted", EVERYONE_GRANTED)
-    monkeypatch.setattr(sharing, "audience_collections", down)
+    monkeypatch.setattr(labels.namespace_labels, "target_grants", TARGET_GRANTS)
+    monkeypatch.setattr(labels.namespace_labels, "_grant_primitives", down)
     world.records["tok:jti-x::"] = _reads("col-a")
     with pytest.raises(DerivationPendingError) as e:
         await _label()

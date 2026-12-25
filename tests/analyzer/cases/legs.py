@@ -260,6 +260,22 @@ async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ch.query_all(key_match_precheck_sql(label_scope.key_sql(label_for([NS]), params)), params)
 
 
+async def _replaced_facts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """What the found facts replaced, under the fact leg's own conditions."""
+    from server.memory.app.search.sql import replaced_facts_sql
+    from server.memory.domain.search_sql import _build_where, names_key_sql
+
+    q = _q(
+        include_superseded=True,
+        category="storage" if c["category"] else "",
+        user_id="alice" if c["user_id"] else None,
+    )
+    where, params = _build_where(q)
+    names = names_key_sql(q, params, alias="")
+    params |= {"qv": params.pop("q"), "page": [RowKey(NS, AGENT, "-", "-", "engine")]}
+    await ch.query_all(replaced_facts_sql(" AND ".join(where), names), params)
+
+
 async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval import (
         fetch_derived_aggregate,
@@ -1588,6 +1604,12 @@ def cases() -> list[Case]:
             {"component": (False, True), "run_id": (False, True), "tags": (False, True, "every")},
         ),
         Case("key_match_precheck", HS, _key_match_precheck),
+        Case(
+            "replaced_facts",
+            HS,
+            _replaced_facts,
+            {"category": (False, True), "user_id": (False, True)},
+        ),
         # The arms that read loom.memory_embeddings outside the fact leg
         Case(
             "anchor_pool",

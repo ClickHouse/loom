@@ -105,6 +105,9 @@ Record the requested method and the
 `connectivity_*`, `focus_paths` and `focus_swaps` integers from
 `retrieval_work`. Omit source text, paths, queries and credentials.
 
+The [search event reader](code_service.md) joins an independent request
+register to exported ledger events and can write this file.
+
 Write one line per F attempt. Replace the example ID with the assignment ID.
 
 ```json
