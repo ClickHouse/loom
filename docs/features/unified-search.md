@@ -1272,8 +1272,8 @@ working memory, profile, pins or a guide change.
   does, in the summary view.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
   `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each server process reads each one once per TTL and caches it
-  for the packs that share it (the health per namespace, the mentor's profile per agent and token). A pack that runs
-  other sections waits for it only while those run; on a cold cache the read goes on for the packs after it.
+  for the packs that share it (the health per namespace, the mentor's profile per agent, token and host). A pack
+  that runs other sections waits for it only while those run; on a cold cache the read goes on for later packs.
   `namespace_guide` renders only when the namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for
   a request narrowed to one user or session: the mentor's profile counts every user's calls under the agent

@@ -246,13 +246,19 @@ async def test_a_pack_whose_other_section_does_not_run_waits_for_the_advice(
     asked = ["namespace_health", "knowledge"]
     out = await asyncio.wait_for(
         handle_context_pack(
-            ContextPackInput(org="o", namespace="ns", agent="a", only_sections=asked)
+            ContextPackInput(
+                org="o", namespace="ns", agent="a", only_sections=asked, include_knowledge=True
+            )
         ),
         10,
     )
 
     assert _sections(out) == ["namespace_health"]
     assert advice.stopped == []
+    assert _legs(out) == [
+        ("namespace_health", "searched", None),
+        ("knowledge", "skipped", "no_query"),
+    ]
 
 
 def _patch_mentor_reads(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> None:

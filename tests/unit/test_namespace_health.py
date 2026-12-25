@@ -536,6 +536,7 @@ def test_pack_drops_the_section_when_the_service_fails(monkeypatch: pytest.Monke
     out = _pack(monkeypatch)
     assert "namespace_health" not in out.sections
     assert out.rendered == ""
+    assert _legs(out)["namespace_health"][0] == "unavailable"
 
 
 def test_pack_respects_the_character_cap(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -562,6 +563,7 @@ def test_pack_ttl_zero_means_no_section(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(settings, "namespace_health_ttl_seconds", 0)
     out = _pack(monkeypatch)
     assert "namespace_health" not in out.sections
+    assert _legs(out)["namespace_health"] == ("searched", None)
     assert ch.sqls == []
 
 
@@ -661,6 +663,7 @@ def test_a_pack_narrowed_to_one_user_or_session_has_no_health_section(
     assert "namespace_health" not in [b.section for b in out.blocks]
     assert "namespace_health" not in out.stable_sections
     assert "exact_key_store" not in out.rendered and "namespace.audit" not in out.rendered
+    assert "namespace_health" not in _legs(out)
     assert ch.sqls == []
 
 
