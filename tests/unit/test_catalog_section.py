@@ -1030,9 +1030,9 @@ def test_a_hits_read_of_its_card_carries_the_audience_the_search_named(sent: str
 
 
 def test_no_operation_is_a_hit_of_a_search_cut_to_an_audience() -> None:
-    """Fails when a search cut to an audience serves an operation's hit: its `next` calls
-    the live source, which refuses an audience that narrows, and the card lists the
-    operations the caller's own role and subject are admitted to."""
+    """Fails when a search cut to an audience serves an operation's hit: its `next` is the
+    card's example call, which names no audience, so following it would read for the
+    caller alone."""
     call = NextCall(op="live.query", arguments={"calls": [{"op": f"{NS}/events/recent"}]})
     recent = LiveOperationView(
         id="recent", address=f"{NS}/events/recent", kind="query", title="Recent.", example=call
