@@ -384,10 +384,19 @@ async def live_aliases(
     return out
 
 
+def _owns_term(column: str) -> str:
+    """`item_links.owns` in SQL over the asserter `column`, for the class bound as
+    `prefixes`: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
+    other exactly itself."""
+    return (
+        f"arrayExists(p -> if(match(p, '[:/@]$'), startsWith({column}, p), {column} = p), "
+        "{prefixes:Array(String)})"
+    )
+
+
 # The live rows one writer's class holds at given ends of one relation and direction, in
 # one namespace: the key prefix bounds the read to those ends' rows of the relation and
-# direction, in every namespace, and the rest filters inside that range. The class term is
-# `item_links.owns` in SQL, as a source's retraction binds it.
+# direction, in every namespace, and the rest filters inside that range.
 _OWNED_END_ROWS: Final = (
     "SELECT end_address, owner_uri, asserter, other_address, "
     "toString(authority) AS authority, attributes, asserted_revision "
@@ -395,8 +404,7 @@ _OWNED_END_ROWS: Final = (
     "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} "
     "AND relation = {relation:String} AND direction = {direction:String} "
     "AND namespace = {ns:String} AND removed = 0 "
-    "AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(asserter, p), asserter = p), "
-    "{prefixes:Array(String)}) "
+    f"AND {_owns_term('asserter')} "
     "AND ({authority:String} = '' OR toString(authority) = {authority:String}) "
     "LIMIT {limit:UInt32}"
 )
@@ -759,9 +767,7 @@ FROM (
         ORDER BY owner_uri, asserter, relation, to_key, from_key, version DESC
         LIMIT 1 BY owner_uri, asserter, relation, to_key, from_key) AS l
     INNER JOIN (SELECT source_uri, version {_PAGE_ITEMS}) AS r ON l.owner_uri = r.source_uri
-    WHERE (l.removed = 0 OR l.version >= r.version)
-      AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(l.asserter, p), l.asserter = p),
-                      {{prefixes:Array(String)}}))"""
+    WHERE (l.removed = 0 OR l.version >= r.version) AND {_owns_term("l.asserter")})"""
 # Every alias a page's items own, read by owner and written to the alias-keyed table,
 # whose view copies the tombstones back; named column by column, as the two tables differ.
 _ALIAS_COLUMNS: Final = (

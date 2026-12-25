@@ -8,10 +8,10 @@ every row as the writer given, one plan and one write per chunk of owners, nothi
 unchanged set, and with no assertions tombstones only the class it was given; before the
 write gate it refuses as `assert_links` does.
 
-A defect these fail on: a read that returns another writer's or another board's rows, a
-tombstone, or a row of another namespace, or that a replica behind the writer's last
-write answers; a batch that writes as another writer, reads
-the live rows once per owner, or retracts another class's rows."""
+A defect these fail on: a read that returns another writer's, another board's or another
+source's rows, a tombstone, or a row of another namespace, or that a replica behind the
+writer's last write answers; a batch that writes as another writer, reads the live rows
+once per owner, or retracts another class's rows."""
 
 from __future__ import annotations
 
@@ -41,7 +41,8 @@ from tests.unit.test_item_links_write import NS, Store
 from tests.unit.test_item_links_write import links as links  # the fixture
 
 BOARD = "github://acme/projects/7"
-SEVEN, SEVENTY = "board:acme/7/", "board:acme/70/"
+# A source's listing of a board, of another board, and another source's of the same board.
+SEVEN, SEVENTY, THEIRS = "board:widgets/acme/7", "board:widgets/acme/70", "board:tools/acme/7"
 WRITER = Writer(actor=SYNC_WORKER_ACTOR, source_class="imported")
 
 
@@ -70,7 +71,7 @@ def _owner(n: int) -> ItemRef:
 
 
 async def test_an_empty_class_is_refused() -> None:
-    for cls in ((), "", ("board:acme/7/", "")):
+    for cls in ((), "", (SEVEN, "")):
         with pytest.raises(ValueError):
             await item_links_read.owned_ends(
                 ORG, NS, [BOARD], relation="member_of", direction="in", asserters=cls
@@ -158,6 +159,7 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
         [
             row(1, _member(1, status="Done")),
             row(2, _member(2, asserter=SEVENTY)),
+            row(7, _member(7, asserter=THEIRS)),
             row(3, _member(3), ns="other"),
             row(4, _member(4), version=1),
             row(4, _member(4), version=2, removed_at=AT),

@@ -1,8 +1,8 @@
 """The pure board rules of a `github` source (`kinds.github_boards`): which boards its items
-select, the class each board's rows are asserted as, which titles a rule proposes, and
-what a complete listing makes of its items: members with their attributes keyed by field
-id, the Status field carried once, and the withheld, unindexed, draft and pending items
-counted, never members; an approved board leaves the stored proposals."""
+select, the asserter its rows of each board are written as, which titles a rule proposes,
+and what a complete listing makes of its items: members with their attributes keyed by
+field id, the Status field carried once, and the withheld, unindexed, draft and pending
+items counted, never members; an approved board leaves the stored proposals."""
 
 from __future__ import annotations
 
@@ -47,10 +47,16 @@ def test_two_items_of_one_owner_naming_a_board_select_it_once() -> None:
     assert board_of("acme/7") == BoardId("acme", 7) and board_of("acme/x") is None
 
 
-def test_a_boards_class_owns_its_rows_and_no_other_boards() -> None:
-    seven, seventy = asserter(BoardId("acme", 7)), asserter(BoardId("acme", 70))
-    assert seven == "board:acme/7/"
-    assert owns(seven, seven) and not owns(seven, seventy)
+def test_a_sources_listing_of_a_board_owns_no_other_boards_or_sources_rows() -> None:
+    seven, seventy = (
+        asserter("widgets", BoardId("acme", 7)),
+        asserter("widgets", BoardId("acme", 70)),
+    )
+    theirs = asserter("tools", BoardId("acme", 7))
+    assert seven == "board:widgets/acme/7"
+    assert owns(seven, seven)
+    assert not owns(seventy, seven) and not owns(seven, seventy)
+    assert not owns(theirs, seven) and not owns(seven, theirs)
 
 
 @pytest.mark.parametrize(

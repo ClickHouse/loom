@@ -21033,12 +21033,12 @@ in ClickHouse as before.
 867. **A github source reads boards once every process runs the build that does**
      (`430_github_boards_gate.sql`, no statement; `sources.GITHUB_BOARDS_MIGRATION`). N
      reads a repository item's `boards` and the kind option `board_rules`, lists the
-     selected boards in the source's sync turn, writes `member_of` links as the board's
-     asserter class `board:<owner>/<number>/`, and keeps the boards' state in a
-     `knowledge_source_boards:<name>` row of `loom.code_index_state`. N-1 refuses
-     `boards` on an item as a field it does not know and keeps no board state. An add or
-     update that leaves an item with `boards`, or that sends `board_rules`, answers 503
-     `OVERLOADED` (`retry_after_s` 30, reason `rollout_incomplete`) until
+     selected boards in the source's sync turn, writes `member_of` links as the source's
+     asserter of each board, `board:<source>/<owner>/<number>`, and keeps the boards'
+     state in a `knowledge_source_boards:<name>` row of `loom.code_index_state`. N-1
+     refuses `boards` on an item as a field it does not know and keeps no board state.
+     An add or update that leaves an item with `boards`, or that sends `board_rules`,
+     answers 503 `OVERLOADED` (`retry_after_s` 30, reason `rollout_incomplete`) until
      `machines.fleet_at` says every live process runs the gate migration, so no N-1
      process is live when a source first stores either; a dry run is answered at once.
      The links are written only once the link write gate is open as well. N's

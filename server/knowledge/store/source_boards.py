@@ -61,6 +61,12 @@ def _parsed(detail: str) -> BoardsState:
     )
 
 
+def encoded(state: BoardsState) -> str:
+    """The detail `write` stores for `state`: canonical JSON, so two equal states encode
+    alike."""
+    return json.dumps({**state, "v": VERSION}, separators=(",", ":"), sort_keys=True)
+
+
 async def read(org: str, namespace: str, name: str, *, ch: _CHClient | None = None) -> BoardsState:
     """The source's board state; an empty one while none is stored."""
     row = await (ch or _default_client()).query_one(
@@ -78,8 +84,9 @@ async def write(
     client = ch or _default_client()
     at = {"org": org, "namespace": namespace, "state_key": key(name)}
     version = await next_version(client, TABLE, at)
-    detail = json.dumps({**state, "v": VERSION}, separators=(",", ":"), sort_keys=True)
-    await client.insert(TABLE, [{**at, "state_value": "", "detail": detail, "version": version}])
+    await client.insert(
+        TABLE, [{**at, "state_value": "", "detail": encoded(state), "version": version}]
+    )
 
 
 async def forget(org: str, namespace: str, name: str, *, ch: _CHClient | None = None) -> None:
@@ -90,4 +97,14 @@ async def forget(org: str, namespace: str, name: str, *, ch: _CHClient | None = 
     await client.insert(TABLE, [{**at, "state_value": "", "detail": "", "version": version}])
 
 
-__all__ = ["PREFIX", "TABLE", "VERSION", "BoardsState", "forget", "key", "read", "write"]
+__all__ = [
+    "PREFIX",
+    "TABLE",
+    "VERSION",
+    "BoardsState",
+    "encoded",
+    "forget",
+    "key",
+    "read",
+    "write",
+]

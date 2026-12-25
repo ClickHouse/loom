@@ -1,22 +1,25 @@
 """The board step of a `github` source's sync turn (`app.github_boards.step`), over the
 GitHub API of `tests.unit.github_issues_fake`, the link writer's in-memory store of
 `test_item_links_write` and a board state held in memory: each board item the source
-stores gets one strong `member_of` link to the board, as the board's own class, carrying
-its status and fields; a move rewrites that one row; an item gone from a complete listing
-is tombstoned, and a listing that fails, is cut or runs past its bound removes nothing and
-is not asked for again before the board's interval; links the writer refuses fail the
-board; a board no item selects any more has its rows retracted, and no other board's;
-items the installation may not see are counted, never fetched; a rule proposes a board
-without reading its items, an owner whose list fails keeps its proposals and stops no
-other owner's; and without the projects permission nothing is read. Every board and item
-is made up here.
+stores gets one strong `member_of` link to the board, as the source's own asserter of the
+board, carrying its status and fields; a move rewrites that one row; an item gone from a
+complete listing is tombstoned, and a listing that fails, is cut or runs past its bound
+removes nothing and is not asked for again before the board's interval, and a board whose
+item count is past the bound is not read past its first page; links the writer refuses
+fail the board; a board no item selects any more has its rows retracted, and no other
+board's nor another source's; items the installation may not see are counted, never
+fetched; a rule proposes a board without reading its items, an owner whose list fails
+keeps its proposals and stops no other owner's; without the projects permission nothing
+is read; and the state is read on every replica's writes and written only when changed.
+Every board and item is made up here.
 
 A defect these fail on: a link written for an item the source does not store or one the
 installation may not see; a rewrite of an unchanged row; a removal after an incomplete
-listing; a board whose listing never ends asked for on every turn; a board shown `ok`
-while every link was refused; a deselection that retracts another board's rows; a
+listing; a board whose listing never ends asked for on every turn; every page of a board
+read only to find it too large; a board shown `ok` while every link was refused; a
+refresh or a deselection that retracts another board's or another source's rows; a
 proposed board's items read; one owner's failed list dropping every owner's proposals; a
-read without the permission."""
+read without the permission; a stale state read; a state row written on every turn."""
 
 from __future__ import annotations
 
@@ -29,6 +32,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.clients import github_issues
+from server.core.ch import sequential_reads_active
 from server.identity.domain import relations
 from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.app import github_boards as step_module
@@ -44,7 +49,7 @@ from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHu
 from tests.unit.test_item_links_write import NS, ORG, Store
 from tests.unit.test_item_links_write import links as links  # the fixture
 
-REPO, OUTSIDE = "acme/widgets", "acme/secret"
+REPO, TOOLS, OUTSIDE = "acme/widgets", "acme/tools", "acme/secret"
 BOARD = "github://acme/projects/7"
 READS = {"issues": "read", "metadata": "read", "organization_projects": "read"}
 FIELDS = (("PVTSSF_status", "Status", "SINGLE_SELECT"), ("PVTF_points", "Points", "NUMBER"))
@@ -67,10 +72,13 @@ def hub(key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
 
 @dataclasses.dataclass
 class World:
-    """The board state rows by source name, and the addresses the source stores."""
+    """The board state rows by source name, the addresses the sources store, how many
+    state rows were written, and whether each state read saw every replica's writes."""
 
     states: dict[str, str] = dataclasses.field(default_factory=dict)
     stored: set[str] = dataclasses.field(default_factory=set)
+    writes: int = 0
+    sequential: list[bool] = dataclasses.field(default_factory=list)
 
 
 @pytest.fixture
@@ -78,10 +86,12 @@ def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     held = World()
 
     async def read(org: str, namespace: str, name: str, **_: Any) -> Any:
+        held.sequential.append(sequential_reads_active())
         return source_boards._parsed(held.states.get(name, ""))
 
     async def write(org: str, namespace: str, name: str, state: Any, **_: Any) -> None:
-        held.states[name] = json.dumps({**state, "v": source_boards.VERSION})
+        held.writes += 1
+        held.states[name] = source_boards.encoded(state)
 
     async def heads(org: str, targets: Any, **_: Any) -> dict[Any, DocumentHead]:
         return {t: DocumentHead(1, "", "-", 2) for t in targets if t[1] in held.stored}
@@ -123,11 +133,13 @@ def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     yield held
 
 
-def _src(*items: dict[str, Any], rules: list[str] | None = None) -> KnowledgeSource:
+def _src(
+    *items: dict[str, Any], rules: list[str] | None = None, name: str = "widgets"
+) -> KnowledgeSource:
     return KnowledgeSource(
         org=ORG,
         namespace=NS,
-        name="widgets",
+        name=name,
         kind="github",
         source_id="0b6f3a52-9c1e-4d7a-8e21-5f4c3b2a1d10",
         items=list(items) or [_repo(boards=[7])],
@@ -153,6 +165,7 @@ async def _step(
     cut_after: int | None = None,
     detail: dict[str, Any] | None = None,
     due: bool = True,
+    reads: frozenset[str] = frozenset({REPO}),
 ) -> source_sync.TurnResult:
     """One step, every board due: the state's listing times are cleared first, unless
     `due` is False. The pass is cut once it was asked `cut_after` times whether it is."""
@@ -171,7 +184,7 @@ async def _step(
 
     run = SimpleNamespace(cut_by=cut_by)
     held = {step_module.HELD: True} if detail is None else detail
-    await step_module.step(src, inst or _inst(), frozenset({REPO}), held, run, result)  # type: ignore[arg-type]
+    await step_module.step(src, inst or _inst(), reads, held, run, result)  # type: ignore[arg-type]
     return result
 
 
@@ -187,6 +200,11 @@ def _live(links: Store, uri: str) -> dict[tuple[str, str, str], dict[str, Any]]:
     return links.live(uri)
 
 
+def _link(board: int = 7, source: str = "widgets") -> tuple[str, str, str]:
+    """The key of a live row the source's listing of the board writes."""
+    return (f"board:{source}/acme/{board}", "member_of", f"github://acme/projects/{board}")
+
+
 async def test_a_listing_links_each_stored_member_to_the_board(
     world: World, hub: FakeGitHub, links: Store
 ) -> None:
@@ -194,7 +212,7 @@ async def test_a_listing_links_each_stored_member_to_the_board(
     hub.board_item("acme", 7, repo=REPO, n=2, values={"PVTSSF_status": "Todo"})
     world.stored = {_issue(1), _issue(2)}
     await _step(world, _src())
-    row = _live(links, _issue(1))[("board:acme/7/", "member_of", BOARD)]
+    row = _live(links, _issue(1))[_link()]
     assert (row["authority"], row["basis"], row["authority_rule"]) == (
         "strong",
         "declared",
@@ -218,9 +236,7 @@ async def test_a_move_rewrites_only_its_row(world: World, hub: FakeGitHub, links
     await _step(world, _src())
     [(table, rows)] = links.calls[before:]
     assert table == "links" and {r["owner_uri"] for r in rows} == {_issue(1)}
-    assert _live(links, _issue(1))[("board:acme/7/", "member_of", BOARD)]["attributes"][
-        "status"
-    ] == ("Done")
+    assert _live(links, _issue(1))[_link()]["attributes"]["status"] == ("Done")
     # Unchanged: a further listing writes nothing.
     before = links.mark()
     await _step(world, _src())
@@ -237,7 +253,7 @@ async def test_an_item_gone_from_a_complete_listing_is_tombstoned(
     hub.boards[("acme", 7)].items.pop()
     await _step(world, _src())
     assert _live(links, _issue(2)) == {}
-    assert ("board:acme/7/", "member_of", BOARD) in _live(links, _issue(1))
+    assert _link() in _live(links, _issue(1))
 
 
 @pytest.mark.parametrize("ending", ["failed", "cut", "too_large"])
@@ -259,13 +275,28 @@ async def test_an_incomplete_listing_writes_and_removes_nothing(
         monkeypatch.setattr(github_boards, "BOARD_ITEM_PAGES", 1)
     await _step(world, _src(), cut_after=1 if ending == "cut" else None)
     assert links.since(before) == []
-    assert ("board:acme/7/", "member_of", BOARD) in _live(links, _issue(2))
+    assert _link() in _live(links, _issue(2))
     status = _state(world)["boards"]["acme/7"]["status"]
     assert status == {"failed": "failed", "cut": "ok", "too_large": "too_large"}[ending]
     # The listing is not asked for again before the board's interval, however it ended.
     asked = len(hub.board_queries())
     await _step(world, _src(), due=False)
     assert len(hub.board_queries()) == asked
+
+
+async def test_a_board_past_the_bound_is_too_large_at_its_first_page(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its item count says the listing would run past its pages: the rest is not read."""
+    hub.board_page_size = 1
+    for n in (1, 2, 3):
+        hub.board_item("acme", 7, repo=REPO, n=n)
+    world.stored = {_issue(n) for n in (1, 2, 3)}
+    monkeypatch.setattr(github_issues, "BOARD_ITEM_PAGE", 1)
+    monkeypatch.setattr(github_boards, "BOARD_ITEM_PAGES", 2)
+    await _step(world, _src())
+    assert _state(world)["boards"]["acme/7"]["status"] == "too_large"
+    assert len(hub.board_queries()) == 1 and links.calls == []
 
 
 async def test_links_the_writer_refuses_fail_the_board(
@@ -298,7 +329,7 @@ async def test_an_item_listed_before_it_is_stored_keeps_its_link(
     await _step(world, _src())
     world.stored = set()
     await _step(world, _src())
-    assert ("board:acme/7/", "member_of", BOARD) in _live(links, _issue(1))
+    assert _link() in _live(links, _issue(1))
     assert _state(world)["boards"]["acme/7"]["counts"]["pending"] == 1
 
 
@@ -338,16 +369,35 @@ async def test_deselecting_one_board_leaves_anothers_rows(
         hub.board_item("acme", board, repo=REPO, n=1, values={"PVTSSF_status": "Todo"})
     world.stored = {_issue(1)}
     await _step(world, _src(_repo(boards=[7, 10])))
-    ten = _live(links, _issue(1))[("board:acme/10/", "member_of", "github://acme/projects/10")]
+    ten = _live(links, _issue(1))[_link(10)]
     hub.boards[("acme", 7)].items[0]["fieldValues"]["nodes"][0]["name"] = "Done"
     await _step(world, _src(_repo(boards=[7, 10])))
-    after = _live(links, _issue(1))[("board:acme/10/", "member_of", "github://acme/projects/10")]
+    after = _live(links, _issue(1))[_link(10)]
     assert after["version"] == ten["version"]
     await _step(world, _src(_repo(boards=[10])))
-    assert list(_live(links, _issue(1))) == [
-        ("board:acme/10/", "member_of", "github://acme/projects/10")
-    ]
+    assert list(_live(links, _issue(1))) == [_link(10)]
     assert list(_state(world)["boards"]) == ["acme/10"]
+
+
+async def test_two_sources_listing_one_board_leave_each_others_rows(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """Two sources of the namespace select board 7: each counts the other's items
+    withheld, and neither its refresh nor its deselection removes the other's rows."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 7, repo=TOOLS, n=2)
+    tools_issue = github.address(TOOLS, 2)
+    world.stored = {_issue(1), tools_issue}
+    await _step(world, _src(_repo("tools", boards=[7]), name="tools"), reads=frozenset({TOOLS}))
+    theirs = _live(links, tools_issue)
+    assert list(theirs) == [_link(source="tools")]
+    await _step(world, _src())
+    assert _link() in _live(links, _issue(1))
+    assert _state(world)["boards"]["acme/7"]["counts"]["withheld"] == 1
+    assert _live(links, tools_issue) == theirs
+    await _step(world, _src(_repo()))
+    assert _live(links, _issue(1)) == {}
+    assert _live(links, tools_issue) == theirs
 
 
 async def test_a_rule_proposes_a_board_without_reading_its_items(
@@ -371,7 +421,7 @@ async def test_a_rule_proposes_a_board_without_reading_its_items(
     first_seen = state["proposed"][0]["first_seen"]
     # Approved: the next turn lists it and links its items; it is no longer proposed.
     await _step(world, _src(_repo(boards=[7, 8]), rules=["roadmap 20*"]))
-    assert ("board:acme/8/", "member_of", "github://acme/projects/8") in _live(links, _issue(1))
+    assert _link(8) in _live(links, _issue(1))
     # Selection took the room: the other match is counted, not listed.
     assert (_state(world)["proposed"], _state(world)["proposals_capped"]) == ([], 1)
     assert first_seen
@@ -465,6 +515,21 @@ async def test_a_closed_write_gate_leaves_the_board_pending(
     await _step(world, _src())
     assert _state(world)["boards"]["acme/7"]["status"] == "pending"
     assert links.calls == []
+
+
+async def test_the_state_is_read_fresh_and_written_only_when_it_changed(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """A state read from a replica behind the last turn's write would undo that turn; a
+    turn with no listing due changes nothing, so it writes no row."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    await _step(world, _src())
+    assert (world.writes, world.sequential) == (1, [True])
+    await _step(world, _src(), due=False)
+    assert world.writes == 1
+    await _step(world, _src(_repo()), due=False)
+    assert world.writes == 2 and _state(world)["boards"] == {}
 
 
 async def test_a_source_with_no_board_reads_no_state(world: World, hub: FakeGitHub) -> None:

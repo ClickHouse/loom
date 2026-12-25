@@ -308,8 +308,7 @@ def owns(asserter: str, cls: AsserterClass) -> bool:
     """Whether a writer whose class is `cls` owns `asserter`. An entry ending in `:`, `/`
     or `@` owns every asserter it starts; any other entry owns exactly that asserter, so
     `board:o/7` never owns `board:o/70` and `person:alice` never `person:alice2`. The
-    same rule in SQL: arrayExists(p -> if(match(p, '[:/@]$'), startsWith(asserter, p),
-    asserter = p), {prefixes:Array(String)})."""
+    store's statements bind the same rule (`store.item_links._owns_term`)."""
     entries = (cls,) if isinstance(cls, str) else cls
     return any(
         asserter.startswith(e) if e.endswith(_PREFIX_ENDS) else asserter == e for e in entries

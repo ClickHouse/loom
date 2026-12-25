@@ -7,18 +7,21 @@ A selected board is listed whole, every BOARD_REFRESH_S at most, whether or not 
 listing ended, the board whose last listing started longest ago first, while the pass has
 time. A complete listing plans its items (`github_boards.plan`) and writes each changed
 member's link, its status and field values as attributes, and tombstones the link of each
-item gone from it, as the board's own asserter class, which owns no other board's rows
+item gone from it, as the source's asserter of that board, which owns neither another
+board's rows nor those another source of the namespace writes for the same board
 (`item_links_write.assert_batch`); a board whose links the writer refused reads `failed`.
 A listing a failed page, a rate limit, the page bound or the pass cut short writes nothing
-and removes nothing, and an item listed but not stored yet keeps its live link. A board no
-item selects any more has its links retracted and its entry dropped. A proposal lists the
-owners' boards, titles only, every PROPOSAL_REFRESH_S at most and at the first turn after
-the rules change: a proposed board's items are never read. Without the installation's
+and removes nothing, and a board whose item count is past the bound is not read past its
+first page; an item listed but not stored yet keeps its live link. A board no item selects
+any more has its links retracted and its entry dropped. A proposal lists the owners'
+boards, titles only, every PROPOSAL_REFRESH_S at most and at the first turn after the
+rules change: a proposed board's items are never read. Without the installation's
 organization projects read, no board is read, every selected board reads `no_permission`,
 and nothing is removed but the links of a board no item selects any more.
 
-The state of the boards is the source's own row (`store.source_boards`); whether it holds
-anything is kept in the sync state (HELD), so a source with no board reads no row.
+The state of the boards is the source's own row (`store.source_boards`), read on every
+replica's writes and written only when the step changed it; whether it holds anything is
+kept in the sync state (HELD), so a source with no board reads no row.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from typing import Any, Final
 
 from server.clients import github_issues
 from server.clients.github_issues import Installation
-from server.core.ch import query_step_tag
+from server.core.ch import query_step_tag, sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import OverloadedError
 from server.knowledge.app import item_links_read, item_links_write, link_targets
@@ -86,7 +89,9 @@ async def step(
     if not chosen and not rules and not detail.get(HELD):
         return
     with query_step_tag("knowledge.github_boards"):
-        state = await source_boards.read(src.org, src.namespace, src.name)
+        with sequential_reads():  # a replica behind the last turn's write would undo it
+            state = await source_boards.read(src.org, src.namespace, src.name)
+        before = source_boards.encoded(state)
         boards = state["boards"]
         for b in chosen:
             boards.setdefault(b.text(), {"status": "pending", "listed_at": ""})
@@ -104,7 +109,8 @@ async def step(
         else:
             await _read(src, inst, reads, chosen, rules, state, run, result)
         await _deselected(src, set(boards) - {b.text() for b in chosen}, state)
-        await source_boards.write(src.org, src.namespace, src.name, state)
+        if source_boards.encoded(state) != before:
+            await source_boards.write(src.org, src.namespace, src.name, state)
     result.kind_state[HELD] = bool(state["boards"] or state["proposed"])
 
 
@@ -237,12 +243,16 @@ async def _listing(
 ) -> github_issues.BoardPage | None:
     """Every page of the board, as one page holding every item; None when the listing
     ended incomplete, with the board's status set (`no_access`, `failed`, `too_large`)
-    unless the pass cut it, which leaves the entry as it was. RateLimited goes on."""
+    unless the pass cut it, which leaves the entry as it was. A board whose item count is
+    past the pages' bound is `too_large` at its first page. RateLimited goes on."""
+    bound = github_boards.BOARD_ITEM_PAGES * github_issues.BOARD_ITEM_PAGE
     items: list[github_issues.BoardItem] = []
     after = ""
     try:
         for _ in range(github_boards.BOARD_ITEM_PAGES):
             page = await github_issues.board_page(inst, b.owner, b.number, after=after)
+            if page.total > bound:
+                break
             items += page.items
             if not (after := page.next_cursor):
                 return github_issues.BoardPage(page.title, page.fields, items, "", page.total)
@@ -344,8 +354,6 @@ async def _refresh(
 def _refused(counts: WriteCounts) -> str:
     """The reasons the link writer refused assertions for, sorted and comma separated;
     '' when it refused none."""
-    if not counts.invalid and not counts.refused:
-        return ""
     return ", ".join(sorted(r for r in counts.reasons if r in INVALIDS or r in REFUSALS))
 
 
@@ -359,7 +367,7 @@ async def _written(
     live links of items the listing no longer holds, an item listed but not stored yet
     (`pending`) excepted: the writer's counts. None, writing nothing, when the board holds
     more live links than one read returns (`too_large`)."""
-    board, cls = github_boards.board_address(b), github_boards.asserter(b)
+    board, cls = github_boards.board_address(b), github_boards.asserter(src.name, b)
     live = await _live(src, board, cls)
     if live is None:
         return None
@@ -391,8 +399,8 @@ async def _written(
 
 
 async def _live(src: KnowledgeSource, board: str, cls: str) -> dict[str, Mapping[str, str]] | None:
-    """The attributes of each live link of the board's class, by owner; None when the
-    board holds as many as one read returns, so not every one was read."""
+    """The attributes of each live link of the source's asserter of the board, by owner;
+    None when the board holds as many as one read returns, so not every one was read."""
     found = await item_links_read.owned_ends(
         src.org,
         src.namespace,
@@ -421,7 +429,7 @@ async def _deselected(src: KnowledgeSource, gone: set[str], state: BoardsState) 
         if b is None:
             state["boards"].pop(text)
             continue
-        board, cls = github_boards.board_address(b), github_boards.asserter(b)
+        board, cls = github_boards.board_address(b), github_boards.asserter(src.name, b)
         live = await _live(src, board, cls)
         if live is None:
             continue

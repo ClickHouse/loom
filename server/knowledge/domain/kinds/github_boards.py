@@ -6,8 +6,9 @@ client is `server.clients.github_issues` and the turn's step
 
 A board lives at `github://<owner>/projects/<number>`, the owner's login lower-cased. Each
 board item the source stores gets one strong `member_of` link from the item to the board,
-asserted by the board's own class `board:<owner>/<number>/`: the closing `/` keeps board 7's
-class from owning board 70's rows. The link carries the board's status and the values of
+asserted as `board:<source>/<owner>/<number>`, an exact asserter: the source's listing of
+that board owns those rows alone, never another board's nor another source's in the
+namespace that lists the same board. The link carries the board's status and the values of
 its other declared fields as attributes keyed by field id (`field.<id>`), so a renamed
 field keeps its key. An item the installation cannot read, or one in a repository the
 source does not read, is counted, never fetched another way.
@@ -64,9 +65,11 @@ def board_address(b: BoardId) -> str:
     return f"{ADDRESS_ROOT}{b.owner}/projects/{b.number}"
 
 
-def asserter(b: BoardId) -> str:
-    """`board:<owner>/<number>/`: the board's own class of rows (`item_links.owns`)."""
-    return board_asserter(f"{b.text()}/")
+def asserter(source: str, b: BoardId) -> str:
+    """`board:<source>/<owner>/<number>`: the rows the source's listing of the board
+    writes. A source name and a number never end in `:`, `/` or `@`, so `item_links.owns`
+    reads it as exactly itself."""
+    return board_asserter(f"{source}/{b.text()}")
 
 
 def selected(items: Sequence[Mapping[str, Any]]) -> list[BoardId]:

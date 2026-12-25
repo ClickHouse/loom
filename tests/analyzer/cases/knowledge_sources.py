@@ -231,7 +231,7 @@ async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
         ["github://acme/projects/7"],
         relation="member_of",
         direction="in",
-        prefixes=["board:acme/7/"],
+        prefixes=["board:widgets/acme/7"],
         authority="strong",
         limit=100,
         ch=ch,

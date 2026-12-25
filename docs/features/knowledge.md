@@ -5889,8 +5889,10 @@ key; a text field is never carried. A board's fields beyond
 link's attributes, and an item gone from the board has its link removed, but only after
 a complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items
 or the pass's time writes nothing and removes nothing, and an item listed but not stored
-yet keeps its link. A board no item selects any more has its links removed at the next
-turn.
+yet keeps its link. A board whose item count is past 10,000 is not read past its first
+page. A board no item selects any more has its links removed at the next turn. A source
+writes and removes only its own links: two sources of a namespace that select one board
+each link their own items, and neither's listing or deselection removes the other's.
 
 An item the installation may not see, or one of a repository outside it, is counted
 `withheld` and never fetched another way. A repository of the source counts as inside it
