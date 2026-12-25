@@ -290,6 +290,12 @@ def _register_reads(ssub: Any) -> None:
     """`list`, then `inspect` and `check`."""
     p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
     _common(p_list)
+    p_list.add_argument(
+        "--progress",
+        action="store_true",
+        help="Print a table of each source's first and last complete listing, listing "
+        "progress, write rate and last good pass instead",
+    )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
@@ -2246,6 +2252,9 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.progress:
+        return _call(args, "knowledge.source.list", {}, show=_print_progress)
+
     def notes(out: dict[str, Any]) -> list[str]:
         return (
             _lifecycle_lines(out.get("sources") or [])
@@ -2267,6 +2276,88 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
+
+
+# What `list --progress` prints for an answer whose sources carry no `progress`.
+_NO_PROGRESS = "This server does not report progress."
+
+
+def _print_progress(out: dict[str, Any]) -> None:
+    """`list --progress`: one row a source, its engine, when its first and its last
+    complete listing ended, how far its current listing has come (`_progress_words`), the
+    documents its passes wrote in the last hour and when its newest good pass ended; '—'
+    for what the answer leaves empty."""
+    sources = [s for s in out.get("sources") or [] if isinstance(s, dict)]
+    if sources and not any("progress" in s for s in sources):
+        print(_NO_PROGRESS, file=sys.stderr)
+        return
+    rows = [
+        (
+            "SOURCE",
+            "ENGINE",
+            "FIRST COMPLETE",
+            "LAST COMPLETE",
+            "PROGRESS",
+            "WRITTEN/H",
+            "LAST GOOD PASS",
+        )
+    ]
+    for source in sources:
+        found, sync = source.get("progress"), source.get("sync")
+        progress: dict[str, Any] = found if isinstance(found, dict) else {}
+        synced: dict[str, Any] = sync if isinstance(sync, dict) else {}
+        passes = [p for p in source.get("last_good_pass") or [] if isinstance(p, dict)]
+        ended = max((str(p.get("ended_at") or "") for p in passes), default="")
+        rate = progress.get("rate_per_hour")
+        rows.append(
+            (
+                str(source.get("name") or ""),
+                str(progress.get("engine") or "—"),
+                str(synced.get("first_full_at") or "—"),
+                str(synced.get("last_full_at") or "—"),
+                _progress_words(progress),
+                f"{rate:,}" if type(rate) is int else "—",
+                ended or "—",
+            )
+        )
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        print(
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        )
+
+
+def _progress_words(progress: dict[str, Any]) -> str:
+    """A source's `progress` in the words the dashboard shows without the rate: its items
+    and documents done, of the upstream's estimate, and the pages a worker committed, "so
+    far" while its listing runs; only the documents the caller may read of a mirrored
+    source. '—' when it says nothing."""
+
+    def number(key: str) -> int | None:
+        value = progress.get(key)
+        return value if type(value) is int else None
+
+    def noun(n: int, singular: str) -> str:
+        return singular if n == 1 else f"{singular}s"
+
+    done, estimate = number("documents_done"), number("documents_total_estimate")
+    if progress.get("scope") == "admitted":
+        return "—" if done is None else f"{done:,} {noun(done, 'document')} you can read"
+    parts = []
+    items, total = number("items_done"), number("items_total")
+    if items is not None and total is not None:
+        parts.append(f"{items:,} of {total:,} {noun(total, 'item')}")
+    if done is not None:
+        parts.append(
+            f"{done:,} of ~{estimate:,} {noun(estimate, 'document')}"
+            if estimate
+            else f"{done:,} {noun(done, 'document')}"
+        )
+    if (pages := number("pages_listed")) is not None:
+        parts.append(f"{pages:,} {noun(pages, 'page')}")
+    if not parts:
+        return "—"
+    return ", ".join(parts) + ("" if progress.get("listing_ended_at") else " so far")
 
 
 _RECORDING_ITEMS = (

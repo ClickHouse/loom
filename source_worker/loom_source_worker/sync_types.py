@@ -111,13 +111,15 @@ class Page:
     asks `still_held` about. `more` is true when the listing has pages after this one,
     so a call that stops before the listing's end leaves it true on its last page.
     `gone` names ids the upstream reported removed. The checkpoint resumes the listing
-    after this page."""
+    after this page. `total_estimate` is how many documents the upstream says the listing
+    names, when it says; None otherwise."""
 
     items: list[Listed]
     gone: list[str]
     checkpoint: str
     complete: bool
     more: bool = False
+    total_estimate: int | None = None
 
 
 @dataclass(frozen=True, repr=False)
