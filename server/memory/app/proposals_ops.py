@@ -236,12 +236,36 @@ def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
         raise ValidationError("count_only counts every pending proposal; send no cursor")
 
 
-async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
-    from server.core import pg
+async def _admit_proposals(org: str, namespace: str) -> bool:
+    """Wait for the queue's memory rows and return whether to read sequentially."""
+    from server.core import pg, unconfirmed
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
+    if not pg.enabled():
+        return False
+    listing = await unconfirmed.listing()
+    owed = pg_memory.MEMORY_ROW
+    # A release makes a parked row due again. Check both states in the same snapshot.
+    seen = await pg_memory.barrier(
+        org, [namespace], owed, parked="history", marked=listing is not None
+    )
+    if seen.parked:
+        raise ProjectionBehindError(
+            "A memory delivery is parked. Ask an operator to restore publication before retrying."
+        )
+    sequential = await pg_validation.admit_seen(org, [namespace], seen, listing, None, owed)
+    # A delivery can park during the wait and be released before it returns.
+    # A later write is outside this read's generation.
+    if namespace in seen.behind and await pg_memory.search_backlog(
+        org, namespace, seen.behind[namespace], owed, include_parked_history=True
+    ):
+        raise ProjectionBehindError("A memory delivery has not reached the proposal queue yet.")
+    return sequential
+
+
+async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     # Checked here, after the namespace grant, so a caller outside it is refused first.
     _refuse_a_paged_count(input)
     # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
@@ -256,16 +280,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     # Refuse a bad cursor before waiting for the namespace's writes.
     bound = _cursor_scope(input, scope, asked_keys, me)
     after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
-    # A proposal can answer at commit, before its row reaches the queue.
-    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
-    # A parked delivery is outside the wait. The queue must not report an old
-    # proposal as still pending, including after a rejection or deletion.
-    if pg.enabled() and await pg_memory.parked_in(
-        input.org, [input.namespace], pg_memory.MEMORY_ROW, "history"
-    ):
-        raise ProjectionBehindError(
-            "A memory delivery is parked. Ask an operator to restore publication before retrying."
-        )
+    sequential = await _admit_proposals(input.org, input.namespace)
     with sequential_reads() if sequential else nullcontext():
         return await _read_proposals(input, asked_keys, scope, me, bound, after)
 

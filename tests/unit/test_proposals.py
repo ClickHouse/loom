@@ -736,18 +736,16 @@ async def test_a_proposal_read_waits_for_committed_rows(monkeypatch, count_only,
     from server.core.ch import sequential_reads_active
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app import proposals_ops
-    from server.memory.app.search import pg_validation
-    from server.memory.store import pg_memory
 
     calls = []
 
-    async def admit(org, namespaces, *, owed):
-        calls.append((org, namespaces, owed))
+    async def admit(org, namespace):
+        calls.append((org, namespace))
         return sequential
 
     class CheckingCH(_CountingCH):
         async def query_all(self, *args, **kwargs):
-            assert calls == [("o", ["n"], pg_memory.MEMORY_ROW)]
+            assert calls == [("o", "n")]
             assert sequential_reads_active() == sequential
             return await super().query_all(*args, **kwargs)
 
@@ -755,7 +753,7 @@ async def test_a_proposal_read_waits_for_committed_rows(monkeypatch, count_only,
         return pp.ProposalPolicy()
 
     ch = CheckingCH()
-    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(proposals_ops, "_admit_proposals", admit)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
     monkeypatch.setattr(p, "policy_for", policy)
     await proposals_ops.handle_memory_proposals(
@@ -766,25 +764,25 @@ async def test_a_proposal_read_waits_for_committed_rows(monkeypatch, count_only,
 
 @pytest.mark.parametrize("count_only", [True, False])
 async def test_parked_memory_rows_prevent_a_stale_queue(monkeypatch, count_only):
-    from server.core import pg
+    from server.core import pg, unconfirmed
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app import proposals_ops
     from server.memory.app.pg_admission import ProjectionBehindError
-    from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
     ch = _CountingCH()
 
-    async def admit(org, namespaces, *, owed):
-        return True
+    async def listing():
+        return None
 
-    async def parked(org, namespaces, owed, kind):
-        assert (org, namespaces, owed, kind) == ("o", ["n"], pg_memory.MEMORY_ROW, "history")
-        return True
+    async def barrier(org, namespaces, owed, *, parked, marked):
+        assert (org, namespaces, owed, parked) == ("o", ["n"], pg_memory.MEMORY_ROW, "history")
+        assert not marked
+        return pg_memory.Barrier({}, parked=True)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_validation, "admit", admit)
-    monkeypatch.setattr(pg_memory, "parked_in", parked)
+    monkeypatch.setattr(unconfirmed, "listing", listing)
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
     with pytest.raises(ProjectionBehindError, match="parked"):
         await proposals_ops.handle_memory_proposals(

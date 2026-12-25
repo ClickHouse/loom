@@ -1399,7 +1399,9 @@ Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no l
 for the lanes, at most a lane pass and an insert after the write.
 A proposal list or count must also see a rejection or deletion that the lanes stopped
 trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery in the
-namespace still owes a memory row. Restore publication before reading the queue again.
+namespace still owes a memory row. The barrier checks parked and due deliveries in one
+snapshot. If it waits, it checks both again through the same generation. Releasing a
+delivery makes it due for publication. The queue still needs the published row.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 

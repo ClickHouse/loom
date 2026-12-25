@@ -879,7 +879,7 @@ async def test_run_total_is_absent_on_full_later_pages(count: int) -> None:
     assert call.await_count == (count + 199) // 200
 
 
-@pytest.mark.parametrize("state", ["match", "changed", "old", "truncated", "wrong key", "wrong id"])
+@pytest.mark.parametrize("state", ["match", "changed", "old", "wrong key", "wrong id"])
 async def test_a_structured_proposal_matches_the_full_revision(state: str) -> None:
     listed: dict[str, Any] = {
         "memory_id": "a",
@@ -909,8 +909,6 @@ async def test_a_structured_proposal_matches_the_full_revision(state: str) -> No
         full["memory_key"] = "changed"
     if state == "wrong id":
         full["memory_id"] = "changed"
-    if state == "truncated":
-        full["value_truncated"] = True
     agent = SimpleNamespace(
         namespace="pricing", call=AsyncMock(side_effect=[{"proposals": [listed]}, full])
     )

@@ -9777,6 +9777,85 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
     assert got["results"]["shared"]["value"] == "b's note", got
 
 
+@pytest.mark.usefixtures("process_ch")
+@pytest.mark.parametrize("at_snapshot", [True, False])
+async def test_releasing_a_delivery_does_not_publish_it_to_the_queue(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, at_snapshot: bool
+) -> None:
+    """An operator releases a delivery the queue saw parked, or one that parked
+    while the queue waited. No lane has published it in either case."""
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    await _commit(_written(org, ns, "review", "The rotation is weekly"))
+    barrier = pg_memory.barrier
+
+    async def park() -> None:
+        assert (
+            await own_pg.execute(
+                "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
+                "WHERE org = $1 AND namespace = $2 AND NOT settled",
+                org,
+                ns,
+            )
+            == "UPDATE 1"
+        )
+
+    async def snapshot(*args: Any, **kwargs: Any) -> pg_memory.Barrier:
+        seen = await barrier(*args, **kwargs)
+        assert await pg_memory.release_parked(org, ns) == 1
+        return seen
+
+    async def wait(*args: Any, **kwargs: Any) -> None:
+        await park()
+        assert await pg_memory.release_parked(org, ns) == 1
+
+    async def read(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("queue read before the released delivery was published")
+
+    if at_snapshot:
+        await park()
+        monkeypatch.setattr(pg_memory, "barrier", snapshot)
+    else:
+        monkeypatch.setattr(pg_validation, "wait_searchable", wait)
+    monkeypatch.setattr(proposals_ops, "_read_proposals", read)
+    with pytest.raises(ProjectionBehindError):
+        await proposals_ops.handle_memory_proposals(
+            MemoryProposalsInput(org=org, namespace=ns, count_only=at_snapshot)
+        )
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_the_proposal_queue_waits_only_for_the_generation_it_read(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import proposals_ops
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    await _commit(_written(org, ns, "review", "A rotation"))
+
+    async def publish(org: str, namespace: str, through: int, **kwargs: Any) -> None:
+        # Complete the first delivery. A different writer commits before the queue reads.
+        await own_pg.execute(
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 AND seq <= $3",
+            org,
+            namespace,
+            through,
+        )
+        await _commit(_written(org, namespace, "next", "A later change"))
+
+    monkeypatch.setattr(pg_validation, "wait_searchable", publish)
+    assert await proposals_ops._admit_proposals(org, ns)
+    newest = await pg_memory.generation(org, ns)
+    assert await pg_memory.search_backlog(org, ns, newest, pg_memory.MEMORY_ROW)
+
+
 async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
     call: Any, pg_conn: Any, org: str
 ) -> None:

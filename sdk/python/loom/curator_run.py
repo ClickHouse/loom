@@ -258,7 +258,6 @@ async def _proposals(agent: Any, now: datetime, notes: list[str]) -> list[Row]:
             or row.get("namespace") != agent.namespace
             or not _shared(row)
             or not row.get("content_sha256")
-            or row.get("value_truncated")
             or row.get("memory_id") != p["memory_id"]
             or row.get("memory_key") != p["memory_key"]
             # Listing hashes cover storage. A full read can omit null fields or
