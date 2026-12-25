@@ -23,7 +23,7 @@ from bench import baseline_replay
 from bench import beir_knowledge as bk
 from bench.judge_configs import fingerprint_of
 from server.tracker.domain.test_signal import wilson_lower
-from tests.unit.judged_fake import BODY, HEALTH, Judge, by_suffix, serve_judged
+from tests.unit.judged_fake import BODY, EDITED, HEALTH, Judge, by_suffix, serve_judged
 from tests.unit.parity_fake import FIXTURES, TOKENS, ParityServer
 
 BASE = "http://loom.example.test"
@@ -145,6 +145,12 @@ def test_judged_flags_refuse_before_any_request(
     ):
         assert judged(out, *extra) == 2
         assert line in capsys.readouterr().err
+    # A server address the replay refuses is refused before its health is asked, unprinted.
+    sent = len(srv.requests)
+    assert judged(out, "--server", "https://user:secret@loom.example.test") == 2
+    err = capsys.readouterr().err
+    assert err.startswith("parity: the server: ") and "secret" not in err
+    assert len(srv.requests) == sent
     assert baseline_replay.main(argv(out, "--from-judged", str(missing))) == 2
     assert f"--from-judged {missing}: " in capsys.readouterr().err
     serve_judged(srv, {**HEALTH, "embedding_model": "fake-embed"})
@@ -230,6 +236,10 @@ def test_the_pool_is_the_union_by_link(srv: ParityServer, judge: Judge, tmp_path
         assert (body["known_as_of"], body["consumer"]) == (stamp, replay.CONSUMER), body
     graded = {(r["query_id"], r["link"].removeprefix(LINK)) for r in rows(out / "judged.jsonl")}
     assert ("s2", "s2-x") in graded and ("s2", "s2-c") not in graded
+    # A document edited since its query's time is judged on the passages of that time.
+    assert ("s1", EDITED.removeprefix("doc:")) in graded
+    [doc] = [u.split("Document:\n", 1)[1] for _, u in judge.requests if f"\n{EDITED}." in u]
+    assert doc == f"{EDITED}. The acme handbook\n\nkeeps this page current."
     [row] = report(out)["judged"]["pool"]
     assert row == {
         "class": "semantic",
@@ -242,6 +252,35 @@ def test_the_pool_is_the_union_by_link(srv: ParityServer, judge: Judge, tmp_path
         "no_relevant": 0,
         "broken": 0,
     }
+
+
+def test_labels_that_share_a_token_read_each_document_once(srv: ParityServer) -> None:
+    recording = read_recording(RECORDING)
+    result = asyncio.run(
+        replay.replay(
+            recording,
+            read_id_map(FIXTURES / "idmap.csv"),
+            base_url=BASE,
+            tokens={"bot": TOKENS["BOT_TOKEN"], "person": TOKENS["PERSON_TOKEN"]},
+            default_token=None,
+            options=replay.ReplayOptions(k=3, classes=frozenset({"semantic"})),
+        )
+    )
+    shared = {"bot": TOKENS["BOT_TOKEN"], "person": TOKENS["BOT_TOKEN"]}
+    replayed = replay.Replayed(recording, result, BASE, shared, TOKENS["DEFAULT_TOKEN"])
+    assert "viewer-token" not in repr(replayed)
+    # s1 replays as bot and s4 as person, both at one time: one read of the document.
+    queries = [q for q in recording.queries if q.query_id in ("s1", "s4")]
+    pools = {q.query_id: [bj.PoolItem(q.query_id, LINK, "doc:s1-a", "docs", 1, 1)] for q in queries}
+    sent = len(srv.requests)
+    texts = asyncio.run(bj.read_texts(replayed, queries, pools, "digest"))
+    assert texts == {"s1": {LINK: "doc:s1-a. " + BODY}, "s4": {LINK: "doc:s1-a. " + BODY}}
+    [(path, body, headers)] = srv.requests[sent:]
+    assert (path, body["source_uri"], headers["authorization"]) == (
+        "/v1/knowledge.get",
+        "doc:s1-a",
+        f"Bearer {TOKENS['BOT_TOKEN']}",
+    )
 
 
 def test_metrics_match_hand_computed_values(
@@ -334,6 +373,8 @@ def test_agreement_from_labels(
     assert row["exact_lower"] == round(wilson_lower(2, 4), 4)
     assert row["binary_lower"] == round(wilson_lower(3, 4), 4)
     assert row["confusion"] == {"0/0": 1, "1/0": 1, "2/1": 1, "2/2": 1}
+    none = bj.agreement("all", [])
+    assert [none[k] for k in ("exact", "exact_lower", "binary", "binary_lower")] == [None] * 4
     labels.write_text(json.dumps({"audit_id": "zz", "grade": 1, "labeler": "p"}) + "\n")
     with pytest.raises(replay.InputError, match="labels file names zz, which this seed did not"):
         bj.majority(bj.read_labels(labels), drawn)
@@ -428,9 +469,23 @@ def test_from_judged_reuses_and_checks_one_fingerprint(
     assert len(judge.requests) == sent
     first, second = report(out)["judged"], report(again)["judged"]
     assert {**first, "judge_model": ""} == second
+    # The judge the file names may be named again, and no other.
+    named = tmp_path / "named"
+    assert baseline_replay.main(argv(named, *extra, "--judge-model", MODEL)) == 0
+    assert report(named)["judged"] == first
+    other = fingerprint_of("baseline_judged", models=("acme-judge-small",))
+    capsys.readouterr()
+    assert baseline_replay.main(argv(named, *extra, "--judge-model", "acme-judge-small")) == 2
+    assert f"--judge-model acme-judge-small judges as {other}, not as {FP}" in (
+        capsys.readouterr().err
+    )
+    # The judgements of another replay: here one of other k, whose pool differs.
+    capsys.readouterr()
+    assert baseline_replay.main(argv(tmp_path / "k2", *extra, "--k", "2")) == 2
+    assert "is of another replay" in capsys.readouterr().err
+    assert not (tmp_path / "k2").exists()
     mixed = tmp_path / "mixed.jsonl"
     lines = (out / "judged.jsonl").read_text().splitlines()
-    other = fingerprint_of("baseline_judged", models=("acme-judge-small",))
     lines[0] = json.dumps({**json.loads(lines[0]), "judge": other})
     mixed.write_text("\n".join(lines) + "\n")
     capsys.readouterr()
@@ -455,7 +510,9 @@ def test_from_judged_reuses_and_checks_one_fingerprint(
         assert not (tmp_path / name).exists()
 
 
+@pytest.mark.parametrize("interrupt", [asyncio.CancelledError, KeyboardInterrupt])
 def test_an_interrupted_judged_phase_keeps_its_judgements_and_the_replays_report(
+    interrupt: type[BaseException],
     srv: ParityServer,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -466,14 +523,14 @@ def test_an_interrupted_judged_phase_keeps_its_judgements_and_the_replays_report
     def grade(address: str) -> int:
         asked.append(address)
         if len(asked) == 3:
-            raise asyncio.CancelledError  # an interrupt while the third grade is asked for
+            raise interrupt  # an interrupt while the third grade is asked for
         return by_suffix(address)
 
     Judge(grade).install(monkeypatch)
     out = tmp_path / "out"
     assert judged(out, "--judge-workers", "1") == 130
     *made, last = rows(out / "judged.jsonl")
-    assert last == {"stopped": True, "judge": FP}
+    assert last == {"stopped": True, "judge": FP, "replay": made[0]["replay"]}
     kept = {r["link"].removeprefix(LINK) for r in made}
     assert {a.removeprefix("doc:") for a in asked[:2]} <= kept
     assert asked[2].removeprefix("doc:") not in kept

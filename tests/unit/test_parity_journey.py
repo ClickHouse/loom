@@ -18,9 +18,9 @@ from loom.parity.recording import read_id_map, read_recording
 from bench import baseline_replay
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.judged_fake import Judge, serve_judged
+from tests.unit.knowledge_source_cli import answer_every_call, run_source
 from tests.unit.login_session import empty_home
 from tests.unit.parity_fake import FIXTURES, TOKENS, ParityServer
-from tests.unit.test_cli_knowledge_source import _answers, _run
 
 BASE = "http://loom.example.test"
 LOCATE = Path(__file__).parent / "fixtures" / "parity_journey" / "locate.json"
@@ -124,9 +124,9 @@ def test_parity_is_known_and_every_miss_explained_before_cutover(
     fixture = json.loads(LOCATE.read_text())
     validated = OPERATIONS_BY_NAME[fixture["op"]].output_model.model_validate(fixture["answer"])
     assert validated.model_dump(exclude_defaults=True) == fixture["answer"]
-    sent = _answers(monkeypatch, 200, fixture["answer"])
+    sent = answer_every_call(monkeypatch, 200, fixture["answer"])
     links = [f"{LINK}{b}" for b in MISSING]
-    assert _run(["locate", "--namespace", "docs", "--org", "acme", *links]) == 0
+    assert run_source(["locate", "--namespace", "docs", "--org", "acme", *links]) == 0
     assert sent[0]["entries"] == links
     lines = capsys.readouterr().out.splitlines()
     located: dict[str, tuple[str, str]] = {}

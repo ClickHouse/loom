@@ -11,10 +11,11 @@ on request: it spends one judge call per pooled document, two per compared query
    is unjudged: counted per system and never graded as irrelevant, which would reward the
    system that missed it for the other's broken link.
 2. Grade. The judge grades each pooled document's text, read with `knowledge.get` under
-   the query's principal's token at the query's time, 0, 1 or 2 against the query, at
-   temperature 0 and in sorted (query, link) order. Every grade goes to `--judged-out`
-   with the judge's fingerprint, also from a phase stopped part way; `--from-judged`
-   reads a whole phase's back instead of calling the judge.
+   the query's principal's token at the query's time (for a document edited since, the
+   passages of that time), 0, 1 or 2 against the query, at temperature 0 and in sorted
+   (query, link) order. Every grade goes to `--judged-out` with the judge's fingerprint
+   and the replay's identity, also from a phase stopped part way; `--from-judged` reads a
+   whole phase's back instead of calling the judge, for the same replay only.
 3. Audit. `--human-audit-share` of the pooled documents with text, drawn with `--seed`
    over the sorted pool, go to `--human-audit-out` without the judge's grades, so people
    grade them blind; `--human-audit-labels` reads their grades back, and the report gives
@@ -42,12 +43,11 @@ import contextlib
 import hashlib
 import json
 import math
-import os
 import random
 import re
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Container, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -59,7 +59,9 @@ try:
 except ModuleNotFoundError:  # `bench/judge_configs.py` imports this module with no SDK installed
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
     from loom.parity import replay
+from loom._address import server_shown
 from loom._files import write_atomic
+from loom.errors import LoomError
 from loom.parity.measures import mean, rounded
 from loom.parity.recording import RecordedQuery
 from loom.parity.thresholds import CLASSES
@@ -358,9 +360,9 @@ def agreement(scope: str, pairs: Sequence[tuple[int, int]]) -> dict[str, Any]:
         "scope": scope,
         "labelled": n,
         "exact": rounded(exact / n) if n else None,
-        "exact_lower": round(wilson_lower(exact, n), 4),
+        "exact_lower": round(wilson_lower(exact, n), 4) if n else None,
         "binary": rounded(binary / n) if n else None,
-        "binary_lower": round(wilson_lower(binary, n), 4),
+        "binary_lower": round(wilson_lower(binary, n), 4) if n else None,
         "confusion": dict(sorted(Counter(f"{j}/{p}" for j, p in pairs).items())),
     }
 
@@ -371,28 +373,22 @@ def _write_private(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
     write_atomic(path, text.encode(), mode=0o600)
 
 
-async def _health(base_url: str) -> dict[str, Any]:
-    url = f"{base_url.rstrip('/')}/v1/health"
+async def _health(server: str) -> dict[str, Any]:
+    """The server's `/v1/health`; `server` is checked (`checked_base_url`), so it holds no
+    `user:password@`."""
+    path = "/v1/health"
+    shown = f"{server_shown(server)}{path}"
     try:
         async with httpx.AsyncClient() as client:
-            r = await client.get(url, timeout=30)
+            r = await client.get(f"{server}{path}", timeout=30)
     except httpx.HTTPError as e:
         raise SystemExit(
-            f"parity: {url} was not answered ({type(e).__name__}): no judged run"
+            f"parity: {shown} was not answered ({type(e).__name__}): no judged run"
         ) from e
     if r.status_code != 200:
-        raise SystemExit(f"parity: {url} answered {r.status_code}: no judged run")
+        raise SystemExit(f"parity: {shown} answered {r.status_code}: no judged run")
     health: dict[str, Any] = r.json()
     return health
-
-
-def _require_writable(path: Path, flag: str) -> None:
-    """Refuse a file the phase could not write once it has judged, as the replay refuses
-    `--out`: its folder, or that folder's nearest parent that exists, is a directory this
-    process may write."""
-    held = next((p for p in path.parents if p.exists()), None)
-    if path.is_dir() or held is None or not held.is_dir() or not os.access(held, os.W_OK | os.X_OK):
-        raise replay.InputError(f"{flag} {path}: the file cannot be written there")
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,9 +407,14 @@ class Prepared:
 
 def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
     """The phase's inputs, checked before any query or judge call: `SystemExit` with the
-    line for a stand-in embedder or judge, `replay.InputError` for a file the phase could
-    not read or write."""
-    measured = run_metadata(asyncio.run(_health(base_url)))
+    line for a stand-in embedder or judge, `replay.InputError` for a server address the
+    replay would refuse, a file the phase could not read or write, or a `--judge-model`
+    that is not the judge of `--from-judged`."""
+    try:
+        server = checked_base_url(base_url)
+    except LoomError as e:  # the replay's refusal, before anything is sent
+        raise replay.InputError(f"the server: {e}") from e
+    measured = run_metadata(asyncio.run(_health(server)))
     require_real_embedder(measured)
     if args.judge_model:
         judges.require_real_judge(args.judge_model)
@@ -430,8 +431,9 @@ def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
             ("--judged-out", args.judged_out),
             ("--human-audit-out", args.human_audit_out),
         ):
-            if path is not None:
-                _require_writable(path, flag)
+            # A file the phase could not write once it has judged, as the replay refuses `--out`.
+            if path is not None and (path.is_dir() or not replay.writable_folder(path.parent)):
+                raise replay.InputError(f"{flag} {path}: the file cannot be written there")
     try:
         fp = (
             _gate.rows_fingerprint(reused, source=str(args.from_judged))
@@ -447,6 +449,14 @@ def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
         )
     except ValueError as e:  # a mixed fingerprint, or a trust file that cannot be read
         raise replay.InputError(str(e)) from e
+    if args.from_judged and args.judge_model:
+        # The report names the model beside the file's fingerprint: they must agree.
+        named = fingerprint_of(FINGERPRINT_NAME, models=(args.judge_model,))
+        if named != fp:
+            raise replay.InputError(
+                f"--judge-model {args.judge_model} judges as {named}, not as {fp}, which "
+                f"--from-judged {args.from_judged} names"
+            )
     votes = read_labels(args.human_audit_labels) if args.human_audit_labels else []
     return Prepared(measured, ctx, reused, votes)
 
@@ -456,80 +466,102 @@ def judge_client() -> httpx.AsyncClient:
     return httpx.AsyncClient()
 
 
-async def _gathered[T](work: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
-    """Each coroutine's result, in order; the first failure cancels the rest and is raised,
-    so no request outlives the clients it was sent through."""
-    tasks = [asyncio.ensure_future(w) for w in work]
-    try:
-        return await asyncio.gather(*tasks)
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+# The replay's inputs that choose the queries, the documents Loom holds and the time each
+# is read at: a judged file is read back only by a replay of the same ones.
+REPLAY_INPUTS = ("recording_sha256", "map_sha256", "k", "classes", "as_of", "sample", "seed")
+
+
+def replay_id(inputs: Mapping[str, Any], pools: Mapping[str, Sequence[PoolItem]]) -> str:
+    """What a judged file is of: the replay's inputs and every document it pooled, so
+    `--from-judged` refuses the file of another replay, or of one Loom answered otherwise,
+    in place of counting the documents it never judged as unjudged."""
+    key = {
+        "inputs": {name: inputs[name] for name in REPLAY_INPUTS},
+        "pool": [
+            [i.query_id, i.link, i.address, i.namespace]
+            for qid in sorted(pools)
+            for i in pools[qid]
+        ],
+    }
+    return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def _text(answer: Mapping[str, Any]) -> str:
+    """A found document's text: its content, or for one edited since the time asked
+    (`as_recorded: identified`) the passages of that time, in document order."""
+    content = answer.get("content")
+    if content is None and isinstance(passages := answer.get("passages"), list):
+        content = "\n\n".join(str(p.get("content") or "") for p in passages if isinstance(p, dict))
+    return str(content or "")
 
 
 class _Texts:
     """The text of each pooled document Loom holds, read under its query's principal's
-    token at the query's time, once per token, namespace, address and time."""
+    token at the query's time. Labels that share a token read through the first of them in
+    sorted order, so each token reads a document once per namespace and time."""
 
-    def __init__(self, replayed: replay.Replayed, stack: contextlib.AsyncExitStack) -> None:
-        self.replayed = replayed
-        self.stack = stack
-        self.server = checked_base_url(replayed.server)  # the replay checked it
-        inputs = replayed.result.inputs
-        key = f"{inputs['recording_sha256']}|{inputs['map_sha256']}|judged"
-        self.digest = hashlib.sha256(key.encode()).hexdigest()
+    def __init__(
+        self,
+        replayed: replay.Replayed,
+        labels: Iterable[str],
+        digest: str,
+        stack: contextlib.AsyncExitStack,
+    ) -> None:
+        server = checked_base_url(replayed.server)  # the replay checked it
+        self.digest = digest
+        self.readers: dict[str, str] = {}
         self.transports: dict[str, Transport] = {}
-        self.limit = asyncio.Semaphore(replay.IN_FLIGHT)
-
-    def transport(self, label: str) -> Transport:
-        r = self.replayed
-        token = replay.token_for(label, r.tokens, r.default_token)
-        if token not in self.transports:
-            self.transports[token] = Transport(self.server, token, consumer=replay.CONSUMER)
-            self.stack.push_async_callback(self.transports[token].close)
-        return self.transports[token]
+        first: dict[str, str] = {}
+        for label in sorted(labels):
+            token = replay.token_for(label, replayed.tokens, replayed.default_token)
+            reader = self.readers[label] = first.setdefault(token, label)
+            if reader == label:
+                self.transports[label] = Transport(server, token, consumer=replay.CONSUMER)
+                stack.push_async_callback(self.transports[label].close)
 
     async def read(
-        self, label: str, namespace: str, address: str, as_of: str, query_id: str
+        self, reader: str, namespace: str, address: str, as_of: str, query_id: str
     ) -> str:
         """The text's first JUDGE_DOC_CHARS characters; '' when Loom holds none. A read at a
         past time answers the whole text: it takes no `chars`, so it has no next page."""
         body = {"namespace": namespace, "source_uri": address, "known_as_of": as_of}
         key = f"{namespace}|{address}|{as_of}"
-        rid = replay.request_id(self.digest, "judged-get", label, key)
-        async with self.limit:
-            transport = self.transport(label)
-            answer, _ = await replay.call(transport, label, "knowledge.get", body, rid, query_id)
+        rid = replay.request_id(self.digest, "judged-get", reader, key)
+        transport = self.transports[reader]
+        answer, _ = await replay.call(transport, reader, "knowledge.get", body, rid, query_id)
         if not answer or answer.get("found") is not True:
             return ""
-        return str(answer.get("content") or "")[:JUDGE_DOC_CHARS]
+        return _text(answer)[:JUDGE_DOC_CHARS]
 
 
 async def read_texts(
-    replayed: replay.Replayed, queries: Sequence[RecordedQuery], pools: Mapping[str, list[PoolItem]]
+    replayed: replay.Replayed,
+    queries: Sequence[RecordedQuery],
+    pools: Mapping[str, list[PoolItem]],
+    digest: str,
 ) -> dict[str, dict[str, str]]:
     """Query id -> link -> the text the judge reads, for each pooled document Loom holds."""
     options = replayed.result.options
-    wanted: dict[tuple[str, str, str, str], list[tuple[str, str]]] = defaultdict(list)
-    for q in queries:
-        for item in pools[q.query_id]:
-            if item.address:
-                key = (
-                    replay.label_of(q),
-                    item.namespace,
-                    item.address,
-                    replay.known_as_of(q, options),
-                )
-                wanted[key].append((q.query_id, item.link))
-    keys = sorted(wanted)
     async with contextlib.AsyncExitStack() as stack:
-        texts = _Texts(replayed, stack)
-        read = await _gathered([texts.read(*k, wanted[k][0][0]) for k in keys])
+        texts = _Texts(replayed, {replay.label_of(q) for q in queries}, digest, stack)
+        wanted: defaultdict[tuple[str, str, str, str], list[tuple[str, str]]] = defaultdict(list)
+        for q in queries:
+            reader = texts.readers[replay.label_of(q)]
+            as_of = replay.known_as_of(q, options)
+            for item in pools[q.query_id]:
+                if item.address:
+                    key = (reader, item.namespace, item.address, as_of)
+                    wanted[key].append((q.query_id, item.link))
+        read: dict[tuple[str, str, str, str], str] = {}
+
+        async def fetch(_: int, key: tuple[str, str, str, str]) -> None:
+            read[key] = await texts.read(*key, wanted[key][0][0])
+
+        await replay.each(sorted(wanted), fetch)
     by_query: defaultdict[str, dict[str, str]] = defaultdict(dict)
-    for k, text in zip(keys, read, strict=True):
+    for key, text in read.items():
         if text:
-            for qid, link in wanted[k]:
+            for qid, link in wanted[key]:
                 by_query[qid][link] = text
     return by_query
 
@@ -556,14 +588,16 @@ async def judge(
     queries: Sequence[RecordedQuery],
     pools: Mapping[str, list[PoolItem]],
     fp: str,
+    of: str,
 ) -> _Judged:
     """Grade every pooled document with text and, with `--pairwise`, compare each query's
-    lists in both orders. Every judgement made goes to `--judged-out`, also when the phase
-    stops before the last one, since each was paid for; the file of a stopped phase ends in
-    a `stopped` row, which `--from-judged` refuses."""
+    lists in both orders. Every judgement made goes to `--judged-out` with the judge's
+    fingerprint and `of`, the replay's (`replay_id`), also when the phase stops before the
+    last one, since each was paid for; the file of a stopped phase ends in a `stopped` row,
+    which `--from-judged` refuses."""
     model = args.judge_model
-    texts = await read_texts(replayed, queries, pools)
-    limit = asyncio.Semaphore(args.judge_workers)
+    workers = args.judge_workers
+    texts = await read_texts(replayed, queries, pools, of)
     by_id = {q.query_id: q for q in queries}
     graded: dict[tuple[str, str], tuple[int | None, str]] = {}
     orders: Orders = {}
@@ -571,42 +605,38 @@ async def judge(
     try:
         async with judge_client() as client:
 
-            async def grade(qid: str, link: str) -> None:
-                async with limit:
-                    graded[qid, link] = await grade_one(
-                        client, model, by_id[qid].query, texts[qid][link]
-                    )
+            async def grade(_: int, pair: tuple[str, str]) -> None:
+                qid, link = pair
+                graded[pair] = await grade_one(client, model, by_id[qid].query, texts[qid][link])
 
-            await _gathered(
-                [grade(qid, link) for qid in sorted(texts) for link in sorted(texts[qid])]
-            )
+            pairs = [(qid, link) for qid in sorted(texts) for link in sorted(texts[qid])]
+            await replay.each(pairs, grade, workers)
             if args.pairwise:
-
-                async def compared(q: RecordedQuery, base: str, loom: str) -> None:
-                    async with limit:
-                        pair = await compare(client, model, q.query, base, loom)
-                    orders.update(zip(((q.query_id, o) for o in ORDERS), pair, strict=True))
-
-                lists = []
+                lists: list[tuple[RecordedQuery, str, str]] = []
                 for q in queries:
                     docs = texts.get(q.query_id, {})
                     base, loom = _sides(pools[q.query_id], docs)
                     if base and loom:
-                        lists.append(compared(q, render(base, docs), render(loom, docs)))
-                await _gathered(lists)
+                        lists.append((q, render(base, docs), render(loom, docs)))
+
+                async def compared(_: int, shown: tuple[RecordedQuery, str, str]) -> None:
+                    q, base, loom = shown
+                    pair = await compare(client, model, q.query, base, loom)
+                    orders.update(zip(((q.query_id, o) for o in ORDERS), pair, strict=True))
+
+                await replay.each(lists, compared, workers)
         stopped = False
     finally:
         rows: list[dict[str, Any]] = [
-            {"query_id": qid, "link": link, "grade": g, "error": err, "judge": fp}
+            {"query_id": qid, "link": link, "grade": g, "error": err}
             for (qid, link), (g, err) in sorted(graded.items())
         ]
         rows += [
-            {"query_id": qid, "order": o, "better": orders[qid, o], "judge": fp}
-            for qid, o in sorted(orders)
+            {"query_id": qid, "order": o, "better": orders[qid, o]} for qid, o in sorted(orders)
         ]
         if stopped:
-            rows.append({"stopped": True, "judge": fp})
-        _write_private(_judged_out(args), rows)
+            rows.append({"stopped": True})
+        _write_private(_judged_out(args), ({**row, "judge": fp, "replay": of} for row in rows))
     return _Judged({key: g for key, (g, _) in graded.items()}, orders)
 
 
@@ -615,9 +645,17 @@ def reuse(
     path: Path,
     pools: Mapping[str, list[PoolItem]],
     *,
+    of: str,
     pairwise: bool,
 ) -> _Judged:
-    """The judgements an earlier `--judge` run of the same replay wrote to `path`."""
+    """The judgements an earlier `--judge` run of the same replay, `of` (`replay_id`),
+    wrote to `path`."""
+    if any(row.get("replay") != of for row in rows):
+        raise replay.InputError(
+            f"--from-judged {path} is of another replay: the recording, the map, --k, "
+            "--classes, --as-of, --sample, --seed or the pooled documents differ; judge again "
+            "with --judge"
+        )
     pooled = {(qid, i.link) for qid, items in pools.items() for i in items}
     grades: Grades = {}
     orders: Orders = {}
@@ -888,10 +926,11 @@ async def run(
     queries = [q for q in replayed.recording.queries if q.query_id in result.ranked]
     pools = {q.query_id: pool(q.query_id, result.ranked[q.query_id]) for q in queries}
     fp = prepared.judge.fingerprint
+    of = replay_id(result.inputs, pools)
     if args.from_judged:
-        judged = reuse(prepared.reused, args.from_judged, pools, pairwise=args.pairwise)
+        judged = reuse(prepared.reused, args.from_judged, pools, of=of, pairwise=args.pairwise)
     else:
-        judged = await judge(args, replayed, queries, pools, fp)
+        judged = await judge(args, replayed, queries, pools, fp, of)
     drawn, labels = _audit(args, queries, pools, judged.grades, prepared.votes)
     gold: _gate.GoldProvenance | None = (
         "person_verified" if drawn and len(labels) == len(drawn) else None

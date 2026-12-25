@@ -4,8 +4,10 @@ it, and a judge model that answers from a script.
 `serve_judged` sets a `ParityServer`'s override: `/v1/health` answers a server with a real
 embedder, and a `knowledge.get` of a document the token holds in the namespace (the answers
 file's found addresses, and the addresses only its searches name) answers found, with the
-document's text. `Judge` answers on the chat completions wire and keeps every request it was
-sent; `install` routes the judged phase's judge client to it.
+document's text; `EDITED`, edited since its query's time, answers as a read at a past time
+does, with no content and the passages of that time. `Judge` answers on the chat
+completions wire and keeps every request it was sent; `install` routes the judged phase's
+judge client to it.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ HEALTH = {
 }
 # A sentence every document's text holds, which no report may.
 BODY = "The acme handbook keeps this page current."
+# A document edited since its query's time: its read answers the passages of then.
+EDITED = "doc:s1-b"
 
 Grader = Callable[[str], int | str | None]
 Chooser = Callable[[str, str], str | None]
@@ -74,6 +78,13 @@ def serve_judged(srv: ParityServer, health: dict[str, Any] = HEALTH) -> None:
                 "content": text_of(uri),
                 "history_coverage": COVERAGE,
             }
+            if uri == EDITED:
+                first, second = text_of(uri).split(" keeps ")
+                passages = [
+                    {"chunk_idx": 0, "content": first, "doc_version": 1},
+                    {"chunk_idx": 1, "content": f"keeps {second}", "doc_version": 1},
+                ]
+                answer |= {"content": None, "as_recorded": "identified", "passages": passages}
             return httpx.Response(200, json=answer)
         return None
 

@@ -20,6 +20,8 @@ from server.core.hashing import sha256_text
 from server.knowledge.domain import sources as source_domain
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
+from tests.unit.knowledge_source_cli import answer_every_call as _answers
+from tests.unit.knowledge_source_cli import run_source as _run
 from tests.unit.login_session import empty_home, jwt, sign_in
 
 LINK = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp"
@@ -355,14 +357,6 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     assert "access" in err and "run the assignment again" not in err
 
 
-def _run(argv: list[str]) -> int:
-    """The exit status of `loom knowledge source <argv>`, as the parser dispatches it."""
-    parser = argparse.ArgumentParser()
-    cli.register_knowledge_source_cli(parser.add_subparsers())
-    args = parser.parse_args(["source", *argv, "--server-url", "http://x", "--token", "t"])
-    return int(args.func(args))
-
-
 def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
     tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -454,22 +448,6 @@ def test_exclude_sends_each_address_and_remove_lets_them_back(
         _run(named)
     assert refused.value.code == 2 and len(calls) == 2
     assert "--id" in capsys.readouterr().err
-
-
-def _answers(
-    monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """Every call answers `answer`; what each sent is returned."""
-    sent: list[dict[str, Any]] = []
-
-    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
-        sent.append({"op": op, **body})
-        return status, answer
-
-    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
-    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
-    monkeypatch.setattr(cli, "post_op", post_op)
-    return sent
 
 
 SYNC_NOW = ["sync-now", "--namespace", "docs", "--org", "acme", "--name", "decks"]

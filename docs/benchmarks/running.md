@@ -2795,14 +2795,14 @@ baseline's per class. It spends one judge call per pooled document, and two per 
 query with `--pairwise`, so run it only when a paid run is asked for. `loom parity run`
 never runs it.
 
-| Step     | What it does                                                                                                                                                  |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pool     | per measured query, the union of each system's first k documents, one item per document: a hit joins an earlier one of its link, else of its address          |
-| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time  |
-| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades |
-| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking            |
-| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries                                                       |
-| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                            |
+| Step     | What it does                                                                                                                                                                                                         |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pool     | per measured query, the union of each system's first k documents, one item per document: a hit joins an earlier one of its link, else of its address                                                                 |
+| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time (the passages of that time for a document edited since) |
+| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades                                                        |
+| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking                                                                   |
+| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries                                                                                                              |
+| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                                                                                   |
 
 A document Loom holds no text of for the query's principal, such as an unmapped, excluded or
 missing one, is unjudged: the report counts it per system and never grades it 0, which would
@@ -2826,35 +2826,43 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
   --trust-snapshot trust_snapshot.json --gate
 ```
 
-The first step writes every judgement, with the judge's fingerprint, to `--judged-out`
-(default `<out>/judged.jsonl`), and the sample to `--human-audit-out` (default
-`<out>/audit.jsonl`): a line per drawn document with `audit_id`, `query_id`, the query,
-`address` and `link`. People grade each document as the judge does, a line per label:
-`{"audit_id", "grade", "labeler"}`, where `labeler` is a pseudonymous key of at most 128
-characters, which the report never prints. Several labels of one document take the
-majority, and a tie leaves it unlabelled. The same seed draws the same sample, and a label
-of a document it did not draw refuses the file. `--from-judged` calls no model; it refuses a
-file whose rows name two judge fingerprints, that judges a document the replay did not pool,
-or that compares a query in one order only under `--pairwise`. The report gives the judge's
-exact agreement with people and its agreement on whether a document helps at all (graded
-above 0), each with a Wilson lower bound, and the count of each pair of grades.
+The first step writes every judgement, with the judge's fingerprint and the replay's
+identity, to `--judged-out` (default `<out>/judged.jsonl`), and the sample to
+`--human-audit-out` (default `<out>/audit.jsonl`): a line per drawn document with
+`audit_id`, `query_id`, the query, `address` and `link`. People grade each document as the
+judge does, a line per label: `{"audit_id", "grade", "labeler"}`, where `labeler` is a
+pseudonymous key of at most 128 characters, which the report never prints. Several labels
+of one document take the majority, and a tie leaves it unlabelled. The same seed draws the
+same sample, and a label of a document it did not draw refuses the file.
+
+`--from-judged` calls no model. Once the replay has run, and before any report is written,
+it refuses a file of another replay (its recording, map, `--k`, `--classes`, `--as-of`,
+`--sample` or `--seed` differ, or Loom pooled other documents), one that judges a document
+the replay did not pool, and one that compares a query in one order only under
+`--pairwise`. With `--from-judged`, `--judge-model` may name only the judge the file's
+fingerprint is of, and the report then names it. The report gives the judge's exact
+agreement with people and its agreement on whether a document helps at all (graded above
+0), each with a Wilson lower bound, and the count of each pair of grades.
 
 An interrupt during the judged phase keeps every judgement already made in `--judged-out`,
 writes the report of phases 1 and 2 without the `judged` block, and exits 130. The file ends
 in a `stopped` row, and `--from-judged` refuses it: read back, the documents never graded
 would count as unjudged. Run `--judge` again for the whole pool.
 
-Each refusal comes before any query or judge call:
+Each of these refusals comes before any query or judge call:
 
-| Line                                                                      | Exit | When                                                                                                                                                                                                                                             |
-| ------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--judge needs --judge-model`                                             | 2    | `--judge` names no model                                                                                                                                                                                                                         |
-| `pass --judge to judge or --from-judged to reuse judgements, not both`    | 2    | both flags are given                                                                                                                                                                                                                             |
-| `embedding model '<model>' is unknown or fake: no numbers`                | 1    | the server's `/v1/health` names no embedder or a fake one                                                                                                                                                                                        |
-| `judge model '<model>' is unknown or fake: no judged numbers`             | 1    | the judge model starts with `fake`, `stub`, `mock` or `echo`                                                                                                                                                                                     |
-| `<flag> is read by the judged phase alone: pass --judge or --from-judged` | 2    | a judged-phase or gate flag without `--judge` or `--from-judged`                                                                                                                                                                                 |
-| `--judge-calibration does not apply: ...`                                 | 2    | `--judge-calibration` is given: nDCG and recall are graded scores, which take no calibration                                                                                                                                                     |
-| `<flag> <path>: ...`                                                      | 2    | a `--from-judged`, `--human-audit-labels`, `--trust-snapshot` or `--trust-thresholds` file cannot be read, a `--from-judged` file names two judges or ends in a `stopped` row, or a `--judged-out` or `--human-audit-out` file cannot be written |
+| Line                                                                       | Exit | When                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--judge needs --judge-model`                                              | 2    | `--judge` names no model                                                                                                                                                                                                                |
+| `pass --judge to judge or --from-judged to reuse judgements, not both`     | 2    | both flags are given                                                                                                                                                                                                                    |
+| `embedding model '<model>' is unknown or fake: no numbers`                 | 1    | the server's `/v1/health` names no embedder or a fake one                                                                                                                                                                               |
+| `judge model '<model>' is unknown or fake: no judged numbers`              | 1    | the judge model starts with `fake`, `stub`, `mock` or `echo`                                                                                                                                                                            |
+| `<flag> is read by the judged phase alone: pass --judge or --from-judged`  | 2    | a judged-phase or gate flag without `--judge` or `--from-judged`                                                                                                                                                                        |
+| `--judge-calibration does not apply: ...`                                  | 2    | `--judge-calibration` is given: nDCG and recall are graded scores, which take no calibration                                                                                                                                            |
+| `the server: ...`                                                          | 2    | `--server` or `LOOM_BASE_URL` is no http(s) URL with a host, or holds `user:password@`: nothing is sent to it                                                                                                                           |
+| `<flag> <path> ...`                                                        | 2    | a `--from-judged` or `--human-audit-labels` file cannot be read or holds a line that is not a label or a JSON object, a `--from-judged` file ends in a `stopped` row, or a `--judged-out` or `--human-audit-out` file cannot be written |
+| `<path>: ...`                                                              | 2    | a `--trust-snapshot` or `--trust-thresholds` file cannot be read, or the rows of a `--from-judged` file name two judges                                                                                                                 |
+| `--judge-model <model> judges as <fingerprint>, not as <fingerprint>, ...` | 2    | `--judge-model` with `--from-judged` names another judge than the file's                                                                                                                                                                |
 
 `--gate` before people graded the whole sample still writes the report, then exits 1 with
 this line:

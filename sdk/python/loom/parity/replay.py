@@ -249,8 +249,9 @@ class Replayed:
     recording: Recording
     result: ReplayResult
     server: str
-    tokens: Mapping[str, str]
-    default_token: str | None
+    # Viewer tokens: no repr prints them.
+    tokens: Mapping[str, str] = field(repr=False)
+    default_token: str | None = field(repr=False)
 
 
 # A phase run after a complete replay, before its report is written: the block the report
@@ -415,10 +416,12 @@ def _interleave(lists: Sequence[Sequence[_Doc]]) -> list[_Doc]:
     return merged
 
 
-async def _each(items: Sequence[T], work: Callable[[int, T], Awaitable[None]]) -> None:
-    """`work(index, item)` for every item, by IN_FLIGHT workers. Each worker sends one
-    request at a time, so at most IN_FLIGHT are in flight; the first failure cancels the
-    rest and is raised."""
+async def each(
+    items: Sequence[T], work: Callable[[int, T], Awaitable[None]], workers: int = IN_FLIGHT
+) -> None:
+    """`work(index, item)` for every item in order, by `workers` workers. Each worker sends
+    one request at a time, so at most `workers` are in flight; the first failure cancels
+    the rest and is raised, an interrupt in one as `_Interrupted`."""
     queue = iter(enumerate(items))
 
     async def worker() -> None:
@@ -428,7 +431,7 @@ async def _each(items: Sequence[T], work: Callable[[int, T], Awaitable[None]]) -
         except KeyboardInterrupt as e:
             raise _Interrupted from e
 
-    tasks = [asyncio.ensure_future(worker()) for _ in range(IN_FLIGHT)]
+    tasks = [asyncio.ensure_future(worker()) for _ in range(workers)]
     try:
         await asyncio.gather(*tasks)
     finally:
@@ -782,14 +785,14 @@ class _Run:
         without it, either propagates, an interrupt as `KeyboardInterrupt`."""
         phase = 1
         try:
-            await _each(selected, self._counted("phase 1", "queries", len(selected), self.cover))
+            await each(selected, self._counted("phase 1", "queries", len(selected), self.cover))
             logger.info("phase 1: %d queries, %d reads", len(selected), len(self.reads))
             phase = 2
-            await _each(selected, self._counted("phase 2", "queries", len(selected), self.retrieve))
+            await each(selected, self._counted("phase 2", "queries", len(selected), self.retrieve))
             logger.info("phase 2: %d queries", len(selected))
             if checks:
                 self.served = await self._served(checks)
-                await _each(checks, self._counted("checks", "checks", len(checks), self.check))
+                await each(checks, self._counted("checks", "checks", len(checks), self.check))
                 logger.info("checks: %d", len(checks))
         except _Interrupted as e:
             if not partial:
@@ -1092,12 +1095,17 @@ def tokens_from(specs: Sequence[str], environ: Mapping[str, str]) -> dict[str, s
     return tokens
 
 
+def writable_folder(folder: Path) -> bool:
+    """Whether files can be written in `folder`: it, or its nearest parent that exists, is
+    a directory this process may write. Nothing is created yet, so a refused run leaves no
+    folder."""
+    held = next((p for p in (folder, *folder.parents) if p.exists()), None)
+    return held is not None and held.is_dir() and os.access(held, os.W_OK | os.X_OK)
+
+
 def _writable(out: Path) -> Path:
-    """`out`, refused unless the report can be written there: the folder, or its nearest
-    parent that exists, is a directory this process may write. Nothing is created yet, so
-    a refused run leaves no folder."""
-    held = next((p for p in (out, *out.parents) if p.exists()), None)
-    if held is None or not held.is_dir() or not os.access(held, os.W_OK | os.X_OK):
+    """`out`, refused unless the report can be written there (`writable_folder`)."""
+    if not writable_folder(out):
         raise InputError(f"--out {out}: the report cannot be written there")
     return out
 
@@ -1146,7 +1154,7 @@ async def run(
                 result.judged, failed = await after(
                     Replayed(recording, result, base_url, tokens, default)
                 )
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, _Interrupted):
                 # The phases before it finished, so their report is written in its place.
                 if (task := asyncio.current_task()) is not None:
                     task.uncancel()
