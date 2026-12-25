@@ -588,6 +588,35 @@ def test_a_named_kind_that_is_not_a_memory_row_lists_its_entries(
     ]
 
 
+def test_an_owner_who_left_prints_the_count_of_open_decisions_in_place_of_a_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the entry of an owner who left prints its state, not its count, or
+    when an entry of another kind prints a count."""
+    entries = [
+        WorklistEntry(
+            kind="decision_owner_inactive",
+            target_kind="memory",
+            target_key="",
+            agent="-",
+            ref="",
+            revision=None,
+            state="open",
+            label="Ann Lee",
+            waiting_since=AT,
+            open_count=3,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "decision_owner_inactive")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-3:] == [
+        "decision_owner_inactive: 1 of 1 listed",
+        "  -  Ann Lee  3 open  memory -  waiting 3d",
+        "",
+    ]
+
+
 def test_json_prints_the_operations_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

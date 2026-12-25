@@ -13259,6 +13259,19 @@ in ClickHouse as before.
      with several sources acts on that decision as on one with a single source.
      `tests/integration/test_mixed_version_decision_lineage.py` checks the gate and an
      older rewrite; the mixed-version gate does not check this rule.
+606. **`namespace.worklist` lists the open decisions whose owner left, and takes up to 64
+     kinds** (no migration). N lists the kind `decision_owner_inactive` after
+     `discussion_decision`, to a writer, with each entry's count in `open_count`, which no
+     other kind's entry sends. N-1 names the kind in `unknown_kinds` when asked for it,
+     which a client reads as nothing counted, and N-1's `loom worklist` prints an N entry
+     with its state and no count. N takes a `kinds` list of up to 64 names, where N-1
+     refuses one of more than 20 with 422 for the whole call: a client that names more
+     than 20 kinds, such as a count read of every Review queue kind past 20, ships only in
+     a release after this one, once no replica runs N-1. The gauge
+     `loom.decision.owners_inactive` and `memory_decision_owner_inactive_alert_days` store
+     nothing. **Rollback**: N-1 drops the kind and the gauge; nothing is stored.
+     `tests/unit/test_namespace_worklist.py` and `tests/unit/test_cli_worklist.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

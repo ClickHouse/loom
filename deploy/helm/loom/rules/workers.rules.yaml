@@ -97,3 +97,16 @@ groups:
           summary: "An audio or video job has waited over an hour while no transcriber answers"
           description: "The oldest job of the alert's format (audio or video) waiting for its transcript was queued over an hour ago, and no route the format can go to declares it. Check the format's route (its key in document_extractors_json, or the keys of its media types) and the transcriber's readiness. knowledge.formats reads the format's own key alone: it answers the format available null while that route cannot be read, and false while it does not declare the format or no such key is set; a route set by media type alone is read at its own /v1/capabilities. Jobs wait and are never dropped."
           runbook_url: __RUNBOOK_URL__#loomtranscriberqueueold
+      # The decision cascade's pass counts the open decisions whose owner's account was
+      # deactivated or removed longer than memory_decision_owner_inactive_alert_days ago:
+      # the server compares the time with the live setting, so the rule reads none.
+      - alert: LoomDecisionOwnersInactive
+        expr: max(loom_decision_owners_inactive{job="__JOB__"}) > 0
+        for: 1h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Open decisions have had an owner who left for longer than the alert days"
+          description: "{{ $value }} open decisions have had an owner whose account was deactivated or removed for longer than memory_decision_owner_inactive_alert_days. The worklist kind decision_owner_inactive of each namespace names the person and counts the decisions; record each one again with its new owner through decision.record."
+          runbook_url: __RUNBOOK_URL__#loomdecisionownersinactive

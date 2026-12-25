@@ -1691,6 +1691,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS` | `int` | `24000` | live | Characters one extraction read takes: a shorter document is read whole, a longer one in windows of whole sections. Sized so a dense window's reply fits the decision_extract cap. |
 | `LOOM_MEMORY_DECISION_EXTRACT_RESTATEMENT_TOP_K` | `int` | `20` | live | Closest decision keys a candidate is checked against for a pinned or attested restatement under another key (cosine only); the fetch caps at 500 rows. |
 | `LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES` | `int` | `50` | live | Sources a mined decision keeps unfolded: past it, the first and latest by said time stay and the earliest restating sources in between fold (their quotes emptied in place). |
+| `LOOM_MEMORY_DECISION_OWNER_INACTIVE_ALERT_DAYS` | `int` | `14` | live | Days an open decision's owner may have left (account deactivated or removed) before the decision counts toward the LoomDecisionOwnersInactive alert's gauge. |
 
 ### Fact-leg reads of memory_embeddings
 

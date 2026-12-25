@@ -66,7 +66,13 @@ from server.knowledge.app.worklist import (
 from server.memory.api.models_decision import DecisionReviewQueueInput
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_stewardship import StewardshipItem
-from server.memory.app import capture_review, definition_disputes, link_suggestions, stewardship
+from server.memory.app import (
+    capture_review,
+    decision_owners,
+    definition_disputes,
+    link_suggestions,
+    stewardship,
+)
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.provenance import acting_actor
@@ -80,6 +86,7 @@ from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     CHANNEL_PENDING_NOTICE,
+    DECISION_OWNER_INACTIVE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     EVIDENCE_CHANGED,
@@ -355,6 +362,7 @@ LISTERS: dict[str, Lister] = {
     CHANNEL_PENDING_NOTICE: channels_waiting,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
+    DECISION_OWNER_INACTIVE: decision_owners.owners_inactive,
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
@@ -381,6 +389,7 @@ ANY_CALLER: frozenset[str] = frozenset(
     {
         CHANNEL_PENDING_NOTICE,
         CURATOR_DRAFT_KIND,
+        DECISION_OWNER_INACTIVE,
         "definition_dispute",
         DISCUSSION_DECISION,
         DOCUMENT_DRAFT,

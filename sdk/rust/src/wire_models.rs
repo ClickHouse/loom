@@ -98513,6 +98513,8 @@ pub struct WorklistEntry {
     pub dependent_state: Option<WorklistEntryDependentState>,
     #[serde(default = "default_worklist_entry_open_drafts")]
     pub open_drafts: Option<Vec<NamespaceWorklistOutputOpenDraftOut>>,
+    #[serde(default = "default_worklist_entry_open_count")]
+    pub open_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136772,6 +136774,9 @@ fn default_namespace_worklist_output_open_draft_out_drafted_from(
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worklist_entry_open_drafts() -> Option<Vec<NamespaceWorklistOutputOpenDraftOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_open_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_worklist_output_entries() -> Vec<WorklistEntry> {

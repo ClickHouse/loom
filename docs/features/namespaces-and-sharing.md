@@ -1132,7 +1132,9 @@ The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
 recorded from a meeting or a chat that wait for a person to confirm them
-([below](#meeting-and-chat-decisions-in-the-worklist)), the `learning` kind the
+([below](#meeting-and-chat-decisions-in-the-worklist)), the `decision_owner_inactive`
+kind the open decisions whose owner's account was deactivated or removed
+([below](#decisions-whose-owner-left-in-the-worklist)), the `learning` kind the
 candidates a seeder proposed that wait for an admin's review
 ([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
@@ -1164,7 +1166,7 @@ rejects with `memory.suggestion_decide`
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, possibly stale terms,
 reports, stale
-verifications, reviews, meeting and chat decisions,
+verifications, reviews, meeting and chat decisions, decisions whose owner left,
 proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
 document drafts, suite drafts, channels waiting for their notice, questions, then
 corrections, so
@@ -1187,7 +1189,7 @@ dashboard, the Ask AI panel's starter "What waits for a decision here?" shows th
 as its [Worklist card](dashboard.md#ask-ai).
 
 `kinds` chooses which kinds are listed: omitted, the rows of every kind; an empty list,
-none; otherwise the kinds it names (at most 20 names). Without `count_only`, every kind
+none; otherwise the kinds it names (at most 64 names). Without `count_only`, every kind
 is counted either way, so `kinds: []` answers the totals alone. A name the server does
 not know is skipped and returned in `unknown_kinds`. `count_only: true` counts only the
 kinds `kinds` names and lists none, as a badge asks: the answer leaves out every other
@@ -1333,6 +1335,30 @@ confirms a decision, corrects it or marks it wrong (`settle_op: decision.review`
 `settle_role: writer`), and a person who took part in the conversation confirms it with
 read access. While a replica runs a build that reads no review record, the kind is in
 `not_listed` with `cause: unavailable` and `OVERLOADED`, as the op answers.
+
+#### Decisions whose owner left in the worklist
+
+The `decision_owner_inactive` kind lists the open decisions whose owner's account the
+identity provider deactivated or removed over SCIM: one entry per person and namespace,
+whatever the decisions' dates and whether a person confirmed them. A decision is open
+while it is served (not superseded, rejected, deleted or expired) and has no recorded
+outcome. An owner is matched by the person keys of its owner tags, never by a name. Each
+entry has `target_kind` `memory`, `target_key`, `ref` and `agent` empty or `-`, since it
+stands for several decisions, `state` `open`, in `label` the owner's name as the oldest
+decision's record quotes it, in `open_count` the person's open decisions and in
+`waiting_since` the oldest one's said time. `open_count` is absent from every other
+kind's entry. The kind's `total` counts the entries, one per person, and `capped` says
+that the directory held more deactivated people than one read takes (10,000).
+
+The kind is listed to a writer of the namespace, the role that settles it, so a reader
+below it is not shown who left. A writer records each decision again with its new owner
+(`settle_op: decision.record`, `settle_role: writer`), under the same category and
+scenario, and the entry's count drops at the next read. When the directory cannot be
+read the kind is in `not_listed` with `cause: unavailable`. After each `decision_cascade`
+pass, the gauge `loom.decision.owners_inactive` counts the open decisions whose owner
+left longer than `memory_decision_owner_inactive_alert_days` ago, and
+[`LoomDecisionOwnersInactive`](../operations/alerts.md#loomdecisionownersinactive) fires
+when it stays above 0 for an hour ([decision lineage](../architecture/decision-lineage.md#owners-who-left)).
 
 #### Disputed definitions in the worklist
 

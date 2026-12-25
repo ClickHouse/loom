@@ -6022,6 +6022,13 @@
           "type": "integer",
           "description": "Sources a mined decision keeps unfolded: past it, the first and latest by said time stay and the earliest restating sources in between fold (their quotes emptied in place)."
         },
+        "memory_decision_owner_inactive_alert_days": {
+          "default": 14,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days an open decision's owner may have left (account deactivated or removed) before the decision counts toward the LoomDecisionOwnersInactive alert's gauge."
+        },
         "memory_digest_listing_max_pages": {
           "default": 256,
           "minimum": 1,

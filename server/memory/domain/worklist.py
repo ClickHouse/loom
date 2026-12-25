@@ -53,6 +53,9 @@ DOCUMENT_DRAFT = "document_draft"
 # The kind of the meeting and chat decisions no person confirmed yet, listed as
 # `decision.review_queue` lists them by default.
 DISCUSSION_DECISION = "discussion_decision"
+# The kind of the open decisions whose owner's account was deactivated or removed
+# (`server.memory.app.decision_owners`): one entry a person and namespace.
+DECISION_OWNER_INACTIVE = "decision_owner_inactive"
 # The kind of the rows stored as a duplicate of another live row.
 DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
@@ -219,6 +222,20 @@ KINDS: tuple[Kind, ...] = (
         # Above the op's viewer role, which admits a participant for its own conversations.
         settle_role="writer",
         row=False,
+    ),
+    Kind(
+        kind=DECISION_OWNER_INACTIVE,
+        reason=(
+            "Open decisions whose owner's account was deactivated or removed wait for a new "
+            "owner: one entry per person and namespace, with the count, whatever the "
+            "decisions' dates. A writer of the namespace records each one again with its "
+            "new owner through decision.record, under the same category and scenario."
+        ),
+        settle_op="decision.record",
+        settle_role="writer",
+        row=False,
+        # Listed to the role that settles it: a reader below it is not shown who left.
+        listing_role="writer",
     ),
     Kind(
         kind="proposal",
@@ -512,8 +529,8 @@ class Listed:
 
 @dataclass(frozen=True)
 class Entry:
-    """One waiting thing that is not a memory row. It holds no count and no value or
-    text of the thing it names."""
+    """One waiting thing that is not a memory row. It holds no value or text of the
+    thing it names, and no count but a decision kind's, in `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -552,6 +569,9 @@ class Entry:
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
+    # Under `decision_owner_inactive`, the person's open decisions; None under every
+    # other kind.
+    open_count: int | None = None
 
 
 @dataclass(frozen=True)

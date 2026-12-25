@@ -35134,7 +35134,7 @@ class WorklistItem(TypedDict, total=False):
 
 
 class WorklistEntry(TypedDict, total=False):
-    "One waiting thing that is not a memory row. It carries no count and no value or"
+    "One waiting thing that is not a memory row. It carries no value or text of the"
 
     kind: Required[str]
     target_kind: Required[str]
@@ -35158,6 +35158,7 @@ class WorklistEntry(TypedDict, total=False):
     ]
     dependent_state: NotRequired[Optional[Literal["refuted", "set_aside"]]]
     open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
+    open_count: NotRequired[Optional[int]]
 
 
 class WorklistNotListed(TypedDict, total=False):

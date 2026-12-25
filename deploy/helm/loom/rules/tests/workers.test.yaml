@@ -353,3 +353,31 @@ tests:
       - eval_time: 20m
         alertname: LoomTranscriberQueueOld
         exp_alerts: []
+  - name: open decisions whose owner left past the alert days, for over an hour
+    interval: 1m
+    input_series:
+      - series: loom_decision_owners_inactive{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 3x90
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LoomDecisionOwnersInactive
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoomDecisionOwnersInactive
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Open decisions have had an owner who left for longer than the alert days
+              description: "3 open decisions have had an owner whose account was deactivated or removed for longer than memory_decision_owner_inactive_alert_days. The worklist kind decision_owner_inactive of each namespace names the person and counts the decisions; record each one again with its new owner through decision.record."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdecisionownersinactive
+  - name: no open decision waits on an owner who left past the alert days
+    interval: 1m
+    input_series:
+      - series: loom_decision_owners_inactive{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x90
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: LoomDecisionOwnersInactive
+        exp_alerts: []

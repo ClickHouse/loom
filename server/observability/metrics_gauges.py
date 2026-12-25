@@ -66,6 +66,10 @@ _quota_near: list[tuple[str, int, float]] = []
 # decision removed for privacy for its purge.
 _lineage_lags: dict[str, tuple[float, float]] = {}
 CASCADE_LAG = "loom.decision.cascade.lag_s"
+# The open decisions whose owner left longer than memory_decision_owner_inactive_alert_days
+# ago, and when the decision_cascade pass counted them (Unix seconds), set at each pass
+# (`server/memory/app/decision_owners.py`) and reported as long as the purge lag.
+_owners_inactive: list[tuple[int, float]] = []
 DECISION_PURGE_LAG = "loom.decision.purge.lag_s"
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
@@ -1219,6 +1223,16 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name="loom.decision.owners_inactive",
+        callbacks=[_owners_inactive_decisions],
+        description="Open decisions whose owner's account was deactivated or removed longer "
+        "than memory_decision_owner_inactive_alert_days ago, as the decision_cascade pass last "
+        "counted them over the orgs it visits. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{decision}",
+    )
+
+    meter.create_observable_gauge(
         name=DECISION_PURGE_LAG,
         callbacks=[_lineage_lag(DECISION_PURGE_LAG)],
         description="Seconds the oldest mined decision removed for privacy has waited for its "
@@ -1801,6 +1815,16 @@ def set_tags_pending(owners: int) -> None:
         pass
 
 
+def set_owners_inactive(decisions: int) -> None:
+    """Publish how many open decisions the decision cascade counted with an owner who left
+    past the alert days. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _owners_inactive[:] = [(int(decisions), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_cards_probe_failing(sources: int) -> None:
     """Publish how many active sources the catalogue leg counted with a failing card probe.
     Never raises."""
@@ -1868,6 +1892,15 @@ def _tags_pending_owners(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_tags_pending)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+
+
+def _owners_inactive_decisions(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_owners_inactive)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
 

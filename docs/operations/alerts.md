@@ -345,6 +345,27 @@ First steps:
 - `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
   try in `next_attempt_at`.
 
+## LoomDecisionOwnersInactive
+
+Open decisions have had an owner whose account was deactivated or removed for longer than
+`memory_decision_owner_inactive_alert_days` (14 by default), for an hour (gauge
+`loom.decision.owners_inactive`). An open decision is served, not superseded, rejected or
+deleted, and has no recorded outcome, whatever its date. The `decision_cascade` pass counts
+them over the orgs it visits; the server compares each owner's departure with the live
+setting, so the rule reads no setting. The departure is when the identity provider's SCIM
+row for the person last changed, which a deactivation or a removal does. Nothing is lost
+while the alert fires: the decisions keep being served, with their old owner.
+
+First steps:
+
+- `namespace.worklist` with `kinds: ["decision_owner_inactive"]` in each namespace lists
+  one entry per person who left, with the person's name as a decision quotes it in
+  `label`, the open decisions in `open_count` and the oldest one's said time in
+  `waiting_since` (`loom worklist --kind decision_owner_inactive`). A writer of the
+  namespace lists the kind.
+- Reassign each decision: record it again with its new owner through `decision.record`,
+  under the same category and scenario. The entry's count drops at the next read.
+
 ## LoomCatalogCardProbeFailing
 
 One or more active sources have a card whose examples last failed, for 30 minutes (gauge

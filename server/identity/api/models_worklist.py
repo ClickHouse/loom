@@ -33,10 +33,10 @@ class NamespaceWorklistInput(ReplyChars, AudienceInput):
     window_days: int = Field(default=30, ge=1, le=90)
     # At most this many items or entries of each listed kind.
     limit: int = Field(default=10, ge=1, le=100)
-    # The kinds whose items or entries are listed, by name: every kind when omitted, none
-    # for an empty list. Without `count_only`, every kind is counted either way. A name
-    # the server does not know is skipped and returned in `unknown_kinds`.
-    kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=20)
+    # The kinds whose items or entries are listed, by name, at most 64: every kind when
+    # omitted, none for an empty list. Without `count_only`, every kind is counted either
+    # way. A name the server does not know is skipped and returned in `unknown_kinds`.
+    kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=64)
     # With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting
     # on this upstream key, each with the whole count of the key's notes.
     upstream_key: str | None = None
@@ -148,8 +148,8 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
 
 
 class WorklistEntry(BaseModel):
-    """One waiting thing that is not a memory row. It carries no count and no value or
-    text of the thing it names."""
+    """One waiting thing that is not a memory row. It carries no value or text of the
+    thing it names, and no count but a decision kind's, in `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -208,6 +208,9 @@ class WorklistEntry(BaseModel):
     # Null to another reader and when the drafts could not be read; absent under every
     # other kind.
     open_drafts: list[OpenDraftOut] | None = None
+    # Under `decision_owner_inactive`, the person's open decisions: those not superseded,
+    # rejected or deleted, with no known outcome. Absent under every other kind.
+    open_count: int | None = None
 
     @model_serializer(mode="wrap")
     def _omit_other_kinds_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -233,9 +236,9 @@ _UPSTREAM_FIELDS = (
     "dependent_kind",
     "dependent_state",
 )
-# Upstream fields absent from an entry when unset, so a row of no kind answers the JSON a
-# server without them answers.
-_UNLESS_SET = ("dependent_kind", "dependent_state")
+# Optional fields absent from an entry when unset, so an entry of a kind that sets none
+# answers the JSON a server without them answers.
+_UNLESS_SET = ("dependent_kind", "dependent_state", "open_count")
 
 
 class WorklistNotListed(BaseModel):

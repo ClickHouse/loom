@@ -5378,6 +5378,10 @@ settings:
   # place). [live]
   # memory_decision_lineage_max_sources: 50
 
+  # Days an open decision's owner may have left (account deactivated or removed) before
+  # the decision counts toward the LoomDecisionOwnersInactive alert's gauge. [live]
+  # memory_decision_owner_inactive_alert_days: 14
+
   # --- fact-leg reads of memory_embeddings ---
 
   # Seconds a process caches its count of patch parts on loom.memory_embeddings

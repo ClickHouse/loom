@@ -47,8 +47,9 @@ the window with their grades, and its steward with what keeps the steward from a
 and who acts instead. It never prints a value or an id. A row of `evidence_changed`
 prints after its key whether the document it cites changed (`source_changed`) or is gone
 (`source_gone`). Anything else that waits prints its reference first, which is what the
-kind's command takes; then its label when that says more, its state, what it names with
-the agent of a memory, for how long it has waited, and its steward.
+kind's command takes; then its label when that says more, its state (for
+`decision_owner_inactive`, the person's open decisions, `N open`), what it names with the
+agent of a memory, for how long it has waited, and its steward.
 
 `--kind upstream_changed` lists the memories resting on an upstream key that changed
 after they were written or confirmed, under one header per upstream key: the key, how it
@@ -413,7 +414,8 @@ def _reference(entry: Mapping[str, Any]) -> str:
 
 def _entry_line(entry: Mapping[str, Any]) -> str:
     """One waiting thing that is not a memory row: its reference, its label when that
-    says more, its state, what it names, for how long it has waited and its steward."""
+    says more, its state or its count, what it names, for how long it has waited and its
+    steward."""
     target = f"{_line(entry.get('target_kind') or '-')} {_line(entry.get('target_key') or '-')}"
     if entry.get("agent") not in (None, "", "-"):
         target += f" (agent {_line(entry['agent'])})"
@@ -424,7 +426,10 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
         _reference(entry),
         # A label that repeats the reference or the target's key says nothing more.
         _line(label) if label not in (None, "", entry.get("ref"), entry.get("target_key")) else "",
-        _line(entry.get("state") or "-"),
+        # A decision kind's entry counts its open decisions.
+        f"{_line(opened)} open"
+        if (opened := entry.get("open_count")) is not None
+        else _line(entry.get("state") or "-"),
         target,
         f"waiting {_age(entry.get('waiting_since'))}",
         _steward_cell(entry),
