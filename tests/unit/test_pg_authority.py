@@ -6458,12 +6458,13 @@ async def test_a_boot_without_migrations_lists_the_postgres_files_it_skips(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_profile, "start", _start)
+    from server.core import hourly_partitions
     from server.memory.store import pg_journal, restore_backlog
 
-    async def _no_partitions() -> None:
+    async def _no_partitions(*table: str) -> None:
         return None
 
-    monkeypatch.setattr(pg_journal, "prepare", _no_partitions)
+    monkeypatch.setattr(hourly_partitions, "prepare", _no_partitions)
     monkeypatch.setattr(pg_journal, "require_commit_times", _no_partitions)
 
     async def _no_leftover(ch: object) -> None:

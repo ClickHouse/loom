@@ -463,6 +463,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.usage_counts:recount",
             "server.insights.store.provider_staging:session_chunks",
             "server.knowledge.app.restore_reconcile:_newest_versions",
+            "server.knowledge.app.restore_reconcile:documents_ahead",
             "server.knowledge.app.state_retention:_visit",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
@@ -782,6 +783,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.document_text:_published",
             "server.memory.store.inspect:view_newest",
             "server.memory.store.proposals:fetch_previews",
             "server.memory.store.reads:fetch_holds",
