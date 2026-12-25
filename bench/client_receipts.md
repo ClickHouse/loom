@@ -94,3 +94,30 @@ File and blob numbers are aliases valid only within one receipt.
   Mixing sessions or appending a second terminal result is an error.
 
 Run the offline checks with `.venv/bin/python -m pytest -q bench/test_client_receipts.py`.
+
+## Inspect repeated reads across resumed turns
+
+For a diagnostic run, concatenate the native streams in order. Each resumed
+invocation must supply its own initialization with the same native session
+or thread identifier and run against the same checkout and revision. Keep
+each attempt separate. Pipe one conversation to the collector with
+`--turns` and the same controls as above. The collector reads standard input.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/client_receipts.py exec-json controls.json "$checkout" --turns
+```
+
+The result lists the observed tokens, cache categories and tool events per
+turn. `prior_turn_rereads` counts local reads overlapping source delivered
+by code tools on earlier turns. `same_turn_rereads` counts those overlapping
+source from the current turn. A read can qualify for both. `rereads` counts it
+once. A file change, permission reset or compaction clears visible ranges.
+Unknown source coverage or an incomplete turn makes repeat counts unknown
+from that turn onward. Session identifiers and source text stay out of the
+report.
+
+A resumed client may report cumulative usage. Keep `reported_dollars` and
+token counts separate by turn until provider records confirm their scope.
+An overlap does not establish why the read occurred. Check client requirements
+before calling it avoidable. The single-attempt collector and billing
+comparison still require one terminal result per attempt.

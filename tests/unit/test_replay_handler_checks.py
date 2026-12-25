@@ -29,8 +29,8 @@ import server.auth.context as auth_context
 import server.identity.app.namespace_classification as nc
 import server.observability.budgets as budgets
 import tests.unit.test_restricted_access_row_by_id as by_id_cases
-from server.auth import authz
-from server.auth.jwt import AuthInfo
+from server.auth import authz, source_registration
+from server.auth.jwt import AuthInfo, SigningAuthority
 from server.core import idempotency, request_work
 from server.core.diagnostics import private_work
 from server.identity.api.models_skills import SkillForkedFrom, SkillSaveOutput
@@ -39,6 +39,8 @@ from server.identity.app import namespace as namespace_app
 from server.identity.app import skill_fork
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.identity.domain import invites as invite_domain
+from server.knowledge.app import crawl_sources
+from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.app import blacklist as blacklist_app
 from server.memory.app.blacklist_sweep import SweepResult
 from server.operations import registry
@@ -63,9 +65,20 @@ _FOUND = {"found": True}
 _MISSING = {"found": False}
 _TRANSPORTS = pytest.mark.parametrize("transport", ["http", "mcp"])
 _SERVER = Path(__file__).resolve().parents[2] / "server"
+_AUTHZ = _SERVER / "auth" / "authz.py"
 # Without the op's own audit row, which is written to a store.
 _FORK = dataclasses.replace(OPERATIONS_BY_NAME["skill.fork"], audit=False)
 _ACCEPT = dataclasses.replace(OPERATIONS_BY_NAME["grants.accept_invite"], audit=False)
+# A crawl source of `o`; `operates` asks for its current operator in the namespace it names.
+_CRAWL = KnowledgeSource(
+    org="o",
+    namespace="n",
+    name="drive",
+    kind="gdrive",
+    source_id="s-1",
+    credential_mode="crawl",
+    crawl_generation="g-1",
+)
 
 
 class _Asks(BaseModel):
@@ -89,6 +102,7 @@ class _Served:
     writes: Operation  # the same handler behind a writer op
     registers: Operation  # the flags of `namespace.register`, and its admin check
     registered: dict[str, Any]  # the registry row `registers` finds under the name it asks
+    operates: Operation  # a writer op whose handler asks for a crawl source's operator
 
 
 @pytest.fixture
@@ -111,6 +125,14 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         )
         return _Out()
 
+    async def _operates(inp: Any) -> _Out:
+        handled.append(inp.other)
+        try:
+            await crawl_sources.require_operator(dataclasses.replace(_CRAWL, namespace=inp.other))
+        except PermissionError:  # the permit's role law refused
+            return _Out(found=False)
+        return _Out()
+
     asks = probe("test.asks_elsewhere", _Asks, _Out, _asks)
     writes = dataclasses.replace(
         probe("test.writes_elsewhere", _Asks, _Out, _asks), required_role=Role.WRITER
@@ -118,7 +140,11 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     registers = dataclasses.replace(
         probe("test.registers", _Asks, _Out, _registers), skip_namespace_authz=True
     )
-    env = _serve(monkeypatch, rows=rows, also=[asks, writes, registers, _FORK, _ACCEPT])
+    operates = dataclasses.replace(
+        probe("test.operates_crawl", _Asks, _Out, _operates), required_role=Role.WRITER
+    )
+    also = [asks, writes, registers, operates, _FORK, _ACCEPT]
+    env = _serve(monkeypatch, rows=rows, also=also)
 
     async def _grant(_org: str, namespace: str, _subject: str) -> Role | None:
         return grants.get(namespace, Role.ADMIN)
@@ -133,9 +159,9 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
-    for op in (asks, writes, registers):
+    for op in (asks, writes, registers, operates):
         monkeypatch.setitem(registry.OPERATIONS_BY_NAME, op.name, op)
-    return _Served(env, rows, reach, grants, handled, asks, writes, registers, registered)
+    return _Served(env, rows, reach, grants, handled, asks, writes, registers, registered, operates)
 
 
 def _the_grant_is_gone(served: _Served, _monkeypatch: pytest.MonkeyPatch, namespace: str) -> None:
@@ -488,6 +514,71 @@ def test_a_higher_role_on_the_gates_namespace_is_recorded(
     assert served.handled[runs:] == ["n"]
 
 
+def _a_crawl_operator(served: _Served, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Signs in an org admin of `o` whose permit (`source_registration.current_permit`)
+    passes every step before the role law; the role law (`authz._check_caller`) runs as
+    in service and reads the direct grant of `served.grants`."""
+
+    async def _yes(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def _no(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def _none(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _canonical(_org: str, subject: str) -> str:
+        return subject
+
+    async def _spellings(_org: str, subject: str) -> list[str]:
+        return [subject]
+
+    async def _reader(_org: str, subject: str) -> Any:
+        return SimpleNamespace(subject=subject, emails=())
+
+    monkeypatch.setattr(SigningAuthority, "current", lambda _self: True)
+    monkeypatch.setattr(source_registration.cell, "gate_reason", lambda: None)
+    monkeypatch.setattr(source_registration.tenancy, "is_held", _yes)
+    monkeypatch.setattr(source_registration.tenancy, "check_registry", _none)
+    monkeypatch.setattr(source_registration.Approval, "_revocations", _none)
+    monkeypatch.setattr(source_registration.aliases, "canonical_subject", _canonical)
+    monkeypatch.setattr(source_registration.aliases, "verified_spellings", _spellings)
+    monkeypatch.setattr(source_registration, "resolve_reader", _reader)
+    monkeypatch.setattr(source_registration.scim, "any_deactivated", _no)
+    # The mirror mark owes a ledger row the request tail commits, which these transports
+    # do not serve under; the stored answer and its repeat do not read it.
+    monkeypatch.setattr(request_work, "mark_mirrored", lambda: True)
+    token = dataclasses.replace(
+        _token(role=Role.ORG_ADMIN),
+        issued_at=int(time.time()) - 10,
+        signing_authority=SigningAuthority("issuer", "kid", "RS256", "fingerprint"),
+    )
+    _sign_in(served.env, monkeypatch, token)
+
+
+@_TRANSPORTS
+def test_a_crawl_operators_admin_is_recorded(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the stored answer of a writer op whose handler admits the caller as a
+    crawl source's operator (`crawl_sources.require_operator`, whose permit asks admin on
+    the source's namespace) records no admin check there, or is served to the same
+    caller after its direct grant there was lowered to writer, which the role gate still
+    admits: the repeat runs and its handler refuses, as the same call with no key."""
+    _a_crawl_operator(served, monkeypatch)
+    key = f"key-{transport}"
+    body = {"org": "o", "namespace": "n", "other": "n"}
+    assert _answer(served, served.operates, body, transport, key) == (_FOUND, False)
+    assert list(served.env.wired.checks.values()) == [{"n": "ADMIN"}]
+    assert _answer(served, served.operates, body, transport, key) == (_FOUND, True)
+    served.grants["n"] = Role.WRITER
+    runs = len(served.handled)
+    assert _answer(served, served.operates, body, transport, key) == (_MISSING, False)
+    assert _answer(served, served.operates, body, transport) == (_MISSING, False)
+    assert served.handled[runs:] == ["n", "n"]
+
+
 def _caller() -> AuthInfo:
     return AuthInfo(
         subject="alice", org="o", namespaces=("*",), roles=(Role.ADMIN,), is_service_account=False
@@ -797,6 +888,7 @@ _NOTES_NOTHING = {
     "org_admin_of": "reads the token's own flat role, which a stored answer does not record",
     "own_reach": "reads the token's own flat role, which a stored answer does not record",
     "names_namespace": "reads the token's claim alone and admits nobody",
+    "check_preamble": "refuses and admits nobody; `check_authorized` runs it and notes the verdict",
     "wielding_admits": "words a refusal",
     "wielding_admits_read": "words a refusal",
     "scope_refusal": "words a refusal",
@@ -816,12 +908,15 @@ _NOTES_NOTHING = {
     "Role": "the role type",
 }
 # The functions above that judge a principal on a namespace or in an org, or read its
-# grant there, and three of `authz` that `__all__` does not name and that read a grant
-# (`subject_grant_role`, `_lookup_grant`, `delegated_role`). A handler that decides with
+# grant there, three of `authz` that `__all__` does not name and that read a grant
+# (`subject_grant_role`, `_lookup_grant`, `delegated_role`), and the caller's own check
+# that `check_authorized` notes after (`_CALLER_CHECK`). A handler that decides with
 # one notes its check (`authz.note_admitted`), sets `replays=False` on its op, or is
 # listed in `_UNNOTED_CALLERS`, by file and function, with why its stored answer records
-# no check of it.
+# no check of it, or which function notes its verdict.
+_CALLER_CHECK = "_check_caller"
 _DECIDES_UNNOTED = {
+    _CALLER_CHECK,
     "restricted_allows",
     "restricted_refusal",
     "restricted_verdict",
@@ -840,6 +935,7 @@ _DECIDES_UNNOTED = {
     "claim_cap",
     "live_claims",
     "names_namespace",
+    "check_preamble",
 }
 
 
@@ -908,8 +1004,8 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     assert _held(monkeypatch, lambda: unlowered("n", Role.WRITER)) == {}
 
 
-# Each function of a handler package that calls a name of `_DECIDES_UNNOTED`, with why a
-# stored answer records no check of it.
+# Each function `_unnoted_callers` finds, with why a stored answer records no check of
+# it, or which function notes its verdict.
 _UNNOTED_CALLERS = {
     ("server/code/app/member_writes.py", "is_member"): (
         "asked by the role gate (`authorize_op`), which runs before a stored answer is read"
@@ -1026,15 +1122,26 @@ _UNNOTED_CALLERS = {
         "calls `scopes.names_namespace` of the erasure domain, which shares only its name "
         "with `authz.names_namespace` and judges no caller"
     ),
+    ("server/auth/source_registration.py", "_validate"): (
+        "its verdict on a presenter's own claims is noted by `AdminPermit.validate`; a kept "
+        "approval's claims judge its registrant, not the caller"
+    ),
 }
 
 
 def _unnoted_callers() -> set[tuple[str, str]]:
     """Each (file, function) under a handler package (`server/*/app/`) that calls one of
-    `_DECIDES_UNNOTED` by its name."""
+    `_DECIDES_UNNOTED` by its name, and each one of any other module but `authz` that
+    calls `_CALLER_CHECK`: an auth module that asks it for a handler bypasses the note
+    `check_authorized` makes."""
     found: set[tuple[str, str]] = set()
-    for path in sorted(_SERVER.glob("*/app/**/*.py")):
-        tree = ast.parse(path.read_text())
+    for path in sorted(_SERVER.rglob("*.py")):
+        text = path.read_text()
+        handler = path.relative_to(_SERVER).parts[1:2] == ("app",)
+        if not handler and (path == _AUTHZ or _CALLER_CHECK not in text):
+            continue
+        decides = _DECIDES_UNNOTED if handler else {_CALLER_CHECK}
+        tree = ast.parse(text)
         for func in ast.walk(tree):
             if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
@@ -1045,24 +1152,24 @@ def _unnoted_callers() -> set[tuple[str, str]]:
                 name = (
                     called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")
                 )
-                if name in _DECIDES_UNNOTED:
+                if name in decides:
                     found.add((f"server/{path.relative_to(_SERVER).as_posix()}", func.name))
     return found
 
 
 def test_every_handler_that_decides_with_a_check_that_keeps_nothing_is_listed() -> None:
-    """Fails when a function of a handler package decides with a check of the caller that
-    keeps nothing for the stored answer (`_DECIDES_UNNOTED`) and is not listed with why,
-    or when a listed one is gone. Whoever adds such a call notes the check
-    (`authz.note_admitted`), sets `replays=False` on the op, or lists it here with the
-    reason its stored answer records no check of it.
+    """Fails when a function `_unnoted_callers` finds is not listed with why, or when a
+    listed one is gone. Whoever adds a call it finds notes the check (`authz.note_admitted`),
+    sets `replays=False` on the op, or lists the function here with the reason its stored
+    answer records no check of it, or which function notes its verdict.
 
     The scan reads the calls a function of a handler package (`server/*/app/`) makes by
-    name. It does not see a handler that admits by a flat org-wide or platform role read
-    off the token (`authz.org_wide_admin`, `authz.is_platform_admin`,
+    name, and the calls of `authz._check_caller` any other module makes. It does not see a
+    handler that admits by a flat org-wide or platform role read off the token
+    (`authz.org_wide_admin`, `authz.is_platform_admin`,
     `authz.require_platform_admin`), by the token's own role map or write claim
     (`effective_role`, `can_write`), by the sharing reads (`sharing.readable`,
     `sharing.roles`), by `agents.owns`, by a collection's `owner` or by a rule of the
-    namespace (the join rule of `namespace.join`), nor a call a function outside the
-    handler packages makes."""
+    namespace (the join rule of `namespace.join`), nor another call a function outside
+    the handler packages makes."""
     assert _unnoted_callers() == set(_UNNOTED_CALLERS)

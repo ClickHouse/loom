@@ -122,8 +122,9 @@ _PAIR = (
 )
 _LABEL_HEADS = (
     "the label columns of a key's heads under the target and its shadow, each judged with "
-    "`admits` and none served: a write's pair read for supersession, and stewardship's "
-    "test of a target `live_revisions` served no row for (`stewardship._unserved`)"
+    "`admits` and none served: a write's pair read for supersession, stewardship's test of "
+    "a target `live_revisions` served no row for (`stewardship._unserved`), and the note of "
+    "an assign's or a review's target (`stewardship._label_rows`)"
 )
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
@@ -1001,6 +1002,7 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
+    "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
     "server.memory.store.records:held_decision_record_history": (
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"

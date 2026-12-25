@@ -272,8 +272,11 @@ model or retrieving history or memory.
 - On `status: found`, follow `hops` in order. Each hop links the caller and
   callee IDs in `symbols` and names the call's path, line, tier and confidence.
   `shortest: true` means shortest among the eligible static calls. Each call
-  needs a current binding with confidence at least 0.8 and a matching call
-  expression in the caller's current source. If an unchanged parser chunk
+  needs an exact compiler binding or a parser binding with confidence at
+  least 0.8 and a matching call expression in the caller's current source.
+  For repeated calls with the same name on a line, the walk checks the
+  spacing and length of every invocation against the indexed byte ranges.
+  It stops at incomplete evidence or more than 32 such calls on one line. If an unchanged parser chunk
   predates the file revision, Loom checks the range in the indexed Git blob.
   A `source_unverified` boundary means Loom could not verify the call in
   current source. A parser match can still name the wrong target. Coverage
@@ -285,8 +288,13 @@ model or retrieving history or memory.
   spans. `stop` names a bound that cut the read. A deadline returns
   `status: deadline`.
 - For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
-  `same_endpoint` indicates a single definition. On `drift` the index has no
-  published head or changed during the read. Retry against a settled index.
+  `same_endpoint` indicates a single definition. On `drift`, check `stop`.
+  The index can lack a published head or change during the read. Loom checks
+  the generation, head and repair queues before the walk and again after
+  checking the files it read.
+  `repair_pending` means callers can still change at the same commit.
+  `repair_state_unread` means Loom could not check for pending repairs.
+  Retry against a settled index.
 
 `flow.head` names the indexed head. Each symbol gives its own file's
 `indexed_commit`. Its `source` prefixes each physical line with its one-based
@@ -329,6 +337,15 @@ pairs as `ranges` and `edit_budget.indexed_commit` as `expected_commit`.
 The read refuses a mismatched or unavailable file revision. Resolve the edit
 again if the file changed. The check applies to each requested range and
 cannot be used with a prefix bundle.
+
+For one edit with a positive budget or `source_mode: local_read`, Loom looks
+up lessons only after it verifies a single definition. It checks links at
+the file revision and keeps reviewed guidance marked `follow_if_applicable`
+for that symbol or a verified forwarding caller. Changed dependencies,
+unresolved disputes and undecided proposals keep a lesson out. Definitions
+of terms require a completed dispute check. A lesson read that runs out of
+time sets `lessons_unread` on the target. Use `code.symbol` for the wider
+set of lessons and their review or recheck instructions.
 
 The window keeps up to three lines on each side before spending the rest on
 test examples, tests, callers, callees, related source, lessons and descriptions.
@@ -445,8 +462,10 @@ the 256 names a response lists.
   another `diff` of those files' hunks, which takes up to the bound of files and reads
   each definition once.
 - Cut to `token_budget`: a positive `token_budget` caps the estimated tokens of the
-  definitions and candidates answered, in the diff's order, a definition two reads return
-  counted once. The first read is answered whatever its size, so a name sent back always
+  definitions and candidates answered, in the diff's order. A definition shared by two
+  reads counts once. Its cost includes the merged caller and callee details and the
+  first available test link result. A read that exceeds the budget adds no evidence
+  to earlier definitions. The first read is answered whatever its size, so a name sent back always
   gets an answer. The answer ends at the first read after it that does not fit, and the
   reads past it are listed in `names_not_read` with the others. Caller lessons and read
   sources are not counted (`include_related_source: false` leaves the read sources out),

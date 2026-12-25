@@ -57,7 +57,11 @@ from server.code.domain.extract.edges_treesitter import (
     candidates_for_call,
 )
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
-from server.code.domain.index.state import DEPENDENTS_SCANS_KEY
+from server.code.domain.index.state import (
+    DEPENDENTS_OWED_KEY,
+    DEPENDENTS_PENDING_KEY,
+    DEPENDENTS_SCANS_KEY,
+)
 from server.code.store.index import CodeRepo, build_row
 from server.core import leases
 from server.core.ch import own_write_reads
@@ -71,7 +75,7 @@ logger = logging.getLogger("loom.code_index.dependents")
 
 _BINDING_EXTS = (*PYTHON_EXTS, *IMPORT_EXTS)
 
-PENDING_KEY = "dependents_pending"
+PENDING_KEY = DEPENDENTS_PENDING_KEY
 # Bound the detail every namespace state reader can receive. An overfull
 # record leaves the commit owed until the drain frees space.
 _SCAN_BYTES = 2 * 1024 * 1024
@@ -81,7 +85,7 @@ _SCAN_BYTES = 2 * 1024 * 1024
 # is all that tells the next reconcile the step is still owed. It has its own row: the
 # queue's writers, this build's and the previous one's, rewrite `PENDING_KEY` whole from
 # what they read before they worked.
-OWED_KEY = "dependents_owed"
+OWED_KEY = DEPENDENTS_OWED_KEY
 
 
 @dataclass

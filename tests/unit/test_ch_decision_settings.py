@@ -84,6 +84,7 @@ from server.core import (
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
+from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
@@ -139,8 +140,10 @@ from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
 from server.knowledge.app import (
     access_explain,
+    assigned_sources,
     copy_freshness,
     findings,
     item_links_write,
@@ -239,6 +242,7 @@ from server.memory.store import (
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
+from server.observability import invocation
 from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
 from server.tracker.domain.scope import ReadScope
@@ -1815,6 +1819,31 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
     assert not ch.sequential_reads_active()
 
 
+# An agent's change of an assignment over MCP, which keeps the digest the source holds.
+_ASSIGNMENT = KnowledgeSourceWorkerAssignInput(
+    org="acme",
+    namespace="docs",
+    name="wiki",
+    worker_subject="sa:docs-sync",
+    reader="http_mapped",
+    ref="pages-1",
+    generation=1,
+    profile_digest="ab" * 32,
+    selection="selected",
+    items=[{"id": "page-1"}],
+)
+
+
+async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
+    """The handler's read, under the sources lease, of the digest the source holds: the
+    recording client holds no source, so the call is refused."""
+    with pytest.MonkeyPatch.context() as patch, invocation.bind({"transport": "mcp"}):
+        patch.setattr(assigned_sources, "current_caller", lambda: ("ada", None))
+        request = assigned_sources._request(_ASSIGNMENT)
+        with pytest.raises(AuthInsufficientError):
+            await assigned_sources._require_bound_over_mcp(request)
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -2308,6 +2337,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=500,
         ch=c,  # type: ignore[arg-type]
     ),
+    # Over MCP, an assignment keeps the profile digest its source holds, or is refused:
+    # checked before admission, and again under the sources lease.
+    "assigned digest a person binds": lambda c: assigned_sources.assign_person_fields(_ASSIGNMENT),
+    "assigned digest under the lease": _assignment_bound_under_lease,
     "removal change read": lambda c: source_controls.removal_change_of(
         "acme",
         "docs",

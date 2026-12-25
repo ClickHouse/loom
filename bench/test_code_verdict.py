@@ -226,3 +226,66 @@ def test_cli_reconciles_external_invoices(
     data = json.loads(capsys.readouterr().out)
     assert data["estimates"]["A"]["cost_per_solve"]["value"] == 1
     assert not data["criteria_met"]
+
+
+def test_candidate_search_needs_observed_work_and_keeps_unused_attempts():
+    p, d, rows, cards = study()
+    captures = []
+    for item in [*p["cells"], *rows]:
+        if item["arm"] == "F":
+            item["candidate_search"] = dict(connectivity="pagerank")
+    d.plan_digest = digest(p)
+    for row in rows:
+        if row["arm"] == "F":
+            captures.append(
+                code_verdict.Capture(attempt=row["attempt"], complete=True, searches=[])
+            )
+    assert verdict(p, d, rows, cards, draws=100)["blocked"][
+        "missing candidate search capture"
+    ] == len(captures)
+
+    def grade():
+        return verdict(p, d, rows, cards, draws=100, captures=captures)
+
+    assert not grade()["criteria_met"]
+    graph = code_verdict.Search(
+        connectivity="pagerank",
+        work={"connectivity_pagerank": 1, "connectivity_candidates": 2},
+    )
+    captures[0].searches.append(graph)
+    good = grade()
+    assert good["criteria_met"]
+    assert good["candidate_search"]["unused"] == len(captures) - 1
+    captures[-1].complete = False
+    assert "incomplete candidate search capture" in grade()["blocked"]
+    captures[-1].complete = True
+    graph.work["connectivity_sampled"] = 1
+    assert "no observed graph ranking with candidates" in grade()["blocked"]
+    graph.work["connectivity_support"] = 1
+    with pytest.raises(ValueError, match="ranking counters"):
+        grade()
+    graph.work.clear()
+    captures.append(captures[0])
+    with pytest.raises(ValueError, match="duplicate"):
+        grade()
+    captures[-1] = code_verdict.Capture(attempt="outside", complete=True, searches=[])
+    with pytest.raises(ValueError, match="foreign"):
+        grade()
+
+
+@pytest.mark.parametrize("arm,on_plan", [("D", False), ("D", True), ("F", False)])
+def test_foreign_candidate_policy_cannot_pass_as_control(tmp_path, arm, on_plan):
+    plan, design, rows, cards = study()
+    row = next(r for r in rows if r["arm"] == arm)
+    row["candidate_search"] = {"connectivity": "weighted"}
+    if on_plan:
+        next(c for c in plan["cells"] if c["attempt"] == row["attempt"])["candidate_search"] = row[
+            "candidate_search"
+        ]
+        design.plan_digest = digest(plan)
+    with pytest.raises(ValueError, match="candidate search"):
+        verdict(plan, design, rows, cards, draws=10)
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    (tmp_path / "receipts.jsonl").write_text(json.dumps(row) + "\n")
+    with pytest.raises(ValueError, match="candidate search"):
+        code_verdict.attempts(tmp_path)

@@ -324,9 +324,10 @@ def _retry_after(headers: Mapping[str, str]) -> float | None:
 
 
 def _fixed_token(value: str) -> Token:
-    """The token of one call: read when the call was admitted, held in its frame."""
+    """The token of one call: read when the call was admitted, held in its frame. It is
+    the answer after a 401 too, so a refused call is not sent again."""
 
-    async def token() -> str:
+    async def token(deadline: float, refused: str = "", /) -> str:
         return value
 
     return token

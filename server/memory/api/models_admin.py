@@ -530,9 +530,9 @@ class MemoryReindexOutput(BaseModel):
 # A row is set status='duplicate' + duplicate_of=<peer> by
 # conflicts.check_on_commit when it's a same-fact/different-words match of a
 # LIVE peer: it stays in recall but defers to that canonical. If the canonical
-# later disappears (duplicate_of never set, or it's now tombstoned / superseded
-# / not a live active head), the row is an ORPHAN duplicate — stuck 'duplicate'
-# forever with nothing live to defer to. conflicts.resolve only handles
+# later disappears (duplicate_of never set, or it's now tombstoned / superseded),
+# the row is an ORPHAN duplicate — stuck 'duplicate' forever with nothing live to
+# defer to. conflicts.resolve only handles
 # 'conflicted' and knowledge.dedup_resolve is the knowledge plane; both reject
 # an empty canonical, so nothing re-activates these. This op does: it re-emits
 # each orphan with status='active' (a standalone memory, not a duplicate of
@@ -544,15 +544,17 @@ class MemoryResolveOrphanDuplicatesInput(BaseModel):
     """Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 
     An orphan is a live active-head row with status='duplicate' whose
-    duplicate_of is empty OR points at a memory that is no longer a live active
-    head in this namespace. `dry_run=True` returns the candidates without
-    writing anything.
+    duplicate_of is empty OR points at a memory that is deleted, superseded or was
+    never stored in this namespace, OR leads back to the row itself. A canonical that
+    is itself a duplicate is no reason: it names another row in turn.
+    `dry_run=True` returns the candidates without writing anything.
     """
 
     org: str
     namespace: str
-    # Max orphan rows to re-activate per call. Caller pages by re-running (the
-    # op is idempotent — re-activated rows drop out of the scan).
+    # Max orphan rows to re-activate per call; a ring longer than this is taken whole.
+    # Caller pages by re-running (the op is idempotent — re-activated rows drop out of
+    # the scan).
     limit: int = Field(default=500, ge=1, le=5000)
     # True lists the orphan candidates without re-activating them.
     dry_run: bool = False

@@ -62,7 +62,7 @@ def create_deferred_task[T](
     coro: Coroutine[Any, Any, T], *, name: str | None = None
 ) -> asyncio.Task[T]:
     """A finite child of a request/pass, visible after its parent returns."""
-    return register_deferred_task(asyncio.create_task(coro, name=name, context=_outside_lane()))
+    return register_deferred_task(asyncio.create_task(coro, name=name, context=outside_request()))
 
 
 def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
@@ -75,7 +75,9 @@ def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task
     return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.Context())
 
 
-def _outside_lane() -> contextvars.Context:
+def outside_request() -> contextvars.Context:
+    """The context a deferred task starts in (module docstring). It keeps the request's
+    cut, which `cut_deadline.leave_cuts` removes."""
     # Imported here: ch loads the driver, and lease_writes imports leases, which imports
     # this module.
     from server.core import lease_writes, pg
@@ -174,7 +176,7 @@ class TaskSet:
         if detached:
             t = detached_task(coro, name=name)
         else:
-            t = asyncio.get_running_loop().create_task(coro, name=name, context=_outside_lane())
+            t = asyncio.get_running_loop().create_task(coro, name=name, context=outside_request())
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
         # Keep the task visible even if its short-lived TaskSet owner is collected.
