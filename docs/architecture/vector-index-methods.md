@@ -28,8 +28,8 @@ aggregate function included):
 | `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
 | `other`         | `categories.embedding`, `query_nodes.embedding`                                                                                                                                |
 
-Excluded: the graph tables `chunk_vectors` and `memory_vectors` and their staging
-tables (copies of a class's column), `embedding_cache` (provider embeddings kept by
+Excluded: the graph tables `chunk_vectors`, `memory_vectors` and each class's
+`<class>_hnsw`, and their staging tables (copies of a class's column), `embedding_cache` (provider embeddings kept by
 text, which no search ranks), `vector_centroids.centroid` (the means of a clustered
 copy's vectors, read whole into the process to route a query),
 `knowledge_catalog_index.embedding` (catalogue card lines, compared whole),
@@ -44,7 +44,7 @@ are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned
 | ------------- | --------------------------------------------------------------------------------------- | -------------------- |
 | `exact`       | every vector at full precision                                                          | every class          |
 | `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class          |
-| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | documents and memory |
+| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | every class          |
 | `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only       |
 
 A request may also name `brute_force`, the class's scan: `codes_first`, or `exact` for a
@@ -65,8 +65,10 @@ default, and `hnsw` or `ivf` there by the class's scan
 search and a write's conflict check candidate read rank a scope with no memory `method`
 row by the memory default, and `hnsw` there by the class's scan ([vector methods of memory
 scopes](memory-architecture.md#vector-methods-of-memory-scopes)); an `exact` memory
-default also turns the codes-first read of a memory search's main fact leg off. No
-search reads the other classes' defaults. Only a platform admin changes
+default also turns the codes-first read of a memory search's main fact leg off. A search
+of another class ranks a scope with no `method` row by its class's default, and `hnsw`
+there by the class's scan ([the class graph tables](clickhouse.md#the-class-graph-tables)).
+Only a platform admin changes
 a default (`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that
 names the setting as a platform setting, and so is one who asks to change the memory
 budget, the org share or any other deployment setting.
@@ -75,12 +77,14 @@ budget, the org share or any other deployment setting.
 
 A scope is `''`, the whole namespace, for every class, and `agent:<agent>`, one agent's
 conversations, for `conversations`; the set refuses any other (`invalid_scope`). A
-class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
-Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
-documents in the first and of memory in the second keeps the bare names the builds write
-(`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other class or scope is
-`<kind>/<class>/<scope>`, and a kind a class holds once is `<kind>/<class>`, such as the
-org's `upgrade/documents` row under the namespace `''` ([below](#the-upgrade)). A scope can
+class's slots are rows of its own state table: `chunk_vector_state` for documents (under
+the Postgres authority, its Postgres table), `memory_vector_state` for memory, and
+`<class>_vector_state` for each of the other classes
+([the class graph tables](clickhouse.md#the-class-graph-tables)). The namespace-wide
+scope of a class keeps the bare names the builds write (`method`, `build`, `reset`,
+`purge`, `purge_due`, `size`); every other scope is `<kind>/<class>/<scope>`, and a kind
+a class holds once is `<kind>/<class>`, such as the org's `upgrade/documents` row under
+the namespace `''` ([below](#the-upgrade)). A scope can
 hold `/` (a branch name), so a name is looked up whole; the status, which lists a
 namespace's scopes, cuts one only after its kind and class, which hold none. The
 `vector_class` column (default `documents`) lets a read filter one class.
@@ -91,8 +95,8 @@ such fallback, a stored `brute_force` is the class's scan, and a method this rel
 not serve for the class, or a word it does not know, is served as the scan. A `method`
 row whose detail is `{"source": "upgrade"}` is the upgrade's, and its scope's source is
 `upgrade`; every other writer's detail is `{}`, an override. `hnsw` serves once its
-`build` row is `ready` (for memory's `private` and `shared` scopes, the namespace-wide
-`build` row: one build fills both partitions), `ivf` serves as one cluster until its
+`build` row is `ready` (for memory's `private` and `shared` scopes and a conversation's
+agent scopes, the namespace-wide `build` row: one build fills every partition), `ivf` serves as one cluster until its
 `generation` row names a generation, and an unreadable state serves the scan. A move of
 the documents whole-namespace scope to `exact`, `codes_first` or `ivf` serves the method
 it moves from until the index build's check of it passes

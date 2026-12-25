@@ -69,6 +69,7 @@ from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.store import steps_index_vectors
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.app import vector_method_move
@@ -103,6 +104,8 @@ WALKS = {
 FILLS = {reads.fill: key for key, reads in WALKS.items()}
 MISSINGS = {reads.missing: key for key, reads in WALKS.items()}
 COUNTS = {sql: key for key, sql in repo._COUNTS.items()}
+# The class indexes' state reads a pass makes for the budget: no class has a graph here.
+_CLASS_BUILD_STATES = {index_state.sql(spec).build_states for spec in CLASS_INDEXES.values()}
 # The staging statements every plane shares, as the document index sends them.
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
 REPLACE = staging.replace_sql(DOCUMENT_INDEX)
@@ -346,6 +349,8 @@ class _CH:
             return [self._shown(s) for s in sorted(self.rows)]
         if sql == index_state.sql(MEMORY_INDEX).build_states:
             return list(self.memory_states)
+        if sql in _CLASS_BUILD_STATES:
+            return []
         if sql == S.build_state:
             return [self._shown(scope)] if scope in self.rows else []
         if sql == repo.INDEXED_NAMED:

@@ -1243,6 +1243,27 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.memory_vectors", UID, "memory_vectors.drop", "memory_vectors.drop"),
     # Its staging table, as the document index's.
     Substrate("loom.memory_vectors_staging", UID, "memory_vectors.drop", "memory_vectors.drop"),
+    # The shared graph tables of the conversation and entity classes, and their staging
+    # tables: a copy of each indexed turn's, digest's and entity row's vector under its
+    # identity, base table, key and version. Their steps drop whole partitions, so every
+    # row of a namespace in scope leaves, and any row counts. A user erasure drops the
+    # entity index before `memory.retire` and the conversation index after
+    # `conversations.tombstone`.
+    *(
+        Substrate(table, UID, "class_vectors.drop", f"class_vectors.drop_{cls}")
+        for cls in ("conversations", "entities")
+        for table in (f"loom.{cls}_hnsw", f"loom.{cls}_hnsw_staging")
+    ),
+    # Those of the code, tracker and other classes: copies of the vectors of a code
+    # namespace's chunks, cards and cached questions, of a tracker's items and of a
+    # namespace's categories. No user axis: no copy is of a person's row or of memory
+    # text (a cached answer's question counts in the namespace scope alone). A namespace
+    # erasure drops them with the class's state.
+    *(
+        Substrate(table, None, "class_vectors.drop", None)
+        for cls in ("code", "tracker", "other")
+        for table in (f"loom.{cls}_hnsw", f"loom.{cls}_hnsw_staging")
+    ),
     # The spelling counts a whole-namespace search reads and its trace shows. No user
     # axis: the user scope counts the namespaces where a search row of the user is still
     # live, whose counts may still hold it, and `memory.retire` rebuilds them.
@@ -1478,6 +1499,15 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # The same for the memory index (and its purge and size rows: requests and counts);
     # its census rows are `loom.memory_vectors` and its staging table.
     "memory_vectors.drop": ("loom.memory_vector_state",),
+    # The same for each class with a shared graph table, whose cursor is a base row's
+    # key; its census rows are the class's graph and staging tables.
+    "class_vectors.drop": (
+        "loom.code_vector_state",
+        "loom.conversations_vector_state",
+        "loom.entities_vector_state",
+        "loom.tracker_vector_state",
+        "loom.other_vector_state",
+    ),
 }
 
 # Every other `loom.*` table in schemas/schema.sql, with the reason it holds

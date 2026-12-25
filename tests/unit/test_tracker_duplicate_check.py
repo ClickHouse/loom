@@ -1432,7 +1432,7 @@ async def test_a_vector_only_candidate_is_scored_past_a_full_lexical_leg(monkeyp
     async def many_lexical(org, ns, *, kind, terms, idf, before, exclude, **kw):
         return fifty
 
-    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, repo=None):
+    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, **_):
         return [
             {
                 "kind": "issue",

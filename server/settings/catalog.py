@@ -3569,23 +3569,36 @@ class KnowledgeSettings(BaseModel):
     vector_method_default_memory: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "codes_first"
     )
-    # The default vector search method of a code branch's chunks, summaries and answers:
-    # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
-    vector_method_default_code: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of conversations and session summaries: `exact` or
-    # `codes_first` (exact on a table without a codec). No search reads it.
-    vector_method_default_conversations: Annotated[Literal["exact", "codes_first"], LIVE] = (
+    # The default vector search method of a code branch's chunks, file cards and cached
+    # answers: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`. A code
+    # search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a graph
+    # is built only for a namespace whose `method` row says `hnsw`.
+    vector_method_default_code: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "codes_first"
     )
-    # The default vector search method of entities: `exact` or `codes_first` (exact on a
-    # table without a codec). No search reads it.
-    vector_method_default_entities: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of tracker items: `exact` or `codes_first` (exact on
-    # a table without a codec). No search reads it.
-    vector_method_default_tracker: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of categories and query nodes: `exact` or
-    # `codes_first` (exact on a table without a codec). No search reads it.
-    vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of conversation turns and session summaries:
+    # `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the
+    # code default is.
+    vector_method_default_conversations: Annotated[
+        Literal["exact", "codes_first", "hnsw"], LIVE
+    ] = "codes_first"
+    # The default vector search method of entity vectors and entity summaries: `exact`,
+    # `codes_first` (exact on a table without a codec) or `hnsw`, read as the code
+    # default is.
+    vector_method_default_entities: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "codes_first"
+    )
+    # The default vector search method of tracker items: `exact`, `codes_first` (exact on
+    # a table without a codec) or `hnsw`, read as the code default is.
+    vector_method_default_tracker: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "codes_first"
+    )
+    # The default vector search method of categories and query nodes: `exact`,
+    # `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default
+    # is; query nodes are always scanned.
+    vector_method_default_other: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "codes_first"
+    )
     # Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's
     # recall check raises it for the namespace.
     vector_ivf_probes: Annotated[int, LIVE] = Field(default=64, ge=1, le=4096)

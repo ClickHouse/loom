@@ -84,16 +84,17 @@ def test_no_similarity_expression_as_sort_key(path: str) -> None:
     assert "ORDER BY sim DESC" not in _read(path)
 
 
-# The one statement that reads a vector-similarity index: the candidate read of the
-# document vector index, which a document search runs for a namespace whose index is
-# verified, and the index build to check a graph and keep it loaded.
-_INDEX_READS = {"server/knowledge/store/vector_index.py", "server/memory/store/vector_index.py"}
+# The statements that read a vector-similarity index: the candidate reads of the
+# document, class and memory vector indexes, which a search runs for a namespace whose
+# index is verified, and the index build to check a graph and keep it loaded. The
+# document and class reads take their settings from the shared index domain.
+_INDEX_READS = {"server/core/vectors/index/domain.py", "server/memory/store/vector_index.py"}
 
 
 def test_only_the_candidate_read_sends_a_vector_index_setting() -> None:
     """A table with no vector-similarity index is read with none of the index's search
-    settings: only the store modules of the document and memory vector indexes name
-    one, and the candidate statement keeps the shape ClickHouse reads a graph for."""
+    settings: only the index domain and the memory index's store name one, and the
+    candidate statement keeps the shape ClickHouse reads a graph for."""
     from server.knowledge.store import vector_index as repo
 
     assert repo.CANDIDATES.endswith("ORDER BY distance ASC LIMIT {c:UInt32}")

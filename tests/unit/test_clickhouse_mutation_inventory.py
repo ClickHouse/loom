@@ -238,6 +238,12 @@ _EXPECTED_MUTATIONS = Counter(
             "memory_vectors_staging",
             "DROP PARTITION",
         ): 1,
+        # And for each class graph table and its staging table.
+        **{
+            ("server/erasure/store/steps_index_vectors.py", table, "DROP PARTITION"): 1
+            for cls in ("code", "conversations", "entities", "tracker", "other")
+            for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
+        },
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,

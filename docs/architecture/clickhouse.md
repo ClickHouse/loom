@@ -1054,20 +1054,21 @@ status ops read and write are in [vector index methods](vector-index-methods.md)
 
 ### Where there is a vector index, and why not elsewhere
 
-Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table for
-document vectors, and `memory_vectors`, the one for memory search documents
-([the memory vector index](#the-memory-vector-index)). This section describes
-`chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
-identity columns, its `created_at` and retention stamps, and a copy of its vector from
-`chunks`. A write inserts a chunk's row
+`chunk_vectors`, the index table for document vectors, declares a `vector_similarity`
+index, and so do `memory_vectors`, the one for memory search documents
+([the memory vector index](#the-memory-vector-index)), and each class's `<class>_hnsw`
+([the class graph tables](#the-class-graph-tables)). This section describes
+`chunk_vectors`; the others follow its layout. A row is a chunk's key, its identity
+columns, its `created_at` and retention stamps, and a copy of its vector from `chunks`.
+A write inserts a chunk's row
 there when the namespace's document vector search method is `hnsw`
 ([the index row is written first](#the-index-row-is-written-first)), and the index
 build copies the chunks that were there before.
 No namespace has that method unless a row of `chunk_vector_state` says so. A document
 search reads the table only for the keys of its nearest chunks
 ([a search through the index](#a-search-through-the-index)): every row a search returns
-is read from `chunks`. `memory_embeddings`, the code and the conversation tables have no
-vector index, for the four measured reasons that follow the layout.
+is read from `chunks`. `memory_embeddings`, the code and the conversation tables declare
+no vector index of their own, for the four measured reasons that follow the layout.
 
 **A table of its own.** A part of `chunks` holds many namespaces, so a namespace read
 there is a primary-key filter that removes rows of the part, and ClickHouse then scans
@@ -2599,6 +2600,91 @@ cluster that still holds a row of the saga's scope written before it. It runs on
 namespace at a time under that namespace's clusters lease and takes no slot of
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`: the slots are counted from the builds' state rows
 within an index worker's pass, and a command writes none.
+
+### The class graph tables
+
+The classes `code`, `conversations`, `entities`, `tracker` and `other` each have one
+graph table, `<class>_hnsw`, its staging table `<class>_hnsw_staging` and a state table
+`<class>_vector_state`, created by migration 452 (`server/core/vectors/index/classes.py`).
+One graph table holds the copies of every base table of its class, and a class's worker
+`<class>_vector_index` builds them with the document index's build, state slots and
+checks (`server/memory/app/class_index_build.py`, `server/core/vectors/index/class_store.py`).
+
+| Base table (column)                       | Class           | Key                                             | Rows held                            | Scope           |
+| ----------------------------------------- | --------------- | ----------------------------------------------- | ------------------------------------ | --------------- |
+| `code_chunks` (`embedding`)               | `code`          | `path`, `chunk_id`                              | every live row of `loom.code_chunks` | `''`            |
+| `code_summaries` (`embedding`)            | `code`          | `scope_path`                                    | file cards with a summary            | `''`            |
+| `code_answers` (`question_embedding`)     | `code`          | `question_id`                                   | answer entries with an answer        | `''`            |
+| `conversation_embeddings` (`embedding`)   | `conversations` | `thread_id`, `msg_id`                           | user and assistant turns             | `agent:<agent>` |
+| `session_summaries` (`summary_embedding`) | `conversations` | `agent`, `user_id`, `session_id`                | every live digest                    | `agent:<agent>` |
+| `entity_vectors` (`entity_embedding`)     | `entities`      | `agent`, `user_id`, `entity_text`, `memory_key` | every live edge                      | `''`            |
+| `entity_summaries` (`summary_embedding`)  | `entities`      | `agent`, `user_id`, `entity`                    | every live summary                   | `''`            |
+| `qa_item_embeddings` (`embedding`)        | `tracker`       | `kind`, `number`                                | every live item                      | `''`            |
+| `categories` (`embedding`)                | `other`         | `name`                                          | every live category                  | `''`            |
+
+A label's own chunk table (`LOOM_CODE_VECTOR_TABLES`), `code_chunks_prefix` and
+`query_nodes` stay on their scan (`classes.UNINDEXED` says why).
+
+**One partition per `(org, namespace, embedding_model, base, scope)`.** `base` names the
+base table, so a read of one base table searches graphs of its rows alone. A
+conversation's rows go to their agent's scope, `agent:<agent>`; every other row goes to
+the namespace-wide scope `''`. One build of a namespace fills every base table and scope
+of the class, under the namespace's `build` row.
+
+**A key that sorts as its base row does.** A row carries `item_key`, the base row's key
+columns after `(org, namespace, embedding_model)`, each written as hexadecimal and joined
+by `.`: a `String` as the hex of its bytes, a `UInt64` as 16 hex digits, a `UUID` in the
+order ClickHouse sorts UUIDs in. So `item_key` sorts as the base table's sort key does:
+the build walks each base table by primary-key ranges and finds the range of the graph
+table that holds the same rows. A row also carries the base row's version (its
+`version`, or the milliseconds or seconds of its time column), its identity columns
+(`'-'` for those the base table lacks) and a copy of its vector, `Array(BFloat16)`.
+
+**The index row is written first.** A writer of a base table sends the index rows of
+its batch before the batch, once the namespace's method for the class is `hnsw` and its
+`build` row names a model and a width (`class_index.write_rows`,
+`tests/unit/test_class_index_insert_sites.py`); a failed index insert fails the write. A
+version row that copies a stored row (a saved-message mark, a turn handed to another
+agent's copy) and a tombstone send none: the next audit counts the copy that names a
+row no longer live.
+
+**A search proposes keys, and the base row decides.** A read of a scope whose method is
+`hnsw` asks the graph for candidates, as a document search does, and runs its own
+statement, with every filter and `FINAL`, over the base rows of those keys
+(`class_index.nearest`). A page shorter than asked, while the graph had more to give,
+asks for four times as many candidates, up to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`,
+then scans. A read that narrows the scope with filters of its own (a path prefix, a
+kind, a wall, a set of sessions, a label), that spans scopes (every agent of a
+conversation, several namespaces of an entity boost), or that asks for more rows than
+the ceiling scans, as does a read of a graph that is not built, not loaded on every
+replica, or failed a read in the last 30 seconds.
+
+**The recall check stays within a partition.** The build samples staged rows and
+scores the graph's neighbours of each against an exact scan of the same base table and
+scope, in the staging table.
+
+**Dead rows and their bound.** A copy whose base row is no longer live at its version is
+dead, and a key held twice counts as dead once. The audit counts them; the index is
+built again when they pass a share of its rows, or once any has been there for a build
+ready for seven days.
+
+**How content leaves.** A namespace erasure drops every partition of the five graph
+tables, their staging tables and the state rows in the step `class_vectors.drop`. A user
+erasure drops the entity index of every namespace that holds an entity row or a memory
+row of the user (`class_vectors.drop_entities`, before `memory.retire`, since an entity
+row of another user can name a memory key of the user) and the conversation index of
+every namespace that holds a turn or a digest of the user
+(`class_vectors.drop_conversations`, after `conversations.tombstone`). The code, tracker
+and other indexes copy no row of a person. At the publication of an embedding rebuild
+the tables are emptied and declared for the new width.
+
+**Which namespaces get an index.** One whose `method` row in the class's state table
+says `hnsw`, which an operator writes
+([upgrades](../operations/upgrades.md#class-graph-indexes)); a class default of `hnsw`
+builds no graph. The builds take build slots and count against the vector index memory
+budget beside the document and memory indexes, and a budget of `0` turns them off and
+drops every partition. No class build begins while a process below migration 452 is
+live ([rolling upgrades rule 904](rolling-upgrades.md#the-rules)).
 
 ## Text indexes and lexical search
 

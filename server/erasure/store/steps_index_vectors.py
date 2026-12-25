@@ -1,16 +1,17 @@
-"""The erasure steps of the index tables, `loom.chunk_vectors` and
-`loom.memory_vectors`, and of the staging tables a build fills before it moves their
-parts into them, `loom.chunk_vectors_staging` and `loom.memory_vectors_staging`: whole
+"""The erasure steps of the index tables, `loom.chunk_vectors`, `loom.memory_vectors`
+and the vector classes' shared graph tables `loom.<class>_hnsw`, and of the staging
+tables a build fills before it moves their parts into them (`*_staging`): whole
 partitions, never rows.
 
-Each table has one partition per (org, namespace, embedding_model), and the memory
-tables one per scope as well. An erasure drops a staging table's partitions before the
-index table's: a `REPLACE PARTITION` the build sends between the two moves rows the
-second drop then removes, and one sent after both moves nothing. ClickHouse does not
-search the graph of a part that holds a deleted row, so no row leaves these tables one
-by one: an erasure drops every partition of each namespace in scope. The rows are
-derived from `loom.chunks` and `loom.memory_embeddings`, which keep every row the
-erasure did not reach.
+Each table has one partition per (org, namespace, embedding_model), the memory tables
+one per scope as well, and a class's tables one per base table and scope as well. An
+erasure drops a staging table's partitions before the index table's: a `REPLACE
+PARTITION` the build sends between the two moves rows the second drop then removes, and
+one sent after both moves nothing. ClickHouse does not search the graph of a part that
+holds a deleted row, so no row leaves these tables one by one: an erasure drops every
+partition of each namespace in scope. The rows are derived from `loom.chunks`,
+`loom.memory_embeddings` and the classes' base tables, which keep every row the erasure
+did not reach.
 
 A partition is addressed by its id. The id is read from `_partition_id` under the
 scope's own (org, namespace) predicate, checked to be hexadecimal and bound as a
@@ -30,6 +31,7 @@ from collections.abc import Collection, Sequence
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.core.vectors.index.staging import checked_ids
 from server.erasure.store.mutations import ns_list_predicate
 from server.erasure.store.predicates import ORG_NS, ORG_UID
@@ -39,7 +41,11 @@ MEMORY_TABLE = "loom.memory_vectors"
 CHUNK_STAGING = "loom.chunk_vectors_staging"
 MEMORY_STAGING = "loom.memory_vectors_staging"
 # The staging table of each index table.
-STAGING_OF = {CHUNK_TABLE: CHUNK_STAGING, MEMORY_TABLE: MEMORY_STAGING}
+STAGING_OF = {
+    CHUNK_TABLE: CHUNK_STAGING,
+    MEMORY_TABLE: MEMORY_STAGING,
+    **{spec.index_table: str(spec.staging_table) for spec in CLASS_INDEXES.values()},
+}
 # The tables that hold vector copies of a document's chunks, in the order a read of what
 # they store takes them: a build's swap copies its staging rows into the index table and
 # then drops its own, so rows a swap moves between the two reads are where the second
@@ -65,6 +71,20 @@ MEMORY_USER_NAMESPACES = f"SELECT DISTINCT namespace FROM loom.memory_vectors {_
 MEMORY_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory_vectors_staging {_OF_USER_MEMORIES}"
 )
+# The classes whose rows carry a user. A conversation's turns and its sessions' digests
+# carry the user's own id. An entity row of another user can name a memory key of the
+# user, so the namespaces of the user's memory rows are dropped too.
+CONVERSATIONS_USER_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.conversations_hnsw WHERE {ORG_UID} ORDER BY namespace"
+)
+CONVERSATIONS_STAGING_USER_NAMESPACES = (
+    "SELECT DISTINCT namespace FROM loom.conversations_hnsw_staging "
+    f"WHERE {ORG_UID} ORDER BY namespace"
+)
+ENTITIES_USER_NAMESPACES = f"SELECT DISTINCT namespace FROM loom.entities_hnsw {_OF_USER_MEMORIES}"
+ENTITIES_STAGING_USER_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.entities_hnsw_staging {_OF_USER_MEMORIES}"
+)
 # Each spelled out, so the mutation inventory test sees it.
 DROP_PARTITION = (
     "ALTER TABLE loom.chunk_vectors DROP PARTITION ID {partition_id:String} "
@@ -82,11 +102,73 @@ MEMORY_STAGING_DROP_PARTITION = (
     "ALTER TABLE loom.memory_vectors_staging DROP PARTITION ID {partition_id:String} "
     "SETTINGS max_partition_size_to_drop = 0"
 )
-_STATEMENTS = {
-    CHUNK_TABLE: (USER_NAMESPACES, DROP_PARTITION),
-    MEMORY_TABLE: (MEMORY_USER_NAMESPACES, MEMORY_DROP_PARTITION),
-    CHUNK_STAGING: (STAGING_USER_NAMESPACES, STAGING_DROP_PARTITION),
-    MEMORY_STAGING: (MEMORY_STAGING_USER_NAMESPACES, MEMORY_STAGING_DROP_PARTITION),
+CODE_DROP_PARTITION = (
+    "ALTER TABLE loom.code_hnsw DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+CODE_STAGING_DROP_PARTITION = (
+    "ALTER TABLE loom.code_hnsw_staging DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+CONVERSATIONS_DROP_PARTITION = (
+    "ALTER TABLE loom.conversations_hnsw DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+CONVERSATIONS_STAGING_DROP_PARTITION = (
+    "ALTER TABLE loom.conversations_hnsw_staging DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+ENTITIES_DROP_PARTITION = (
+    "ALTER TABLE loom.entities_hnsw DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+ENTITIES_STAGING_DROP_PARTITION = (
+    "ALTER TABLE loom.entities_hnsw_staging DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+TRACKER_DROP_PARTITION = (
+    "ALTER TABLE loom.tracker_hnsw DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+TRACKER_STAGING_DROP_PARTITION = (
+    "ALTER TABLE loom.tracker_hnsw_staging DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+OTHER_DROP_PARTITION = (
+    "ALTER TABLE loom.other_hnsw DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+OTHER_STAGING_DROP_PARTITION = (
+    "ALTER TABLE loom.other_hnsw_staging DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+# Each table's drop, and its read of the namespaces that hold a row of a user where its
+# rows carry one.
+_DROPS = {
+    CHUNK_TABLE: DROP_PARTITION,
+    MEMORY_TABLE: MEMORY_DROP_PARTITION,
+    CHUNK_STAGING: STAGING_DROP_PARTITION,
+    MEMORY_STAGING: MEMORY_STAGING_DROP_PARTITION,
+    "loom.code_hnsw": CODE_DROP_PARTITION,
+    "loom.code_hnsw_staging": CODE_STAGING_DROP_PARTITION,
+    "loom.conversations_hnsw": CONVERSATIONS_DROP_PARTITION,
+    "loom.conversations_hnsw_staging": CONVERSATIONS_STAGING_DROP_PARTITION,
+    "loom.entities_hnsw": ENTITIES_DROP_PARTITION,
+    "loom.entities_hnsw_staging": ENTITIES_STAGING_DROP_PARTITION,
+    "loom.tracker_hnsw": TRACKER_DROP_PARTITION,
+    "loom.tracker_hnsw_staging": TRACKER_STAGING_DROP_PARTITION,
+    "loom.other_hnsw": OTHER_DROP_PARTITION,
+    "loom.other_hnsw_staging": OTHER_STAGING_DROP_PARTITION,
+}
+_USER_NAMESPACES = {
+    CHUNK_TABLE: USER_NAMESPACES,
+    MEMORY_TABLE: MEMORY_USER_NAMESPACES,
+    CHUNK_STAGING: STAGING_USER_NAMESPACES,
+    MEMORY_STAGING: MEMORY_STAGING_USER_NAMESPACES,
+    "loom.conversations_hnsw": CONVERSATIONS_USER_NAMESPACES,
+    "loom.conversations_hnsw_staging": CONVERSATIONS_STAGING_USER_NAMESPACES,
+    "loom.entities_hnsw": ENTITIES_USER_NAMESPACES,
+    "loom.entities_hnsw_staging": ENTITIES_STAGING_USER_NAMESPACES,
 }
 _PARTITIONS = (
     "SELECT _partition_id AS partition_id, count() AS n FROM {table} "
@@ -104,7 +186,7 @@ async def _drop_partitions(
     """Drop every partition of `table` that holds a row under `where`, but those whose
     id `keep` names; the rows they held. With no row in scope it issues no `ALTER`, so a
     step that runs again costs one read."""
-    statements = _STATEMENTS[table]
+    drop = _DROPS[table]
     ch = ch or _default_client()
     rows = await ch.query_all(_PARTITIONS.format(table=table, where=where), params=params)
     partitions = [
@@ -115,7 +197,7 @@ async def _drop_partitions(
     # Refused before any drop: an id of another shape is not one this step read.
     checked_ids(table, (partition_id for partition_id, _ in partitions))
     for partition_id, _ in partitions:
-        await ch.execute(statements[1], params={"partition_id": partition_id})
+        await ch.execute(drop, params={"partition_id": partition_id})
     return sum(n for _, n in partitions)
 
 
@@ -160,6 +242,6 @@ async def namespaces_of_user(
     client = ch or _default_client()
     found: set[str] = set()
     for of in (STAGING_OF[table], table):
-        rows = await client.query_all(_STATEMENTS[of][0], params={"org": org, "uid": user_id})
+        rows = await client.query_all(_USER_NAMESPACES[of], params={"org": org, "uid": user_id})
         found.update(str(row["namespace"]) for row in rows)
     return sorted(found)

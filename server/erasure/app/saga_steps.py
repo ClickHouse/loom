@@ -41,6 +41,7 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
     CLUSTERING,
     DROP_DONE,
@@ -2092,6 +2093,51 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_drop_entity_class_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The entity index of every namespace that holds a vector or a memory row of the
+    user (`_drop_index_by_user`): an entity row of another user can name a memory key of
+    the user. After `entity_vectors.delete` and `summaries.tombstone`, which remove the
+    rows it copies, and before `memory.retire`, which deletes the memory rows that name
+    those namespaces. The code, tracker and other classes copy no row of a person."""
+    return await _drop_index_by_user(CLASS_INDEXES["entities"], org, user_id, sleep)
+
+
+async def _step_drop_conversation_class_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The conversation index of every namespace that holds a vector of the user
+    (`_drop_index_by_user`), after `conversations.tombstone` and `summaries.tombstone`,
+    which remove the turns and digests it copies: those carry the user's own id."""
+    return await _drop_index_by_user(CLASS_INDEXES["conversations"], org, user_id, sleep)
+
+
+async def _step_drop_class_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's index of each class with a shared graph table, and its state
+    (`_drop_index_by_ns`)."""
+    dropped = 0
+    for spec in CLASS_INDEXES.values():
+        dropped += await _drop_index_by_ns(spec, org, namespace, sleep)
+    return dropped
+
+
+async def drop_class_vectors_of_build(cls: VectorClass, org: str, namespace: str) -> int:
+    """Every partition of the namespace in the class's graph table and its staging table,
+    for the class's index build, as `drop_chunk_vectors_of_build` is for the document
+    index: the rows are copies of vectors the class's base tables still hold."""
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=CLASS_INDEXES[cls].index_table
+    )
+
+
+async def delete_class_vector_build_row(cls: VectorClass, org: str, namespace: str) -> None:
+    """The class index's `build` row of a namespace that holds no `method` row."""
+    await ledger_steps.delete_index_build_row(org, namespace, table=CLASS_INDEXES[cls].state_table)
+
+
 async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
     """`entity_names.prune`, once the graph projections recorded in flight in the user's
     namespaces have ended. A projection a `memory.set` left running checks its row once,
@@ -2437,6 +2483,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("summaries.tombstone", graph_steps.delete_summaries_by_user),
     ("records.tombstone", graph_steps.delete_records_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
+    # The entity index's partitions of every namespace that holds a vector or a memory row
+    # of the user, once its entity rows and summaries are gone, while the memory rows
+    # still name their namespaces.
+    ("class_vectors.drop_entities", _step_drop_entity_class_vectors_by_user),
     # Last of the steps that find rows by the user's memory keys: the memory rows are
     # deleted here, not in `memory.tombstone`, so those steps can read them. It also deletes
     # the search rows and shared copies written since, the user's included, then rebuilds
@@ -2548,6 +2598,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    # The conversation index's partitions of every namespace that holds a vector of the
+    # user, after `conversations.tombstone` above removes the turns they are copies of.
+    ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_user),
     ("label_state.delete", _step_delete_label_sets_by_user),
     ("pg_label_state.delete", _step_delete_pg_label_sets_by_user),
     # The saga runs it after the external backends too: it fails while a read after its
@@ -2667,6 +2720,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("label_state.delete", _step_delete_label_state_by_ns),
     ("pg_label_state.delete", pg_steps.delete_pg_label_state_by_namespace),
     *_LATE_STEPS_NS,
+    # The class indexes and their state, after the steps that delete the rows they are
+    # copies of (`conversations.tombstone` and `code_index.purge` above).
+    ("class_vectors.drop", _step_drop_class_vectors_by_ns),
     # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
     # namespace's ClickHouse rows: its results, and the definitions the first
     # Postgres-mode boot copied and left there.
