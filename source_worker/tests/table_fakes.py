@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from loom_source_worker.field_profile import FieldsSpec
 from loom_source_worker.readers.table import MAX_ID_BYTES, TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import Profile, parse_profile
@@ -146,8 +147,14 @@ def profile(password_file: Path, *optional: str, **keys: Any) -> Profile:
 
 def described(held: Profile) -> dict[str, str]:
     """The table's columns as `system.columns` answers them: each column `held` maps,
-    of the type TYPES names for it."""
-    return {column: TYPES[logical] for logical, column in held.config["columns"].items()}
+    of the type TYPES names for it, and each other column its field profile keeps, as a
+    string."""
+    columns = {column: TYPES[logical] for logical, column in held.config["columns"].items()}
+    fields = held.config.get("fields")
+    if fields is not None:
+        kept = FieldsSpec.model_validate_json(json.dumps(fields)).profile.columns()
+        columns |= {name: "String" for name in kept if name not in columns}
+    return columns
 
 
 @dataclass

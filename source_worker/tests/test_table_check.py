@@ -152,6 +152,50 @@ def test_a_mapped_column_missing_or_of_another_type_fails_and_the_checks_go_on(
 
 
 @pytest.mark.parametrize(
+    ("keep", "hidden", "line"),
+    [
+        (
+            ["item_id", "notes"],
+            {"notes"},
+            "FAIL columns: kept column notes is missing",
+        ),
+        (
+            ["item_id", "notes"],
+            set(),
+            "PASS columns: 5 mapped columns have admitted types, and every other column the "
+            "field profile keeps exists",
+        ),
+        (
+            None,
+            {"item_id", "title", "body", "link", "changed_at"},
+            "FAIL columns: none of the 5 mapped columns is visible: the table is missing, or "
+            "the user holds no SELECT on it",
+        ),
+    ],
+    ids=["kept-missing", "kept-present", "not-visible"],
+)
+def test_a_kept_column_and_a_table_the_user_cannot_see_are_checked(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    keep: list[str] | None,
+    hidden: set[str],
+    line: str,
+) -> None:
+    """Fails when a column a field profile keeps passes while the table lacks it, whose
+    read would then fail at every row, or fails while the table has it; or when a table
+    that shows none of the mapped columns, as `system.columns` shows a user without
+    SELECT on it, fails without saying so."""
+    held = document(password, **({} if keep is None else {"fields": {"keep": keep}}))
+    table = Table([Row("row-1", START_MS, extra={"notes": "A note."})])
+    table.described = {k: v for k, v in described_of(held).items() if k not in hidden}
+    code, lines, _ = _check(monkeypatch, capsys, table, held)
+    assert [one for one in lines if one.split(":")[0].endswith(" columns")] == [line]
+    failed = line.startswith("FAIL")
+    assert (code, lines[-1].endswith(f", {int(failed)} failed")) == (int(failed), True)
+
+
+@pytest.mark.parametrize(
     ("direct", "final", "roles", "text"),
     [
         (

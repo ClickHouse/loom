@@ -34,6 +34,7 @@ from table_fakes import (
     SYSTEM,
     Row,
     Table,
+    described,
     document,
     profile,
     secret,
@@ -1270,6 +1271,29 @@ async def test_a_row_whose_rendering_would_write_a_non_finite_number_fails_alone
     assert (report.error, report.listing) == ("", "complete")
     assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
     assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+
+
+async def test_a_kept_column_the_table_lacks_ends_the_turn_before_any_read(
+    password: Path,
+) -> None:
+    """Fails when a column a field profile keeps, which the table does not have, passes
+    the columns check, so the turn lists and each row's read fails at the table, instead
+    of ending the turn at its start `mapping_changed` with the column named; or when a
+    kept column the table has fails the check."""
+    held = profile(password, fields={"keep": ["item_id", "notes"]})
+    rows = _rows(2, extra={"notes": "A note."})
+    table, loom = Table(rows), _Held()
+    table.described = {name: kind for name, kind in described(held).items() if name != "notes"}
+    report = await _turn(loom, table, held)
+    assert (report.error, report.counts["listed"], loom.sent("put")) == ("mapping_changed", 0, [])
+    kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+    assert (kit["passed"], kit["check"]) == (False, "columns")
+    assert kit["detail"] == "kept column notes is missing"
+    assert table.kinds() == ["readonly"]
+
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, held)
+    assert (report.error, report.listing, report.counts["uploaded"]) == ("", "complete", 2)
 
 
 @pytest.mark.parametrize("keep", [["item_id", "contact-info"], ["item_id", "1st.email"]])

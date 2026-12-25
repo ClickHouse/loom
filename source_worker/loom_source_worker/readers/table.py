@@ -15,8 +15,9 @@ the rules below hold for every statement; no claim, setting or variable relaxes 
   read (`table_kit`): a user that holds any grant but a reader's, itself or through a
   role, ends it `tool_not_allowed`, and so does an access column on a namespace
   profile's table; a mapped column that is missing or of a type the contract does not
-  admit ends it `mapping_changed`, and a row whose `updated_at` is ahead of the table
-  server's clock `protocol`. A full listing first checks that no two rows share an id.
+  admit, or a column the field profile keeps that is missing, ends it `mapping_changed`,
+  and a row whose `updated_at` is ahead of the table server's clock `protocol`. A full
+  listing first checks that no two rows share an id.
 - After that read, the session sends `SHOW GRANTS` and `SHOW GRANTS FINAL` and fixed
   reads of `system.enabled_roles` and `system.columns`; every other statement is a
   `SELECT` built from the profile's names alone. Each has a time limit and bounds on its
@@ -681,7 +682,7 @@ class _Session:
             # to one changes nothing a turn reads.
             mapped = {k: v for k, v in mapped.items() if k not in ACCESS_COLUMNS}
         return [
-            *judge_columns(mapped, described),
+            *judge_columns(mapped, described, self._statements.kept),
             judge_access_columns(config.access, config.acl_columns, described),
         ]
 
