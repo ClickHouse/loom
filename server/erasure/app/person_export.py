@@ -503,16 +503,11 @@ async def _derived_rows(
     return out
 
 
-def _copies(v: Mapping[str, Any]) -> list[ItemRef]:
-    """The person's copies behind a mirror line among a recorded row's sources."""
-    return [ItemRef(str(n), str(u)) for n, u in v.get("sources") or () if is_mirror_name(str(n))]
-
-
 async def _copies_admitted(org: str, reached: Sequence[_Reached]) -> list[_Reached]:
     """The rows of `reached` whose copies behind a mirror line the request's per-item
     check all admits, as the preview lists such a row: one check over the page's distinct
-    copies (none under a `none` ceiling)."""
-    copies = [(r, _copies(r[2])) for r in reached]
+    copies, and none under a `none` ceiling, which leaves out every row with a copy."""
+    copies = [(r, per_item_rows.copies(r[2].get("sources") or ())) for r in reached]
     wanted = per_item_rows.distinct_items(c for _r, c in copies)
     admitted: frozenset[ItemRef] = frozenset()
     if wanted and label_scope.lets_in_per_item():

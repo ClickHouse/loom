@@ -75,7 +75,7 @@ from server.erasure.api.models_speaker import (
     SpeakerAddedRow,
     SpeakerAddedUnrecorded,
 )
-from server.erasure.app import hold_waits
+from server.erasure.app import hold_waits, speaker_derived
 from server.erasure.app import speaker_saga as saga
 from server.erasure.domain import added_rows as ar
 from server.erasure.domain import speaker_match as sm
@@ -451,11 +451,8 @@ class Resolver:
         listed = await speaker_items.values(
             self.org, self.preview_id, speaker_items.PREVIEW_DOC, ns, kept
         )
-        derived = await speaker_items.preview_keys(
-            self.org,
-            self.preview_id,
-            speaker_items.PREVIEW_DERIVED,
-            [derived_rows.document_key(ns, u) for u in kept],
+        derived = await _covering(
+            self.org, self.preview_id, [derived_rows.document_key(ns, u) for u in kept]
         )
         erasable = await self.may_erase(ns)
         searched = ns in self.record.parts
@@ -496,11 +493,8 @@ class Resolver:
             if not found:
                 self._unrecorded(ns, [memory_id], "no_match")
         live = sorted(p for p, found in lines.items() if found)
-        derived = await speaker_items.preview_keys(
-            self.org,
-            self.preview_id,
-            speaker_items.PREVIEW_DERIVED,
-            [k for p in live for k in _derived_keys(heads[p].key)],
+        derived = await _covering(
+            self.org, self.preview_id, [k for p in live for k in _derived_keys(heads[p].key)]
         )
         rows: list[Item] = []
         for ns, memory_id in live:
@@ -530,6 +524,20 @@ class Resolver:
     async def _write(self, rows: Sequence[Item]) -> None:
         await self.writer.add(rows)
         self.recorded += len(rows)
+
+
+async def _covering(org: str, preview_id: str, keys: Sequence[str]) -> set[str]:
+    """Of `keys`, those the preview recorded as a derived row or a decision that a
+    confirmation judges against the person's words in a source it erases: never a row
+    built only from their copies behind a mirror line (`speaker_derived.MIRRORED`), which
+    every confirmation keeps, so an added row of its key is not covered by it."""
+    return await speaker_items.preview_keys(
+        org,
+        preview_id,
+        speaker_items.PREVIEW_DERIVED,
+        keys,
+        except_state=speaker_derived.MIRRORED,
+    )
 
 
 def _derived_keys(key: MemoryKey) -> list[str]:

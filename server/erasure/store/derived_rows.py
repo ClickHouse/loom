@@ -4,8 +4,8 @@ edge names an item (`loom.document_link_targets`), and a memory whose `derived_f
 in `loom.operator_edges` points at an item's address, stored in the edge's namespace or
 in its derived shadow (a shadow row), and a shadow row whose label set carries one of the
 person's copies behind a mirror line (`labelled_keys`: a per-item label entry is recorded
-provenance, as an edge is). Never a row's text and never a run's reads: a row that records only its
-run is not found.
+provenance, as an edge is). Never a row's text and never a run's reads: a row that records
+only its run is not found.
 
 Every statement binds the org; a derived row may sit in any namespace of it, and the
 caller decides which it may list. The extractor's decisions are left out: the decision
@@ -249,6 +249,8 @@ async def labelled_keys(
     a head's older versions. The extractor's decisions are left out."""
     client = ch or _default_client()
     out: list[tuple[MemoryKey, int]] = []
+    # Not `_paged`: each part binds its own shadows, and every page is a sequential read
+    # with the decision settings.
     for part in chunks(sorted(set(sets))):
         params = {"org": org, "shadows": sorted({s for s, _id in part}), "sets": part}
         after: tuple[Any, ...] = ("", "", "", "", "", 0)

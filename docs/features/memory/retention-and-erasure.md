@@ -1682,8 +1682,8 @@ answers, per namespace:
   document's `derived_from` link, or a shadow row whose label carries the copy), is
   listed only when every item's permission list admits the caller;
   otherwise it is in none of these figures and counts only on its mirror line's
-  `derived`, which a platform admin alone sees. A row whose words are the person's only
-  through their copies behind a mirror line is in none of them: the erasure keeps it
+  `derived`, which a platform admin alone sees. A row built only from the person's
+  copies behind a mirror line is in none of them: the erasure keeps it
   ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere

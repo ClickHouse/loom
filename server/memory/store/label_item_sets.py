@@ -68,7 +68,7 @@ async def items_held(org: str, items: Iterable[ItemRef]) -> dict[int, frozenset[
     carries."""
     wanted = sorted({(i.mirror, i.source_uri) for i in items})
     held: defaultdict[int, set[ItemRef]] = defaultdict(set)
-    with ch.query_tag("labels.sets_holding"), ch.sequential_reads():
+    with ch.query_tag("labels.items_held"), ch.sequential_reads():
         for part in ch_params.chunks(wanted):
             rows = await ch.get_client().query_all(
                 _HELD_SQL, {"org": org, "items": part}, settings=ch.decision_settings()

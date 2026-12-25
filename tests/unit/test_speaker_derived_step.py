@@ -752,10 +752,11 @@ COPY = "drive://acme/planning-copy"  # one of the person's items behind the mirr
 
 
 def _copy_recorded(d: DerivedWorld, words: str) -> None:
-    """The copy under the erasure's id as a listed item of the mirror would be, its runs
-    holding `words`: what a judgement that took it for an erased source would erase by."""
+    """A forged record: the copy filed under the erasure's id as a listed item of the
+    mirror would be, its runs holding `words`, which no preview writes. A judgement that
+    took a source outside the scope's namespaces for an erased one would erase by it."""
     d.world.item_store[(sw.ERASURE_ID, speaker_items.PREVIEW_DOC, MIRROR, COPY)] = (
-        speaker_items.dumps({"state": "mirror", "rev": 1, "matched": ["Ana Ruiz"]})
+        speaker_items.dumps({"rev": 1, "matched": ["Ana Ruiz"]})
     )
     d.preview_runs(COPY, [words], ns=MIRROR)
 

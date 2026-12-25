@@ -584,18 +584,31 @@ async def preview_person(
 
 
 async def preview_keys(
-    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    preview_id: str,
+    kind: str,
+    keys: Sequence[str],
+    *,
+    except_state: str = "",
+    ch: _CHClient | None = None,
 ) -> set[str]:
-    """Of `keys`, those a preview record holds as `kind` in any namespace, read a form
-    field's worth of keys at a time."""
+    """Of `keys`, those a preview record holds as `kind` in any namespace, with
+    `except_state` in a row whose value's `state` is another, read a form field's worth of
+    keys at a time."""
     if not keys:
         return set()
+    params: dict[str, Any] = {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))}
+    other = ""
+    if except_state:
+        other = " AND JSONExtractString(value, 'state') != {state:String}"
+        params["state"] = except_state
     with sequential_reads():
         found = await query_all_sliced(
             ch or _default_client(),
             f"SELECT DISTINCT key FROM {TABLE} FINAL WHERE org = {{org:String}}"
-            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
-            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            f" AND key IN {{keys:Array(String)}}{other}",
+            params,
             "keys",
         )
     return {str(r["key"]) for r in found}

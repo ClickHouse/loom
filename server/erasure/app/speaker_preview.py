@@ -1128,19 +1128,21 @@ async def _derived(
 ) -> None:
     """Each answered block's derived rows and their record rows, once every block has
     ended (`speaker_derived.finish_blocks`): the person's own listed documents are those
-    of every block, and the erasure's reach is the widest the request may carry, as the
-    confirmation reaches a derived row (`scopes.in_reach`): the org for an org
-    admin, else the namespaces answered here and the mirrors their lines offer. A row in
-    a mirror the request leaves is counted outside the reach at the confirmation. The
-    per-item rows the caller may not see are counted on the mirror lines of the answered
-    blocks, every one in reach, and each line carries its figure (`derived`) for a
-    platform admin only."""
+    of every block, their copies those `_copies_found` adds, and the erasure's reach is
+    the widest the request may carry, as the confirmation reaches a derived row
+    (`scopes.in_reach`): the org for an org admin, else the namespaces answered here and
+    the mirrors their lines offer. A row in a mirror the request leaves is counted
+    outside the reach at the confirmation. The per-item rows the caller may not see are
+    counted on the mirror lines of the answered blocks, every one in reach, and each line
+    carries its figure (`derived`) for a platform admin only."""
     blocks = {b.namespace: b for b in answered}
     reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
+    picked = [f for ns, f in finders.items() if ns in blocks]
+    own = {(b.namespace, d.source_uri) for b in answered for d in b.documents}
     rows = await speaker_derived.finish_blocks(
         ctx.input.org,
-        [f for ns, f in finders.items() if ns in blocks],
-        {(b.namespace, d.source_uri) for b in answered for d in b.documents},
+        picked,
+        own | await _copies_found(ctx, answered, picked),
         in_reach=lambda ns: org_reach or ns in reached,
         may_admin=ctx.may_admin,
         lines={m.code for b in answered for m in b.mirrors},
@@ -1160,6 +1162,30 @@ async def _derived(
         for b in answered:
             for m in b.mirrors:
                 m.derived = behind.get(m.code, 0)
+
+
+async def _copies_found(
+    ctx: _Ctx,
+    answered: Sequence[SpeakerPreviewNamespace],
+    finders: Sequence[speaker_derived.PreviewFinder],
+) -> set[tuple[str, str]]:
+    """The documents the blocks found as derived rows, stored in a mirror behind a line of
+    `answered`, whose turn map names the person as that line's block keys them: copies of
+    theirs the bounded search from the line (`_mirrored`) did not match, past its bound or
+    while it waits for the fleet, which go with their line as the copies it matched do,
+    whatever the bound. Read a page of a mirror at a time."""
+    block_of: dict[str, str] = {}  # mirror code -> the first answered block with its line
+    for b in answered:
+        for m in b.mirrors:
+            block_of.setdefault(m.code, b.namespace)
+    matched = set().union(*(f.mirrored for f in finders))
+    found = sorted(set().union(*(f.documents_in(block_of) for f in finders)) - matched)
+    copies: set[tuple[str, str]] = set()
+    for code, of_mirror in groupby(found, key=lambda doc: doc[0]):
+        person = ctx.ids.person(ctx.person, block_of[code])
+        async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
+            copies.update((code, uri) for uri in hashes)
+    return copies
 
 
 def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitable[bool]]:
@@ -1889,8 +1915,11 @@ async def _mirrored(
     block's `finder` with the run hashes of their words there, which judges the documents
     built from it; then the shadow rows whose label carries a matching copy are found once
     (`mirrored_items`), and the copies they carry are read again, a page at a time, to judge
-    them. Nothing of a copy is answered or recorded: a line reads the same whatever its
-    mirror holds, and only a requester who sees its count is told the copies were cut."""
+    them. Nothing of a copy is answered, and no record row is filed under a mirror's name:
+    a copy's address is recorded only among a derived row's sources, which no answer or
+    export serves. A line reads the same whatever its mirror holds, and only a requester
+    who sees its count is told the copies were cut. A copy this search does not match goes
+    with its line all the same (`_copies_found`)."""
     if not lines or not await machines.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
     keys = person.speaker_keys()

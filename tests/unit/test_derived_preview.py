@@ -896,13 +896,18 @@ async def test_a_row_built_only_from_a_copy_is_recorded_mirrored_in_no_figure(
 
 async def test_a_row_is_judged_against_the_copies_its_label_carries_alone(fake: Fake) -> None:
     """The page's other copy holds the words the row quotes, but its label carries only
-    the copy that does not: it is kept."""
+    the copy that does not: it holds nothing of the person, and is recorded `mirrored`
+    as a row built only from copies."""
     _carrying(fake, "notes/ship", 9, OTHER_COPY)
     page = {COPY.source_uri: _hashes(SAID), OTHER_COPY.source_uri: _hashes(OTHER)}
     rows = await _finish_mirrored(fake, page)
     assert rows.listed == [] and rows.lines == {}
     [value] = _recorded(rows).values()
-    assert (value["state"], value["sources"]) == ("kept", [[MIRROR, OTHER_COPY.source_uri]])
+    assert (value["state"], value["basis"], value["sources"]) == (
+        speaker_derived.MIRRORED,
+        "",
+        [[MIRROR, OTHER_COPY.source_uri]],
+    )
 
 
 async def test_a_row_built_from_a_listed_item_and_a_copy_is_per_item_by_the_copy(
@@ -935,8 +940,8 @@ async def test_a_row_quoting_only_a_copy_beside_a_listed_item_is_not_listed_as_q
     fake: Fake,
 ) -> None:
     """Built from a listed item whose words it does not quote and from a copy whose words
-    it does: the confirmation judges it on the listed item alone and keeps it, so the
-    preview records it `mirrored` with the copy's basis and lists it nowhere, even to a
+    it does: the confirmation judges it on the listed item alone, so the preview records
+    it `kept`, with the copy's basis for the export, and lists it nowhere, even to a
     requester the copy's list admits."""
     fake.page("wiki://acme/notes", f"Summary: {SAID}", RETRO)
     fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
@@ -944,8 +949,20 @@ async def test_a_row_quoting_only_a_copy_beside_a_listed_item_is_not_listed_as_q
     rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
     assert _shown(rows) == ([], 0, 0) and rows.lines == {}
     [value] = _recorded(rows).values()
-    assert (value["state"], value["basis"]) == ("mirrored", "quotes")
+    assert (value["state"], value["basis"]) == ("kept", "quotes")
     assert value["sources"] == [[MIRROR, COPY.source_uri], [NS, RETRO]]
+
+
+async def test_a_listed_row_is_recorded_with_the_basis_it_is_listed_with(fake: Fake) -> None:
+    """Naming the person beside a listed item whose words it does not quote, and quoting
+    a copy's: listed as naming, and recorded so, for the export to serve as listed."""
+    fake.page("wiki://acme/notes", f"Ana Ruiz: {SAID}", RETRO)
+    fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
+    fake.admitted = {COPY}
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
+    assert [(r.key, r.basis) for r in rows.listed] == [("wiki://acme/notes", "names")]
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["basis"]) == ("listed", "names")
 
 
 async def test_a_copy_is_never_a_derived_row_of_its_own(fake: Fake) -> None:

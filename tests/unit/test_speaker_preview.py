@@ -918,6 +918,37 @@ async def test_copies_past_the_bound_cut_the_answer_for_a_platform_admin_alone(
     assert (await _preview(world, caller=PLATFORM_ADMIN)).truncated is False
 
 
+async def test_a_copy_past_the_bound_goes_with_its_line_as_one_within_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two documents of the mirror behind the block's line are built from its listed
+    item and quote Ana there. One is a copy of hers past the bound the search from the
+    line reads: it goes with its line, as a copy within the bound does, and is never a
+    derived row. The other's turn map names only Ben: it is a derived row stored in the
+    mirror, counted on the line for a platform admin."""
+    _mirrored_world(world, monkeypatch)
+    listed, past = _ana(), _ana(ns=MIRROR, uri="zoom://m/2")
+    said = listed.turns[0][2]
+    recap = Doc(MIRROR, "zoom://m/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
+    recap.turns = [("Ben", 1, f"Ana said {said}")]
+    world.docs += [listed, past, recap]
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 1)
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        built = [] if ("eng", listed.uri) not in items else [past.uri, recap.uri]
+        return [derived_rows.DocumentLink(MIRROR, uri, "eng", listed.uri) for uri in built]
+
+    async def derived_heads(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
+        return {d.uri: d.row() for d in world.live(ns) if d.uri in uris}
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    out = await _preview(world, caller=PLATFORM_ADMIN)
+    derived = [k for _p, kind, _ns, k in world.record if kind == speaker_items.PREVIEW_DERIVED]
+    assert derived == [derived_rows.document_key(MIRROR, recap.uri)]
+    assert out.namespaces[0].mirrors[0].derived == 1
+
+
 async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_checked(
     world: World,
 ) -> None:

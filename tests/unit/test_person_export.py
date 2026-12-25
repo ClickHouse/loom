@@ -1023,23 +1023,27 @@ async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
     assert await _export_rows(record, monkeypatch, hidden=False) == (derived, decisions)
 
 
-@pytest.mark.parametrize("admitted", [False, True])
+@pytest.mark.parametrize("check", ["refused", "admitted", "none_ceiling"])
 async def test_a_row_built_from_a_mirrored_copy_is_exported_only_where_the_copy_admits(
-    record: Record, monkeypatch: pytest.MonkeyPatch, admitted: bool
+    record: Record, monkeypatch: pytest.MonkeyPatch, check: str
 ) -> None:
     """A document and a shadow row with a readable label, recorded with one of the
     person's copies behind a mirror line among their sources: absent, in no figure, unless
     the request's per-item check admits the copy, and served then. One check runs over the
-    page's distinct copies."""
+    page's distinct copies, and none under a `none` ceiling, which leaves both out."""
+    from contextlib import nullcontext
+
     from server.auth import namespace_labels
+    from server.core import label_scope
     from server.core.label_scope import ItemRef
 
     copy = ItemRef(MIRROR, "drive://acme/standup-copy")
     checked: list[list[ItemRef]] = []
+    admitted = check == "admitted"
 
     async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
         checked.append(list(items))
-        return frozenset(items) if admitted else frozenset()
+        return frozenset(items) if check != "refused" else frozenset()
 
     monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
     sources = [["sales", "zoom://acme/planning"], [copy.mirror, copy.source_uri]]
@@ -1049,10 +1053,12 @@ async def test_a_row_built_from_a_mirrored_copy_is_exported_only_where_the_copy_
     ):
         value = {"kind": kind, "basis": "quotes", "namespace": stored, "sources": sources}
         record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
-    (rows, after), _decisions = await _export_rows(record, monkeypatch, hidden=False, limit=10)
+    ceiling = label_scope.per_item_ceiling("none") if check == "none_ceiling" else nullcontext()
+    with ceiling:
+        (rows, after), _decisions = await _export_rows(record, monkeypatch, hidden=False, limit=10)
     copied = {"wiki://acme/notes", "from-copy"}
     assert {r["key"] for r in rows} == {"plain", "open"} | (copied if admitted else set())
-    assert after is None and checked == [[copy]]
+    assert after is None and checked == ([] if check == "none_ceiling" else [[copy]])
 
 
 async def test_added_rows_in_a_mirror_or_a_shadow_are_never_exported(

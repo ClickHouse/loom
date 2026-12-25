@@ -6,23 +6,24 @@ the provenance they record (`derived_rows`), never by their text or a run's read
 `PreviewFinder`, which finds the rows built from them and judges each one's current text
 against the person's words in those of its sources the page read (`basis_of`): a memory's
 stored JSON decoded, and every stored version of a row its writer deleted, whose text is
-judged and never shown. So does each page of the person's copies behind one of the
-block's mirror lines: the documents whose `derived_from` names one
+judged and never shown. So does each page of the person's copies behind one of the block's
+mirror lines: the documents whose `derived_from` names one
 (`PreviewFinder.mirrored_documents`), and the shadow rows whose label set carries one,
-found once a block (`PreviewFinder.mirrored_items`, then `mirrored_shadows`). A row's
-basis is judged against its listed items alone, as the confirmation judges it; what it
-quotes of a copy only decides whether the row is the person's (`_Found.held`). Once every
-block has ended, `finish_blocks` drops the person's own listed documents and copies and
-the decisions wherever found, merges a row several blocks found, and writes every row
-found to the preview record (`preview_derived`) with the items it records as its sources,
-whatever its state: `listed`, `past_cap`, `hidden` (in the erasure's reach, where the
-caller may not read it: a namespace it does not administer, or a shadow row whose label it
-cannot read), `outside` the erasure's reach, `per_item` (stored in a mirror, with a label
-that carries items, or built from one of the person's copies behind a mirror line, and not
-admitted by the request's per-item check: in no figure but its mirror line's), `mirrored`
-(it quotes or names the person only through their copies behind a mirror line, so the
-confirmation keeps it: in no figure) or `kept` (it quotes and names nobody now). The
-extractor's decisions are their own kind and never a derived row here.
+found once a block (`PreviewFinder.mirrored_items`, then `mirrored_shadows`). A row's basis
+is judged against its listed items alone, as the confirmation judges it; what it quotes of
+a copy only decides whether the row is the person's (`_Found.held`). Once every block has
+ended, `finish_blocks` drops the person's own listed documents, their copies behind a
+mirror line in reach and the decisions wherever found, merges a row several blocks found,
+and writes every row found to the preview record (`preview_derived`) with the items it
+records as its sources, whatever its state: `listed`, `past_cap`, `hidden` (in the
+erasure's reach, where the caller may not read it: a namespace it does not administer, or a
+shadow row whose label it cannot read), `outside` the erasure's reach, `per_item` (stored
+in a mirror, with a label that carries items, or built from one of the person's copies
+behind a mirror line, and not admitted by the request's per-item check: in no figure but
+its mirror line's), `mirrored` (built only from the person's copies behind a mirror line,
+which every confirmation keeps: in no figure, and no added row of the same key is covered
+by it) or `kept` (it quotes and names nobody now). The extractor's decisions are their own
+kind and never a derived row here.
 
 **Confirmation** (`speaker.derived`, after `speaker.decisions`). Each recorded row is
 judged against the person's words in those of its sources the confirmation erases, under
@@ -100,6 +101,9 @@ ITEM: Final = "derived"  # the saga's item kind of each judged row
 # mirror line (`LINE`, '' for none).
 PER_ITEM: Final = "per_item"
 LINE: Final = "line"
+# The state of a recorded row built only from the person's copies behind a mirror line,
+# which every confirmation keeps: no added row it shares a key with is covered by it.
+MIRRORED: Final = "mirrored"
 WAIT_ERASE, WAIT_SCRUB = waits_store.DERIVED_SCOPES
 # A wait row's revisions, in its `decision_keys`: the judged head of an erase, or the
 # revisions a scrub deletes.
@@ -191,17 +195,23 @@ class _Found:
     per_item: tuple[ItemRef, ...] = ()
 
     @property
+    def from_copies(self) -> bool:
+        """Whether every source is one of the person's copies behind a mirror line, none
+        of which a confirmation erases: it keeps the row whatever the row says."""
+        return all(is_mirror_name(ns) for ns, _uri in self.sources)
+
+    @property
     def basis(self) -> Basis | None:
         """What the confirmation does with it: judged against its listed items alone, so
-        a row whose sources are only copies behind a mirror line has none."""
-        if all(is_mirror_name(ns) for ns, _uri in self.sources):
+        a row built only from copies has none."""
+        if self.from_copies:
             return None
         return "quotes" if self.quoting else "names" if self.naming else None
 
     @property
     def held(self) -> Basis | None:
-        """Whether it is the person's at all, its copies included: what the record keeps
-        and the export serves."""
+        """What it holds of the person, their copies included: the basis the record keeps,
+        and the export serves, for a row with no listed basis."""
         if self.quoting or self.quoting_copies:
             return "quotes"
         return "names" if self.naming else None
@@ -236,6 +246,8 @@ class PreviewFinder:
     needles: Needles
     found: dict[str, _Found] = field(default_factory=dict)  # record key ->
     decisions: set[MemoryKey] = field(default_factory=set)
+    # the person's copies the bounded search from the block's mirror lines matched
+    # (`speaker_preview._mirrored`)
     mirrored: set[Source] = field(default_factory=set)
     # one of the person's copies behind a mirror line -> the shadow rows whose label set
     # carries it (`mirrored_items`)
@@ -273,6 +285,14 @@ class PreviewFinder:
         self.mirrored.update(items)
         if items:
             await self._documents(items, copies=True)
+
+    def documents_in(self, mirrors: Collection[str]) -> set[Source]:
+        """The documents found stored in one of `mirrors`, whoever their turn maps name."""
+        return {
+            (f.namespace, f.address)
+            for f in self.found.values()
+            if f.kind == "document" and f.namespace in mirrors
+        }
 
     async def mirrored_items(self, items: Collection[Source]) -> list[Source]:
         """The shadow rows whose label set carries one of `items`, the person's copies
@@ -467,10 +487,10 @@ async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[Item
     (`namespace_labels.load_item_sets`, the bound its label scope reads share), and one
     check of its distinct items (none under a `none` ceiling, where no item is checked). A
     row stored in a mirror has its mirror; any other row has the person's copies behind a
-    mirror line among its sources, and a shadow row whose label set carries an item set has
-    that set's items too. A set that loads short or
-    holds the retired marker, one not loaded (past the bound, or unread), and a label set
-    not found carry the retired marker: no list admits them, so the row is hidden."""
+    mirror line among its sources, and a shadow row whose label set carries an item set
+    has that set's items too. A set that loads short or holds the retired marker, one not
+    loaded (past the bound, or unread), and a label set not found carry the retired
+    marker: no list admits them, so the row is hidden."""
     sets = await _label_sets(org, rows)
     admitted: set[ItemRef] = set()
     for start in range(0, len(rows), BATCH):
@@ -478,7 +498,7 @@ async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[Item
         of_page = {k: sets[k] for f in page if (k := (f.namespace, f.label_set_id)) in sets}
         loaded = await namespace_labels.load_item_sets(org, list(of_page.values()))
         for f in page:
-            items = tuple(ItemRef(ns, uri) for ns, uri in f.sources if is_mirror_name(ns))
+            items = per_item_rows.copies(f.sources)
             if _labelled(f):
                 s = sets.get((f.namespace, f.label_set_id))
                 if s is None:
@@ -503,23 +523,26 @@ async def finish_blocks(
     lines: Collection[str] = (),
 ) -> dict[str, BlockRows]:
     """Every block's derived rows, once every block has ended, by block namespace. A
-    document that is one of the person's listed items in any block (`own`) is rewritten,
-    never erased as derived, one of their copies behind a mirror line (`mirrored`) goes
-    with its line, and a decision any block found is left to the decision step: all are
-    dropped. A row several blocks found is judged on all their sources, listed and
-    counted in the first of them by namespace, and recorded in each, so a confirmation that
-    leaves one of their namespaces out still judges it. A row with no basis is `kept`, or
-    `mirrored` when it quotes or names the person through their copies alone (`held`),
-    which the confirmation keeps too: in no figure, recorded with that basis for the
-    export. A per-item row with a basis that
-    the request's per-item check does not admit (`_per_item_admitted`, a page of rows at a
-    time; one stored in a mirror never is) is `per_item`: in no figure of a block, counted
-    only on the mirror line `line_of` picks of `lines` (the mirror codes in reach), and
-    on none when none holds its items. Any other row with a basis is `outside` when its
-    namespace, a shadow row's target, is outside the erasure's reach (`in_reach`, the
-    widest the request may carry, as `_in_reach` reads the request's), `hidden` (counted
-    in `more`) where the caller may not read it, and listed up to LISTED_MAX of each kind
-    a block, the rest `past_cap`. Every per-item row is recorded with its line."""
+    document that is one of the person's listed items in any block is rewritten, never
+    erased as derived, one of their copies behind a mirror line in reach goes with its
+    line, and a decision any block found is left to the decision step: all are dropped.
+    `own` holds the listed documents and the copies found as derived rows, and the copies
+    each block's search from its lines matched (`PreviewFinder.mirrored`) join them. A row
+    several blocks found is judged on all their sources, listed and counted in the first
+    of them by namespace, and recorded in each, so a confirmation that leaves one of their
+    namespaces out still judges it. A row with no basis is `kept`, or `mirrored` when it
+    is built only from the person's copies, which every confirmation keeps whatever the
+    row says: either is in no figure. A per-item row with a basis that the request's
+    per-item check does not admit (`_per_item_admitted`, a page of rows at a time; one
+    stored in a mirror never is) is `per_item`: in no figure of a block, counted only on
+    the mirror line `line_of` picks of `lines` (the mirror codes in reach), and on none
+    when none holds its items. Any other row with a basis is `outside` when its namespace,
+    a shadow row's target, is outside the erasure's reach (`in_reach`, the widest the
+    request may carry, as `_in_reach` reads the request's), `hidden` (counted in `more`)
+    where the caller may not read it, and listed up to LISTED_MAX of each kind a block,
+    the rest `past_cap`. Every row is recorded with its
+    basis, or with no basis what it holds of the person through their copies (`held`),
+    which the export serves, and every per-item row with its line."""
     decisions = set().union(*(f.decisions for f in finders))
     own = set(own).union(*(f.mirrored for f in finders))
     merged: dict[str, _Found] = {}
@@ -545,10 +568,10 @@ async def finish_blocks(
         first = out[blocks_of[key][0]]
         target = target_of(f.namespace)
         reach = in_reach(target)
-        basis, held = f.basis, f.held
+        basis = f.basis
         line = per_item_rows.line_of(f.per_item, codes) if f.per_item else ""
         if basis is None:
-            state = "kept" if held is None else "mirrored"
+            state = MIRRORED if f.from_copies else "kept"
         elif f.per_item and not per_item_rows.admitted(f.per_item, checked):
             state = "per_item"
             if line:
@@ -577,7 +600,7 @@ async def finish_blocks(
             state, first.more = "past_cap", first.more + 1
         recorded: dict[str, Any] = {
             "kind": f.kind,
-            "basis": held or "",
+            "basis": basis or f.held or "",
             "state": state,
             "reach": reach,
             "namespace": f.namespace,
