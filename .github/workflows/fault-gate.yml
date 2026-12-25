@@ -18,8 +18,13 @@ on:
       - dev/docker-compose.ch-replicas-2.yml
       - scripts/gates/fault_gate.py
       - scripts/gates/testsupport/fault_gate/**
+      - tests/integration/_eventually.py
       - tests/integration/_fault_proxy.py
+      - tests/integration/_lineage.py
       - tests/integration/_lite_server.py
+      - tests/integration/_replicated_database.py
+      - tests/integration/_speakers.py
+      - tests/integration/_stores.py
   workflow_dispatch:
     inputs:
       seed:
