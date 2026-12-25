@@ -475,6 +475,8 @@ def test_a_pinned_op_line_names_its_contract_and_the_rows_are_listed() -> None:
         "| Op | Field | Side | Status | Contract | Instead |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
+    ops = [row.split(" | ")[0] for row in rows[2:]]
+    assert ops == sorted(ops)
     assert [row.split(" | ")[:5] for row in rows[2:] if row.startswith("| `knowledge.get`")] == [
         ["| `knowledge.get`", "`coverage`", "output", "changed", "2"],
         ["| `knowledge.get`", "`items`", "output", "changed", "2"],
