@@ -4746,9 +4746,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.scim_users": (
         "the people the identity provider provisions (email, the emails list it sent, "
         "userName, active) and the subjects a deactivation revoked, the cell's under org '' "
-        "and an org's own token's under the org; no memory content. A deleted user's row "
-        "keeps its email and emails list in clear, which a mail source's personal-mailbox "
-        "guard reads."
+        "and an org's own token's under the org; no memory content."
     ),
     "loom.sso_links": (
         "which accounts a person's single sign-on email is linked to, who linked each and "

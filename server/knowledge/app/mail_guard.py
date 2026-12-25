@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
@@ -245,8 +246,10 @@ def person_acts(sent: Mapping[str, Any]) -> bool:
     return "mailbox_attestations" in sent or "mailbox_credential_ack" in sent
 
 
-def config_after(stored: MailConfig | None, sent: Mapping[str, Any], *, at: datetime) -> MailConfig:
-    """The mail fields after a call that sent `sent`, over `stored`."""
+def _config_from_sent(
+    stored: MailConfig | None, sent: Mapping[str, Any], *, at: datetime
+) -> MailConfig:
+    """The mail fields after a call that sent `sent`, the wire's models, over `stored`."""
     attestations = sent.get("mailbox_attestations")
     return rules.config_after(
         stored,
@@ -276,6 +279,36 @@ def stored_config(raw: str) -> MailConfig | None:
             retry_after_s=ROLLOUT_RETRY_S,
             reason="rollout_incomplete",
         ) from e
+
+
+@dataclass(frozen=True, slots=True)
+class MailContext:
+    """What a write of a mail source's fields decides on, under the sources lease: the mail
+    fields before and after the call, the sync state's mailbox entries and each kept
+    mailbox's verdict on them and on the person stores' facts."""
+
+    before: MailConfig | None
+    after: MailConfig
+    entries: Mapping[str, Mapping[str, Any]]
+    verdicts: Mapping[str, Verdict]
+
+
+async def decide_sent(
+    org: str,
+    stored: catalog_store.CardRow | None,
+    sent: Mapping[str, Any],
+    detail: Mapping[str, Any],
+) -> MailContext:
+    """The mail fields of a source of `org` after a call that sends `sent` over its card
+    `stored`, merged and checked first, so BAD_CONFIG `mail_shape` or a 422 of the sent list
+    reads no person store; then the mailbox entries of its sync state `detail` and the
+    facts about the mailboxes kept, read past every committed write (503 when a person
+    store cannot be read), and each one's verdict."""
+    before = stored_config(stored["mail"] if stored else "")
+    after = _config_from_sent(before, sent, at=utc_now())
+    entries = stored_entries(detail)
+    facts = await require_facts(org, after.mailboxes)
+    return MailContext(before, after, entries, decide_all(after, entries, facts))
 
 
 # -- the journal ------------------------------------------------------------------------------

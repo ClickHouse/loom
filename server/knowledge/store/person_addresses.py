@@ -6,12 +6,13 @@ person's. Every statement of the table is here.
 A row holds `person_hash(org, "email", address)` and never the address. A provisioning
 write records each address it drops from a user row, before the row is written, the cell
 token's under org '' and an org token's under the org (`server.auth.scim`, through the
-recorder `server/wiring.py` hands it), so the guard reads both. The row keeps its email and
-every address it still holds, deleted or not, which the guard reads from the row itself. A
-user erasure records the address of each alias row it deletes, in any state, before the
-delete. A write keeps the first time an address was seen and moves the last one; nothing
-deletes a row but the org's own deletion: the table is a refusal record that outlives the
-person on purpose, as the erasure keep-out entries do.
+recorder `server/wiring.py` hands it), so the guard reads both; a deletion's clearing of
+the user's entries is such a write. The row keeps its email and every address it still
+holds, deleted or not, which the guard reads from the row itself. A user erasure records
+the address of each alias row it deletes, in any state, before the delete. A write keeps
+the first time an address was seen and moves the last one; nothing deletes a row but the
+org's own deletion: the table is a refusal record that outlives the person on purpose, as
+the erasure keep-out entries do.
 
 The table lives beside the org identity source's store (`org_identity`), the other person
 store only the knowledge plane reads: the guard is its one reader, and the provisioning

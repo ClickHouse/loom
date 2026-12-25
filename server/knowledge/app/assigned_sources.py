@@ -683,17 +683,15 @@ async def _mail(
     if not sent:
         return _Mail({}, [], [], None)
     row = plan.row
-    before = mail_guard.stored_config(stored["mail"] if stored else "")
-    after = mail_guard.config_after(before, sent, at=utc_now())
-    entries = {} if plan.created else mail_guard.stored_entries(await source_ops.sync_detail(row))
-    facts = await mail_guard.require_facts(row.org, after.mailboxes)
-    verdicts = mail_guard.decide_all(after, entries, facts)
-    shown = mail_guard.shown(after, entries, verdicts)
+    detail = {} if plan.created else await source_ops.sync_detail(row)
+    mail = await mail_guard.decide_sent(row.org, stored, sent, detail)
+    changes = {"mail": mail.after.as_json()}
+    shown = mail_guard.shown(mail.after, mail.entries, mail.verdicts)
     if not write:
-        return _Mail({"mail": after.as_json()}, [], [], shown)
-    mail_guard.require_none_refused(after, verdicts)
-    restrictive, widening = mail_guard.journal_changes(row, before, after)
-    return _Mail({"mail": after.as_json()}, restrictive, widening, shown)
+        return _Mail(changes, [], [], shown)
+    mail_guard.require_none_refused(mail.after, mail.verdicts)
+    restrictive, widening = mail_guard.journal_changes(row, mail.before, mail.after)
+    return _Mail(changes, restrictive, widening, shown)
 
 
 async def _mail_gates(sent: Mapping[str, Any], *, person: bool) -> None:

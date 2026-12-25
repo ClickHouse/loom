@@ -172,8 +172,10 @@ the org's deletion removes it. An instance export leaves it behind and counts ea
 addresses ([consolidation](../operations/consolidation.md#what-moves)).
 
 The provisioning user row in `loom.scim_users` keeps its email and every address it still
-holds, in clear and in any state: a deleted user's row keeps its email and its whole
-`emails` list, and the guard reads them there.
+holds, in any state, and the guard reads them there. A SCIM `DELETE` deactivates the user
+first, then records each address of its `emails` list in the history and clears the list;
+the email stays. A record that fails answers 503 and leaves the list on the row, where the
+guard still reads it, and the provider's retried `DELETE` clears it.
 
 The metric `loom.knowledge.mail_mailboxes_refused` counts, at each claim, each mailbox the
 claim withholds as refused, by `rule`: a mailbox refused for several passes counts once a

@@ -1642,9 +1642,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.scim_users": (
         "auth plane: the people the identity provider provisions (email, the emails "
-        "list it sent, userName, active) and the subjects a deactivation revoked; no memory. "
-        "A deleted user's row keeps its email and emails list in clear, which a mail "
-        "source's personal-mailbox guard reads."
+        "list it sent, userName, active) and the subjects a deactivation revoked; no memory."
     ),
     "loom.oauth_signin_state": (
         "auth plane: sign-in state (codes, devices, sessions) in Keeper, or in Postgres "

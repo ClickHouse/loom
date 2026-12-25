@@ -20712,8 +20712,8 @@ in ClickHouse as before.
      mailbox. N-1 names the new fields in `ignored_args`, so the dashboard saves no mail
      source an answer without `mailboxes` describes, and a worker sends `mailbox_evidence`
      only to a server that lists the word. A provisioning write on N-1 records no address
-     history, and a deletion there clears the user's entries, which N keeps; the guard
-     reads the provisioning store's users in any state on every decision, so only an
+     history, and a deletion there clears the user's entries, which N records first; the
+     guard reads the provisioning store's users in any state on every decision, so only an
      address such a write dropped from a user row goes unrecorded, and a later write on N,
      which records only the addresses it drops itself, does not record it either. A user
      erasure on N-1 records no address of the alias rows it deletes, so an address that was
