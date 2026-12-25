@@ -55,7 +55,7 @@ The pack can return completed sections at its three-second deadline. A failed re
 a wait of four seconds or a pack too large for the remaining reply leaves the
 primer alone. Both the pack with its citations and the primer with its fenced
 text must fit the connection’s reply limit. The structured reply counts escaped
-characters. An omitted pack records no reads of its pins.
+characters. An omitted pack leaves its pins’ served counts unchanged.
 Check a missing guide with `namespace.guide_get`. For the same sections request
 `context.pack` with `mode="startup"`, `startup_pins_only=true`, no query and
 `only_sections=["namespace_guide", "memories", "other_namespaces"]`.
