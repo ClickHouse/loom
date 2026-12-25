@@ -8504,30 +8504,27 @@ async def _stale_vocabulary_entry(r: _AnchoredRepo, ns: str, commit: str) -> Non
 
     changed, unresolved = f"{r.rid}:{_CHANGED_REF}", f"{r.rid}:{_UNRESOLVED_REF}"
     at = naive_utc_now_ms()
+    # Every column starts empty, so a String column added later needs no edit here; the
+    # columns of other types, and those the term sets, are named.
     await ontology_store.insert_entry(
-        {
+        dict.fromkeys(ontology_store.ROW_COLUMNS, "")
+        | {
             "org": r.org,
             "namespace": ns,
             "kind": "entity_type",
             "name": "customer",
             "status": "accepted",
             "description": "A paying account.",
-            "cardinality": "",
             "created_by": "leakage-suite",
             "created_at": at,
             "updated_at": at,
-            "inverse": "",
-            "direction": "",
-            "authority_class": "",
             "from_types": [],
             "to_types": [],
             "attributes": "[]",
             "aliases": [],
-            "usage_notes": "",
             "code_refs": [changed, unresolved],
             "transitive": 0,
             "ever_accepted": 1,
-            "entity_spec": "",
         }
     )
     entry = {

@@ -231,8 +231,8 @@ class ImportPlan:
     rows: int
     # Exact repeats of an earlier row, not sent.
     file_duplicates: int
-    # Rows held for a credential, never sent.
-    secret_lines: tuple[int, ...]
+    # Only the line numbers survive a credential hold.
+    held_line_numbers: tuple[int, ...]
     batches: tuple[tuple[Row, ...], ...]
 
     def entries(self, i: int) -> list[dict[str, Any]]:
@@ -448,7 +448,7 @@ def plan(path: Path) -> ImportPlan:
         file_sha256=digest.hexdigest(),
         rows=count,
         file_duplicates=repeats,
-        secret_lines=tuple(held),
+        held_line_numbers=tuple(held),
         batches=tuple(tuple(rows[i : i + BATCH_MAX]) for i in range(0, len(rows), BATCH_MAX)),
     )
 
@@ -669,7 +669,7 @@ def checkpoint_for(
         complete=False,
         totals=dict.fromkeys(OUTCOMES, 0),
         reasons={},
-        secret_holds=len(p.secret_lines),
+        secret_holds=len(p.held_line_numbers),
         file_duplicates=p.file_duplicates,
         started_at=now,
         updated_at=now,
@@ -807,9 +807,9 @@ def _counted(label: str, total: int, reasons: Mapping[str, int]) -> str:
 def summary(p: ImportPlan, tally: Tally, *, dry_run: bool) -> list[str]:
     """The counts: rows, duplicates, secret holds with their lines, then the rows written,
     left as stored and refused, by reason. Never a row's text."""
-    holds = f"secret holds {len(p.secret_lines)}"
-    if p.secret_lines:
-        holds += f" (lines {', '.join(map(str, p.secret_lines))}; never sent)"
+    holds = f"secret holds {len(p.held_line_numbers)}"
+    if p.held_line_numbers:
+        holds += f" (lines {', '.join(map(str, p.held_line_numbers))}; never sent)"
     words = _WOULD if dry_run else _DID
     lines = [f"rows {p.rows}", f"duplicates {tally.duplicates(p)}", holds]
     lines.append(f"{words[0]} {tally.totals['written']}")
@@ -827,8 +827,8 @@ def document(
         "dry_run": dry_run,
         "rows": p.rows,
         "duplicates": tally.duplicates(p),
-        "secret_holds": len(p.secret_lines),
-        "secret_lines": list(p.secret_lines),
+        "secret_holds": len(p.held_line_numbers),
+        "secret_lines": list(p.held_line_numbers),
         "batches": len(p.batches),
         "complete": complete,
         "totals": {o: tally.totals[o] for o in OUTCOMES},
@@ -969,7 +969,7 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
         return _stopped(args, p, tally, path)
     lines = [*summary(p, tally, dry_run=False), *next_steps(args)]
     finish(args, p, tally, lines, complete=True, checkpoint=path)
-    return 1 if tally.totals["refused"] or p.secret_lines else 0
+    return 1 if tally.totals["refused"] or p.held_line_numbers else 0
 
 
 async def _run(args: argparse.Namespace, base_url: str | None, p: ImportPlan) -> int:

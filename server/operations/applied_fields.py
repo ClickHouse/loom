@@ -142,11 +142,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    # A server a release behind stores the entry without its vocabulary fields, or over
-    # whatever is stored without checking a digest, and names them in `ignored_args`.
+    # A server a release behind stores the entry without its vocabulary fields or its
+    # parent type, or over whatever is stored without checking a digest, and names them in
+    # `ignored_args`.
     "namespace.register_ontology": {
         "code_refs": "",
         "if_match_sha256": "",
+        "parent_type": "",
         "transitive": "",
         "usage_notes": "",
     },
