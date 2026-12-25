@@ -19692,7 +19692,7 @@ in ClickHouse as before.
      canonical; N-1 names its stored class and no attestation. Under shared scope N does
      not read the promoted row a set chunk becomes the hit of, so it names `imported` and
      no attestation on that hit. N names on a governed definition its source's copied
-     class, `imported` when its source was not read and `""` for Loom's own text, and
+     class (`imported` as a fail-closed default) and `""` for Loom's own text, and
      whether an attestation binds its source's text, and `imported` on a shared copy a
      search at another time serves, whose history keeps no class; N-1 names `""` on both.
      `memory.ask` holds an unattested `external` row out of the hits of the question's own
