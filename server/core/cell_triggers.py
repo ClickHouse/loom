@@ -11,6 +11,11 @@ itself, `tenancy_record` with `loom.tenancy_refuse_unmarked()` (migration 012), 
 unmarked session's tenancy row in every state but a first cell still recording: a tenancy
 row makes an org held.
 
+A move's fence, `tenancy_fence` with `loom.tenancy_fence()` (migration 171), sits with no
+WHEN on every table the org triggers guard and on the idempotency tables, so it judges every
+session, marked or not, by the state of the row's org's tenancy row
+(docs/architecture/cells.md, "Moving an org").
+
 `ensure` creates the triggers on a fully prepared cell in `enforced` at a migrating boot,
 the guard with them, and `missing` names what a cell's triggers lack for `loom doctor`.
 """
@@ -35,6 +40,11 @@ ORG_TRIGGERS = (INSERT_TRIGGER, UPDATE_TRIGGER)
 TENANCY_FUNCTION = "loom.tenancy_refuse_unmarked"
 TENANCY_TRIGGER = "tenancy_record"
 CELL_FIRST_TRIGGERS = ("cell_first_immutable", "cell_first_no_truncate")
+FENCE_FUNCTION = "loom.tenancy_fence"
+FENCE_TRIGGER = "tenancy_fence"
+# The org-keyed tables outside the org triggers that the fence still judges: a call's replay
+# row and its fence are written in the call's own transaction.
+FENCED_EXCLUDED = ("idempotency", "idempotency_fences")
 # Org-keyed tables the org triggers skip: the cell's own tenancy rows (`tenancy_record`
 # guards them instead), the idempotency rows and answer keys, filed under the org a call
 # acted in, which is its caller's token org where the call acts in none (a platform admin's
@@ -112,9 +122,16 @@ class Outcome(NamedTuple):
 
 
 # pg_trigger.tgtype bits (src/include/catalog/pg_trigger.h).
-_ROW, _BEFORE, _INSERT, _UPDATE, _INSTEAD = 1, 2, 4, 16, 64
+_ROW, _BEFORE, _INSERT, _DELETE, _UPDATE, _INSTEAD = 1, 2, 4, 8, 16, 64
 # The events each trigger must fire on.
-_EVENTS = {INSERT_TRIGGER: _INSERT, UPDATE_TRIGGER: _UPDATE, TENANCY_TRIGGER: _INSERT | _UPDATE}
+_EVENTS = {
+    INSERT_TRIGGER: _INSERT,
+    UPDATE_TRIGGER: _UPDATE,
+    TENANCY_TRIGGER: _INSERT | _UPDATE,
+    FENCE_TRIGGER: _INSERT | _UPDATE | _DELETE,
+}
+# Every trigger `ensure` creates, and the function each calls.
+_NAMES = (*ORG_TRIGGERS, TENANCY_TRIGGER, FENCE_TRIGGER)
 
 
 def _ident(name: str) -> str:
@@ -216,6 +233,12 @@ def create_statement(table: str, name: str) -> str:
 
 def _create(qualified: str, name: str) -> str:
     """The CREATE TRIGGER for `name` on the table `qualified` names."""
+    if name == FENCE_TRIGGER:
+        # No WHEN: a marked session is judged too.
+        return (
+            f"CREATE TRIGGER {name} AFTER INSERT OR UPDATE OR DELETE ON {qualified} "
+            f"FOR EACH ROW EXECUTE FUNCTION {FENCE_FUNCTION}()"
+        )
     if name == TENANCY_TRIGGER:
         # The marker alone: a WHEN on INSERT cannot read OLD, so the function itself passes
         # an update that keeps the row's org.
@@ -237,8 +260,12 @@ def _guarded(rows: list[Any]) -> list[Any]:
 
 def _planned(rows: list[Any]) -> list[tuple[Any, tuple[str, ...]]]:
     """Each table that carries cell triggers, with their names: a guarded org table its org
-    triggers, and `loom.tenancy` its guard."""
-    out = [(r, ORG_TRIGGERS) for r in _guarded(rows)]
+    triggers and the move's fence, the idempotency tables the fence, and `loom.tenancy` its
+    guard."""
+    out: list[tuple[Any, tuple[str, ...]]] = [
+        (r, (*ORG_TRIGGERS, FENCE_TRIGGER)) for r in _guarded(rows)
+    ]
+    out += [(r, (FENCE_TRIGGER,)) for r in rows if r["relname"] in FENCED_EXCLUDED]
     return out + [(r, (TENANCY_TRIGGER,)) for r in rows if r["relname"] == "tenancy"]
 
 
@@ -247,14 +274,14 @@ async def _triggers(conn: Any, names: tuple[str, ...]) -> dict[tuple[str, str], 
 
 
 async def ensure(conn: Any) -> None:
-    """Create a fully prepared `enforced` cell's absent org triggers and `loom.tenancy`
-    guard and enable each one left otherwise than `O`; in any state but `open`, set each
-    `loom.cell_first` trigger not at `A` to ENABLE ALWAYS. Never drops a trigger. A table's
-    DDL runs in one transaction that waits LOCK_TIMEOUT for its lock a try, LOCK_ATTEMPTS
-    tries; a table whose lock it cannot take is logged with the holders of its locks, one
-    the role cannot alter is logged as such, and either is skipped (the boot serves). A
-    failed read of the state or the catalog raises. Runs on the migration session, which
-    holds the migration lock. `ensure_table` runs one table's part alone."""
+    """Create a fully prepared `enforced` cell's absent org triggers, move fences and
+    `loom.tenancy` guard and enable each one left otherwise than `O`; in any state but
+    `open`, set each `loom.cell_first` trigger not at `A` to ENABLE ALWAYS. Never drops a
+    trigger. A table's DDL runs in one transaction that waits LOCK_TIMEOUT for its lock a
+    try, LOCK_ATTEMPTS tries; a table whose lock it cannot take is logged with the holders
+    of its locks, one the role cannot alter is logged as such, and either is skipped (the
+    boot serves). A failed read of the state or the catalog raises. Runs on the migration
+    session, which holds the migration lock. `ensure_table` runs one table's part alone."""
     state = await cell.read_state(conn)
     if state == "open":
         return
@@ -269,14 +296,15 @@ async def ensure(conn: Any) -> None:
     if state != "enforced":
         return
     tables = await conn.fetch(ORG_TABLES)
-    present = await _triggers(conn, (*ORG_TRIGGERS, TENANCY_TRIGGER))
+    present = await _triggers(conn, _NAMES)
     for r, names in _planned(tables):
         if sqls := _table_statements(r["relname"], names, present):
             await _run_ddl(conn, r["relname"], sqls)
 
 
 async def planned_tables(conn: Any) -> list[str]:
-    """The tables `ensure_table` gives triggers: the guarded org tables and `loom.tenancy`."""
+    """The tables `ensure_table` gives triggers: the guarded org tables, the idempotency
+    tables and `loom.tenancy`."""
     return planned_names(await conn.fetch(ORG_TABLES))
 
 
@@ -293,14 +321,15 @@ async def ensure_table(
     lock_timeout: str = LOCK_TIMEOUT,
     attempts: int = LOCK_ATTEMPTS,
 ) -> Outcome:
-    """`ensure` for one table of the planned set (`loom.tenancy` its guard, any other its
-    org triggers), so one table's DDL can run alone: in `enforced`, or with
-    `recording_first` also in a first cell's `recording`, where the org triggers' function
-    passes every row and a boot never creates them. `applied` when the DDL ran or nothing
-    was needed, `busy` when its lock was not taken in `attempts` tries of `lock_timeout`,
-    `denied` when this role cannot alter the table; a `busy` answer carries the sessions it
-    waited behind and logs nothing, so the caller says it as often as it retries. Raises
-    for a table outside the planned set, or in another state."""
+    """`ensure` for one table of the planned set (`loom.tenancy` its guard, an idempotency
+    table its move fence, any other its org triggers and move fence), so one table's DDL can
+    run alone: in `enforced`, or with `recording_first` also in a first cell's `recording`,
+    where the org triggers' function passes every row and a boot never creates them.
+    `applied` when the DDL ran or nothing was needed, `busy` when its lock was not taken in
+    `attempts` tries of `lock_timeout`, `denied` when this role cannot alter the table; a
+    `busy` answer carries the sessions it waited behind and logs nothing, so the caller says
+    it as often as it retries. Raises for a table outside the planned set, or in another
+    state."""
     state = await cell.read_state(conn)
     if state != "enforced" and not (recording_first and state == "recording"):
         raise RuntimeError(f"cell triggers: not created in state {state!r}")
@@ -457,17 +486,16 @@ async def missing(conn: Any) -> list[Defect]:
     """What this cell's triggers and functions lack, read with the migrating role."""
     found: list[Defect] = []
     tables = await conn.fetch(ORG_TABLES)
-    present = await _triggers(conn, (*ORG_TRIGGERS, TENANCY_TRIGGER))
+    present = await _triggers(conn, _NAMES)
     fn = await conn.fetchrow(_FUNCTION, f"{FUNCTION}()")
     tenancy_fn = await conn.fetchrow(_FUNCTION, f"{TENANCY_FUNCTION}()")
+    fence_fn = await conn.fetchrow(_FUNCTION, f"{FENCE_FUNCTION}()")
+    functions = {INSERT_TRIGGER: fn, UPDATE_TRIGGER: fn, TENANCY_TRIGGER: tenancy_fn}
+    functions[FENCE_TRIGGER] = fence_fn
     # Compared whole, as this server prints them; a trigger whose function is absent has
     # nothing to compare with. A role that may not create a temporary table cannot compare:
     # named, with every other defect kept.
-    comparable: tuple[str, ...] = ()
-    if fn is not None:
-        comparable += ORG_TRIGGERS
-    if tenancy_fn is not None:
-        comparable += (TENANCY_TRIGGER,)
+    comparable = tuple(name for name in _NAMES if functions[name] is not None)
     expected = None
     if comparable:
         try:
@@ -507,7 +535,7 @@ async def missing(conn: Any) -> list[Defect]:
                         "(its WHEN, columns or events)",
                     )
                 )
-            called = tenancy_fn if name == TENANCY_TRIGGER else fn
+            called = functions[name]
             if called is None or row["function_oid"] != called["oid"]:
                 found.append(Defect("function", f"loom.{table}: {name} calls {row['function']}"))
             if not (tgtype & _ROW) or tgtype & (_BEFORE | _INSTEAD) or (tgtype & event) != event:
@@ -516,6 +544,7 @@ async def missing(conn: Any) -> list[Defect]:
                 )
     found += _function_defects(FUNCTION, fn)
     found += _function_defects(TENANCY_FUNCTION, tenancy_fn)
+    found += _function_defects(FENCE_FUNCTION, fence_fn)
     first = await _triggers(conn, CELL_FIRST_TRIGGERS)
     for name in CELL_FIRST_TRIGGERS:
         row = first.get(("cell_first", name))

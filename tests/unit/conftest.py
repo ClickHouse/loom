@@ -1913,7 +1913,7 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     one row it needs, here an empty registry that is not required, as a cell has before
     anything writes `loom.orgs`; with no router, the deployment's own directory suspends
     no org. The registry's own tests set its state themselves."""
-    from server.core import cell, org_registry
+    from server.core import cell, org_move, org_registry
 
     async def _no_row(org: str) -> org_registry.RegistryAnswer:
         return org_registry.RegistryAnswer(None, required=False)
@@ -1922,6 +1922,7 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
         return {}
 
     org_registry._reset_for_tests()
+    org_move._reset_for_tests()
     # The directory copy's first read is due on any clock: a manual clock a test installs
     # as `time.monotonic` reads lower than the process clock did here.
     org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=-math.inf)

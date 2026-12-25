@@ -770,8 +770,11 @@ async def test_ensure_table_creates_a_recording_first_cells_triggers_only_when_a
         }
         # Again: nothing to do.
         assert (await ensure(conn, "scope_generations", recording_first=True)).answer == "applied"
+        # An idempotency table carries the move's fence and no org trigger.
+        assert (await ensure(conn, "idempotency", recording_first=True)).answer == "applied"
+        assert ("idempotency", "tenancy_insert", "O") not in await _cell_triggers(conn)
         with pytest.raises(ValueError, match="no cell triggers"):
-            await cell_triggers.ensure_table(conn, "idempotency", recording_first=True)
+            await cell_triggers.ensure_table(conn, "tenancy_mode", recording_first=True)
         plain = await _unmarked(dsn)
         try:
             await plain.execute(_INSERT, "unheld-org", "s")  # recording passes every row

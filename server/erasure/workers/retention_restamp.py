@@ -409,7 +409,8 @@ async def _send(
         return "sent"
     try:
         with statement_timeout(settings.ch_timeout_ddl_s):
-            outcome = await _guarded(ch, table, set_clause, where, params, patches)
+            orgs = {e.org for e in statement.entries}
+            outcome = await _guarded(ch, table, set_clause, where, params, patches, orgs)
     except Exception as e:
         if error_code(e) == _TOO_LARGE_PATCHES:
             _refusals[table] += 1
@@ -434,7 +435,13 @@ async def _send(
 
 
 async def _guarded(
-    ch: Any, table: str, set_clause: str, where: str, params: dict[str, Any], patches: _Patches
+    ch: Any,
+    table: str,
+    set_clause: str,
+    where: str,
+    params: dict[str, Any],
+    patches: _Patches,
+    orgs: set[str],
 ) -> str:
     """The lightweight UPDATE of one statement, whole or one partition at a time, as the
     patch guard allows; none when it would write into a held partition."""
@@ -445,12 +452,14 @@ async def _guarded(
     if not patches.held.isdisjoint(counts):
         return "held"
     if total <= _SPLIT_ROWS and patches.fits(total):
-        await store.lightweight_update(table, set_clause, where, params, ch=ch)
+        await store.lightweight_update(table, set_clause, where, params, orgs=orgs, ch=ch)
         patches.used = (await store.patch_bytes(table, ch=ch))[0]
         return "sent"
     for partition, rows in counts.items():
         if not patches.fits(rows):
             return "fold" if patches.used else "mutation"
-        await store.lightweight_update(table, set_clause, where, params, partition=partition, ch=ch)
+        await store.lightweight_update(
+            table, set_clause, where, params, orgs=orgs, partition=partition, ch=ch
+        )
         patches.used = (await store.patch_bytes(table, ch=ch))[0]
     return "sent"

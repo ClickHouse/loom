@@ -1347,8 +1347,19 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
             _WARNED[kind] = now
             # The class only: the error's text can name a host.
             log.warning("governance outbox write refused for %s: %s", kind, type(e).__name__)
+        if rows[0]["effect"] == "restrictive" and _org_moving(e):
+            # A move's fence refused the record: the change answers as one refused at its
+            # own row would. A widening record stays wrapped, since its write has landed.
+            raise
         raise GovernanceOutboxUnavailable() from e
     return [r["record_id"] for r in rows]
+
+
+def _org_moving(e: BaseException) -> bool:
+    """Whether `e` is a move fence's refusal, raw (SQLSTATE LT002) or mapped."""
+    from server.core.errors import OrgMovingError
+
+    return isinstance(e, OrgMovingError) or getattr(e, "sqlstate", None) == pg.ORG_MOVING_SQLSTATE
 
 
 def removal_change(

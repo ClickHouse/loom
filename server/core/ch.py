@@ -17,14 +17,14 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
-from typing import Any, Final, cast
+from typing import Any, Final, Protocol, cast
 
 import clickhouse_connect
 from clickhouse_connect import common as driver_common
@@ -50,6 +50,7 @@ from server.core.ch_errors import (
     UNFINISHED_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
+    VIOLATED_CONSTRAINT_CODE,
     WIDTH_MISMATCH_CODE,
     error_code,
     error_line,
@@ -67,7 +68,12 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
-from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    OrgMovingError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
@@ -2490,18 +2496,47 @@ class CHClient:
         token = retention_stamps.send_by(send_by)
         try:
             if not rmt_carry.carries(table):
-                await self._insert_batch(table, rows, settings, required)
+                await self._insert_by_org(table, rows, settings, required)
             else:
                 async with rmt_carry.writing():
                     # A version row keeps the columns a newer build's migration added.
                     for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                        await self._insert_batch(table, batch, settings, required)
+                        await self._insert_by_org(table, batch, settings, required)
         finally:
             retention_stamps.reset_send_by(token)
         # Once per call, after the last batch; a marker that fails fails the write.
         from server.core import unconfirmed
 
         await unconfirmed.mark_direct(table, rows)
+
+    async def _insert_by_org(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: dict[str, Any] | None,
+        required_columns: frozenset[str],
+    ) -> None:
+        """`_insert_batch`; once a move's constraint refuses a batch holding rows of more
+        than one org, each org's rows are sent again apart, so the other orgs' rows land and
+        `OrgRowsRefused` names the orgs whose rows were refused."""
+        try:
+            await self._insert_batch(table, rows, settings, required_columns)
+            return
+        except Exception as e:
+            by_org = _rows_by_org(rows)
+            if not _move_refusal(e) or len(by_org) < 2:
+                raise
+            first = e
+        refused = []
+        for org, some in by_org.items():
+            try:
+                await self._insert_batch(table, some, _org_token(settings, org), required_columns)
+            except Exception as e:
+                if not _move_refusal(e):
+                    raise
+                refused.append(org)
+        if refused:
+            raise OrgRowsRefused(table, refused) from first
 
     async def _insert_batch(
         self,
@@ -3027,6 +3062,106 @@ _ch = CHClient()
 
 def get_client() -> CHClient:
     return _ch
+
+
+class OrgRowsRefused(OrgMovingError):
+    """A move's constraint refused the rows of `orgs` in a batch into `table`; every other
+    org's rows landed. A caller that buffers rows drops the named orgs' rows, never sends
+    the batch again whole."""
+
+    def __init__(self, table: str, orgs: list[str]) -> None:
+        super().__init__(orgs[0], "moving")
+        self.table, self.orgs = table, orgs
+
+
+def _move_refusal(e: BaseException) -> bool:
+    """Whether `e` is a move's fence refusing an insert: a constraint named for the move."""
+    text = str(e)
+    return error_code(e) == VIOLATED_CONSTRAINT_CODE and ("loom_out_" in text or "loom_in_" in text)
+
+
+def _rows_by_org(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        out.setdefault(str(row.get("org", "")), []).append(row)
+    return out
+
+
+def _org_token(settings: dict[str, Any] | None, org: str) -> dict[str, Any] | None:
+    """`settings` for one org's part of a refused batch: a caller's deduplication token
+    names that part, so the parts do not drop each other."""
+    token = (settings or {}).get("insert_deduplication_token")
+    if not token:
+        return settings
+    return {**(settings or {}), "insert_deduplication_token": f"{token}:{org}"}
+
+
+class _Executes(Protocol):
+    """What `mutate_org` sends a mutation through: a client's `execute`."""
+
+    async def execute(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
+    ) -> int: ...
+
+
+async def mutate_org(
+    orgs: Collection[str] | None,
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    settings: dict[str, Any] | None = None,
+    client: _Executes | None = None,
+) -> int:
+    """Send a mutation (`ALTER TABLE ... UPDATE|DELETE`, `DELETE FROM`, `UPDATE ... SET`) of
+    the rows of `orgs` (None: any org) through `client` (else the serving client), as
+    `execute`. Off a cell (LOOM_CELL unset, or no Postgres authority) it is exactly
+    `execute`. On a cell each attempt is checked just before it is sent: refused (503
+    `ORG_MOVING`) unless this process's last read lists every org `held` or `draining` (for
+    any org: none `moving`, `sealed` or `incoming`) and the cell gate is open
+    (`org_registry.check_mutation`); the call runs under `write_limit_s()`, or its class's
+    bound when it waits for the mutation to finish (`_waits_for_mutation`), and counts in
+    flight for its orgs (`org_move.counted`), so this process's acknowledgement of a change
+    that fenced one of them waits for it."""
+    from server.core import org_move, org_registry, pg
+    from server.settings import settings as server_settings
+
+    ch: _Executes = client or get_client()
+    # Only the arguments the caller gave: off a cell the call is exactly its `execute`.
+    given = {k: v for k, v in (("params", params), ("settings", settings)) if v is not None}
+    if not (server_settings.cell and pg.enabled()):
+        return await ch.execute(sql, **given)
+    named = frozenset(orgs) if orgs is not None else frozenset({org_move.ANY_ORG})
+    held = org_registry.holds()
+    if not held:
+        await org_registry.check_mutation_read(named)
+
+    def check() -> None:
+        if held:
+            org_registry.check_mutation(named)
+
+    limit = write_limit_s()
+    if _waits_for_mutation(sql, settings):
+        limit = max(limit, class_timeout_s(statement_class(sql)))
+    with org_move.counted(named, limit), statement_timeout(limit), checked_attempts(check):
+        return await ch.execute(sql, **given)
+
+
+_SYNC_SETTING = re.compile(r"\b(?:mutations_sync|lightweight_deletes_sync)\s*=\s*[1-9]")
+
+
+def _waits_for_mutation(sql: str, settings: dict[str, Any] | None) -> bool:
+    """Whether a mutation asks to wait until it has run (`mutations_sync`,
+    `lightweight_deletes_sync`), in `settings` or its own `SETTINGS`: that wait keeps the
+    statement's class bound, since the write bound would end it before a large mutation
+    finished."""
+    named = settings or {}
+    if any(int(named.get(k) or 0) for k in ("mutations_sync", "lightweight_deletes_sync")):
+        return True
+    return _SYNC_SETTING.search(sql) is not None
 
 
 _analyst: AnalystCHClient | None = None

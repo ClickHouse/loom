@@ -2327,6 +2327,7 @@ jobs:
           tests/integration/test_cell_control_fence.py
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
+          tests/integration/test_tenancy_fence_pg.py
           tests/integration/test_org_registry_pg.py
           tests/integration/test_org_directory_pg.py
           tests/integration/test_identity_index_pg.py

@@ -581,6 +581,7 @@ async def authorize(
         raise PermissionError(RESERVED_REFUSED)
     # A cell serves only the orgs it holds: checked before anything below provisions
     # or writes for the call (docs/architecture/cells.md).
+    tenancy.serving(tenancy.call_class(f"/v1/{op.name}"))
     await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
         _note_admitted(target)

@@ -13,6 +13,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
   NotFound,
+  OrgMoving,
   PreconditionFailed,
   RateLimited,
   SecretRefused,
@@ -33,6 +34,7 @@ describe("errorFromResponse", () => {
     [409, "OVERRIDE_NOT_STORED", LoomError],
     [423, "LOCKED", Locked],
     [503, "IDEMPOTENT_IN_PROGRESS", IdempotentInProgress],
+    [503, "ORG_MOVING", OrgMoving],
     [422, "BAD_NAMESPACE", ValidationError],
     [422, "SECRET_REFUSED", SecretRefused],
     [503, "OVERLOADED", BackendUnavailable],
@@ -50,6 +52,17 @@ describe("errorFromResponse", () => {
     expect([e.org, e.cell]).toEqual(["acme", "eu-2"]);
     const unnamed = errorFromResponse("memory.set", 409, { detail: { code: "WRONG_CELL" } }, "rid");
     expect((unnamed as WrongCell).cell).toBe("");
+    expect([(unnamed as WrongCell).host, (unnamed as WrongCell).reason]).toEqual(["", ""]);
+    const moved = { ...detail, host: "eu-2.example", reason: "moved" };
+    const sent = errorFromResponse("memory.set", 409, { detail: moved }, "rid") as WrongCell;
+    expect([sent.host, sent.reason]).toEqual(["eu-2.example", "moved"]);
+  });
+
+  it("names the org, the step and the retry hint on ORG_MOVING", () => {
+    const detail = { code: "ORG_MOVING", message: "m", org: "acme", state: "sealed", retry_after_s: 5 };
+    const e = errorFromResponse("memory.set", 503, { detail }, "rid") as OrgMoving;
+    expect(e).toBeInstanceOf(BackendUnavailable);
+    expect([e.org, e.state, e.retryAfterS]).toEqual(["acme", "sealed", 5]);
   });
 
   it("names the reason and the run on ANSWER_ALREADY_STARTED", () => {

@@ -2184,7 +2184,7 @@ def test_the_held_orgs_are_the_rows_of_the_tenancy_table(
     assert asyncio.run(tenancy.held_orgs()) == ["held"]
     cell_pg.held.add("recorded-since")
     assert asyncio.run(tenancy.held_orgs()) == ["held", "recorded-since"]
-    assert statements == [("SELECT org FROM loom.tenancy", ())] * 2
+    assert statements == [(tenancy._HELD, ())] * 2
     failing = True
     with pytest.raises(RuntimeError):
         asyncio.run(tenancy.held_orgs())

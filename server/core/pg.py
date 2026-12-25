@@ -952,6 +952,7 @@ def _raise_if_unavailable(
     if isinstance(e, LoomServerError):
         return  # already the answer, a refusal raised in the block included
     _raise_if_tenancy_refused(e)
+    _raise_if_org_moving(e)
     if lost or is_outage(e):
         raise PostgresUnavailableError(
             "the commit's answer was lost" if outcome_unknown else "Postgres did not answer",
@@ -984,6 +985,26 @@ def _raise_if_tenancy_refused(e: BaseException) -> None:
             "this cell's Postgres refused a write from a session without the tenancy "
             "marker; see loom doctor, or run with LOOM_CELL set"
         ) from None
+
+
+# The SQLSTATE of `tenancy_fence`, which refuses a write of an org a move has fenced
+# (schemas/pg_migrations/171_org_move.sql).
+ORG_MOVING_SQLSTATE = "LT002"
+
+
+def _raise_if_org_moving(e: BaseException) -> None:
+    """503 ORG_MOVING for a write `tenancy_fence` refused, from the JSON its DETAIL holds."""
+    if getattr(e, "sqlstate", None) != ORG_MOVING_SQLSTATE:
+        return
+    from server.core.errors import OrgMovingError
+
+    try:
+        detail = json.loads(getattr(e, "detail", None) or "{}")
+    except ValueError:
+        detail = {}
+    if not isinstance(detail, dict):
+        detail = {}
+    raise OrgMovingError(str(detail.get("org") or ""), str(detail.get("state") or "")) from None
 
 
 # The setting that marks a session as one that ran the tenancy check: the WHEN of the org

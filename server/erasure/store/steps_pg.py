@@ -4943,6 +4943,23 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "each process's last read of the cell state and the org change it had applied; "
         "no tenant data; swept a day after the process stops reading."
     ),
+    "loom.cell_move_dirty": (
+        "an org move's marks of rows to copy again: a table name and the row's primary-key "
+        "values (which can name a user id and a memory key), no content; a move deletes "
+        "its marks as it copies them and at its end."
+    ),
+    "loom.cell_move_claimed": (
+        "the marks an org move's pass took from loom.cell_move_dirty, as there; deleted once "
+        "the pass's copy commits and at the move's end."
+    ),
+    "loom.cell_move_objects": (
+        "the bucket object keys an org move copied, by unit: names, no content; deleted at "
+        "the move's end."
+    ),
+    "loom.cell_move_units": (
+        "each unit an org move copied: its table, namespace, bounds, fingerprint and parts "
+        "(counts and hashes), no content; deleted at the move's end."
+    ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
     "loom.cache_generations": (
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "

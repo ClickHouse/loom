@@ -20,9 +20,10 @@ import pytest
 
 from server.auth import tenancy
 from server.auth.jwt import AuthInfo
-from server.core import background, cell, election_fence, instances, org_registry, pg
+from server.core import background, cell, election_fence, instances, org_move, org_registry, pg
 from server.core.errors import (
     BackendUnavailableError,
+    OrgMovingError,
     OrgNotFoundError,
     OrgSuspendedError,
     WrongCellError,
@@ -59,11 +60,16 @@ class _Orgs:
         self.seq = 0
         self.required = False
         self.acks: list[tuple[str, int]] = []
+        # the window_s of each enrollment and acknowledgement
+        self.windows: list[float] = []
         # loom.cell_readers: participant -> (read_at on `clock`, orgs_seq)
         self.readers: dict[str, tuple[float, int]] = {}
         self.statements: list[str] = []  # every execute, in order
         self.transactions: list[list[str]] = []  # the executes of each transaction
-        self.held: set[str] = set()  # loom.tenancy
+        self.held: set[str] = set()  # loom.tenancy rows in `held`
+        # loom.tenancy rows a move wrote: org -> row (state, peer_cell, peer_host,
+        # change_seq)
+        self.tenancy: dict[str, dict[str, Any]] = {}
         self.holds_reads = 0
         self.cell_reads = 0
         # Run after the max read and after each load page: a write landing between them.
@@ -77,9 +83,24 @@ class _Orgs:
         self.seq += 1
         self.rows[org] = _row(org, state, self.seq, legacy)
 
+    def move(self, org: str, state: str, peer: str = "", host: str = "") -> None:
+        """A move's write of `org`'s tenancy row, under the registry's writer contract."""
+        self.seq += 1
+        self.held.discard(org)
+        self.tenancy[org] = {
+            "org": org,
+            "state": state,
+            "peer_cell": peer or None,
+            "peer_host": host or None,
+            "change_seq": self.seq,
+        }
+        if state == "held":
+            self.held.add(org)
+
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if sql == org_registry._MAX_SEQ:
-            return max((r["change_seq"] for r in self.rows.values()), default=0)
+            rows = [*self.rows.values(), *self.tenancy.values()]
+            return max((r["change_seq"] for r in rows), default=0)
         if sql == org_registry._REQUIRED:
             required = self.required
             if self.paused is not None:
@@ -99,14 +120,25 @@ class _Orgs:
             if self.between_pages:
                 self.between_pages.pop(0)()
             return page
+        if sql == org_registry._LOAD_LISTED:
+            listed = sorted(
+                o for o, r in self.tenancy.items() if r["state"] != "held" and o > after
+            )
+            return [dict(self.tenancy[o]) for o in listed[:limit]]
         if sql == org_registry._DELTA:
             if self.before_delta is not None:
                 await self.before_delta.wait()
             changed = sorted(
-                (r for r in self.rows.values() if r["change_seq"] > after),
+                [
+                    *({**r, "kind": "org"} for r in self.rows.values()),
+                    *(
+                        {**r, "kind": "tenancy", "legacy_name": False}
+                        for r in self.tenancy.values()
+                    ),
+                ],
                 key=lambda r: r["change_seq"],
             )
-            return [dict(r) for r in changed[:limit]]
+            return [r for r in changed if r["change_seq"] > after][:limit]
         raise AssertionError(sql)
 
     async def execute(self, sql: str, *args: Any) -> str:
@@ -117,9 +149,11 @@ class _Orgs:
             return "SET"
         if sql == org_registry._ENROLL:
             self.readers[args[0]] = (self.clock.t, 0)
+            self.windows.append(args[1])
             return "INSERT 0 1"
         assert sql == org_registry._ACK
         self.acks.append((args[0], args[1]))
+        self.windows.append(args[2])
         self.readers[args[0]] = (self.clock.t, args[1])
         return "INSERT 0 1"
 
@@ -1615,3 +1649,241 @@ async def test_the_workers_child_judges_items_from_its_own_map(
     assert org_registry.takes_work("acme", ["acme"])  # the map, not the list it was given
     assert not org_registry.takes_work("hold", [])
     assert await org_registry.work_refused() == ["hold"]
+
+
+# A move's listing (server/core/org_move.py): the tenancy rows that are not `held`, read
+# with the registry, answered before any cache, and held back in the acknowledgement while a
+# mutation of a fenced org may still run.
+
+
+@pytest.mark.asyncio
+async def test_the_listing_loads_and_follows_the_delta_in_seq_order(orgs: _Orgs) -> None:
+    """Fails when the first read leaves the listed rows out, a delta applies a tenancy row
+    out of seq order with the registry's rows, or a row back to `held` stays listed."""
+    orgs.write("x", "active")
+    orgs.move("x", "draining", "eu-2", "eu-2.example")
+    orgs.write("y", "active")
+    assert await cell.refresh()
+    assert org_registry.listing("x") == org_move.Listing("draining", "eu-2", "eu-2.example")
+    assert org_registry.listing("y") is None
+    assert orgs.seqs_acknowledged() == [3]
+    orgs.move("x", "moving", "eu-2", "eu-2.example")
+    orgs.write("x", "suspended")
+    orgs.move("y", "incoming", "eu-3", "eu-3.example")
+    assert await cell.refresh()
+    assert org_registry.listing("x") == org_move.Listing("moving", "eu-2", "eu-2.example")
+    assert await _state("x") == "suspended"
+    assert org_registry.listing("y") == org_move.Listing("incoming", "eu-3", "eu-3.example")
+    assert orgs.seqs_acknowledged() == [3, 6]
+    orgs.move("x", "held")
+    assert await cell.refresh()
+    assert org_registry.listing("x") is None
+    assert org_registry.listing("y") is not None
+
+
+@pytest.mark.asyncio
+async def test_a_listing_change_evicts_what_the_tenancy_check_cached(
+    held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held_cell.write("acme", "active")
+    held_cell.write("far", "active")
+    assert await cell.refresh()
+    await tenancy.ensure_held("acme", _auth("acme"))
+    assert "acme" in tenancy._held
+    tenancy._elsewhere.put("far", "eu-2")
+    tenancy._not_held.put("far", 0.0)
+    held_cell.move("acme", "draining", "eu-2", "eu-2.example")
+    held_cell.move("far", "incoming", "eu-2", "eu-2.example")
+    assert await cell.refresh()
+    assert "acme" not in tenancy._held
+    assert "far" not in tenancy._elsewhere and "far" not in tenancy._not_held
+    # A placement elsewhere is read again once a window: a move changes it.
+    tenancy._elsewhere.put("other", "eu-3")
+    _pass_the_window(monkeypatch)
+    assert "other" not in tenancy._elsewhere
+
+
+@pytest.mark.asyncio
+async def test_the_tenancy_check_answers_a_listed_org_by_state_and_call_class(
+    held_cell: _Orgs,
+) -> None:
+    """The answers by state: `draining` refuses only work the drain waits for, `moving`
+    serves reads and revocations, `sealed` refuses everything, and `moved` and `incoming`
+    send the caller to the peer cell."""
+    held_cell.write("acme", "active")
+    assert await cell.refresh()
+    reads_before = held_cell.holds_reads
+
+    async def answer(call: str) -> str:
+        try:
+            tenancy.serving(call)
+            await tenancy.ensure_held("acme", _auth("acme"))
+        except OrgMovingError as e:
+            assert (e.status_code, e.headers()) == (503, {"Retry-After": "5"})
+            return "moving"
+        except WrongCellError as e:
+            assert e.to_detail()["cell"] == "eu-2"
+            assert e.to_detail()["host"] == "eu-2.example"
+            return f"wrong-cell:{e.to_detail()['reason']}"
+        return "served"
+
+    calls = ("read", "narrows", "write", "batch")
+    expected = {
+        "draining": ["served", "served", "served", "moving"],
+        "moving": ["served", "served", "moving", "moving"],
+        "sealed": ["moving"] * 4,
+        "moved": ["wrong-cell:moved"] * 4,
+        "incoming": ["wrong-cell:incoming"] * 4,
+    }
+    for state, answers in expected.items():
+        held_cell.move("acme", state, "eu-2", "eu-2.example")
+        assert await cell.refresh()
+        assert [await answer(call) for call in calls] == answers, state
+    assert held_cell.holds_reads == reads_before  # answered from the listing, no read
+    held_cell.move("acme", "held")
+    assert await cell.refresh()
+    assert [await answer(call) for call in calls] == ["served"] * 4
+    # A suspended org stays refused for its state while a move serves it.
+    held_cell.move("acme", "draining", "eu-2", "eu-2.example")
+    held_cell.write("acme", "suspended")
+    assert await cell.refresh()
+    tenancy.serving("read")
+    with pytest.raises(OrgSuspendedError):
+        await tenancy.ensure_held("acme", _auth("acme"))
+
+
+@pytest.mark.asyncio
+async def test_a_process_with_no_listing_counts_only_a_held_row(held_cell: _Orgs) -> None:
+    """A CLI holds no registry: an org whose row a move wrote is not held by `_HOLDS`."""
+    held_cell.move("acme", "sealed", "eu-2", "eu-2.example")
+    assert not await tenancy.is_held("acme")
+    assert await tenancy.is_held("home")
+    assert "state = 'held'" in tenancy._HOLDS and "state = 'held'" in tenancy._HELD
+
+
+@pytest.mark.asyncio
+async def test_a_mutation_in_flight_holds_the_acknowledgement_below_the_fence(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a process acknowledges the change that fenced an org while a mutation of
+    that org it sent may still run, or holds back past the call's end."""
+    monkeypatch.setattr(org_move, "_now", orgs.clock.monotonic)
+    orgs.write("x", "active")
+    orgs.write("y", "active")
+    assert await cell.refresh()
+    with org_move.counted({"x"}, linger_s=60):
+        orgs.move("x", "moving", "eu-2")  # seq 3
+        assert await cell.refresh()
+        assert orgs.seqs_acknowledged()[-1] == 2
+        orgs.move("y", "moving", "eu-2")  # seq 4: no call of y is in flight
+        assert await cell.refresh()
+        assert orgs.seqs_acknowledged()[-1] == 2
+    assert await cell.refresh()
+    assert orgs.seqs_acknowledged()[-1] == 4
+    # An abandoned call counts until ClickHouse can no longer run it.
+    with contextlib.suppress(TimeoutError), org_move.counted({"y"}, linger_s=60):
+        raise TimeoutError
+    assert await cell.refresh()
+    assert orgs.seqs_acknowledged()[-1] == 3
+    orgs.clock.advance(61)
+    assert await cell.refresh()
+    assert orgs.seqs_acknowledged()[-1] == 4
+    # A call of any org is held by every org fenced for it, not by one already moved.
+    orgs.move("y", "moved", "eu-2")  # seq 5
+    with org_move.counted({org_move.ANY_ORG}, linger_s=60):
+        assert await cell.refresh()
+        assert orgs.seqs_acknowledged()[-1] == 2  # x is still `moving`
+        orgs.move("x", "held")  # seq 6
+        assert await cell.refresh()
+        assert orgs.seqs_acknowledged()[-1] == 6
+
+
+@pytest.mark.asyncio
+async def test_enroll_and_acknowledge_write_the_processs_own_window(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "ch_timeout_write_s", 60.0)
+    orgs.write("x", "active")
+    assert await cell.refresh()
+    assert orgs.windows and set(orgs.windows) == {org_registry.fence_window() + 60.0}
+    monkeypatch.setattr(settings, "ch_timeout_write_s", 600.0)
+    assert await cell.refresh()
+    assert orgs.windows[-1] == org_registry.fence_window() + 600.0
+
+
+@pytest.mark.asyncio
+async def test_a_pass_leaves_out_an_org_a_move_lists_from_the_map(
+    serving: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _no_read(*_: Any) -> list[Any]:
+        raise AssertionError("a process that holds the map reads no list")
+
+    monkeypatch.setattr(pg, "fetch", _no_read)
+    for org in ("a", "b", "c", "d", "e", "f"):
+        serving.write(org, "active")
+    serving.write("off", "suspended")
+    for org, state in zip(
+        "bcdef", ("draining", "moving", "sealed", "moved", "incoming"), strict=True
+    ):
+        serving.move(org, state, "eu-2")
+    assert await cell.refresh()
+    refused = await org_registry.work_refused()
+    assert refused == ["c", "d", "e", "f", "off"]
+    assert [org_registry.takes_work(o, refused) for o in "abc"] == [True, True, False]
+    assert not org_registry.takes_work("d", [])  # the map refuses it, whatever the list
+
+
+@pytest.mark.asyncio
+async def test_a_mutation_is_refused_for_an_org_that_is_not_held_or_draining(
+    serving: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serving.write("x", "active")
+    serving.write("y", "active")
+    assert await cell.refresh()
+    org_registry.check_mutation({"x", "y", org_move.ANY_ORG})
+    serving.move("x", "draining", "eu-2")
+    assert await cell.refresh()
+    org_registry.check_mutation({"x", org_move.ANY_ORG})
+    serving.move("x", "moving", "eu-2")
+    assert await cell.refresh()
+    org_registry.check_mutation({"y"})
+    for named in ({"x"}, {org_move.ANY_ORG}):
+        with pytest.raises(OrgMovingError):
+            org_registry.check_mutation(named)
+    # A `moved` row is never deleted and its org's rows here are residue: a statement over
+    # every org's rows passes, one naming the org does not.
+    serving.move("x", "moved", "eu-2")
+    assert await cell.refresh()
+    org_registry.check_mutation({org_move.ANY_ORG})
+    with pytest.raises(OrgMovingError):
+        org_registry.check_mutation({"x"})
+    # A shut gate refuses every mutation.
+    serving.clock.advance(settings.jwt_revocation_max_stale_seconds + 1)
+    with pytest.raises(BackendUnavailableError):
+        org_registry.check_mutation({"y"})
+
+
+@pytest.mark.asyncio
+async def test_a_process_with_no_map_reads_the_rows_that_refuse_its_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[tuple[Any, ...]] = []
+
+    async def _fetchrow(sql: str, *args: Any) -> Any:
+        assert sql == org_registry._UNMUTABLE
+        reads.append(args)
+        return {"org": "x", "state": "sealed"} if "x" in args[0] else None
+
+    monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    await org_registry.check_mutation_read({"y"})
+    with pytest.raises(OrgMovingError):
+        await org_registry.check_mutation_read({"x", "y"})
+    await org_registry.check_mutation_read({org_move.ANY_ORG})
+    assert reads == [(["y"], False), (["x", "y"], False), ([], True)]
+
+    async def _down(*_: Any) -> Any:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(pg, "fetchrow", _down)
+    with pytest.raises(BackendUnavailableError):
+        await org_registry.check_mutation_read({"y"})

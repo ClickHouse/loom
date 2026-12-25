@@ -1,8 +1,8 @@
-"""The cost of a cell's org triggers (server/core/cell_triggers.py) on writes to a guarded
-table, in a database of its own on the Postgres LOOM_PG_DSN names, on a cell in
-`enforced` with the written org held: single-row inserts from a marked session (Loom's
-own) and an unmarked one, triggers off and on, and bulk COPYs, marked with the triggers
-on and off in turn, and unmarked. Needs no provider and no server.
+"""The cost of a cell's org triggers and its move fence (server/core/cell_triggers.py) on
+writes to a guarded table, in a database of its own on the Postgres LOOM_PG_DSN names, on
+a cell in `enforced` with the written org held: single-row inserts from a marked session
+(Loom's own) and an unmarked one, triggers off and on, and bulk COPYs, marked with the
+triggers on and off in turn, and unmarked. Needs no provider and no server.
 
     PYTHONPATH=$PWD LOOM_PG_DSN=postgresql://... .venv/bin/python bench/cell_trigger_cost.py
 """
@@ -27,6 +27,8 @@ from tests.integration._pg_database import create_database, drop_database
 
 INSERT = "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 1)"
 RUNS, CALLS = 5, 2000
+# The org triggers and the move fence: every trigger `ensure` puts on a guarded table.
+TRIGGERS = [*cell_triggers.ORG_TRIGGERS, cell_triggers.FENCE_TRIGGER]
 _ENABLED = (
     "SELECT tgenabled::text AS e FROM pg_trigger "
     "WHERE tgrelid = 'loom.scope_generations'::regclass AND tgname = ANY($1::text[])"
@@ -66,14 +68,14 @@ async def _triggers(conn: Any, on: bool) -> None:
         # bulk load holds one), as a boot does: try again until the triggers are there.
         for _ in range(100):
             await cell_triggers.ensure(conn)
-            if len(await conn.fetch(_ENABLED, list(cell_triggers.ORG_TRIGGERS))) == 2:
+            if len(await conn.fetch(_ENABLED, TRIGGERS)) == len(TRIGGERS):
                 break
             await asyncio.sleep(0.2)
     else:
-        for name in cell_triggers.ORG_TRIGGERS:
+        for name in TRIGGERS:
             await conn.execute(f"DROP TRIGGER IF EXISTS {name} ON loom.scope_generations")
-    enabled = await conn.fetch(_ENABLED, list(cell_triggers.ORG_TRIGGERS))
-    assert [r["e"] for r in enabled] == (["O", "O"] if on else []), enabled
+    enabled = await conn.fetch(_ENABLED, TRIGGERS)
+    assert [r["e"] for r in enabled] == (["O"] * len(TRIGGERS) if on else []), enabled
 
 
 async def main() -> None:
