@@ -4459,7 +4459,7 @@ class ParentRead:
     say."""
 
     heads: dict[KeyInNamespace, ParentHead]
-    keys: dict[str, KeyHeads]
+    key_heads: dict[str, KeyHeads]
 
 
 # 'head' rows: the heads of exact keys ($1..$6, `_EXACT_KEYS`), a head the label condition
@@ -4488,7 +4488,7 @@ async def parent_heads(
     """What the chunk leg reads of its chunks' parents, in one statement. `heads` holds the
     head of each (agent, user_id, session_id, memory_key) of `keys`, deleted ones included;
     a key with no head is absent, and a head the request's label scope leaves out reads as
-    deleted. `keys` holds, for each of `memory_keys`, the newest `temporal_anchor` and
+    deleted. `key_heads` holds, for each of `memory_keys`, the newest `temporal_anchor` and
     `valid_at` and the classes over its live heads under any identity inside that scope,
     as ClickHouse's parent-date join gives them; a key with no such head is absent."""
     exact = [(org, namespace, *k) for k in keys if not pg.unstorable((org, namespace, *k))]
@@ -4501,7 +4501,7 @@ async def parent_heads(
     rows = await pg.fetch(_PARENT_HEADS.replace("/*label*/", in_label), *args)
     for r in rows:
         if r["kind"] == "key":
-            out.keys[r["memory_key"]] = KeyHeads(
+            out.key_heads[r["memory_key"]] = KeyHeads(
                 r["temporal_anchor"], r["valid_at"], tuple(r["classes"])
             )
         else:

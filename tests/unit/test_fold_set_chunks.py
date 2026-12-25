@@ -272,6 +272,33 @@ def test_under_shared_scope_a_chunk_folds_onto_a_fact_of_its_key() -> None:
     assert (folded.identity, folded.content_excerpt) == (("_shared", "-", "-"), "the passage")
 
 
+@pytest.mark.parametrize(
+    ("fact", "chunk", "served"),
+    [
+        # Another writer's copied chunk lifted onto an asserted fact: its class goes with it.
+        ("asserted", "imported", "imported"),
+        ("asserted", "external", "external"),
+        ("external", "imported", "imported"),
+        ("imported", "external", "imported"),
+        # A chunk of Loom's own text names '': the fact keeps the class it stores.
+        ("asserted", "", "asserted"),
+        ("extracted", "", "extracted"),
+    ],
+)
+def test_a_lifted_passage_keeps_the_class_of_its_copied_text(
+    fact: str, chunk: str, served: str
+) -> None:
+    """Under shared scope a chunk folds onto a fact of its key whoever wrote it, so a copied
+    passage that out-scores the fact is served under the stricter class of the two, and a
+    lower chunk, whose passage is not served, leaves the fact's class alone."""
+    shared = replace(_hit("lesson_a", 0.5), identity=("_shared", "-", "-"), source_class=fact)
+    lifted = replace(_writer_chunk("u", "the passage"), source_class=chunk)
+    (folded,) = fold_shared_set_chunks([shared, lifted])
+    assert (folded.content_excerpt, folded.source_class) == ("the passage", served)
+    (kept,) = fold_shared_set_chunks([replace(shared, rank_score=0.95), lifted])
+    assert (kept.content_excerpt, kept.source_class) == ("lesson_a", fact)
+
+
 def test_a_chunk_no_row_is_named_for_is_dropped() -> None:
     # the read found no served row whose value cuts it, or the read failed
     pooled = replace(_hit("lesson_a", 0.5), identity=("a", "u", "s1"))

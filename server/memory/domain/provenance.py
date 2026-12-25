@@ -71,6 +71,10 @@ def copied_of(*stored: str) -> str:
 # such as `okf:type:<type>` and `okf:verified_by:<actor>`.
 OKF_TRACE_PREFIX: Final = "okf:"
 
+# The source `memory.import_evidence` stores on an imported chunk sent with none of its
+# own. It is no `okf:` mark (`is_okf_trace`), but the chunk it names was imported.
+OKF_IMPORT_SOURCE: Final = "okf-import"
+
 # source_trace conventions already in the data → class.
 _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
     ("pipeline:set_from_messages", "extracted"),
@@ -330,6 +334,8 @@ def class_from_trace(source_trace: str) -> str:
     trace of a bounded correction is read behind its `amend:` prefix, and that of a
     set-aside version (a moved set-aside decision's) behind memory.set_aside's."""
     s = trace_body(source_trace).strip().removeprefix(AMEND_TRACE).strip()
+    if s == OKF_IMPORT_SOURCE:
+        return "imported"
     for prefix, cls in _TRACE_PREFIXES:
         if s.startswith(prefix):
             return cls

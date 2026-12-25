@@ -17,6 +17,7 @@ from server.core.repo_base import query_all_sliced
 from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import hit_date_key
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import (
     _build_where,
@@ -141,13 +142,14 @@ def _is_set_chunk(h: Any) -> bool:
 
 def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
     """The fields a row takes when a chunk of its value folds onto it: one more folded
-    chunk and, when the chunk out-scored it, the chunk's score, distance and passage."""
+    chunk and, when the chunk out-scored it, the chunk's score, distance and passage, with
+    the stricter class of the two when the chunk's text was copied."""
     components = dict(row.score_components or {})
     components["folded_chunks"] = float(components.get("folded_chunks", 0.0)) + 1.0
     if float(chunk.rank_score or 0.0) <= float(row.rank_score or 0.0):
         return {"score_components": components}
     components["folded_lift"] = 1.0
-    return {
+    lifted = {
         "score_components": components,
         "rank_score": float(chunk.rank_score),
         "distance": min(float(row.distance), float(chunk.distance)),
@@ -155,6 +157,12 @@ def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
         # The passage is the chunk's: so is what the Postgres authority checks it by.
         "chunk": _chunk_of(chunk),
     }
+    # A chunk names only a copied class, '' for Loom's own text, and the row its stored
+    # one: the row keeps its own unless the passage was copied. Under shared scope the
+    # chunk may be another writer's, cut from a copied value at the same key.
+    if chunk.source_class:
+        lifted["source_class"] = copied_of(row.source_class, chunk.source_class)
+    return lifted
 
 
 class SetChunkRow(NamedTuple):

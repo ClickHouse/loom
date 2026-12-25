@@ -638,7 +638,7 @@ class _ParentHeads:
             found = [read.heads[k] for k in _stored(parent) if k in read.heads]
             self._served[parent] = all(not h.deleted and h.status in self._statuses for h in found)
         for key in new_keys:
-            self._keys[key] = read.keys.get(key, _UNREAD)
+            self._keys[key] = read.key_heads.get(key, _UNREAD)
 
     def fill(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """`rows` (already kept) with their parent key's `parent_classes`, and their

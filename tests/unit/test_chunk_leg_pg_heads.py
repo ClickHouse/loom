@@ -452,7 +452,7 @@ async def test_the_parent_heads_read_names_each_key_s_classes(
     monkeypatch.setattr(pg, "fetch", fetch)
     read = await pg_memory.parent_heads("o", "n", [], ["p"])
 
-    assert read.keys == {
+    assert read.key_heads == {
         "p": pg_memory.KeyHeads(datetime(2025, 1, 2), None, ("asserted", "imported"))
     }
     (sql,) = calls

@@ -125,7 +125,7 @@ from server.memory.store.delete_checks import (
 from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
-from server.memory.store.lookups import parent_classes_join
+from server.memory.store.lookups import with_parent_classes
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -339,7 +339,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     loom.memory_chunks, plus chunk_index ±1 neighbors, stitched into the
     `value` field so callers get a coherent passage. The passage names the class of
     the strictest of its chunks (`provenance.chunk_class`), from their traces and their
-    parents' classes, read in the same statement."""
+    parents' classes (`with_parent_classes`)."""
     # `chunk:<session_id>:<chunk_index>` — the session id may itself carry colons
     # (`memory.set:<memory_key>`), so the index is the last field, not the third.
     session_id, idx = split_chunk_key(input.memory_key)
@@ -368,20 +368,15 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
         params["uid"] = bound
-    # The chunks of the window, and the parent keys whose rows name their classes.
-    window = (
-        f"org = {{org:String}} AND {in_label} AND session_id = {{sid:String}}"
-        f" AND chunk_index BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}"
-    )
-    parents = f"SELECT parent_memory_key FROM loom.memory_chunks WHERE {window}"
     ch = get_client()
     rows = await ch.query_all(
         f"""
-        SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url,
-               pc.parent_classes AS parent_classes
+        SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url
         FROM loom.memory_chunks FINAL
-        {parent_classes_join(in_label, parents, "parent_memory_key")}
-        WHERE {window}
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND session_id = {{sid:String}}
+          AND chunk_index BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}
           {user_pred}
           AND tombstoned_at IS NULL
         ORDER BY chunk_index ASC
@@ -416,7 +411,9 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
     # The passage is built from several chunks: it takes the strictest of their classes.
-    copied = chunk_class(*rows)
+    copied = chunk_class(
+        *await with_parent_classes(rows, org=input.org, namespace=input.namespace, ch=ch)
+    )
 
     return MemoryGetOutput(
         found=True,

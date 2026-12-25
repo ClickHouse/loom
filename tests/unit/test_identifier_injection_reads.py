@@ -271,8 +271,8 @@ def test_chunk_read_collapses_versions_across_partitions() -> None:
     assert "PREWHERE" not in sql and "arrayZip" not in sql
     assert "FROM loom.memory_chunks FINAL" in sql
     assert (
-        "(org, namespace, session_id, chunk_index, content_sha256) IN ("
-        "SELECT DISTINCT org, namespace, session_id, chunk_index, content_sha256 "
+        "(org, namespace, session_id, chunk_index, content_sha256) IN (\n"
+        "              SELECT DISTINCT org, namespace, session_id, chunk_index, content_sha256 "
         "FROM loom.memory_chunks WHERE org = {org:String}"
     ) in sql
     assert "position(content, {id0:String}) > 0" in sql
@@ -280,44 +280,87 @@ def test_chunk_read_collapses_versions_across_partitions() -> None:
     assert "ORDER BY cosineDistance(embedding, {qv:Array(Float32)}) ASC" in sql
 
 
-_MATCHED = (
-    "SELECT DISTINCT org, namespace, session_id, chunk_index, content_sha256 "
-    "FROM loom.memory_chunks"
-)
+class _ChunksThenClasses:
+    """Answers a chunk read with `chunks` and the parent-class read that follows it with
+    the classes `classes` names per parent key, recording every statement."""
+
+    def __init__(self, chunks: list[dict[str, Any]], classes: dict[str, list[str]]) -> None:
+        self.chunks, self.classes = chunks, classes
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        self.calls.append((sql, params or {}))
+        if "FROM loom.memory_embeddings FINAL" not in sql:
+            return self.chunks
+        keys = (params or {})["keys"]
+        return [
+            {"memory_key": k, "parent_classes": c} for k, c in self.classes.items() if k in keys
+        ]
+
+
+_CHUNK_ROWS = [
+    {"memory_key": "chunk:s:0", "parent_memory_key": "refunds", "source_url": ""},
+    {"memory_key": "chunk:s:1", "parent_memory_key": "refunds", "source_url": "okf-import"},
+    {"memory_key": "chunk:s:2", "parent_memory_key": "gone", "source_url": ""},
+    {"memory_key": "chunk:s:3", "parent_memory_key": "", "source_url": ""},
+]
+
+
+def _parent_classes_read(ch: _ChunksThenClasses) -> None:
+    """The chunk read selects each chunk's trace and parent key, and one read after it
+    names the classes of the parent keys it returned, under the read's namespace
+    condition: the chunk read's scan of the text runs once."""
+    (chunk_sql, _), (class_sql, params) = ch.calls
+    assert "source_url" in chunk_sql and "parent_memory_key" in chunk_sql
+    assert "memory_embeddings" not in chunk_sql
+    assert "groupUniqArray(source_class) AS parent_classes" in class_sql
+    assert "FROM loom.memory_embeddings FINAL" in class_sql
+    assert "tombstoned_at IS NULL" in class_sql and "{ls_t0:String}" in class_sql
+    assert "memory_key IN {keys:Array(String)}" in class_sql
+    assert (params["org"], params["ls_t0"], params["keys"]) == ("o", "n", ["gone", "refunds"])
+
+
+def _served(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
+    return {r["memory_key"]: r["parent_classes"] for r in rows}
 
 
 def test_a_chunk_read_names_each_chunk_s_trace_and_its_parent_classes() -> None:
-    """The identifier read of chunks selects each chunk's trace and the classes of its
-    parent key's live rows, read in the same statement under the read's namespace
-    condition and keyed by the subquery its FINAL read is keyed by."""
-    ch = _SQLCH()
-    asyncio.run(
+    ch = _ChunksThenClasses(_CHUNK_ROWS, {"refunds": ["asserted", "imported"]})
+    rows = asyncio.run(
         memory_repo.find_chunks_by_identifier(
             org="o", namespace="n", identifiers=["117947"], query_embedding=QV, ch=ch
         )
     )
-    ((sql, params),) = ch.calls
-    assert "source_url,\n" in sql and "pc.parent_classes AS parent_classes" in sql
-    assert "groupUniqArray(source_class) AS parent_classes" in sql
-    assert "FROM loom.memory_embeddings FINAL" in sql and "tombstoned_at IS NULL" in sql
-    assert ") AS pc ON pc.pc_memory_key = parent_memory_key" in sql
-    # the FINAL read's identities and the parents' keys are one subquery
-    assert sql.count(_MATCHED) == 2
-    assert params["org"] == "o"
+    _parent_classes_read(ch)
+    assert _served(rows) == {
+        "chunk:s:0": ["asserted", "imported"],
+        "chunk:s:1": ["asserted", "imported"],
+        "chunk:s:2": [],
+        "chunk:s:3": [],
+    }
+    assert [r["source_url"] for r in rows] == ["", "okf-import", "", ""]
 
 
 def test_a_session_date_read_names_each_chunk_s_trace_and_its_parent_classes() -> None:
-    ch = _SQLCH()
-    asyncio.run(
+    ch = _ChunksThenClasses(_CHUNK_ROWS, {"refunds": ["asserted"]})
+    rows = asyncio.run(
         memory_repo.find_chunks_by_session_date(
             org="o", namespace="n", start_date="2024-05-01", end_date="2024-05-03", ch=ch
         )
     )
-    ((sql, _params),) = ch.calls
-    assert "c.source_url AS source_url" in sql and "pc.parent_classes AS parent_classes" in sql
-    assert "groupUniqArray(source_class) AS parent_classes" in sql
-    assert ") AS pc ON pc.pc_memory_key = c.parent_memory_key" in sql
-    assert sql.count(_MATCHED + " AS c") == 2
+    _parent_classes_read(ch)
+    assert "c.source_url AS source_url" in ch.calls[0][0]
+    assert _served(rows)["chunk:s:0"] == ["asserted"] and _served(rows)["chunk:s:2"] == []
+
+
+def test_a_chunk_read_with_no_parent_key_reads_no_classes() -> None:
+    ch = _ChunksThenClasses([_CHUNK_ROWS[3]], {})
+    rows = asyncio.run(
+        memory_repo.find_chunks_by_identifier(org="o", namespace="n", identifiers=["x"], ch=ch)
+    )
+    assert len(ch.calls) == 1 and _served(rows) == {"chunk:s:3": []}
 
 
 def test_memory_ask_names_the_class_of_each_injected_chunk() -> None:
