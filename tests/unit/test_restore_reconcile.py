@@ -3825,7 +3825,8 @@ def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
     The recovery pass's copy carries the pin into `person_hashes`, an empty one too, as a
     record does, so a replay after a later ClickHouse restore keys the hashes its saga
     pinned once the directory no longer ties the user's emails. Another scope's `detail`
-    pins nothing, and a stored pin is kept, as `pin_person_hashes` keeps the first."""
+    pins nothing. What a stored row keeps on a conflict:
+    `tests/integration/test_erasure_ledger_fences_pg.py`."""
     from server.core import pg
     from server.erasure.domain.receipts import pin_detail
     from server.erasure.store import pg_ledger
@@ -3861,17 +3862,13 @@ def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg_ledger, "_cursor", None)
     asyncio.run(pg_ledger.backfill(10, ch=_ClickHouse()))  # type: ignore[arg-type]
-    ((sql, args),) = sent
+    ((_sql, args),) = sent
     assert args[12] == ['["h1", "h2"]', "[]", None, None]
     # A user saga's detail is its run's progress; a namespace erasure's, its plan, is kept.
     assert args[11] == ["", "", "", pinned["detail"]]
-    assert "jsonb_array_elements_text(ph::jsonb)" in sql
     for row in rows:
         asyncio.run(pg_ledger.record(row))
     assert [a[10] for _sql, a in sent[1:]] == [["h1", "h2"], [], None, None]
-    fill = "person_hashes = COALESCE(l.person_hashes, EXCLUDED.person_hashes)"
-    when = "(l.person_hashes IS NULL AND EXCLUDED.person_hashes IS NOT NULL)"
-    assert all(fill in sql and when in sql for sql, _a in sent)
 
 
 def _clickhouse_replay(

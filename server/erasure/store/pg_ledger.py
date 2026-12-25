@@ -327,6 +327,11 @@ def _pin_json(row: Mapping[str, Any]) -> str | None:
     return None if pin is None else json.dumps(pin)
 
 
+# The columns `_upsert` copies as they are, in the order of its arrays; the pin follows
+# them as `pin`, decoded into `person_hashes`.
+_COPIED = ", ".join((*_COLUMNS, "detail"))
+
+
 async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
     """ClickHouse's `rows` written here: a terminal state fills an open row, a completion
     replaces an abandonment, a privacy mark is promoted, a namespace erasure's `detail`
@@ -337,15 +342,12 @@ async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
         return 0
     cols = [[r[c] for r in rows] for c in _COLUMNS]
     done = await pg.execute(
-        "INSERT INTO loom.erasure_ledger AS l (org, id, scope_type, scope_value, purge, "
-        "requester, urgency, requested_at, completed_at, abandoned_at, mirror_marked, detail, "
-        "person_hashes) "
-        "SELECT o, i, st, sv, p, rq, u, ra, ca, aa, mm, d, "
-        "CASE WHEN ph IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(ph::jsonb)) END "
+        f"INSERT INTO loom.erasure_ledger AS l ({_COPIED}, person_hashes) "
+        f"SELECT {_COPIED}, "
+        "CASE WHEN pin IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(pin::jsonb)) END "
         "FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::bool[], "
         "$6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::timestamptz[], "
-        "$11::bool[], $12::text[], $13::text[]) "
-        "AS c(o, i, st, sv, p, rq, u, ra, ca, aa, mm, d, ph) "
+        f"$11::bool[], $12::text[], $13::text[]) AS c({_COPIED}, pin) "
         f"WHERE {election_fence.fence(14, 15)} "
         "ON CONFLICT (org, id) DO UPDATE SET "
         "completed_at = COALESCE(l.completed_at, EXCLUDED.completed_at), "

@@ -1,6 +1,7 @@
 """An erasure receipt: the codes of one whose counts include a mirror, the record of
 every store its saga reached (`copies_reached`), kept in the ledger row's `detail`, and
-the reach of a person receipt."""
+the reach of a person receipt. Also the person hashes a user saga pins in that `detail`
+(`pin_detail`, `pinned_person_hashes`)."""
 
 from __future__ import annotations
 

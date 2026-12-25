@@ -3,9 +3,10 @@
 each returns, the index `erasure_ledger_unfinished` each statement reads among an org's
 many completed rows, a running saga's row reopened after each abandonment and completed
 whatever the recovery pass copies, a namespace erasure's plan kept whichever of the saga
-and the recovery pass writes its row first, and the sweep keeping an unfinished row as long
-as ClickHouse's ledger does. Each test runs in a database of its own (`own_database`);
-needs only LOOM_PG_DSN."""
+and the recovery pass writes its row first, a user erasure's pin copied from ClickHouse's
+ledger, and the sweep keeping an unfinished row as long as ClickHouse's ledger does. Each
+test runs in a database of its own (`own_database`) and needs LOOM_PG_DSN; the pin's copy
+also reads a migrated ClickHouse (LOOM_CH_HOST)."""
 
 from __future__ import annotations
 
@@ -313,8 +314,8 @@ async def test_a_user_erasure_only_clickhouse_records_is_copied_with_its_pin(
     row into `person_hashes`, an empty pin as an empty one, and fills a row that has none,
     but keeps the first pin a row has: a replay after a ClickHouse restore keys the user's
     entity rows by them once the directory no longer ties the user's emails. A row with no
-    pin stays NULL, and a record carries a pin as the copy does. Writes ClickHouse's rows
-    as the saga checkpoints them."""
+    pin stays NULL. A record carries a pin as the copy does, into a new row and into a
+    stored one that has none. Writes ClickHouse's rows as the saga checkpoints them."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.core.ch import get_client
 
@@ -333,6 +334,7 @@ async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
 
     org = unique_org("pin-copy")
     requested = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+    completed = requested + timedelta(minutes=1)
     pins: dict[str, list[str] | None] = {
         "pinned": ["h1", "h2"],
         "empty": [],
@@ -358,9 +360,38 @@ async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
             status="completed",
             steps_completed=["entity.erase_person"],
             current_step=1,
-            completed_at=requested + timedelta(minutes=1),
+            completed_at=completed,
         )
+
+    def written(name: str, pin: list[str] | None, done: datetime | None) -> dict[str, Any]:
+        """The columns this ledger writes of request `name`'s row."""
+        return {
+            "org": org,
+            "id": uuid.UUID(str(rows[name]["id"])),
+            "scope_type": "user_id",
+            "scope_value": name,
+            "purge": True,
+            "requester": "ops",
+            "urgency": "normal",
+            "requested_at": rows[name]["requested_at"].replace(tzinfo=UTC),
+            "completed_at": done and done.replace(tzinfo=UTC),
+            "abandoned_at": None,
+            "mirror_marked": False,
+            "detail": "",
+            "person_hashes": pin,
+        }
+
     async with _ledger(monkeypatch) as admin:
+
+        async def stored() -> dict[str, dict[str, Any]]:
+            found = await admin.fetch(
+                "SELECT org, id, scope_type, scope_value, purge, requester, urgency, "
+                "requested_at, completed_at, abandoned_at, mirror_marked, detail, person_hashes "
+                "FROM loom.erasure_ledger WHERE org = $1",
+                org,
+            )
+            return {str(r["id"]): dict(r) for r in found}
+
         # Two rows registered as the saga begins, before its pin: one pinned here first.
         await pg_ledger.record({**rows["kept"], "detail": ""})
         await pg_ledger.pin_person_hashes(org, str(rows["kept"]["id"]), ["h0"])
@@ -369,25 +400,19 @@ async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
         zero = "00000000-0000-0000-0000-000000000000"
         monkeypatch.setattr(pg_ledger, "_cursor", (requested - timedelta(seconds=1), zero))
         await pg_ledger.backfill(1000, ch=ch)
-        # A record carries the pin too: a replay after a Postgres restore records the row
-        # ClickHouse's ledger holds.
-        recorded = {**rows["bare"], "id": str(uuid.uuid4()), "detail": pin_detail(["h4"])}
-        await pg_ledger.record(recorded)
-        got = {
-            str(r["id"]): (r["person_hashes"], r["detail"], r["completed_at"] is not None)
-            for r in await admin.fetch(
-                "SELECT id, person_hashes, detail, completed_at FROM loom.erasure_ledger "
-                "WHERE org = $1",
-                org,
-            )
-        }
-    assert got == {
-        str(rows["pinned"]["id"]): (["h1", "h2"], "", True),
-        str(rows["empty"]["id"]): ([], "", True),
-        str(rows["bare"]["id"]): (None, "", True),
-        str(rows["kept"]["id"]): (["h0"], "", True),
-        str(rows["filled"]["id"]): (["h3"], "", True),
-        recorded["id"]: (["h4"], "", False),
+        copied = await stored()
+        # A replay after a Postgres restore records the row ClickHouse's ledger holds, which
+        # pins: into a stored row with no pin, and into a new one.
+        await pg_ledger.record({**rows["bare"], "detail": pin_detail(["h5"])})
+        rows["new"] = {**rows["bare"], "id": str(uuid.uuid4()), "detail": pin_detail(["h4"])}
+        await pg_ledger.record(rows["new"])
+        recorded = await stored()
+    pins.update(kept=["h0"])
+    assert copied == {str(rows[n]["id"]): written(n, pin, completed) for n, pin in pins.items()}
+    assert recorded == {
+        **copied,
+        str(rows["bare"]["id"]): written("bare", ["h5"], completed),
+        rows["new"]["id"]: {**written("new", ["h4"], None), "scope_value": "bare"},
     }
 
 
