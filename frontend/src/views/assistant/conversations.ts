@@ -8,7 +8,9 @@
 //     page's person's, and the id has no tombstone, so a write that lands after a
 //     sign-out, another person's sign-in, a Delete all or a Delete cannot bring one back.
 // The namespaces a person chose for an answer to read are kept here too, per owner and home
-// namespace, the newest MAX_CHOSEN; a sign-out clears them with the conversations.
+// namespace, the newest MAX_CHOSEN, written under the same epoch and token checks; a
+// sign-out clears them with the conversations, and another person's sign-in clears them
+// with theirs (./storedIndex.ts).
 import { isAuthDisabled, isProxyMode, ownsToken, storedToken } from "../../api";
 import {
   CONVERSATION_PREFIX,
@@ -71,9 +73,8 @@ export interface Turn {
   /** How the answer ran: its cost and time; absent until it ends, and from a server that
    *  sends none. */
   completion?: Completion;
-  /** The namespaces the answer read, home first; absent from a server that sends none. */
-  namespacesRead?: string[];
-  /** How many namespaces of its set it did not read, never named; absent as above. */
+  /** How many namespaces of its set the answer did not read, never named; absent when it
+   *  read them all, or from a server that sends no count. */
   unreadCount?: number;
   /** Namespaces were sent but a server a release behind answered: it read the home only. */
   homeOnly?: true;
@@ -121,7 +122,6 @@ interface ChosenEntry {
   owner: Owner;
   home: string;
   names: string[];
-  updated: number;
 }
 
 // The chosen sets kept, newest first: a bound on what this browser holds, not a setting.
@@ -133,7 +133,6 @@ function isChosen(v: unknown): v is ChosenEntry {
   return (
     isOwner(e.owner) &&
     typeof e.home === "string" &&
-    typeof e.updated === "number" &&
     Array.isArray(e.names) &&
     e.names.every((n) => typeof n === "string")
   );
@@ -164,15 +163,19 @@ export function readChosen(owner: Owner, home: string): string[] | null {
   return readSets().find(chosenBy(owner, home))?.names ?? null;
 }
 
-/** Remember `names` as `owner`'s choice on `home`, the newest MAX_CHOSEN kept. */
+/** Remember `names` as `owner`'s choice on `home`, the newest MAX_CHOSEN kept; nothing
+ *  when this tab may not write (`mayWrite`). */
 export function saveChosen(owner: Owner, home: string, names: string[]): void {
+  if (!mayWrite(owner)) return;
   const mine = chosenBy(owner, home);
   const others = readSets().filter((e) => !mine(e));
-  writeSets([{ owner, home, names, updated: Date.now() }, ...others].slice(0, MAX_CHOSEN));
+  writeSets([{ owner, home, names }, ...others].slice(0, MAX_CHOSEN));
 }
 
-/** Forget `owner`'s choice on `home` ("Use default"); every other entry stays. */
+/** Forget `owner`'s choice on `home` ("Use default"); every other entry stays, and nothing
+ *  changes when this tab may not write. */
 export function forgetChosen(owner: Owner, home: string): void {
+  if (!mayWrite(owner)) return;
   const mine = chosenBy(owner, home);
   const entries = readSets();
   if (entries.some(mine)) writeSets(entries.filter((e) => !mine(e)));

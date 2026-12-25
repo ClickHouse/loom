@@ -1,7 +1,8 @@
 /** The Answers tab of a namespace's and a collection's settings: the default answer set as a
- *  checklist of the namespaces its admin reads, a stored member the admin cannot read marked,
- *  bounded by the server's limit, saved through `namespace.register` or
- *  `collection.settings_set`, and shown only to whoever manages the subject. */
+ *  checklist of the namespaces its admin reads, a stored member their namespaces do not list
+ *  marked, bounded by the server's limit, saved through `namespace.register` or
+ *  `collection.settings_set`, shown only to whoever manages the subject, and locked for one
+ *  who does not administer it. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { MyNamespaceEntry, NamespaceInfo } from "../../api";
@@ -65,14 +66,14 @@ const posted = () =>
     .map(([path, init]) => [path, JSON.parse(init.body) as Record<string, unknown>] as const);
 const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
 
-async function tab(subject: SettingsSubject = NAMESPACE, info: Partial<NamespaceInfo> = INFO) {
+async function tab(subject: SettingsSubject = NAMESPACE, info: Partial<NamespaceInfo> = INFO, admin = true) {
   stored = info;
   const reread = vi.fn(async (): Promise<NamespaceInfo | null> => stored as NamespaceInfo);
   const view = render(
     <AnswersTab
       subject={subject}
       info={info as NamespaceInfo}
-      admin
+      admin={admin}
       locked={false}
       reread={reread}
       hold={(r) => r()}
@@ -105,13 +106,13 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the Answers tab", () => {
-  it("lists what the admin reads, checks the stored set and marks a member the admin cannot read", async () => {
+  it("lists what the admin reads, checks the stored set and marks a member their namespaces do not list", async () => {
     const { view } = await tab();
     expect(field()).toHaveTextContent(
       "Namespaces an answer here reads when the question names none. Each reader sees only the ones they can read.",
     );
     expect(box("docs-public")).toBeChecked();
-    expect(box("docs-restricted (you cannot read this namespace)")).toBeChecked();
+    expect(box("docs-restricted (not in your namespaces)")).toBeChecked();
     expect(box("Release notes")).not.toBeChecked();
     expect(box("scratch")).not.toBeChecked();
     // The subject itself is never an option: an answer here always reads it.
@@ -187,6 +188,25 @@ describe("the Answers tab", () => {
     expect(screen.getByText("This server does not serve this setting yet.")).toBeInTheDocument();
   });
 
+  it.each([
+    [NAMESPACE, "namespace"],
+    [COLLECTION, "collection"],
+  ] as const)(
+    "locks the set for a caller who does not administer the %s, so no save drops a member",
+    async (subject, kind) => {
+      // Served as a non-admin is: only the members the caller reads, here one their list lacks.
+      await tab(subject, { ...INFO, assistant_default_namespaces: ["docs-public", "elsewhere"] }, false);
+      expect(field()).toHaveTextContent(`Only an admin of the ${kind} changes this set.`);
+      for (const option of within(field()).getAllByRole("checkbox")) expect(option).toBeDisabled();
+      fireEvent.click(box("docs-public"));
+      fireEvent.click(box("elsewhere (not in your namespaces)"));
+      expect(box("docs-public")).toBeChecked();
+      expect(box("elsewhere (not in your namespaces)")).toBeChecked();
+      expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+      expect(posted()).toEqual([]);
+    },
+  );
+
   it("shows the tab to whoever manages the namespace, and no tab below that", async () => {
     stored = INFO;
     const open = () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />;
@@ -200,6 +220,17 @@ describe("the Answers tab", () => {
       await settle();
       expect(view.queryByRole("tab", { name: "Answers" })).toBeNull();
       expect(view.queryByRole("group", { name: "Default answer set" })).toBeNull();
+    });
+  });
+
+  it("locks the set for the owner completing a namespace's registration", async () => {
+    stored = { ...INFO, assistant_default_namespaces: [], completes_registration: true };
+    const open = () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />;
+    await renderAsRoles(open, ["writer"], async (_role, view) => {
+      await settle();
+      fireEvent.mouseDown(view.getByRole("tab", { name: "Answers" }));
+      const panel = view.getByRole("tabpanel", { name: "Answers" });
+      expect(panel).toHaveTextContent("Only an admin of the namespace changes this set.");
     });
   });
 });

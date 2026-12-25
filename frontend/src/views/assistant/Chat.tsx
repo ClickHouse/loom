@@ -30,7 +30,7 @@ import {
   useChat,
   type Turn,
 } from "./chatStore";
-import { NamespacePicker } from "./NamespacePicker";
+import { AnswerSetPicker } from "./NamespacePicker";
 import { Sources } from "./Sources";
 import { MAX_MESSAGE_CHARS, contextLength, pageContext, withContext } from "./pageContext";
 
@@ -428,7 +428,7 @@ export function AssistantChat({
                 names. */}
             {(!blocked || context) && (
               <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="assistant-chip-row">
-                {!blocked && <NamespacePicker home={namespace} />}
+                {!blocked && <AnswerSetPicker home={namespace} />}
                 {context && (
                   <span className="contents" data-testid="assistant-page-chip">
                     <Chip

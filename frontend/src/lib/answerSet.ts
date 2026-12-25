@@ -2,7 +2,7 @@
 // namespace's Answers tab offer them: only what the caller reads (`namespace.list_mine`),
 // collections apart from the other kinds, each named as the Library names it. Pure.
 import type { MyNamespaceEntry } from "../api";
-import { collectionTitleOf } from "./collectionPlaces";
+import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT } from "./answerSetWords";
 import { looksRepeated } from "./collections";
 import { ApiError } from "./errors";
 
@@ -11,20 +11,33 @@ export interface PickerGroup {
   names: string[];
 }
 
-/** The namespaces `mine` reads, active rows only, in two groups: collections, and every
- *  other kind (or none). Each is sorted by its title then its name; `home` is left out,
- *  since an answer always reads it, and an empty group is dropped. */
-export function pickerGroups(mine: readonly MyNamespaceEntry[], home: string): PickerGroup[] {
+/** Each namespace `mine` lists by the title the Library shows for it: its row's title,
+ *  else its name; the first row of a name decides. One map serves every label of a list. */
+export function titlesOf(mine: readonly MyNamespaceEntry[] | null): Map<string, string> {
   const titles = new Map<string, string>();
+  for (const m of mine ?? []) if (!titles.has(m.namespace)) titles.set(m.namespace, m.title?.trim() || m.namespace);
+  return titles;
+}
+
+const titleOf = (name: string, titles: ReadonlyMap<string, string>): string => titles.get(name) ?? name;
+
+/** The namespaces `mine` reads, active rows only, in two groups: collections, and every
+ *  other kind (or none). Each is sorted by its title (`titlesOf(mine)`) then its name;
+ *  `home` is left out, since an answer always reads it, and an empty group is dropped. */
+export function pickerGroups(
+  mine: readonly MyNamespaceEntry[],
+  home: string,
+  titles: ReadonlyMap<string, string>,
+): PickerGroup[] {
+  const seen = new Set<string>();
   const collections: string[] = [];
   const others: string[] = [];
   for (const m of mine) {
-    if (m.status === "pending" || m.namespace === home || titles.has(m.namespace)) continue;
-    titles.set(m.namespace, m.title?.trim() || m.namespace);
+    if (m.status === "pending" || m.namespace === home || seen.has(m.namespace)) continue;
+    seen.add(m.namespace);
     (m.kind === "collection" ? collections : others).push(m.namespace);
   }
-  const byTitle = (a: string, b: string) =>
-    (titles.get(a) ?? a).localeCompare(titles.get(b) ?? b) || a.localeCompare(b);
+  const byTitle = (a: string, b: string) => titleOf(a, titles).localeCompare(titleOf(b, titles)) || a.localeCompare(b);
   const groups: PickerGroup[] = [
     { label: "Collections", names: collections.sort(byTitle) },
     { label: "Personal and working namespaces", names: others.sort(byTitle) },
@@ -51,24 +64,18 @@ export function chosenFor(
   return limit > 0 ? start.slice(0, limit - 1) : start;
 }
 
-/** How a namespace reads: the title the Library shows for a collection, else its name,
- *  with the name after a title another listed name shows too (`repeated`, from
- *  `repeatedLooks` over the listed titles). */
-export function nameLabel(name: string, mine: readonly MyNamespaceEntry[] | null, repeated: Set<string>): string {
-  const title = collectionTitleOf(name, null, mine);
+/** How a namespace reads: its title (`titlesOf`), else its name, with the name after a
+ *  title another listed name shows too (`repeated`, from `repeatedLooks` over the listed
+ *  titles). */
+export function nameLabel(name: string, titles: ReadonlyMap<string, string>, repeated: Set<string>): string {
+  const title = titleOf(name, titles);
   return title !== name && looksRepeated(title, repeated) ? `${title} (${name})` : title;
 }
 
 /** The chip: the home namespace and how many more an answer reads, or the server's
  *  default set while the reads load or after one failed (`chosen` null). */
-export function chipLabel(
-  home: string,
-  chosen: readonly string[] | null,
-  mine: readonly MyNamespaceEntry[] | null,
-): string {
-  if (chosen === null) return "Reads: default set";
-  const title = collectionTitleOf(home, null, mine);
-  return chosen.length ? `Reads: ${title} +${chosen.length}` : `Reads: ${title}`;
+export function chipLabel(home: string, chosen: readonly string[] | null, titles: ReadonlyMap<string, string>): string {
+  return chosen === null ? ANSWER_SET_READS_DEFAULT : ANSWER_SET_READS(titleOf(home, titles), chosen.length);
 }
 
 /** Whether one more name would pass `limit`, the home counted. A limit of 0, from a

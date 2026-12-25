@@ -1,7 +1,7 @@
 // Ask AI's "Reads:" chip and its popover: the namespaces an answer reads besides its home
 // one, listed from what the asker reads, started from the home's default set within that,
 // bounded by the server's limit, remembered per person and home, and what an ask sends.
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../../api";
@@ -10,9 +10,13 @@ import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { AssistantChat } from "./Chat";
 import { resetChat, useChat } from "./chatStore";
-import { readChosen, saveChosen } from "./conversations";
+import { adoptEpoch, readChosen, saveChosen } from "./conversations";
 
 const alice = { subject: "alice", org: "acme", scope: "-", user: "-" };
+const jwt = (payload: Record<string, unknown>) => {
+  const b64 = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${b64(JSON.stringify({ alg: "HS256" }))}.${b64(JSON.stringify(payload))}.sig`;
+};
 const row = (namespace: string, extra: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
   namespace,
   role: "viewer",
@@ -64,6 +68,9 @@ beforeEach(() => {
   settings = { assistant_default_namespaces: ["docs-public", "docs-restricted"], assistant_max_namespaces: 16 };
   mineAgain = async () => json({ rows: [] });
   localStorage.clear();
+  // Alice's token, under this tab's epoch: the picker may remember her choice.
+  localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: "acme" }));
+  adoptEpoch(null);
   resetChat(alice);
   useChat.setState({ homeOnly: false });
   // No page chip: the chip row holds the Reads chip alone.
@@ -153,14 +160,19 @@ describe("the Reads chip", () => {
     expect(chip()).toHaveTextContent("Reads: docs +1");
   });
 
-  it("sends no set when namespace.get does not find the home", async () => {
+  it("lists what the asker reads for a home namespace.get does not find, which has no default set", async () => {
     settings = async () => json({ found: false });
     show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs"));
     const user = await open();
-    await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
-    expect(chip()).toHaveTextContent("Reads: default set");
+    expect(box("docs-public")).not.toBeChecked();
+    expect(popover()).not.toHaveTextContent("Couldn't load namespaces");
     await user.keyboard("{Escape}");
-    expect(await ask(user)).not.toHaveProperty("loom");
+    expect((await ask(user)).loom).toEqual({ namespaces: [] });
+    await open(user);
+    await user.click(box("docs-public"));
+    await user.keyboard("{Escape}");
+    expect((await ask(user)).loom).toEqual({ namespaces: ["docs-public"] });
   });
 
   it("sends no set after the list failed, and Try again reads the list again", async () => {
@@ -283,6 +295,35 @@ describe("the Reads chip", () => {
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
   });
 
+  it("sends the choice again after a reset of the chat for the same person", async () => {
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    const user = await open();
+    await user.click(box("Release notes"));
+    await user.keyboard("{Escape}");
+    // Another tab's Delete all resets this one's chat, its person unchanged.
+    act(() => resetChat(alice));
+    expect((await ask(user)).loom).toEqual({ namespaces: ["docs-public", "col-ab12"] });
+  });
+
+  it("sends the choice of another person whose choice reads the same as the one before", async () => {
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    // Neither remembers a choice: both start from the default set.
+    act(() => resetChat({ ...alice, subject: "bob" }));
+    expect((await ask()).loom).toEqual({ namespaces: ["docs-public"] });
+  });
+
+  it("keeps a change for this tab alone once it may not write, as after a sign-out elsewhere", async () => {
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    localStorage.removeItem("loom_token_v1");
+    const user = await open();
+    await user.click(box("Release notes"));
+    expect(chip()).toHaveTextContent("Reads: docs +2");
+    expect(readChosen(alice, "docs")).toBeNull();
+  });
+
   it("offers the home alone against a server a release behind, and sends no set", async () => {
     settings = {};
     show();
@@ -295,14 +336,18 @@ describe("the Reads chip", () => {
     expect(await ask(user)).not.toHaveProperty("loom");
   });
 
-  it("falls back to the home once an answer to a sent set came back without one", async () => {
+  it("falls back to the home once an answer to a sent set came back without one, until one says what it read", async () => {
     show();
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
     echo = {};
     await ask();
     expect(screen.getByText("This answer read the home namespace only.")).toBeInTheDocument();
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs"));
+    // A replica of this release answers the next ask, which sends no set, with what it read.
+    echo = { namespaces_read: ["docs", "docs-public"], namespaces_unread_count: 0 };
     expect(await ask()).not.toHaveProperty("loom");
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    expect((await ask()).loom).toEqual({ namespaces: ["docs-public"] });
   });
 });
 

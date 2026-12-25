@@ -365,6 +365,34 @@ describe("the namespaces chosen for an answer", () => {
     expect(JSON.parse(localStorage.getItem(SETS_KEY) ?? "[]")).toHaveLength(50);
   });
 
+  it("writes nothing once this tab may not: another tab bumped the epoch, or the token is another person's", () => {
+    saveChosen(alice, "docs", ["a"]);
+    localStorage.setItem(EPOCH_KEY, String(Number(localStorage.getItem(EPOCH_KEY) || "0") + 1));
+    saveChosen(alice, "team", ["b"]);
+    forgetChosen(alice, "docs");
+    expect(readChosen(alice, "team")).toBeNull();
+    expect(readChosen(alice, "docs")).toEqual(["a"]);
+
+    adoptEpoch(null);
+    setPageOwner({ authenticated: true, subject: "alice", org: "acme" });
+    localStorage.setItem("loom_token_v1", jwt({ sub: "mallory", org: "acme" }));
+    saveChosen(alice, "team", ["b"]);
+    expect(readChosen(alice, "team")).toBeNull();
+    setPageOwner(null);
+  });
+
+  it("goes when another person signs in, theirs kept", () => {
+    const bob = { ...alice, subject: "bob" };
+    saveChosen(alice, "docs", ["a"]);
+    saveChosen(bob, "docs", ["b"]);
+    saveChosen({ ...alice, org: "other" }, "docs", ["c"]);
+    expect(forgetOtherPeople("alice", "acme")).toBe(true);
+    expect(readChosen(alice, "docs")).toEqual(["a"]);
+    expect(readChosen(bob, "docs")).toBeNull();
+    expect(readChosen({ ...alice, org: "other" }, "docs")).toBeNull();
+    expect(forgetOtherPeople("alice", "acme")).toBe(false);
+  });
+
   it("goes with the conversations at a sign-out", () => {
     saveChosen(alice, "docs", ["docs-public"]);
     forgetAssistantConversations();
@@ -375,7 +403,7 @@ describe("the namespaces chosen for an answer", () => {
   it("reads an unreadable store as nothing remembered", () => {
     localStorage.setItem(SETS_KEY, "{not json");
     expect(readChosen(alice, "docs")).toBeNull();
-    localStorage.setItem(SETS_KEY, JSON.stringify([{ owner: alice, home: "docs", names: [1], updated: 1 }]));
+    localStorage.setItem(SETS_KEY, JSON.stringify([{ owner: alice, home: "docs", names: [1] }]));
     expect(readChosen(alice, "docs")).toBeNull();
   });
 });

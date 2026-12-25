@@ -2,7 +2,17 @@
 // offer them.
 import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry } from "../api";
-import { atLimit, chipLabel, chosenFor, filtered, nameLabel, overLimit, pickerGroups, preselected } from "./answerSet";
+import {
+  atLimit,
+  chipLabel,
+  chosenFor,
+  filtered,
+  nameLabel,
+  overLimit,
+  pickerGroups,
+  preselected,
+  titlesOf,
+} from "./answerSet";
 import { repeatedLooks } from "./collections";
 import { ApiError } from "./errors";
 
@@ -17,6 +27,23 @@ const row = (namespace: string, extra: Partial<MyNamespaceEntry> = {}): MyNamesp
   ...extra,
 });
 
+describe("titlesOf", () => {
+  it("names each listed namespace by its row's title, else its name, the first row deciding", () => {
+    const titles = titlesOf([
+      row("col-a", { kind: "collection", title: " Archive " }),
+      row("col-a", { kind: "collection", title: "Later" }),
+      row("col-blank", { kind: "collection", title: "  " }),
+      row("docs"),
+    ]);
+    expect([...titles]).toEqual([
+      ["col-a", "Archive"],
+      ["col-blank", "col-blank"],
+      ["docs", "docs"],
+    ]);
+    expect(titlesOf(null).size).toBe(0);
+  });
+});
+
 describe("pickerGroups", () => {
   it("puts collections apart from every other kind, drops pending rows and the home", () => {
     const mine = [
@@ -29,14 +56,15 @@ describe("pickerGroups", () => {
       row("asked", { status: "pending" }),
       row("docs-public", { kind: "memory" }),
     ];
-    expect(pickerGroups(mine, "docs")).toEqual([
+    expect(pickerGroups(mine, "docs", titlesOf(mine))).toEqual([
       { label: "Collections", names: ["col-a", "col-b"] },
       { label: "Personal and working namespaces", names: ["docs-public", "me", "repo", "scratch"] },
     ]);
   });
 
   it("drops an empty group and lists a name once", () => {
-    expect(pickerGroups([row("docs"), row("team"), row("team", { role: "jwt" })], "docs")).toEqual([
+    const mine = [row("docs"), row("team"), row("team", { role: "jwt" })];
+    expect(pickerGroups(mine, "docs", titlesOf(mine))).toEqual([
       { label: "Personal and working namespaces", names: ["team"] },
     ]);
   });
@@ -71,7 +99,7 @@ describe("chosenFor", () => {
 });
 
 describe("chipLabel", () => {
-  const mine = [row("col-ab12", { kind: "collection", title: "Team docs" })];
+  const mine = titlesOf([row("col-ab12", { kind: "collection", title: "Team docs" })]);
 
   it("names the home and how many more an answer reads", () => {
     expect(chipLabel("docs", ["a", "b"], mine)).toBe("Reads: docs +2");
@@ -85,12 +113,12 @@ describe("chipLabel", () => {
 });
 
 describe("nameLabel", () => {
-  const mine = [
+  const mine = titlesOf([
     row("col-x", { kind: "collection", title: "Release notes" }),
     row("col-untitled", { kind: "collection" }),
     row("col-a", { kind: "collection", title: "Notes" }),
     row("col-b", { kind: "collection", title: "Notes" }),
-  ];
+  ]);
   const repeated = repeatedLooks(["Release notes", "col-untitled", "Notes", "Notes"]);
 
   it("names a collection by its title, else by its name", () => {

@@ -8,7 +8,8 @@
 // the tombstones of deleted ids) and a shared epoch (`loom_assistant_epoch`),
 // bumped by a sign-out, another person signing in and Delete all: a tab whose epoch is
 // older writes nothing. Beside them, the namespaces each person chose for an answer to read,
-// per home namespace (`loom_assistant_sets`), which a sign-out clears with them.
+// per home namespace (`loom_assistant_sets`), which a sign-out and another person signing
+// in clear with them.
 
 export const INDEX_KEY = "loom_assistant_index";
 /** The panel's own preferences, kept per browser: whether it was open and its width. */

@@ -10,6 +10,7 @@ import {
   readSteps,
   refusalReason,
   resetChat,
+  sendsChosen,
   setChosen,
   turnFailure,
   useChat,
@@ -335,12 +336,15 @@ describe("the namespaces an ask sends", () => {
     expect(await asked()).not.toHaveProperty("loom");
   });
 
-  it("keeps what the answer read and how many it left out", async () => {
+  it("keeps how many namespaces of its set the answer left out, and none when it read them all", async () => {
     setChosen("team", ["docs-public", "docs-restricted"]);
     echo = { namespaces_read: ["team", "docs-public"], namespaces_unread_count: 1 };
     await asked();
-    expect(lastTurn()).toMatchObject({ namespacesRead: ["team", "docs-public"], unreadCount: 1 });
+    expect(lastTurn()?.unreadCount).toBe(1);
     expect(lastTurn()?.homeOnly).toBeUndefined();
+    echo = { namespaces_read: ["team", "docs-public"], namespaces_unread_count: 0 };
+    await asked();
+    expect(lastTurn()?.unreadCount).toBeUndefined();
   });
 
   it("falls back to the home for the tab when a set was sent and none came back", async () => {
@@ -351,10 +355,35 @@ describe("the namespaces an ask sends", () => {
     expect(useChat.getState().homeOnly).toBe(true);
   });
 
+  it("ends the fallback once an answer says what it read", async () => {
+    setChosen("team", ["docs-public"]);
+    echo = null;
+    await asked();
+    expect(useChat.getState().homeOnly).toBe(true);
+    // The picker then sends no set; an answer of this release says what it read.
+    setChosen("team", null);
+    echo = { namespaces_read: ["team", "docs-public"], namespaces_unread_count: 0 };
+    await asked();
+    expect(useChat.getState().homeOnly).toBe(false);
+  });
+
   it("reads no fallback into an answer to an ask that sent no set", async () => {
     echo = null;
     await asked();
     expect(lastTurn()?.homeOnly).toBeUndefined();
     expect(useChat.getState().homeOnly).toBe(false);
+  });
+});
+
+describe("sendsChosen", () => {
+  it("holds for the same names in the same order on the same home, and for no set on both sides", () => {
+    const set = { home: "team", names: ["a", "b"] };
+    expect(sendsChosen(set, "team", ["a", "b"])).toBe(true);
+    expect(sendsChosen(set, "team", ["b", "a"])).toBe(false);
+    expect(sendsChosen(set, "team", ["a"])).toBe(false);
+    expect(sendsChosen(set, "other", ["a", "b"])).toBe(false);
+    expect(sendsChosen(set, "team", null)).toBe(false);
+    expect(sendsChosen(null, "team", [])).toBe(false);
+    expect(sendsChosen(null, "team", null)).toBe(true);
   });
 });

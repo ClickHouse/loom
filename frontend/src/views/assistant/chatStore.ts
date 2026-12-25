@@ -165,10 +165,17 @@ interface ChatState {
   /** The namespaces an ask on `home` reads besides it, as Ask AI's picker chose them once
    *  its reads answered; null (or another home's) sends none, so the server reads the
    *  home's default set. */
-  chosen: { home: string; names: string[] } | null;
+  chosen: ChosenSet | null;
   /** An answer read the home namespace alone though namespaces were sent (a server a
-   *  release behind answered it): the picker offers the home alone for the tab's life. */
+   *  release behind answered it): the picker offers the home alone until an answer says
+   *  what it read. */
   homeOnly: boolean;
+}
+
+/** The namespaces an ask on `home` reads besides it. */
+export interface ChosenSet {
+  home: string;
+  names: string[];
 }
 
 /** Said about one Ask refused because another tab held the conversation's lock: it goes with
@@ -393,6 +400,12 @@ export function setChosen(home: string, names: string[] | null): void {
   useChat.setState({ chosen: names && { home, names } });
 }
 
+/** Whether `set` (the store's) already sends `names` on `home`; null for no set. */
+export function sendsChosen(set: ChosenSet | null, home: string, names: readonly string[] | null): boolean {
+  if (set === null || names === null) return set === null && names === null;
+  return set.home === home && set.names.length === names.length && set.names.every((n, i) => n === names[i]);
+}
+
 /** Start a new conversation (the one shown stays in History). */
 export function newConversation(): void {
   if (useChat.getState().answering) return;
@@ -406,6 +419,7 @@ export function resetChat(owner: Owner | null): void {
   controller = null;
   keptBack = null;
   // A refusal's reason was about the owner's token, and the chosen set was theirs: both go.
+  // A picker on screen sets its choice again.
   useChat.setState({ owner, ...blank, answering: false, checkingSources: null, hint: null, chosen: null });
   useDock.setState({ working: false });
 }
@@ -618,9 +632,9 @@ async function answer(
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
           // Namespaces were sent and no set came back: a server a release behind read the
-          // home alone, and the picker offers that alone from here on.
+          // home alone, and the picker offers that alone until an answer names what it read.
           const homeOnly = !!namespaces && !set?.read;
-          if (homeOnly && controller === mine) useChat.setState({ homeOnly: true });
+          if (controller === mine && (homeOnly || set?.read)) useChat.setState({ homeOnly });
           // The server's one read of the run replaces the live list (an empty one when the
           // run made no call); when that read failed or ran past its bound the event lists
           // none, and the steps already shown stay.
@@ -631,7 +645,7 @@ async function answer(
             scope,
             ...(coverage ? { coverage } : {}),
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
-            ...(set?.read ? { namespacesRead: set.read, unreadCount: set.unread } : {}),
+            ...(set?.unread ? { unreadCount: set.unread } : {}),
             ...(homeOnly ? { homeOnly: true as const } : {}),
           }));
         },
