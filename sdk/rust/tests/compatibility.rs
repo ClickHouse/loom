@@ -1,12 +1,12 @@
 use clickhouse_loom::{
     ChainNodeDirection, ChainSuggestionWhat, Client, DeleteResponse, GetResponse,
     GuidanceFreshnessUpstream, KindAssessmentOutcome, KindAssessmentSource, KindState,
-    KindStateKind, KnowledgeSearchHitAuthority, KnowledgeSearchHitMatchedByItem,
-    KnowledgeSearchOutput, MemoryChainOutput, MemorySearchHit, SearchHit, SearchRequest,
-    SearchResponse, SetAsideReason, SetRequest, SetResponse, SettledNote, SettledNoteChange,
-    UpstreamCauseKind, UpstreamCauseReason, UpstreamChange, UpstreamChangeChange, UpstreamFlag,
-    UpstreamFlagChange, UseGuidanceReasonsItem, WorklistEntry, WorklistEntryDependentKind,
-    WorklistEntryDependentState,
+    KindStateKind, KnowledgeGetOutput, KnowledgeSearchHitAuthority,
+    KnowledgeSearchHitMatchedByItem, KnowledgeSearchOutput, MemoryChainOutput, MemorySearchHit,
+    SearchHit, SearchRequest, SearchResponse, SetAsideReason, SetRequest, SetResponse, SettledNote,
+    SettledNoteChange, UpstreamCauseKind, UpstreamCauseReason, UpstreamChange,
+    UpstreamChangeChange, UpstreamFlag, UpstreamFlagChange, UseGuidanceReasonsItem, WorklistEntry,
+    WorklistEntryDependentKind, WorklistEntryDependentState,
 };
 use serde_json::{json, Value};
 
@@ -691,4 +691,27 @@ fn a_released_decoder_reads_a_search_answer_with_evidence_fields() {
         newer.results[0].authority,
         KnowledgeSearchHitAuthority::Unknown
     );
+}
+
+#[test]
+fn a_document_answer_from_a_server_one_release_behind_reads_its_coverage_as_absent() {
+    let report = json!({"pages": 3, "parsed": 3});
+    let older: KnowledgeGetOutput = serde_json::from_value(json!({
+        "found": true,
+        "source_uri": "handbook/refunds.md",
+        "coverage": report,
+        "extraction": report,
+    }))
+    .unwrap();
+    assert_eq!(older.coverage, None);
+    assert!(older.extraction.is_some());
+
+    let current: KnowledgeGetOutput = serde_json::from_value(json!({
+        "found": true,
+        "source_uri": "handbook/refunds.md",
+        "coverage": {"complete": true, "summary": "Searched documents."},
+        "extraction": report,
+    }))
+    .unwrap();
+    assert!(current.coverage.expect("coverage").complete);
 }

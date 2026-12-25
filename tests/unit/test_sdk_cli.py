@@ -1939,6 +1939,20 @@ def test_op_help_names_role_and_audit_and_escapes_a_refusals_text(
     )
 
 
+def test_op_help_prints_the_contract_of_a_pinned_op() -> None:
+    """The installed table carries each pinned op's contract, which the offline help prints
+    as the op reference does."""
+    for name, words in (
+        ("knowledge.get", "contract 2 (stable)"),
+        ("search.query", "contract 1 (stable)"),
+    ):
+        assert (
+            cli._offline_help(name).splitlines()[1]
+            == f"POST /v1/{name} (role viewer, read, {words})"
+        )
+    assert ops.OPS["knowledge.get"].contract == 2
+
+
 def test_op_help_for_a_name_no_table_knows(wire, capsys) -> None:
     """Fails when `--help` for a name neither the server nor the SDK knows exits 0, when
     it claims the server does not know a name the server was never asked for, or when an

@@ -247,10 +247,10 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
 # summary says what the search read and left out.
 EMPTY_RESULT_RULE = f"{ABSENCE_SENTENCE} Read coverage.summary before saying nothing exists."
 
-# What the fetch tool's description says of an empty answer. A document read's `coverage`
-# is its extraction report, with no summary to point at, so the rule names `found` instead.
+# What the fetch tool's description says of an empty answer: the search's rule, since a
+# document read answers a coverage summary too, and what `found: false` means.
 FOUND_FALSE = "found: false means missing or not readable by you."
-FETCH_ABSENCE_RULE = f"{ABSENCE_SENTENCE} {FOUND_FALSE}"
+FETCH_ABSENCE_RULE = f"{EMPTY_RESULT_RULE} {FOUND_FALSE}"
 
 # What the live read tool's description says of an empty answer: a call holds every row
 # only when it answered and neither a cut nor a read bound left rows out (`truncated`).

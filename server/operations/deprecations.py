@@ -1,8 +1,11 @@
 """The wire fields an op is retiring or changing, each with the op contract that does it
 and what to read instead.
 
-Each row is a call with literal arguments, so a check can read this module at a release
-tag with `ast` and never import an older build.
+A row is written a release before the change it announces: the gate on pinned contracts
+(`scripts/gates/stable_contract_changelog.py`) refuses a contract rise whose breaking
+fields have no row in the newest release. Each row is a call with literal arguments, so
+the gate reads this module at a release tag with `ast` and never imports an older build.
+The operations reference renders the rows (`scripts/codegen/docs_reference.py`).
 """
 
 from __future__ import annotations
@@ -36,7 +39,15 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         "output",
         "changed",
         2,
-        "`extraction` holds the extraction report; `coverage` becomes the shared coverage block.",
+        "`extraction` holds the extraction report; `coverage` is the shared coverage block.",
+    ),
+    Deprecation(
+        "knowledge.get",
+        "history_coverage",
+        "output",
+        "deprecated",
+        3,
+        "`coverage` holds the past-time block when the request names a time.",
     ),
     Deprecation(
         "memory.search",

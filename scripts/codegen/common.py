@@ -101,6 +101,11 @@ _TIME_FIELDS = ("known_as_of", "as_of")
 # A further request field that asks one op for a state other than today's: the answer
 # to it carries the block too.
 _OTHER_STATE_FIELDS = {"knowledge.get": ("revision",)}
+# The field a client checks where it is not the first `Coverage` field. A past-time
+# `knowledge.get` holds its block in `coverage` and in `history_coverage`; a server one
+# release older holds the extraction report in `coverage`, so the check reads the field
+# both builds fill.
+_BLOCK_FIELD = {"knowledge.get": "history_coverage"}
 
 
 def _sent_when_set(annotation: Any) -> bool:
@@ -138,7 +143,7 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
             for name in _TIME_FIELDS
             if name in asked and _sent_when_set(asked[name].annotation)
         ]
-        block = next(
+        block = _BLOCK_FIELD.get(op.name) or next(
             (n for n, f in op.output_model.model_fields.items() if _is_coverage(f.annotation)),
             None,
         )

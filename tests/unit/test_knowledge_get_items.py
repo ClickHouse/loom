@@ -190,8 +190,10 @@ async def test_the_answer_of_several_serves_its_items_and_no_document_field(
     """Fails when a read of several documents serves a field of a read of one beside its
     items, or a read of one serves `items`."""
     out = _dumped(await _get(_items("docs/1.md", "docs/404.md")))
-    assert list(out) == ["found", "source_uri", "truncated", "cut", "items"]
+    assert list(out) == ["coverage", "truncated", "cut", "found", "source_uri", "items"]
     assert (out["found"], out["source_uri"]) == (True, "")
+    # The coverage of the whole read: the one document found of the two named.
+    assert [(leg["leg"], leg["hits"]) for leg in out["coverage"]["legs"]] == [("knowledge", 1)]
     assert [item["deferred"] for item in out["items"]] == [False, False]
     one = _dumped(await _get(KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md")))
     assert "items" not in one and "deferred" not in one and one["content"] == TEXTS["docs/1.md"]
@@ -458,7 +460,7 @@ async def test_an_answer_echoes_the_audience_it_was_served_for(
         single = gates.echoed(op, await _get(one))
     sent = _dumped(several)
     assert sent["audience"] == "group:g"
-    assert set(sent) == {"found", "source_uri", "truncated", "cut", "items", "audience"}
+    assert set(sent) == {"coverage", "found", "source_uri", "truncated", "cut", "items", "audience"}
     assert all("audience" not in item for item in sent["items"])
     assert _dumped(single)["audience"] == "group:g"
 

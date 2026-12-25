@@ -1,0 +1,347 @@
+"""The ops that carry a contract number keep the schemas pinned in
+`tests/unit/snapshots/stable_op_contracts.json`, and a change to them follows the
+contract rules of `server.operations.stable_contracts`."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+import pytest
+from pydantic import BaseModel, Field
+
+from server.core.read_envelope import Envelope
+from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+from server.operations.deprecations import DEPRECATIONS, Deprecation
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.operations.stable_contracts import (
+    ContractChange,
+    check_bumps,
+    diff_contract,
+    envelope_conformance,
+    flatten,
+    snapshot,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SNAPSHOT = REPO_ROOT / "tests/unit/snapshots/stable_op_contracts.json"
+UPDATE = os.environ.get("LOOM_UPDATE_CONTRACT_SNAPSHOT") == "1"
+COMMAND = "LOOM_UPDATE_CONTRACT_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_stable_op_contracts.py"
+ROWS = "server/operations/deprecations.py"
+
+
+def test_snapshot_matches_registry() -> None:
+    current = snapshot()
+    pinned = json.loads(SNAPSHOT.read_text(encoding="utf-8")) if SNAPSHOT.exists() else {}
+    if UPDATE:
+        errors = check_bumps(pinned, current, DEPRECATIONS)
+        assert not errors, "\n".join(errors)
+        SNAPSHOT.write_text(json.dumps(current, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        return
+    if pinned != current:
+        lines = [c.line() for c in diff_contract(pinned, current)]
+        pytest.fail(
+            "stable_op_contracts.json differs from the registry:\n"
+            + "\n".join(lines or ["(the version or the layout differs)"])
+            + f"\nRun {COMMAND}"
+        )
+    # A hand edit of the file is held to the same rules as the registry.
+    errors = check_bumps(pinned, current, DEPRECATIONS)
+    assert not errors, "\n".join(errors)
+
+
+def test_a_contract_needs_stable() -> None:
+    pinned = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["ops"]
+    with_contract = {op.name for op in ALL_OPERATIONS if op.contract >= 1}
+    assert (
+        sorted(op.name for op in ALL_OPERATIONS if op.contract >= 1 and op.maturity != "stable")
+        == []
+    )
+    assert sorted(with_contract) == sorted(pinned)
+    assert all(entry["contract"] >= 1 for entry in pinned.values())
+
+
+def test_the_pinned_ops_and_their_contracts() -> None:
+    # `knowledge.get` starts at 2: its `coverage` changed from the extraction report to the
+    # shared block, under the `changed` row at 2.
+    assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == {
+        "insights.catalog": 1,
+        "insights.query": 1,
+        "knowledge.get": 2,
+        "knowledge.query": 1,
+        "search.query": 1,
+        "stewardship.get": 1,
+    }
+    assert (
+        Deprecation(
+            "knowledge.get",
+            "coverage",
+            "output",
+            "changed",
+            2,
+            "`extraction` holds the extraction report; `coverage` is the shared coverage block.",
+        )
+        in DEPRECATIONS
+    )
+
+
+class _Part(BaseModel):
+    """A part."""
+
+    label: str = Field(description="What the part is called.", examples=["a"])
+
+
+class _Piece(BaseModel):
+    label: str = Field(title="Label")
+
+
+class _Worded(BaseModel):
+    """One wording."""
+
+    parts: list[_Part] = Field(default_factory=list, description="The parts.")
+
+
+class _Reworded(BaseModel):
+    """Another wording, another model name for the items."""
+
+    parts: list[_Piece] = Field(default_factory=list, title="Parts")
+
+
+def test_flatten_ignores_wording_and_def_names() -> None:
+    assert flatten(_Worded, side="output") == flatten(_Reworded, side="output")
+    assert flatten(_Worded, side="output")["parts[].label"] == {
+        "type": ["string"],
+        "required": True,
+    }
+
+
+class _Node(BaseModel):
+    name: str
+    children: list[_Node] = Field(default_factory=list)
+
+
+def test_flatten_cuts_recursion() -> None:
+    flat = flatten(_Node, side="output")
+    assert flat["children[]"] == {"recursion": "$", "required": True}
+    assert sorted(flat) == ["$", "children", "children[]", "name"]
+
+
+def test_output_schemas_use_validation_mode() -> None:
+    flat = flatten(KnowledgeGetOutput, side="output")
+    assert {"found", "source_uri", "coverage", "coverage.summary", "extraction"} <= flat.keys()
+
+
+class _In(BaseModel):
+    q: str = Field(max_length=200)
+    ref: str | None = None
+    mode: Literal["a", "b", "c"] = "a"
+
+
+class _Out(BaseModel):
+    total: int
+    note: str = ""
+    state: Literal["ok", "partial"] = "ok"
+    items: list[_Part] = Field(default_factory=list)
+
+
+class _InLessRef(BaseModel):
+    q: str = Field(max_length=200)
+    mode: Literal["a", "b", "c"] = "a"
+
+
+class _InOptionalAdded(_In):
+    extra: str = ""
+
+
+class _InRequiredAdded(_In):
+    need: str
+
+
+class _InNotNull(BaseModel):
+    q: str = Field(max_length=200)
+    ref: str = ""
+    mode: Literal["a", "b", "c"] = "a"
+
+
+class _InEnumLost(BaseModel):
+    q: str = Field(max_length=200)
+    ref: str | None = None
+    mode: Literal["a", "b"] = "a"
+
+
+class _InDefault(BaseModel):
+    q: str = Field(max_length=200)
+    ref: str | None = None
+    mode: Literal["a", "b", "c"] = "b"
+
+
+class _InShorter(BaseModel):
+    q: str = Field(max_length=100)
+    ref: str | None = None
+    mode: Literal["a", "b", "c"] = "a"
+
+
+class _OutEnumAdded(BaseModel):
+    total: int
+    note: str = ""
+    state: Literal["ok", "partial", "empty"] = "ok"
+    items: list[_Part] = Field(default_factory=list)
+
+
+class _OutLessNote(BaseModel):
+    total: int
+    state: Literal["ok", "partial"] = "ok"
+    items: list[_Part] = Field(default_factory=list)
+
+
+class _OutNoteRequired(BaseModel):
+    total: int
+    note: str
+    state: Literal["ok", "partial"] = "ok"
+    items: list[_Part] = Field(default_factory=list)
+
+
+class _OutTotalOptional(BaseModel):
+    total: int = 0
+    note: str = ""
+    state: Literal["ok", "partial"] = "ok"
+    items: list[_Part] = Field(default_factory=list)
+
+
+class _OutTotalNullable(BaseModel):
+    total: int | None
+    note: str = ""
+    state: Literal["ok", "partial"] = "ok"
+    items: list[_Part] = Field(default_factory=list)
+
+
+class _OutItemsRenamed(BaseModel):
+    total: int
+    note: str = ""
+    state: Literal["ok", "partial"] = "ok"
+    items: list[_Piece] = Field(default_factory=list)
+
+
+def _snap(
+    inp: type[BaseModel] = _In, out: type[BaseModel] = _Out, *, contract: int = 1
+) -> dict[str, Any]:
+    entry = {
+        "contract": contract,
+        "maturity": "stable",
+        "input": flatten(inp, side="input"),
+        "output": flatten(out, side="output"),
+    }
+    return {"version": 1, "ops": {"x.read": entry}, "routes": {}}
+
+
+@pytest.mark.parametrize(
+    ("inp", "out", "change"),
+    [
+        (_InLessRef, _Out, ("input", "ref", "removed", True)),
+        (_InOptionalAdded, _Out, ("input", "extra", "added", False)),
+        (_InRequiredAdded, _Out, ("input", "need", "required_added", True)),
+        (_InNotNull, _Out, ("input", "ref", "type_changed", True)),
+        (_InEnumLost, _Out, ("input", "mode", "enum_removed", True)),
+        (_In, _OutEnumAdded, ("output", "state", "enum_added", False)),
+        (_InDefault, _Out, ("input", "mode", "default_changed", True)),
+        (_InShorter, _Out, ("input", "q", "bound_tightened", True)),
+        (_In, _OutLessNote, ("output", "note", "removed", True)),
+        (_In, _OutNoteRequired, ("output", "note", "required_added", False)),
+        (_In, _OutTotalOptional, ("output", "total", "required_dropped", True)),
+        (_In, _OutTotalNullable, ("output", "total", "type_changed", True)),
+    ],
+)
+def test_diff_kinds(
+    inp: type[BaseModel], out: type[BaseModel], change: tuple[str, str, str, bool]
+) -> None:
+    changes = diff_contract(_snap(), _snap(inp, out))
+    assert ContractChange("x.read", *change) in changes
+
+
+def test_a_renamed_model_is_no_change() -> None:
+    assert diff_contract(_snap(), _snap(_In, _OutItemsRenamed)) == []
+    # A path added under a new field is named once, at the field.
+    assert diff_contract(_snap(), _snap(_InOptionalAdded, _Out)) == [
+        ContractChange("x.read", "input", "extra", "added", False)
+    ]
+
+
+def _row(
+    field: str, status: str = "removed", contract: int = 2, side: str = "output"
+) -> Deprecation:
+    return Deprecation("x.read", field, side, status, contract, "Read `total` instead.")  # type: ignore[arg-type]
+
+
+def test_bump_rules() -> None:
+    old = _snap()
+    broken = _snap(_In, _OutLessNote)
+    assert check_bumps(old, broken, []) == [
+        f"x.read: note removed is a breaking change; raise contract from 1 to 2 and add its row to {ROWS}"
+    ]
+    assert check_bumps(old, _snap(_In, _OutLessNote, contract=3), [_row("note", contract=3)]) == [
+        "x.read: contract went from 1 to 3; a contract rises by one"
+    ]
+    bumped = _snap(_In, _OutLessNote, contract=2)
+    assert check_bumps(old, bumped, []) == [
+        f"x.read: contract 2 has no row in {ROWS} naming note (output)"
+    ]
+    assert check_bumps(old, bumped, [_row("note", "deprecated", 2, "input")]) == [
+        f"x.read: contract 2 has no row in {ROWS} naming note (output)"
+    ]
+    assert check_bumps(old, bumped, [_row("note")]) == []
+    # A meaning change with the same shape: a `changed` row at the new contract.
+    same = _snap(contract=2)
+    assert check_bumps(old, same, [_row("note", "changed")]) == []
+    assert check_bumps(old, same, []) == [
+        "x.read: contract 2 names no breaking change and no `changed` row"
+    ]
+    # An additive change needs no rise.
+    assert check_bumps(old, _snap(_InOptionalAdded, _Out), []) == []
+    gone = {"version": 1, "ops": {}, "routes": {}}
+    assert check_bumps(old, gone, []) == [
+        "x.read: left the stable set with no `removed` row for the op"
+    ]
+    assert check_bumps(old, gone, [_row("", "removed", 2, "input")]) == []
+    assert check_bumps(_snap(contract=2), _snap(contract=1), []) == [
+        "x.read: contract went from 2 to 1; a contract rises by one"
+    ]
+    # An op pinned for the first time may start at any contract.
+    assert check_bumps(gone, _snap(contract=2), []) == []
+    experimental = _snap()
+    experimental["ops"]["x.read"]["maturity"] = "experimental"
+    assert check_bumps(gone, experimental, []) == [
+        "x.read: contract 1 declared on an experimental op; a contract needs maturity stable"
+    ]
+
+
+class _WrongTruncated(Envelope):
+    truncated: int = 0  # type: ignore[assignment]
+
+
+class _StringNext(Envelope):
+    next: str | None = None
+
+
+class _NoEnvelope(BaseModel):
+    found: bool = False
+
+
+def test_envelope_conformance() -> None:
+    pinned = [op for op in ALL_OPERATIONS if op.contract >= 1 and op.read_only]
+    assert pinned
+    assert {op.name: envelope_conformance(op) for op in pinned} == {op.name: [] for op in pinned}
+    base = OPERATIONS_BY_NAME["search.query"]
+    assert envelope_conformance(dataclasses.replace(base, output_model=_WrongTruncated)) == [
+        "search.query: truncated differs from the shared envelope"
+    ]
+    assert envelope_conformance(dataclasses.replace(base, output_model=_StringNext)) == [
+        "search.query: next is not a NextCall"
+    ]
+    assert envelope_conformance(dataclasses.replace(base, output_model=_NoEnvelope)) == [
+        "search.query: output does not subclass Envelope"
+    ]
+    # An op that changes state answers no envelope.
+    assert envelope_conformance(OPERATIONS_BY_NAME["memory.set"]) == []

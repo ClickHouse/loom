@@ -1041,8 +1041,9 @@ export interface KnowledgeDocument {
   revision?: number | null;
   /** For a file Loom extracted: how much of it the text holds. */
   extraction?: KnowledgeCoverage | null;
-  /** Deprecated: the same report as `extraction`; an older server sends only this. */
-  coverage?: KnowledgeCoverage | null;
+  /** What the answer covers: the documents found, and whether it was cut. A server one
+   *  release behind sends the extraction report here instead. */
+  coverage?: Coverage | null;
   /** The hash the server stores for the title and the text; a review sends it back. Absent
    *  from a server that serves none, and null for a document stored without one. */
   content_sha256?: string | null;

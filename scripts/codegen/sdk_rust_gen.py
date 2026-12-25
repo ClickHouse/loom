@@ -263,6 +263,23 @@ def schema_for(model: type[BaseModel], *, request: bool = False) -> dict[str, An
     return schema
 
 
+def lenient_fields(op: Any) -> list[str]:
+    """The output fields of `op` whose type changes at its current contract (a `changed`
+    row in `server/operations/deprecations.py`). They decode leniently, so an answer from
+    a server one release behind, which still sends the older shape, reads as absent."""
+    from server.operations.deprecations import DEPRECATIONS
+
+    return [
+        row.field
+        for row in DEPRECATIONS
+        if row.op == op.name
+        and row.side == "output"
+        and row.status == "changed"
+        and row.contract == op.contract
+        and row.field
+    ]
+
+
 def split_nullable(schema: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     choices = schema.get("anyOf")
     if choices and any(c.get("type") == "null" for c in choices):
@@ -320,6 +337,14 @@ where D: serde::Deserializer<'de>, T: Deserialize<'de> {
 fn present_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where D: serde::Deserializer<'de>, T: Deserialize<'de> {
     T::deserialize(deserializer).map(Some)
+}
+// A field whose type changed at the op's contract: a value in the older shape, which a
+// server one release behind still sends, reads as absent instead of failing the answer.
+#[allow(dead_code)]
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 """
 
@@ -508,6 +533,15 @@ class Emitter:
         if optional or (not request and not required and "default" not in prop and not nullable):
             ty = f"Option<{ty}>"
         attrs = [f"rename = {rust_string(wire)}"] if field != wire else []
+        if prop.get("_rust_lenient") and not request:
+            return WireField(
+                field,
+                raw,
+                f"Option<{raw}>",
+                True,
+                False,
+                [*attrs, "default", 'deserialize_with = "lenient"'],
+            )
         if optional:
             attrs += [
                 "default",
@@ -879,6 +913,8 @@ def build(selected: tuple[str, ...] | None = None) -> str:
             schema = schema_for(model, request=request)
             em.defs = schema.get("$defs", {})
             if not request:
+                for field in lenient_fields(op):
+                    schema["properties"][field]["_rust_lenient"] = True
                 for definition in (schema, *em.defs.values()):
                     lessons = definition.get("properties", {}).get("lessons", {})
                     if lessons.get("items", {}).get("$ref") == "#/$defs/CodeLesson":
