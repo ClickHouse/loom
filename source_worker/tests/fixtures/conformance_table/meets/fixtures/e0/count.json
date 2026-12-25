@@ -11,7 +11,7 @@
       "param_id_bytes": "2048",
       "param_item": "space"
     },
-    "body": "SELECT count() AS total FROM `feed`.`documents` WHERE length(`feed`.`documents`.`item_id`) BETWEEN 1 AND {id_bytes:UInt32} AND `feed`.`documents`.`space_id` = {item:String} FORMAT JSON"
+    "body": "SELECT count() AS total FROM `feed`.`documents` WHERE length(`feed`.`documents`.`item_id`) BETWEEN 1 AND {id_bytes:UInt32} AND `feed`.`documents`.`changed_at` >= toDateTime64(0, 3) AND `feed`.`documents`.`space_id` = {item:String} FORMAT JSON"
   },
   "response": {
     "status": 200,

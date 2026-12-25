@@ -639,7 +639,8 @@ is fake; then re-bench after an embedder change.
 
 A namespace (`retrieval_defaults`) or request may set `min_similarity` and `floor_mode`:
 `readmit` keeps sub-floor hits labelled `below_threshold`, `ids_only` returns them
-without bodies, `drop` removes them.
+without bodies, `drop` removes them. Under `drop` with no `min_similarity` set, a
+[replaced fact](#replaced-facts) stays when the fact that replaced it clears the floor.
 
 When the best hit is not good enough, the response says `abstain=true`:
 
@@ -818,9 +819,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                     |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists it; an answer as of a past time keeps it in `results`. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a

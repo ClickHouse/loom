@@ -17,7 +17,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach as auth_reach
 from server.core import read_envelope
+from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallIn, LiveCallResult, LiveQueryInput, LiveQueryOutput
@@ -30,6 +32,7 @@ from server.live.store import handles as handles_store
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
+from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.clickhouse import ch_operation
 from tests.fixtures.live.handles import MemoryHandles, RowsEngine, serve
 from tests.fixtures.live.registrations import ScriptedReach, reach
@@ -757,3 +760,48 @@ async def test_the_groups_of_a_group_handle_name_no_call_to_make_them_again(
     with pytest.raises(ValidationError) as expired:
         await _reduce(group_id)
     assert expired.value.extra["next"]["arguments"]["calls"][0]["reduce"]["limit"] == 10_000
+
+
+# ---- an audience
+
+
+async def test_a_wider_plan_for_an_audience_reads_for_that_audience(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reduced handle is stored under the audience's principal set, so the `next` that
+    asks for more groups names the audience: sent as it says, it answers the groups, and
+    sent without the audience it answers as an unknown handle."""
+    _serve(monkeypatch, engine)
+    real_reach(monkeypatch)
+    reducer.rows = [(f'"{s}"', 1) for s in "abcdef"]
+    with auth_reach.bound(GROUP):
+        c = _one(await _call(reduce={**_PLAN, "limit": 2}))
+    assert c.cut is not None and c.cut.reason == "limit" and c.cut.next is not None
+    assert c.cut.next.arguments["audience"] == "group:g"
+    wider = LiveQueryInput(org="acme", **c.cut.next.arguments)
+    with auth_reach.bound(GROUP):
+        groups = _one(await query.handle_live_query(wider))
+    assert (groups.status, groups.row_count, groups.truncated) == ("ok", 6, False)
+    with auth_reach.bound(ALONE):
+        alone = _one(await query.handle_live_query(wider))
+    assert (alone.status, alone.reason) == ("not_found", "handle_not_found")
+
+
+async def test_an_expired_handle_of_an_audience_names_the_call_for_that_audience(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call that makes an expired handle again names the audience the handle was read
+    for, so the handle it makes is stored under the same principal set."""
+    _serve(monkeypatch, engine)
+    real_reach(monkeypatch)
+    with auth_reach.bound(GROUP):
+        c = _one(await _call(reduce=_PLAN))
+    assert c.handle is not None
+    [head] = [p for p in held.of(c.handle.id) if p["page"] == 0]
+    held.skew = head["expires_at"] - utc_now() + timedelta(seconds=1)
+    with auth_reach.bound(GROUP), pytest.raises(ValidationError) as expired:
+        await _reduce(c.handle.id)
+    extra = expired.value.extra
+    assert extra["reason"] == "handle_expired"
+    assert extra["next"]["arguments"]["audience"] == "group:g"
+    assert extra["next"]["arguments"]["calls"][0]["op"] == "team/events/daily"

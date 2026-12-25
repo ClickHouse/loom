@@ -451,7 +451,9 @@ def _entries_within(
 
 
 # A coalesced entry's refusal by its row's verdict: the status, code and message the
-# same memory.set alone answers.
+# same memory.set alone answers. The row does not say which review rule held its key, so
+# `review_required` carries the writer-proposal text whichever rule held it; a set alone
+# under independent review answers another message with the same status and code.
 _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "pinned": (409, "PINNED_CONFLICT", "the key is pinned"),
     "rejected": (409, "PINNED_CONFLICT", "write conflicts with a pinned memory"),
