@@ -1005,7 +1005,8 @@ async def _handle_memory_get(
         row, resolved_from = await follow_duplicate(input, row)
 
     # The caller holds this version already; say so and stop.
-    # No body, no sensitive-read audit (nothing was read out), no breakdown.
+    # No body, no sensitive-read audit (nothing was read out), no breakdown. The class is
+    # named as the full answer names it, so the fence reads a copied row's type as copied.
     if input.if_version is not None and int(row.version or 0) == int(input.if_version):
         return MemoryGetOutput(
             found=True,
@@ -1015,6 +1016,7 @@ async def _handle_memory_get(
             memory_type=row.memory_type,
             updated_at=getattr(row, "updated_at", None) or row.created_at,
             pinned=bool(getattr(row, "pinned", False)),
+            source_class=fenced_class(row.source_class),
         )
 
     await _audit_sensitive_get(input, row)

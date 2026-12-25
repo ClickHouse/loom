@@ -19796,6 +19796,18 @@ in ClickHouse as before.
       `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+824. **A `memory.get` poll names the row's class** (no migration; no wire field added or
+     removed). When the `if_version` of a `memory.get` request holds the live version, N
+     answers `unchanged: true` with the class the whole answer names, read with the row
+     the poll reads: the class the row stores, and `imported` for one that stores none or
+     a class N does not know (`provenance.fenced_class`). N-1 answers that poll with
+     `source_class: ""`. So over MCP N fences a copied row's `memory_type` on that answer,
+     and N-1 serves it unfenced. A client that reads the class off a poll reads `""` from
+     N-1 and the row's class from N; the whole answer names the row's class on both
+     builds. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

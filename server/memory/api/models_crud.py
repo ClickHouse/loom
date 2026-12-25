@@ -310,7 +310,7 @@ class MemoryGetOutput(
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
-    # True when `if_version` matched the live row: version below, no body.
+    # True when `if_version` matched the live row: version and class below, no body.
     unchanged: bool = False
     # Stable row id, surfaced so a key-recalled row can record an outcome
     # without a second lookup.
