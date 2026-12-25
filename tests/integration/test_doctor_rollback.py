@@ -1,8 +1,9 @@
 """`loom doctor --rollback-to` against a real ClickHouse: every statement it sends runs, a
 bot writer seen within the quiet period fails the rollback below the label releases, one
 seen only before it is named in a warning, a registered writer bot is listed with the
-commands that pause and restore it and stays registered, and below the reader release a
-shadow row fails it. The deployment's ClickHouse holds other tests' rows too, so each
+commands that pause and restore it and stays registered, below the reader release a
+shadow row fails it, and below the labelled blocks release a working-memory block stored in
+a shadow fails it. The deployment's ClickHouse holds other tests' rows too, so each
 case seeds what makes its line fail or warn and asserts no more than that: never the
 command's exit code, which another test's rows decide too. Skips without LOOM_CH_HOST,
 and under the Postgres authority, whose bot registry the seed does not reach.
@@ -19,7 +20,11 @@ import pytest
 from server.cli import doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
 from server.core import instances, naming, pg
-from server.core.label_scope import LABEL_READER_MIGRATION, WRITE_LABELS_MIGRATION
+from server.core.label_scope import (
+    LABEL_READER_MIGRATION,
+    LABELLED_BLOCKS_MIGRATION,
+    WRITE_LABELS_MIGRATION,
+)
 from tests.integration._resources import ch_client_from_env, unique_org
 
 
@@ -47,13 +52,17 @@ def test_every_statement_runs_and_names_its_line(ch: Any) -> None:
         "rollback_bot_writers",
         "rollback_registered_writers",
         "rollback_label_state",
+        "rollback_labelled_blocks",
     }
     assert lines["rollback_target"][0] == PASS
     assert not [n for n, (_s, text) in lines.items() if "could not read" in text], lines
 
 
-def test_a_rollback_at_or_above_the_writer_release_checks_nothing_else(ch: Any) -> None:
-    assert set(_lines(WRITE_LABELS_MIGRATION)) == {"rollback_target"}
+def test_a_rollback_at_or_above_the_labelled_blocks_release_checks_nothing_else(
+    ch: Any,
+) -> None:
+    assert set(_lines(LABELLED_BLOCKS_MIGRATION)) == {"rollback_target"}
+    assert set(_lines(WRITE_LABELS_MIGRATION)) == {"rollback_target", "rollback_labelled_blocks"}
     above = _lines(instances.schema_version() + 1)
     assert above["rollback_target"][0] == FAIL
 
@@ -167,3 +176,24 @@ def test_a_shadow_row_fails_a_rollback_below_the_reader_release(ch: Any) -> None
     status, text = _lines(LABEL_READER_MIGRATION - 1)["rollback_label_state"]
     assert status == FAIL and "shadow row(s)" in text
     assert "rollback_label_state" not in _lines(LABEL_READER_MIGRATION)
+
+
+def test_a_working_memory_block_in_a_shadow_fails_a_rollback_below_its_release(ch: Any) -> None:
+    org = unique_org("rollback")
+    ch.insert(
+        "loom.working_memory",
+        [[org, naming.shadow_of("c"), "bot", "-", "-", "-", "notes", "v", 1]],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "run_id",
+            "block_key",
+            "content",
+            "version",
+        ],
+    )
+    status, text = _lines(WRITE_LABELS_MIGRATION)["rollback_labelled_blocks"]
+    assert status == FAIL and (f"{org}/c/bot/notes" in text or "more" in text)

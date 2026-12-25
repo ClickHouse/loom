@@ -284,14 +284,27 @@ class Session:
         return await self._call("context.fetch", body)
 
     async def note(
-        self, addition: str, *, block_key: str | None = None, separator: str | None = None
+        self,
+        addition: str,
+        *,
+        block_key: str | None = None,
+        separator: str | None = None,
+        labels: list[str] | None = None,
+        derived_from_run: str | None = None,
     ) -> dict[str, Any]:
-        """Append to the working-memory block the next turn's pack carries."""
+        """Append to the working-memory block the next turn's pack carries. `labels` names
+        the namespaces the text came from beyond the run's reads (`[]` for text from outside
+        Loom, which a bot whose run read nothing must send), and `derived_from_run` the run
+        whose reads it came from."""
         body: dict[str, Any] = {"addition": addition}
         if block_key is not None:
             body["block_key"] = block_key
         if separator is not None:
             body["separator"] = separator
+        if labels is not None:
+            body["labels"] = list(labels)
+        if derived_from_run:
+            body["derived_from_run"] = derived_from_run
         return await self._call("working_memory.append", body)
 
     async def close(self) -> dict[str, Any] | None:

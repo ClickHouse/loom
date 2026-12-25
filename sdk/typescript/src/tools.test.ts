@@ -75,7 +75,14 @@ describe("AgentTools.execute", () => {
       "memory.ask": { answer: "An aisle seat.", abstain: false, memory_keys: ["seat"] },
       "context.offload": { blob_key: "blob/1", pointer: "[offloaded → context.fetch blob_key=blob/1] log" },
       "context.fetch": { found: true, blob_key: "blob/1", content: "line", next_offset: -1, matched_lines: 1 },
-      "working_memory.append": { block_key: "main", version: 1, char_limit: 4000, value_length: 5, fill_ratio: 0.01 },
+      "working_memory.append": {
+        block_key: "main",
+        version: 1,
+        char_limit: 4000,
+        value_length: 5,
+        fill_ratio: 0.01,
+        label_checked: true,
+      },
     });
     const tools = bot.tools({ userId: "u1", sessionId: "s1" });
     expect(tools.definitions("openai")).toHaveLength(6);
@@ -126,6 +133,10 @@ describe("AgentTools.execute", () => {
       noted: true,
       version: 1,
     });
+    await tools.execute("loom_note", { addition: "the user's words", labels: [] });
+    const noted = calls.filter((c) => c.op === "working_memory.append").map((c) => c.body);
+    expect(noted[0]).not.toHaveProperty("labels");
+    expect(noted[1]).toMatchObject({ addition: "the user's words", labels: [] });
   });
 
   it("rejects unknown tools, bad JSON and missing arguments with messages a model can act on", async () => {
@@ -167,6 +178,7 @@ describe("AgentTools argument checks", () => {
       ["loom_read_parked", { blob_key: "b", limit: 2.5 }, /limit must be an integer/],
       ["loom_remember", { memory_key: "k", value: "v", memory_type: "gossip" }, /memory_type must be one of semantic/],
       ["loom_remember", { memory_key: 7, value: "v" }, /memory_key must be a string, got 7/],
+      ["loom_note", { addition: "a", labels: ["r1", 2] }, /labels must be an array of strings/],
     ] as const) {
       await expect(tools.execute(name, args), JSON.stringify(args)).rejects.toThrow(message);
     }

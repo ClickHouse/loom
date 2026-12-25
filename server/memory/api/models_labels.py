@@ -1,10 +1,10 @@
 """The fields a labelled write takes and answers (docs/architecture/labels.md).
 
-A write that stores content (`memory.set`, `memory.pin`, `knowledge.upsert`) may say what
-it came from beyond what its run recorded: a run it derives from (`derived_from_run`) and
-the namespaces of content its run did not record (`labels`, `[]` for content from outside
-Loom). The answer says whether the server computed the write's label (`label_checked`) and
-the namespaces it names (`input_namespaces`).
+A write that stores content (`memory.set`, `memory.pin`, `knowledge.upsert`, the
+working-memory writes) may say what it came from beyond what its run recorded: a run it
+derives from (`derived_from_run`) and the namespaces of content its run did not record
+(`labels`, `[]` for content from outside Loom). The answer says whether the server computed
+the write's label (`label_checked`) and the namespaces it names (`input_namespaces`).
 """
 
 from __future__ import annotations
@@ -56,8 +56,8 @@ class LabelFields(BaseModel):
         default=False,
         json_schema_extra=MCP_HIDDEN,
         description=(
-            "From a bot registered to declare derivations: build the label from "
-            "derived_from and labels alone; refused 422 declares_derivation_required from "
+            "From a bot registered to declare derivations: build the label from the "
+            "write's declarations alone; refused 422 declares_derivation_required from "
             "any other writer. Default false."
         ),
     )
@@ -69,9 +69,8 @@ class LabelReply(BaseModel):
     label_checked: bool | None = Field(
         default=None,
         description=(
-            "True when the server computed this write's label; false when it stored the "
-            "write without one (see label_unchecked_reason); null from a server that does "
-            "not label writes."
+            "True when the server computed this write's label; false when stored without "
+            "one (see label_unchecked_reason); null from a server that does not check labels."
         ),
     )
     label_unchecked_reason: str = Field(

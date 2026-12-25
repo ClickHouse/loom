@@ -255,7 +255,14 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameters": {
             "type": "object",
-            "properties": {"addition": {"type": "string", "description": "The line to add"}},
+            "properties": {
+                "addition": {"type": "string", "description": "The line to add"},
+                "labels": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Namespaces the line came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+                },
+            },
             "required": ["addition"],
             "additionalProperties": False,
         },
@@ -534,7 +541,10 @@ class AgentTools:
                 "matched_lines": r.get("matched_lines"),
             }
         if name == "loom_note":
-            r = await call("working_memory.append", {"addition": _str(a, "addition")})
+            body = {"addition": _str(a, "addition")}
+            if a.get("labels") is not None:
+                body["labels"] = _strings(a, "labels")
+            r = await call("working_memory.append", body)
             return {"noted": True, "version": r.get("version"), "fill_ratio": r.get("fill_ratio")}
         raise LoomError(f"unknown tool {name}")
 
