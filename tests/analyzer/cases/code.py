@@ -801,7 +801,7 @@ _TWIN = "prefix:2:code-embed"
 
 
 async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
-    # Three rows over one live key reach the copy and the delete.
+    # Three rows over one live key of a one-server twin reach the copy and the delete.
     await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
 
 
@@ -853,6 +853,8 @@ def cases() -> list[Case]:
                     f'{{"{_TWIN}": {{"table": "loom.code_chunks_prefix", "dim": 2}}}}',
                 )
             },
-            rows=rows_by_substring({"AS live": [{"rows": 3, "live": 1}]}),
+            rows=rows_by_substring(
+                {"AS live": [{"rows": 3, "live": 1, "engine": "ReplacingMergeTree"}]}
+            ),
         ),
     ]

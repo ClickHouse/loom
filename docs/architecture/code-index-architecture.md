@@ -1200,15 +1200,16 @@ keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`
 each key whose newest twin row is live and older than the interval, and which the base
 label's table also serves, to one version past the cutoff, then deletes every row up to the
 cutoff in one lightweight `DELETE`, a housekeeping path of the governance journal
-(`code.twin_purge`). The copy is a quorum insert, so a majority of a replicated twin's
-replicas hold it before the delete is sent; a replica outside that majority that applies the
-delete before it fetches the copy misses the copied keys in its shortlist until it does, and
-a table on shared storage has no such window. The delete's predicate is constant, which
-replicated engines accept, and it reaches the parts one at a time after it returns: until
-then a dropped key's older version may show in the shortlist. The rerank drops it, since it
-re-reads each key on the base table, and a copy made meanwhile skips it for the same reason.
-Deleted rows keep their disk until a merge rewrites their part. The time is recorded first,
-so a failed purge waits an interval.
+(`code.twin_purge`). The delete's predicate is constant, which replicated engines accept,
+and it reaches the parts one at a time after it returns: until then a dropped key's older
+version may show in the shortlist. The rerank drops it, since it re-reads each key on
+`loom.code_chunks`, and a copy made meanwhile skips it, since it copies only keys the base
+label's table serves. A twin on a self-hosted replicated engine (`Replicated*`) is never
+purged: the copy could read a replica that has not fetched every part and miss their keys,
+and the delete, which every replica applies, would remove their rows everywhere; only the
+compaction above, which keeps tombstones, runs there. On shared storage every replica reads
+the same parts. Deleted rows keep their disk until a merge rewrites their part. The time is
+recorded first, so a failed purge waits an interval.
 
 Only a supervised pass purges. Like any unit of the walk the purge starts only before the
 pass budget's stop, and each statement is sent with a bound that ends halfway through the
@@ -1229,7 +1230,8 @@ least the ingest pass's deadline (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), against 
 each writer of chunk rows holds a row between stamping its version and writing it
 (`CodeSettings._check_twin_purge_interval` gives the writers, and the margin over the
 deadline it assumes). A twin fill (`loom code vector-twin`) that lands between a purge's
-copy and its delete loses those rows to the delete, and the next fill writes them again.
+copy and its delete loses those rows to the delete until it runs again: run it again after
+such a purge, or with the purge off.
 
 ## Compiler tier: SCIP
 

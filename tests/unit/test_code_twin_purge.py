@@ -30,7 +30,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index import prefix_twin as pt_store
 from server.code.store.index.base import write_fence
 from server.core import governance_journal
-from server.core.ch import QUORUM_SETTINGS, _check_attempt, statement_timeout_var
+from server.core.ch import _check_attempt, statement_timeout_var
 from server.core.errors import OverloadedError
 from server.core.vectors import code_tables as vt
 from server.settings import settings
@@ -212,14 +212,18 @@ def test_the_copy_names_every_twin_column_once_and_aliases_none() -> None:
 
 
 class _Statements:
-    """The statements a purge sends, over a twin heavy enough to purge, and the deadline
-    each runs under; each takes `takes` seconds of `clock`."""
+    """The statements a purge sends, over a twin of `engine` heavy enough to purge, and the
+    deadline each runs under; each takes `takes` seconds of `clock`."""
 
-    def __init__(self, clock: ManualClock | None = None, takes: float = 0.0) -> None:
+    def __init__(
+        self,
+        clock: ManualClock | None = None,
+        takes: float = 0.0,
+        engine: str = "ReplacingMergeTree",
+    ) -> None:
         self.sent: list[str] = []
         self.bounds: list[float | None] = []
-        self.settings: list[dict[str, Any] | None] = []
-        self.clock, self.takes = clock, takes
+        self.clock, self.takes, self.engine = clock, takes, engine
 
     def _send(self, sql: str) -> None:
         self.sent.append(sql)
@@ -227,21 +231,32 @@ class _Statements:
         if self.clock is not None:
             self.clock.advance(self.takes)
 
-    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        assert (params["twin_db"], params["twin_name"]) == ("loom", "code_chunks_prefix")
         self._send(sql)
-        return {"rows": 12, "live": 5}
+        return {"rows": 12, "live": 5, "engine": self.engine}
 
-    async def execute(self, sql: str, params: dict[str, Any], **kw: Any) -> None:
-        self.settings.append(kw.get("settings"))
+    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
         self._send(sql)
 
 
-async def test_the_copy_is_a_quorum_insert(twin_configured: None) -> None:
-    """Fails when the copy is sent without a quorum: a replica outside it could apply the
-    delete to its parts before it holds the copy."""
-    ch = _Statements()
-    await _purge(ch)
-    assert ch.settings == [QUORUM_SETTINGS, None]
+@pytest.mark.parametrize(
+    "engine, purged",
+    [
+        ("ReplicatedReplacingMergeTree", False),
+        ("SharedReplacingMergeTree", True),
+        ("ReplacingMergeTree", True),
+    ],
+)
+async def test_a_self_hosted_replicated_twin_is_never_purged(
+    twin_configured: None, engine: str, purged: bool
+) -> None:
+    """Fails when a purge copies or deletes on a self-hosted replicated twin, where the copy
+    can read a replica that has not fetched every part, or skips one on shared storage or
+    one server."""
+    ch = _Statements(engine=engine)
+    assert (await _purge(ch) is not None) == purged
+    assert len(ch.sent) == (3 if purged else 1)
 
 
 async def test_the_copy_keeps_the_keys_the_base_labels_own_table_serves(
