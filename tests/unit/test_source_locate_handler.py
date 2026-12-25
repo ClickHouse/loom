@@ -31,7 +31,7 @@ from pydantic import ValidationError
 from server.core import request_ids, request_work
 from server.core.ch import current_query_tag, decision_reads_var, set_query_tag
 from server.core.ch_params import FIELD_BYTES, rendered_width
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, NotFoundError
 from server.erasure.app.speaker_entries import Holder
 from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
 from server.knowledge.app import source_locate as app
@@ -585,15 +585,8 @@ def test_a_fault_of_the_build_is_not_answered_as_a_failed_read(stores: Stores) -
         locate("notion:live")
 
 
-def test_a_call_about_one_source_keeps_only_its_stored_link_matches(
-    stores: Stores, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_call_about_one_source_keeps_only_its_stored_link_matches(stores: Stores) -> None:
     other = KnowledgeSource(org=ORG, namespace=NS, name="other", kind="notion", source_id="o")
-
-    async def one(org: str, namespace: str, name: str) -> KnowledgeSource:
-        return WIKI
-
-    monkeypatch.setattr(app.source_ops, "_source_or_404", one)
     stores.sources = [WIKI, other]
     stores.by_link = [("notion:a", LINK), ("notion:b", LINK)]
     stores.heads = {
@@ -604,18 +597,11 @@ def test_a_call_about_one_source_keeps_only_its_stored_link_matches(
     assert states(entry) == [("indexed", "wiki", "notion:a", "")]
 
 
-def test_a_call_about_one_source_reads_only_its_documents_by_link(
-    stores: Stores, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_call_about_one_source_reads_only_its_documents_by_link(stores: Stores) -> None:
     """Another source's documents sorted first would fill the read's bound of
     `MATCHES_MAX + 1` and push the source's own document out: the read holds to the
     source's tag."""
     other = KnowledgeSource(org=ORG, namespace=NS, name="other", kind="notion", source_id="o")
-
-    async def one(org: str, namespace: str, name: str) -> KnowledgeSource:
-        return WIKI
-
-    monkeypatch.setattr(app.source_ops, "_source_or_404", one)
     stores.sources = [WIKI, other]
     theirs = [f"notion:a-{i:02}" for i in range(MATCHES_MAX + 4)]
     stores.by_link = [(u, LINK) for u in [*theirs, "notion:b"]]
@@ -627,17 +613,12 @@ def test_a_call_about_one_source_reads_only_its_documents_by_link(
 
 
 def test_a_call_about_one_source_that_finds_nothing_speaks_of_that_source_alone(
-    stores: Stores, monkeypatch: pytest.MonkeyPatch
+    stores: Stores,
 ) -> None:
     """Only another source's document stores the link: the call about one source reads
     none of it, so its words say nothing of this source names it, never that no document
     stores it. Asked about the whole namespace, the link answers that document."""
     other = KnowledgeSource(org=ORG, namespace=NS, name="other", kind="notion", source_id="o")
-
-    async def one(org: str, namespace: str, name: str) -> KnowledgeSource:
-        return WIKI
-
-    monkeypatch.setattr(app.source_ops, "_source_or_404", one)
     stores.sources = [WIKI, other]
     stores.by_link = [("notion:theirs", LINK)]
     stores.heads = {(NS, "notion:theirs"): head(link=LINK, tags=("source:other",))}
@@ -645,6 +626,21 @@ def test_a_call_about_one_source_that_finds_nothing_speaks_of_that_source_alone(
     assert narrowed["matches"] == [] and narrowed["unrecognised"]["message"] == NOT_IN_SOURCE_WORDS
     [whole] = locate(LINK)
     assert states(whole) == [("indexed", "other", "notion:theirs", "")]
+
+
+def test_a_call_about_an_unknown_source_answers_not_found_from_one_registry_read(
+    stores: Stores,
+) -> None:
+    stores.sources = [WIKI]
+    with pytest.raises(NotFoundError) as refused:
+        locate(LINK, source="nowhere")
+    assert refused.value.to_detail() == {
+        "code": "SOURCE_NOT_FOUND",
+        "message": f"no document source 'nowhere' in {NS!r}",
+    }
+    [entry] = locate(LINK, source=" Wiki ")  # a name matched as the source ops match it
+    assert entry["matches"] == [] and entry["unrecognised"]["message"] == NOT_IN_SOURCE_WORDS
+    assert stores.reads.count("sources") == 2  # once a call
 
 
 def test_resolve_entry_answers_each_address_and_the_unrecognised_words(stores: Stores) -> None:
@@ -655,9 +651,9 @@ def test_resolve_entry_answers_each_address_and_the_unrecognised_words(stores: S
 
 
 def test_resolve_entry_answers_an_entry_the_op_refuses_as_unrecognised(stores: Stores) -> None:
-    """An entry empty once trimmed, or longer than the op takes, names no document: the
-    unrecognised words, with nothing read."""
-    for refused in ("", "  ", "x" * (ENTRY_MAX_CHARS + 1)):
+    """An entry empty once trimmed, longer than the op takes or holding a lone surrogate
+    names no document: the unrecognised words, with nothing read."""
+    for refused in ("", "  ", "x" * (ENTRY_MAX_CHARS + 1), "https://example.com/\ud800"):
         resolved = resolve_one(refused)
         assert (resolved.addresses, resolved.listing_only) == ((), ())
         assert resolved.unrecognised == UNRECOGNISED_WORDS
@@ -992,14 +988,9 @@ def test_every_list_a_read_binds_fits_one_parameter(stores: Stores, platform_adm
 
 
 def test_a_call_about_one_source_drops_another_sources_address_and_link_form(
-    stores: Stores, monkeypatch: pytest.MonkeyPatch
+    stores: Stores,
 ) -> None:
     other = KnowledgeSource(org=ORG, namespace=NS, name="other", kind="notion", source_id="o")
-
-    async def one(org: str, namespace: str, name: str) -> KnowledgeSource:
-        return WIKI
-
-    monkeypatch.setattr(app.source_ops, "_source_or_404", one)
     page = "https://www.notion.so/Page-0123456789abcdef0123456789abcdef"
     stores.sources = [WIKI, other]
     stores.heads = {
@@ -1019,18 +1010,11 @@ def test_a_call_about_one_source_drops_another_sources_address_and_link_form(
     ]
 
 
-def test_a_call_about_one_source_answers_an_address_in_another_sources_form(
-    stores: Stores, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_call_about_one_source_answers_an_address_in_another_sources_form(stores: Stores) -> None:
     """A copy address under another source's suffix, held in the mirror, and a worker copy
     address of another source: each is that source's, so the call about one source
     answers the other-source words, as for an address held in the namespace, and reads no
     head for them."""
-
-    async def one(org: str, namespace: str, name: str) -> KnowledgeSource:
-        return WIKI
-
-    monkeypatch.setattr(app.source_ops, "_source_or_404", one)
     stores.sources, stores.mirror = [WIKI, DRIVE, TASKS], MIRROR
     mirrored, worker = copy("theirs"), assigned_uri(TASKS_ID, "item-1")
     stores.heads = {(MIRROR, mirrored): head(tags=(f"source-id:{DRIVE_ID}",))}
@@ -1042,17 +1026,10 @@ def test_a_call_about_one_source_answers_an_address_in_another_sources_form(
     assert states(whole) == [("indexed", "drive", mirrored, "")]
 
 
-def test_a_call_about_one_source_names_nothing_of_a_link_of_another_kind(
-    stores: Stores, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_call_about_one_source_names_nothing_of_a_link_of_another_kind(stores: Stores) -> None:
     """The source does not read the link's kind, so the call places none of that kind's
     forms and names no kind: the link answers the words about this source alone, while
     the whole namespace answers the kind no source reads."""
-
-    async def one(org: str, namespace: str, name: str) -> KnowledgeSource:
-        return WIKI
-
-    monkeypatch.setattr(app.source_ops, "_source_or_404", one)
     stores.sources = [WIKI]
     file, chat = locate(FILE, CHAT, source="wiki")
     for entry in (file, chat):

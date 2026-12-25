@@ -388,8 +388,7 @@ async def chunk_candidates(
 
 
 # not a setting: it holds an admin's interactive link check to a short wait on every
-# deployment, and the documented count of hidden mirror copies past which that check
-# answers 503 follows from it
+# deployment; a read that reaches it fails, and the check answers 503
 _LINK_READ_SECONDS = 10
 
 

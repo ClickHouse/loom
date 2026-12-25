@@ -465,10 +465,10 @@ Otherwise it answers its source, its kind and its listing state alone
 (`catalog_card.visible_item`), the same whether or not Loom stores the item. A mirror copy
 named only by its stored link is taken only once the check admits it, checked 64 rows at
 a time as mirror search checks its candidates, so a copy the admin may not read changes
-neither the copies shown nor `more`. A platform admin sees every state and address; with sign-in off no caller is
-one, so a match read per item answers its listing state alone. Any other admin is shown
-the shared unread rows of the namespace alone, as the unread list shows them
-([what Loom has not read](#what-loom-has-not-read)).
+neither the copies shown nor `more`. A platform admin sees every state and address; with
+sign-in off no caller is one, so a match read per item answers its listing state alone.
+Any other admin is shown the shared unread rows of the namespace alone, as the unread
+list shows them ([what Loom has not read](#what-loom-has-not-read)).
 
 A failed read of a stored row, a keep-out entry, an exclusion list, an unread row, the
 copy stamps or the caller's access plan answers 503 with nothing partial: a keep-out list

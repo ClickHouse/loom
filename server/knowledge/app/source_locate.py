@@ -41,6 +41,8 @@ from typing import Any, Final
 
 import aiohttp
 from clickhouse_connect.driver.exceptions import ClickHouseError
+from pydantic import TypeAdapter
+from pydantic import ValidationError as EntryRefused
 
 from server.auth import authz
 from server.auth.context import current_auth
@@ -48,7 +50,7 @@ from server.core import ch_params, request_work
 from server.core.ch import current_query_tag, decision_reads, query_tag, sequential_reads
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, NotFoundError
 from server.erasure.app import speaker_entries
 from server.erasure.app.speaker_entries import Holder
 from server.knowledge.api.models_source_locate import (
@@ -58,9 +60,9 @@ from server.knowledge.api.models_source_locate import (
     KnowledgeSourceLocateMatch,
     KnowledgeSourceLocateOutput,
     KnowledgeSourceLocateUnrecognised,
+    LocateEntry,
 )
 from server.knowledge.app import copy_freshness, mirrors, source_access
-from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import StampsUnread
 from server.knowledge.app.document_state import HeadFacts, head_facts
 from server.knowledge.app.removal_audit import address_sha256
@@ -71,7 +73,6 @@ from server.knowledge.domain.document_access import source_id as tagged_source_i
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_locate import (
     CHECK_BATCH,
-    ENTRY_MAX_CHARS,
     MATCHES_MAX,
     Resolution,
     SourceForms,
@@ -87,6 +88,8 @@ from server.knowledge.domain.sources import (
     json_object,
     mirror_synced,
     mirror_uri_suffix,
+    normalize_name,
+    shown,
     source_tag,
     source_tags,
 )
@@ -112,6 +115,8 @@ _READ_FAILED: Final = (
 )
 
 Pair = tuple[str, str]  # (namespace, source_uri)
+
+_ENTRY: Final = TypeAdapter(LocateEntry)
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,10 +225,11 @@ class Resolved:
 
 async def resolve_entry(org: str, namespace: str, entry: str) -> Resolved:
     """`entry` resolved as the op answers it to the caller: every address, held or not. An
-    entry the op's input refuses, empty once trimmed or longer than `ENTRY_MAX_CHARS`,
-    names no document: it answers the unrecognised words, with nothing read."""
-    entry = entry.strip()
-    if not entry or len(entry) > ENTRY_MAX_CHARS:
+    entry the op's input refuses (`LocateEntry`) names no document: it answers the
+    unrecognised words, with nothing read."""
+    try:
+        entry = _ENTRY.validate_python(entry)
+    except EntryRefused:
         return Resolved(addresses=(), unrecognised=domain.UNRECOGNISED_WORDS, listing_only=())
     [answer] = await _located(org, namespace, "", [entry])
     return Resolved(
@@ -234,8 +240,8 @@ async def resolve_entry(org: str, namespace: str, entry: str) -> Resolved:
 
 
 async def _view(org: str, namespace: str, source: str) -> _View:
-    narrowed = await source_ops._source_or_404(org, namespace, source) if source else None
     listed = await source_store.list_sources(org, namespace)
+    narrowed = _named(namespace, source, listed) if source else None
     srcs = [narrowed] if narrowed else listed
     # With sign-in off no caller is a platform admin: the plan is empty, and a match read
     # per item answers its listing state alone.
@@ -267,6 +273,16 @@ async def _view(org: str, namespace: str, source: str) -> _View:
             s.source_id for s in listed if narrowed and s.source_id != narrowed.source_id
         ),
     )
+
+
+def _named(namespace: str, name: str, listed: Iterable[KnowledgeSource]) -> KnowledgeSource:
+    """The listed source named `name`, matched as the source ops match a name; else 404."""
+    key = normalize_name(name)
+    if (src := next((s for s in listed if s.name == key), None)) is None:
+        raise NotFoundError(
+            f"no document source {shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
+        )
+    return src
 
 
 async def _details(
@@ -700,7 +716,7 @@ async def _access_lists(org: str, pairs: Sequence[Pair]) -> dict[str, access_lis
     it (`source_access.evidence_rows`), a bound list at a time."""
     out: dict[str, access_list.AccessList] = {}
     for part in ch_params.chunks(pairs):
-        rows, _heads = await source_access.evidence_rows(org, part)
+        rows, _ = await source_access.evidence_rows(org, part)
         out.update(
             (str(r["source_uri"]), access_list.from_json(r.get("access_json") or "")) for r in rows
         )

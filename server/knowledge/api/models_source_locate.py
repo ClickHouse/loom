@@ -26,7 +26,8 @@ def _encodable(entry: str) -> str:
     return entry
 
 
-_Entry = Annotated[
+# A link or stored address as the op takes it; `resolve_entry` takes one by the same rules.
+LocateEntry = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=ENTRY_MAX_CHARS),
     AfterValidator(_encodable),
@@ -40,7 +41,7 @@ class KnowledgeSourceLocateInput(BaseModel):
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace whose sources to look in.")
-    entries: list[_Entry] = Field(
+    entries: list[LocateEntry] = Field(
         ...,
         min_length=1,
         max_length=LOCATE_MAX_ENTRIES,
