@@ -22,6 +22,7 @@ from server.assistant.app.search_results import documents
 from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
 from server.assistant.domain import budgets, context, corpus, corpus_context, fitting, instructions
 from server.assistant.domain.steps import Step, step_of
+from server.assistant.domain.timings import untimed
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline, shielded
 from server.core.ch import set_query_tag
@@ -358,10 +359,11 @@ def _append(
     provider_blocks: list[dict[str, Any]] | None = None,
     sends_search_results: bool = False,
 ) -> None:
-    """The model's tool calls and their results, the text of each item copied from outside
-    Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
-    A turn's provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning
-    and the place of each call in it) ride on its message, for its route to send back.
+    """The model's tool calls and their results, each without the time its read took
+    (`timings.untimed`) and with the text of each item copied from outside Loom or read
+    live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`). A turn's
+    provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning and the
+    place of each call in it) ride on its message, for its route to send back.
     On a route that sends search results, a document read's message also carries the
     documents it read as `search_results`, the provider's own document blocks, and the
     rest of its result as `details`, both built from the fenced result; its `content`
@@ -377,7 +379,7 @@ def _append(
         message["provider_blocks"] = provider_blocks
     messages.append(message)
     for call, record in zip(calls, records, strict=True):
-        fenced, _ = prompt_fence.fence_untrusted(record.result, nonce)
+        fenced, _ = prompt_fence.fence_untrusted(untimed(record.result), nonce)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "tool_call_id": call.id,

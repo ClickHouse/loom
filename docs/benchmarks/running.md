@@ -1549,6 +1549,46 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
+### Documents scale ladder
+
+`bench/documents_scale_ladder.py` loads one namespace a point straight into the stores at
+growing sizes, measures search by each vector method, ingestion, store bytes, namespace
+erasure and org deletion through a running server, and fits each figure as a power law of
+the documents or chunk rows that drive it. Its servers embed with `fake-ngram-3072`, so a
+run calls no provider. The local rungs start a stack of their own for each authority
+(`--local`: a ClickHouse and a Postgres in containers, and a server from this checkout)
+and remove it when they end, failed or stopped:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale_ladder --rung smoke --local
+PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale_ladder --rung L --local \
+    --server-wrapper "<a command that caps the server>"
+```
+
+A local rung refuses to start when its largest point does not fit the free disk with 35 GB
+to spare, and stops a load below that or below 8 GB of available memory; `--chunks` lowers
+each point's chunk rows on a smaller disk. The smoke rung takes about an hour, most of it
+the org deletion's wait: the org_delete job erases nothing until every worker pass that
+may have begun before the deletion has ended, so the stack's server runs without the
+workers no leg uses whose passes may last hours (the code index above all).
+
+The hosted rungs `H1`, `H2` and `H3` spend money: they run only with `--spend-approved`,
+on a server and stores of each authority the operator started
+(`--env postgres=pg.env --env clickhouse=ch.env`). Each env file is read alone, with no
+`LOOM_` variable of the shell over it, and names the server's `LOOM_BASE_URL`, its
+ClickHouse, its Postgres and its `LOOM_JWT_SECRET`, and its JWT issuer and audience,
+revocation staleness and org deletion interval where they are not the defaults. Start each
+hosted server's workers as `bench/documents_scale_ladder_local.py` starts its own: the
+harness refuses a server whose org deletion would wait more than an hour before it erases
+anything, which the code index's 14-hour pass deadline makes it do, and ends the deletion
+leg with an error when the org_delete job's record names such a wait (a worker that had not
+run a pass before the loads is not seen until then). It also refuses a ClickHouse that
+publishes no CPU quota (`CGroupMaxCPU`), since a time is fit only over rungs on one service
+size. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`, once each), whose
+fits they test. The rows, fits and verdicts are written to
+`bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
+verdict exits 1.
+
 ### Web CPU a call
 
 A web process's main thread runs its event loop, so the CPU one call takes there sets how

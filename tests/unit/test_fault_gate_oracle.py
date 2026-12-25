@@ -26,7 +26,10 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     VectorRow,
     Write,
     judge,
+    judge_rung,
+    rung_writes,
     settle,
+    unfound,
 )
 
 A = "fg-a"
@@ -228,6 +231,38 @@ def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> No
     _fails(world, "I1", "request 3")
     world.head(_ident("k-3"), ("m-3", 10_000_000_000, True))
     _fails(world, "I1", "request 3")
+
+
+def test_a_rung_reads_by_key_the_head_of_a_key_gone_under_an_open_delete() -> None:
+    """At a rung the stores agree, so no partition's heads are read: I1 takes the Postgres
+    head read by key of each key memory.bulk_get did not find. A tombstone below the last
+    version fails, as does no row."""
+    world = _world()
+    world.snapshot = Snapshot(ch_heads=[{}, {}], ch_embeddings=[{}, {}], ch_docs=[{}, {}])
+    last = _set(3, "k-3", at=50.0, version=50_050_000_000)
+    timed_out = _set(
+        4, "k-3", at=5.0, answered=65.0, op="memory.delete", sentinel="", status=0, version=0
+    )
+    world.writes += [last, timed_out]
+    world.readback[_ident("k-3")] = ReadBack(False)
+    assert unfound(world.writes, world.readback) == [_ident("k-3")]
+
+    def violations(head: tuple[str, int, bool] | None) -> list[str]:
+        world.snapshot.key_heads = {_ident("k-3"): head} if head else {}
+        report = judge_rung(
+            world.writes,
+            world.writes,
+            world.reads,
+            world.erasures,
+            world.readback,
+            world.docs,
+            world.snapshot,
+        )
+        return [str(v) for v in report.violations]
+
+    assert any("I1 request 3" in v for v in violations(("m-3", 10_000_000_000, True)))
+    assert violations(("m-3", 60_000_000_000, True)) == []
+    assert any("I1 request 3" in v for v in violations(None))
 
 
 def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> None:
@@ -742,3 +777,43 @@ def test_rows_the_workload_did_not_write_are_not_compared() -> None:
     world.snapshot.ch_heads[0][_ident("extracted")] = ("m-9", 900, False)
     world.snapshot.ch_docs[0][(A, NS, "summary")] = 2
     _passes(world)
+
+
+def test_a_rung_judges_the_seeded_keys_and_the_writes_acknowledged_near_a_fault() -> None:
+    """Seeded by 10 s, a fault at 200 s: a key written outside both is not judged, and a
+    later write of a judged key or of the key a near write merged into is."""
+    seeded = _set(1, "k-1", at=5.0)
+    near = _set(2, "k-2", at=150.0)
+    far = _set(3, "k-3", at=500.0)
+    refused = _set(4, "k-4", at=199.0, status=503, code="OVERLOADED")
+    merged = _set(5, "k-5", at=210.0, verdict="merge", merged_into="k-9")
+    later = _set(6, "k-1", at=900.0)
+    target = _set(7, "k-9", at=950.0)
+    writes = [seeded, near, far, refused, merged, later, target]
+    judged = rung_writes(writes, seeded_until=10.0, marks=[200.0])
+    assert [w.id for w in judged] == [1, 2, 5, 6, 7]
+
+
+def test_a_rung_fails_a_judged_key_missing_and_passes_one_it_does_not_judge() -> None:
+    world = _world()
+    far = _set(3, "k-3", at=500.0)
+    world.writes.append(far)
+    judged = rung_writes(world.writes, seeded_until=20.0, marks=[])
+    assert far not in judged
+
+    def report() -> Report:
+        return judge_rung(
+            world.writes,
+            judged,
+            world.reads,
+            world.erasures,
+            world.readback,
+            world.docs,
+            world.snapshot,
+        )
+
+    assert not report().violations, [str(v) for v in report().violations]
+    world.snapshot.keyed = ["fg-a/ns-1"]
+    assert report().notes == ["read by key: fg-a/ns-1"]
+    del world.readback[world.writes[0].ident()]
+    assert any(v.invariant == "I1" and "k-1" in v.ref for v in report().violations)

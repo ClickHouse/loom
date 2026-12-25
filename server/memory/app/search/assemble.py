@@ -147,6 +147,32 @@ def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
             ctx.actual_work["key_axis"] = ka_mode
 
 
+def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
+    """The wire hit for a session digest, entity summary or observation hit, which names
+    the class its text is served with (`source_class`) and keeps whether that text repeats
+    an `external` row nobody attested, which probation reads (`_stamp_row_fields`)."""
+    return _stamp_row_fields(
+        h,
+        _MemorySearchHit(
+            memory_key=h.memory_key,
+            memory_type=getattr(h, "memory_type", "semantic") or "semantic",
+            content_excerpt=h.content_excerpt,
+            distance=float(getattr(h, "distance", 1.0)),
+            similarity=1.0 - float(getattr(h, "distance", 1.0)),
+            rank_score=float(getattr(h, "rank_score", 0.0) or 0.0),
+            source_class=str(getattr(h, "source_class", "") or ""),
+            temporal_anchor=getattr(h, "temporal_anchor", "") or "",
+            temporal_confidence=float(getattr(h, "temporal_confidence", 0.0) or 0.0),
+            valid_at=getattr(h, "valid_at", "") or "",
+            **_plane_fields(h),
+            status=str(getattr(h, "status", "") or ""),
+            version=int(getattr(h, "version", 0) or 0),
+            namespace=ns,
+            score_components=dict(getattr(h, "score_components", {}) or {}),
+        ),
+    )
+
+
 async def _assemble_final_hits(
     ctx: SearchContext,
     summary_task: asyncio.Task[Any],
@@ -164,27 +190,6 @@ async def _assemble_final_hits(
     )
 
     input = ctx.input
-
-    def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
-        return _stamp_row_fields(
-            h,
-            _MemorySearchHit(
-                memory_key=h.memory_key,
-                memory_type=getattr(h, "memory_type", "semantic") or "semantic",
-                content_excerpt=h.content_excerpt,
-                distance=float(getattr(h, "distance", 1.0)),
-                similarity=1.0 - float(getattr(h, "distance", 1.0)),
-                rank_score=float(getattr(h, "rank_score", 0.0) or 0.0),
-                temporal_anchor=getattr(h, "temporal_anchor", "") or "",
-                temporal_confidence=float(getattr(h, "temporal_confidence", 0.0) or 0.0),
-                valid_at=getattr(h, "valid_at", "") or "",
-                **_plane_fields(h),
-                status=str(getattr(h, "status", "") or ""),
-                version=int(getattr(h, "version", 0) or 0),
-                namespace=ns,
-                score_components=dict(getattr(h, "score_components", {}) or {}),
-            ),
-        )
 
     try:
         for ns, sh in await summary_task:

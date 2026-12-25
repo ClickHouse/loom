@@ -43,6 +43,11 @@ export interface ReportRow {
   remove_what?: RemoveWhat | "";
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionAction | null;
+  /** For a removal request: what its document is (a page is one that names who wrote its
+   *  blocks), or (in the detail, to admins) the document a decision cites; "" where the
+   *  address is not served, and for a purged document no action recorded. A server one
+   *  release behind sends none. */
+  target_discussion?: "" | "meeting" | "chat" | "page";
 }
 
 /** One hit of the search a report names. */
