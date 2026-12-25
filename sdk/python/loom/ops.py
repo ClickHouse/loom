@@ -42200,6 +42200,7 @@ class ObserveRecordOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     memory_key: Required[str]
     memory_id: NotRequired[str]
+    capture_expiry: NotRequired[Literal["not_requested", "demote", "table_retention"]]
     kind: NotRequired[str]
     tags: NotRequired[list[str]]
     file_paths: NotRequired[list[str]]

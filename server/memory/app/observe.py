@@ -23,12 +23,15 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from server.core.ch import get_client
+from server.core import pg
+from server.core.ch import CHClient, get_client
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value as _content_sha256
+from server.identity.app import registration
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import (
+    CaptureExpiry,
     ObserveCrystallizeInput,
     ObserveCrystallizeOutput,
     ObserveRecordInput,
@@ -332,6 +335,30 @@ def _narrated(input: ObserveRecordInput, kind: str) -> tuple[str, list[str]]:
     return narrative, _extract_paths(input.tool_input, input.file_paths, narrative)
 
 
+async def _set_capture_expiry(
+    input: ObserveRecordInput, ch: CHClient, row: dict[str, Any], now: datetime
+) -> CaptureExpiry:
+    """A detached hook can arrive after run.complete, or without a run."""
+    if not input.expire_after_capture:
+        return "not_requested"
+
+    from server.settings import settings
+
+    # A table TTL treats expires_at as a deletion date even with on_expire=demote.
+    # An org default also covers a namespace without a directory row.
+    if not pg.enabled() and (
+        settings.retention_memory_days > 0
+        or await registration.namespace_retention_days(input.org, input.namespace, ch=ch) > 0
+    ):
+        return "table_retention"
+    row.update(
+        expires_at=now + timedelta(days=settings.memory_run_complete_expire_days),
+        on_expire="demote",
+        expire_reason="Observation captured with run retention set to expire",
+    )
+    return "demote"
+
+
 async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutput:
     """Zero-token ambient capture. ONE insert into the episodic plane.
 
@@ -444,13 +471,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         capture_origin=capture_origin(),
     )
 
-    # A detached hook can reach us after run.complete, or without a run.
-    if input.expire_after_capture:
-        row.update(
-            expires_at=now_naive + timedelta(days=settings.memory_run_complete_expire_days),
-            on_expire="demote",
-            expire_reason="Observation captured with run retention set to expire",
-        )
+    capture_expiry = await _set_capture_expiry(input, ch, row, now_naive)
     await insert_memory_versions([row], ch=ch)
 
     return ObserveRecordOutput(
@@ -464,6 +485,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         has_error=has_error,
         narrative_chars=len(narrative),
         skipped_reason=skipped,
+        capture_expiry=capture_expiry,
     )
 
 

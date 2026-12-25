@@ -60,6 +60,7 @@ def test_detached_observation_expires_only_on_request(admin: httpx.Client, ns: s
     def capture(tool: str, **extra) -> dict:
         r = _post(admin, "observe.record", _ident(ns, tool_name=tool, **extra))
         assert r.status_code == 200, r.text
+        assert r.json()["capture_expiry"] == ("demote" if extra else "not_requested")
         return _ident(ns, memory_key=r.json()["memory_key"])
 
     kept = capture("Read")
@@ -81,6 +82,28 @@ def test_detached_observation_expires_only_on_request(admin: httpx.Client, ns: s
     assert changed["value"] == original["value"]
     assert changed["confidence"] < original["confidence"]
     assert _post(admin, "memory.get", kept).json()["confidence"] == original["confidence"]
+
+
+def test_observation_preserves_configured_retention(admin: httpx.Client, ns: str) -> None:
+    r = _post(
+        admin,
+        "namespace.register",
+        {"org": ORG, "namespace": ns, "owner_email": "", "retention_days": 30},
+    )
+    assert r.status_code == 200, r.text
+    rule = _post(admin, "namespace.get", {"org": ORG, "namespace": ns}).json()
+    assert rule["retention_days"] == 30
+    r = _post(admin, "observe.record", _ident(ns, tool_name="Read", expire_after_capture=True))
+    assert r.status_code == 200, r.text
+    saved = r.json()
+    row = _post(admin, "memory.get", _ident(ns, memory_key=saved["memory_key"])).json()
+    assert row["found"]
+    if admin.get("/v1/health").json()["storage_authority"] == "postgres":
+        assert saved["capture_expiry"] == "demote"
+        assert row["expires_at"] and row["on_expire"] == "demote"
+    else:
+        assert saved["capture_expiry"] == "table_retention"
+        assert row["expires_at"] is None and not row["on_expire"]
 
 
 @pytest.mark.slow

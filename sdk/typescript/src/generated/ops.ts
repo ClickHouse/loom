@@ -24143,7 +24143,7 @@ export interface ObserveRecordInput {
   action_type?: string;
   metadata?: Record<string, unknown>;
   observed_at?: string;
-  /** Give this observation the run expiry interval from receipt. After that time the expiry sweep lowers its confidence. A run need not be open. */
+  /** Request demotion after the run expiry interval from receipt, even without a run. A configured memory deletion window takes precedence. */
   expire_after_capture?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -24152,6 +24152,8 @@ export interface ObserveRecordOutput {
   audience?: string | null;
   memory_key: string;
   memory_id?: string;
+  /** For expire_after_capture, demote sets a timer to lower confidence. With table_retention the existing deletion schedule applies without a separate timer. */
+  capture_expiry?: "not_requested" | "demote" | "table_retention";
   kind?: string;
   tags?: string[];
   file_paths?: string[];

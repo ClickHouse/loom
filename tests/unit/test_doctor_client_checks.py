@@ -67,8 +67,8 @@ def _http(
         200,
         {
             "rows": [
-                {"namespace": "coding", "role": "writer"},
-                {"namespace": "docs", "role": "viewer"},
+                {"namespace": "coding", "role": "writer", "status": "active"},
+                {"namespace": "docs", "role": "viewer", "status": "active"},
             ]
         },
     ),
@@ -421,7 +421,7 @@ def test_an_agents_bad_token_gets_the_same_fix_as_a_rejected_one(
 
 def test_viewer_on_the_write_namespace_fails_with_the_writer_fix(tmp_path: Path) -> None:
     get_json, post_json, _ = _http(
-        mine=(200, {"rows": [{"namespace": "coding", "role": "viewer"}]})
+        mine=(200, {"rows": [{"namespace": "coding", "role": "viewer", "status": "active"}]})
     )
     checks = dc.client_checks(
         _args(),
@@ -436,8 +436,58 @@ def test_viewer_on_the_write_namespace_fails_with_the_writer_fix(tmp_path: Path)
     assert _grades(checks)["client:namespace"] == "FAIL" and "needs writer" in d
 
 
+@pytest.mark.parametrize(
+    ("extra", "role", "status", "effective", "read", "grade"),
+    [
+        ({}, "jwt", "active", "viewer", True, "FAIL"),
+        ({}, "jwt", "active", "writer", True, "PASS"),
+        ({}, "jwt", "active", "admin", True, "PASS"),
+        ({}, "jwt", "active", None, False, "FAIL"),
+        ({"creator": "carol"}, "admin", "active", "viewer", True, "FAIL"),
+        ({"creator": "carol"}, "admin", "active", None, True, "FAIL"),
+        ({"ns_roles": {"coding": "writer"}}, "admin", "active", "writer", False, "FAIL"),
+        ({"ns_roles": {"coding": "writer"}}, "admin", "active", "writer", True, "PASS"),
+        ({}, "admin", "pending", None, True, "FAIL"),
+    ],
+)
+def test_hooks_need_this_tokens_write_role(
+    tmp_path: Path,
+    extra: dict[str, Any],
+    role: str,
+    status: str,
+    effective: str | None,
+    read: bool,
+    grade: str,
+) -> None:
+    row = {"namespace": "coding", "role": role, "status": status, "token_role": effective}
+    get_json, post_json, _ = _http(mine=(200, {"token_roles_read": read, "rows": [row]}))
+    token = _jwt(
+        sub="bob", org="acme", namespaces=["coding"], roles=["writer"], exp=NOW + 86400, **extra
+    )
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env={"LOOM_API_KEY": token},
+        tmp=tmp_path,
+        now=NOW,
+    )
+    assert _grades(checks)["client:auth"] == "PASS"
+    assert _grades(checks)["client:namespace"] == grade
+    if grade == "PASS":
+        assert f"as {effective}" in _detail(checks, "client:namespace")
+    elif effective == "viewer":
+        assert "needs writer" in _detail(checks, "client:namespace")
+    else:
+        assert "could not confirm" in _detail(checks, "client:namespace")
+        assert "coding" not in _detail(checks, "client:reads")
+
+
 def test_no_grant_on_the_write_namespace_names_the_ones_you_have(tmp_path: Path) -> None:
-    get_json, post_json, _ = _http(mine=(200, {"rows": [{"namespace": "docs", "role": "admin"}]}))
+    get_json, post_json, _ = _http(
+        mine=(200, {"rows": [{"namespace": "docs", "role": "admin", "status": "active"}]})
+    )
     env = {"LOOM_API_KEY": TOKEN, "LOOM_NAMESPACE": "team-x"}
     checks = dc.client_checks(
         _args(),
@@ -1819,7 +1869,7 @@ def test_reads_line_asks_code_repos_only_when_a_repository_row_exists() -> None:
         "https://loom.test",
         TOKEN,
         {"org": "acme"},
-        [{"namespace": "coding", "role": "writer"}],
+        [{"namespace": "coding", "role": "writer", "status": "active"}],
         post_json,
         True,
     )

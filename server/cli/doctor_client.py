@@ -475,6 +475,19 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     ]
 
 
+def _hook_role(row: dict[str, Any], claims: dict[str, Any], roles_read: bool) -> str | None:
+    """Match namespace.list_mine. A scoped or delegated token may hold less than its owner."""
+    if row.get("status") != "active":
+        return None
+    role = row.get("token_role")
+    if row.get("role") == "jwt" or claims.get("creator") or claims.get("ns_roles"):
+        if not roles_read:
+            return None
+    elif role is None:
+        role = row.get("role")
+    return role if isinstance(role, str) else None
+
+
 def auth_check(
     base_url: str,
     token: str,
@@ -516,9 +529,12 @@ def auth_check(
         )
     if status != 200:
         return (name, WARN, f"namespace.list_mine answered HTTP {status}: {_detail(body)}"), []
-    rows = body.get("rows") if isinstance(body, dict) else None
-    rows = [r for r in rows or [] if isinstance(r, dict)]
-    roles = sorted({str(r.get("role")) for r in rows})
+    raw = body.get("rows") if isinstance(body, dict) else None
+    roles_read = isinstance(body, dict) and body.get("token_roles_read") is True
+    rows = [
+        {**r, "role": _hook_role(r, claims, roles_read)} for r in raw or [] if isinstance(r, dict)
+    ]
+    roles = sorted({str(r["role"] or "unconfirmed") for r in rows})
     org = _claim_name(claims.get("org") or "dev")
     return (
         name,
@@ -591,9 +607,9 @@ def namespace_check(namespace: str, rows: list[dict[str, Any]], token: str, auth
     shown = quoted_name(namespace)
     if not token or not auth_ok:
         return (name, WARN, f"skipped: hooks would write to {shown}; check auth first")
-    mine = {str(r.get("namespace")): str(r.get("role")) for r in rows}
+    mine = {str(r.get("namespace")): r.get("role") for r in rows}
     role = mine.get(namespace)
-    if role in {"writer", "admin", "jwt", "org_admin", "platform_admin"}:
+    if role in {"writer", "admin", "org_admin", "platform_admin"}:
         return (name, PASS, f"hooks write to {shown} as {role}")
     if role == "viewer":
         return (
@@ -602,6 +618,13 @@ def namespace_check(namespace: str, rows: list[dict[str, Any]], token: str, auth
             f"hooks write to {shown} but the token is a viewer there; "
             "observe.record needs writer. "
             "Fix: mint a writer token, or set LOOM_NAMESPACE to one you can write.",
+        )
+    if namespace in mine:
+        return (
+            name,
+            FAIL,
+            f"could not confirm writer access to {shown}. "
+            "Check the token's namespace roles and active membership.",
         )
     return (
         name,
@@ -2291,7 +2314,8 @@ def client_checks(
     else:
         checks.append(namespace_check(target, rows, token, auth[1] == PASS))
         checks.append(recording_check(base_url, token, claims, target, post_json, auth[1] == PASS))
-        checks.append(reads_check(base_url, token, claims, rows, post_json, auth[1] == PASS))
+        readable = [row for row in rows if row.get("role")]
+        checks.append(reads_check(base_url, token, claims, readable, post_json, auth[1] == PASS))
         if auth[1] == PASS:
             org = str(claims.get("org") or "dev")
             switch = capture_review_switch(home, env)

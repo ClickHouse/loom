@@ -22307,6 +22307,7 @@ type ObserveRecordOutput struct {
 	Audience       Optional[string]   `json:"audience,omitempty"`
 	MemoryKey      string             `json:"memory_key"`
 	MemoryID       *string            `json:"memory_id,omitempty"`
+	CaptureExpiry  *string            `json:"capture_expiry,omitempty"`
 	Kind           *string            `json:"kind,omitempty"`
 	Tags           *[]string          `json:"tags,omitempty"`
 	FilePaths      *[]string          `json:"file_paths,omitempty"`

@@ -10,7 +10,7 @@ lifecycle is tag-driven (`observation` → `crystallize:ready` →
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -65,18 +65,27 @@ class ObserveRecordInput(PerItemInput, AudienceInput):
     expire_after_capture: bool = Field(
         default=False,
         description=(
-            "Give this observation the run expiry interval from receipt. After that time the "
-            "expiry sweep lowers its confidence. A run need not be open."
+            "Request demotion after the run expiry interval from receipt, even without a run. "
+            "A configured memory deletion window takes precedence."
         ),
     )
+
+
+CaptureExpiry = Literal["not_requested", "demote", "table_retention"]
 
 
 class ObserveRecordOutput(AudienceEcho):
     # Key of the episodic row, `obs:<session_id>:<hash prefix>`; a re-fired hook for the
     # same call gets the same key.
     memory_key: str
-    # Always empty: the row's id is assigned by the table and not read back.
     memory_id: str = ""
+    capture_expiry: CaptureExpiry = Field(
+        default="not_requested",
+        description=(
+            "For expire_after_capture, demote sets a timer to lower confidence. "
+            "With table_retention the existing deletion schedule applies without a separate timer."
+        ),
+    )
     # file_edit / command_run / error / web_fetch / file_read / tool_use.
     kind: str = ""
     # The tags stored on the row (at most 32).

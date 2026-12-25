@@ -101,8 +101,9 @@ async def test_capture_expiry_uses_the_server_interval_at_receipt(install_ch, mo
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_run_complete_expire_days", 3)
+    monkeypatch.setattr(settings, "retention_memory_days", 0)
     ch = install_ch(StubCH())
-    await handle_observe_record(
+    answer = await handle_observe_record(
         ObserveRecordInput(
             org="org",
             namespace="home",
@@ -115,9 +116,52 @@ async def test_capture_expiry_uses_the_server_interval_at_receipt(install_ch, mo
     )
     assert len(ch.insert_calls) == 1
     row = ch.insert_calls[0][1][0]
+    assert answer.capture_expiry == "demote"
     assert row["expires_at"] == row["created_at"] + timedelta(days=3)
     assert row["on_expire"] == "demote"
     assert row["expire_reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("postgres", "deployment_days", "local_days", "expected"),
+    [
+        (False, 30, 0, "table_retention"),
+        (False, 0, 30, "table_retention"),
+        (False, 0, 1, "table_retention"),
+        (True, 30, 30, "demote"),
+    ],
+)
+async def test_capture_keeps_the_table_deletion_schedule(
+    install_ch, monkeypatch, postgres, deployment_days, local_days, expected
+):
+    from server.settings import settings
+
+    ch = install_ch(StubCH())
+
+    async def days(org, namespace, **kw):
+        assert (org, namespace, kw["ch"]) == ("org", "team", ch)
+        return local_days
+
+    monkeypatch.setattr(observe_handlers, "pg", SimpleNamespace(enabled=lambda: postgres))
+    monkeypatch.setattr(settings, "retention_memory_days", deployment_days)
+    monkeypatch.setattr(observe_handlers.registration, "namespace_retention_days", days)
+    answer = await handle_observe_record(
+        ObserveRecordInput(
+            org="org",
+            namespace="team",
+            agent="assistant",
+            tool_name="Read",
+            expire_after_capture=True,
+        )
+    )
+    row = ch.insert_calls[0][1][0]
+    assert answer.capture_expiry == expected
+    if expected == "table_retention":
+        assert row["expires_at"] is None
+        assert row["on_expire"] == row["expire_reason"] == ""
+    else:
+        assert row["expires_at"] and row["on_expire"] == "demote"
 
 
 @pytest.mark.asyncio
