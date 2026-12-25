@@ -705,6 +705,40 @@ async def test_a_linear_document_is_in_reach_while_a_team_the_source_reads_reach
     assert calls == ["state"]
 
 
+ARCHIVED_AT = "2026-02-02T10:00:00.000Z"
+ARCHIVED_PRESENT = ItemRead(
+    state="present",
+    revision=DOC_UPDATED,
+    source_modified_at=parse_iso_aware(DOC_UPDATED),
+    status="archived",
+    permalink=DOC_LINK,
+)
+
+
+@pytest.mark.parametrize(
+    ("teams", "src", "expected"),
+    [
+        # A team or workspace source's turn keeps the copy, marked archived.
+        ((PUBLIC,), _team_source(), ARCHIVED_PRESENT),
+        ((ELSEWHERE,), _team_source(items=[{"type": "workspace"}]), ARCHIVED_PRESENT),
+        # Out of its reach, it is moved first.
+        ((ELSEWHERE,), _team_source(), ItemRead(state="moved")),
+        # A project item's turn retires it.
+        ((PUBLIC,), _source("linear"), ItemRead(state="gone", status="archived")),
+    ],
+)
+async def test_an_archived_linear_document_reads_as_its_turn_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+    teams: tuple[tuple[str, str], ...],
+    src: KnowledgeSource,
+    expected: ItemRead,
+) -> None:
+    calls = _linear(monkeypatch, {**_document_state(*teams), "archivedAt": ARCHIVED_AT})
+    got = await native.linear_document_item(src, DOC_LINK, _opts(upstream_id=DOC_ID))
+    assert got == expected
+    assert calls == ["state"]
+
+
 # --- notion ------------------------------------------------------------------------------
 
 

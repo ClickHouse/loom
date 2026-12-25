@@ -2499,3 +2499,30 @@ def test_a_fresh_read_of_a_document_the_turn_wrote_reads_its_project_as_the_turn
     _full(world)
     _sync()
     assert (link in world.docs) is reached
+
+
+def test_a_fresh_read_of_an_archived_document_reads_it_as_the_turn_keeps_it(
+    world: _World, tracker: FakeTracker, fresh_asked: list[str]
+) -> None:
+    """The turn keeps an archived project document's copy, marked archived: a fresh read
+    finds it present, archived and unchanged, and asks nothing."""
+    eng = tracker.team(1, "ENG")
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    project = {"id": uid(8100), "name": "Planner"}
+    tracker.node(
+        "documents",
+        1,
+        updated=10,
+        url=link,
+        project=project,
+        teams=[eng],
+        trashed=False,
+        archivedAt=at(9),
+    )
+    world.sources = [_teams_source(_team(eng, include=["documents"]))]
+    _sync()
+    assert world.docs[link]["metadata"]["source_status"] == "archived"
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.status, got.changed) == ("present", "archived", False)
+    assert fresh_asked == []

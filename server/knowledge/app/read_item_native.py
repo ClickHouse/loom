@@ -30,7 +30,12 @@ from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailabl
 from server.knowledge.domain import access_list, convert, source_fields
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import linear as linear_kind
-from server.knowledge.domain.sources import GDRIVE_MIME_TYPES, KnowledgeSource, mirror_synced
+from server.knowledge.domain.sources import (
+    GDRIVE_MIME_TYPES,
+    KnowledgeSource,
+    mirror_synced,
+    reads_issues,
+)
 from server.settings import settings
 
 _GONE = ItemRead(state="gone", status="deleted")
@@ -185,7 +190,10 @@ async def linear_document_item(
     source, those of a project that a team it reads documents through reaches. A
     document moved to a project out of that reach reads `moved`, and its sync judges its
     retirement; one whose project has more teams than the request reads, none of them
-    such a team, reads `unknown`."""
+    such a team, reads `unknown`. An archived document reads as its turn treats the
+    copy: `gone` on a source of project items, which retires it, and on a team or
+    workspace source, which keeps it marked archived, `present` with status
+    `archived`."""
     document_id, key = opts.upstream_id, opts.credential
     if not linear.valid_id(document_id):
         return _UNKNOWN
@@ -203,7 +211,8 @@ async def linear_document_item(
         return _NO_ACCESS if e.refused else _UNAVAILABLE
     if state.get("trashed"):
         return _GONE
-    if state.get("archivedAt"):
+    archived = bool(state.get("archivedAt"))
+    if archived and not reads_issues(src):
         return ItemRead(state="gone", status="archived")
     reached = linear_kind.reads_project(src, state.get("project"))
     if reached is None:
@@ -222,6 +231,7 @@ async def linear_document_item(
         state="present",
         revision=revision,
         source_modified_at=parse_iso_aware(revision),
+        status="archived" if archived else None,
         permalink=_value(state.get("url")),
         text=text,
     )
