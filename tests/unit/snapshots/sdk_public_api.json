@@ -3889,7 +3889,12 @@
           "left_out_slack_user_ids",
           "selection",
           "earlier",
-          "earlier_revisions"
+          "earlier_revisions",
+          "preview_id",
+          "added_rows",
+          "added_cursor",
+          "from_erasure",
+          "carried_cursor"
         ],
         "status": [
           "erasure_id"
@@ -5547,7 +5552,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "checkpoint": [
           "state",
@@ -5588,7 +5596,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "resume": [
           "run_id",
@@ -5604,7 +5615,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ]
       }
     }

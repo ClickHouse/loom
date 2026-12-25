@@ -14,6 +14,12 @@ type AccessListIn = wire.AccessListIn
 // ActiveRun is a model used by Loom operations.
 type ActiveRun = wire.ActiveRun
 
+// AddedOutcome is a model used by Loom operations.
+type AddedOutcome = wire.AddedOutcome
+
+// AddedRowsPage is a model used by Loom operations.
+type AddedRowsPage = wire.AddedRowsPage
+
 // AddressDecisionView is a model used by Loom operations.
 type AddressDecisionView = wire.AddressDecisionView
 
@@ -2533,6 +2539,9 @@ type InstanceTransferListInput = wire.InstanceTransferListInput
 
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = wire.InstanceTransferListOutput
+
+// InstructionCopied is a model used by Loom operations.
+type InstructionCopied = wire.InstructionCopied
 
 // InstructionEdit is a model used by Loom operations.
 type InstructionEdit = wire.InstructionEdit
@@ -6391,6 +6400,15 @@ type SourceRetirements = wire.SourceRetirements
 
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader
+
+// SpeakerAddedLine is a model used by Loom operations.
+type SpeakerAddedLine = wire.SpeakerAddedLine
+
+// SpeakerAddedRow is a model used by Loom operations.
+type SpeakerAddedRow = wire.SpeakerAddedRow
+
+// SpeakerAddedUnrecorded is a model used by Loom operations.
+type SpeakerAddedUnrecorded = wire.SpeakerAddedUnrecorded
 
 // SpeakerCodeRow is a model used by Loom operations.
 type SpeakerCodeRow = wire.SpeakerCodeRow
@@ -16351,9 +16369,12 @@ var sessionContentOperations = map[string]bool{
 // built with RequireWriteLabels sends one only once the server reports labels
 // enforced.
 var storesContentOperations = map[string]bool{
-	"knowledge.upsert": true,
-	"memory.pin":       true,
-	"memory.set":       true,
+	"knowledge.upsert":       true,
+	"memory.pin":             true,
+	"memory.set":             true,
+	"working_memory.append":  true,
+	"working_memory.replace": true,
+	"working_memory.set":     true,
 }
 
 // Operations whose answer carries the coverage block: the request fields that ask
@@ -16453,6 +16474,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"agents.connected":                       {{"reply_offset", ""}},
 	"assistant.ask":                          {{"audience", "audience"}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},

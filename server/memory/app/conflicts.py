@@ -436,6 +436,7 @@ def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
         "session_id": r["session_id"],
         "run_id": r.get("run_id") or "-",
         "valid_at": r.get("valid_at"),
+        "source_class": str(r.get("source_class") or ""),
         "undecided": memory_stage.row_stage(r) == "undecided",
         **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
     }
@@ -552,6 +553,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         value=str(r.get("value") or ""),
         run_id=str(r.get("run_id") or "-"),
         valid_at=_as_datetime(r.get("valid_at")),
+        source_class=str(r.get("source_class") or ""),
         undecided=bool(r.get("undecided")),
         scope_tags=tuple(r.get("scope_tags") or ()),
         namespace=str(r.get("namespace") or ""),

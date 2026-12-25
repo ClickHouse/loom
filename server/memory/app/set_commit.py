@@ -56,6 +56,7 @@ from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
     current_request_branch,
@@ -220,6 +221,7 @@ def set_peers(conflict_result: Any) -> list[Any]:
                     excerpt=set_peer_excerpt(str(getattr(p, "value", "") or "")),
                     valid_at=getattr(p, "valid_at", None),
                     similarity=round(float(getattr(p, "similarity", 0.0) or 0.0), 4),
+                    source_class=copied_of(str(getattr(p, "source_class", "") or "")),
                 )
             )
         except Exception as exc:  # noqa: BLE001 — a malformed peer must not fail the write
@@ -1189,6 +1191,7 @@ async def _set_merge(
                 excerpt=set_peer_excerpt(json.dumps(existing.value, default=str)),
                 valid_at=getattr(existing, "valid_at", None),
                 similarity=1.0,
+                source_class=copied_of(str(getattr(existing, "source_class", "") or "")),
             )
         ]
     # The facts named are the merged row's only when it is the writer's own: another's

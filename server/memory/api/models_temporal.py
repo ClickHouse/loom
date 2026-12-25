@@ -45,6 +45,9 @@ class _DigestRow(BaseModel):
     valid_at: datetime | None = None
     created_at: datetime | None = None
     version: int = 0
+    # `imported` or `external` when a memory the digest repeats was copied from outside
+    # Loom, so over MCP its text and key facts are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryDigestsOutput(AudienceEcho):
@@ -75,15 +78,20 @@ class _OutlineSession(BaseModel):
     headline: Annotated[str, CONTENT] = ""
     key_facts: int = 0
     rows: int = 0
+    # `imported` or `external` when a memory the digest repeats was copied from outside
+    # Loom, so over MCP its headline is fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class _OutlineHub(BaseModel):
+    # Fenced over MCP whatever its class: a name the graph holds, which keeps no class.
     entity: Annotated[str, CONTENT]
     degree: int = 0
 
 
 class _OutlineCommunity(BaseModel):
     community_id: int
+    # Fenced over MCP as a hub's name is: the community's highest-degree entity.
     label: Annotated[str, CONTENT] = ""
     size: int = 0
     computed_at: str = ""
@@ -138,6 +146,10 @@ class _BacklinkEdge(BaseModel):
 class _BacklinkRelated(BaseModel):
     memory_key: str
     shared_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # `imported` or `external` when any version under the key, a replaced or deleted one
+    # included, was copied from outside Loom, or no version is left: the shared names are
+    # its versions' names, so over MCP they are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryBacklinksOutput(AudienceEcho):
@@ -219,6 +231,8 @@ class _MemoryHistoryRow(BaseModel):
     # version it was written over: a delete's is the writer of the removed version, and
     # the audit log names who deleted it.
     actor: str = ""
+    # The class this version stores; `imported` for one that stores none or a class this
+    # build does not know (`provenance.fenced_class`), so the fence reads it as copied.
     source_class: str = ""
     # The writer agent of this version: a namespace-wide
     # history (agent "*") spans every client that wrote the key.
@@ -344,7 +358,9 @@ class MemoryChange(BaseModel):
     # The writer, class and trace the after version stores. A version that changes only
     # the row's state carries the writer of the version it was written over: for a
     # `deleted` change `actor` is the writer of the removed version, and the audit log
-    # (`audit.list`) names who removed it.
+    # (`audit.list`) names who removed it. `source_class` is `imported` for a version
+    # that stores no class or one this build does not know (`provenance.fenced_class`), so
+    # the fence reads its trace as copied.
     actor: str = ""
     source_class: str = ""
     source_trace: Annotated[str, CONTENT] = ""
@@ -425,6 +441,9 @@ class _MemoryTimelineEntry(DecisionTrustOptional):
     valid_at: datetime | None = None
     created_at: datetime
     namespace: str = ""
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt and type are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):

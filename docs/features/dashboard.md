@@ -1631,7 +1631,9 @@ dashboard, the assistant or a command that shows a skill; it is shown and never 
 as a fetch. For an administrator of the namespace the tab adds **Who fetched**: each
 principal that read a revision, between which times, over MCP or over HTTP (the command,
 an SDK or a job), and under which consumer. That read is made for an administrator alone.
-The tab says "fetched" throughout: Loom does not know whether a session followed the text.
+A look is listed there with the fetches, and its line says "looked at" where a fetch's
+says "fetched". Of a fetch the tab says "fetched" and no more: Loom does not know whether
+a session followed the text.
 The tab's window buttons, a group named **Time window**, count the fetches of the last 7,
 30 or 90 days, 30 as the tab opens.
 Under the fetch counts, [Served revisions](#served-revisions) lists the runs that read each

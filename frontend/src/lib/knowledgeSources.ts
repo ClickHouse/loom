@@ -1707,8 +1707,9 @@ export interface KnowledgeSourceTranscription {
   daily_quota_hours: number;
   fits: boolean;
   files_counted: number;
-  /** Some lengths were estimated, or the listing stopped short: the hours are a floor. */
+  /** Some lengths were estimated from file size, or were not given. */
   estimated: boolean;
+  /** The count stopped short (the hours are a floor) or was scaled from the people read. */
   cut: boolean;
   backfill_hours: number;
   /** A recording source's backfill in days; null for a Drive source. */

@@ -121,6 +121,12 @@ UNNAMED_LABEL_MIGRATION = 392
 # the step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
 PERSON_DERIVED_MIGRATION = 399
 
+# The comment-only migration of the first build whose speaker saga runs `speaker.added`
+# and writes an entry's added addresses, forms and units: a confirmation whose preview
+# record keeps a row the requester added is accepted only once every live replica runs
+# it. tests/unit/test_speaker_added_prepare.py ties it to the file. Not a setting.
+PERSON_ADDED_MIGRATION = 406
+
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
@@ -132,6 +138,8 @@ MAX_IDENTIFIERS = 20  # not a setting: the wire contract
 MAX_SELECTED_DOCUMENTS = 5_000  # not a setting: the wire contract
 # The most documents a speaker preview lists per namespace, live and deleted each.
 MAX_PREVIEW_DOCUMENTS = 1000  # not a setting: the wire contract's address bound follows
+# A preview's or an erasure's id as a request names it: a UUID in lowercase hex.
+UUID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
 # The tables a session saga empties, and the column each keys the session by. The census
 # and the rebuild-copy count both read it, so they cannot disagree on what a session holds.
@@ -467,6 +475,7 @@ _REQUEST_KEYS = frozenset(
         "include_naming_decisions",
         "retitle_later",
         "mirrors",
+        "added_left_out",
     }
 )
 # A request key that is accepted, never read, and named in `ignored_args`: the preview
@@ -487,6 +496,8 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "decisions_reach",
     "preview_sha256",
     "report",
+    "added_namespaces",
+    "added_sha256",
     _MIRROR_VERSIONS,
     _SCOPE_VERSIONS,
 }
@@ -499,7 +510,7 @@ MirrorChoice = Literal["include", "leave"]
 _MIRROR_CHOICES = frozenset({"include", "leave"})
 _SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,20}$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
-_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_UUID = re.compile(UUID_PATTERN)
 _TITLE_CHOICES = frozenset({"retitle", "keep"})
 
 
@@ -537,6 +548,15 @@ class SpeakerScope:
     # mirror namespace -> include | leave, per mirror line of the preview; a line not named
     # is left: its copies stay.
     mirrors: Mapping[str, MirrorChoice] = field(default_factory=dict)
+    # The rows the requester added from the identifier search that this erasure leaves,
+    # each NS/address or NS/memory_id as the preview listed it; every other added row the
+    # preview record holds is erased by its label.
+    added_left_out: tuple[str, ...] = ()
+    # stored: the namespaces the preview did not search that hold an added row it erases
+    added_namespaces: tuple[str, ...] = ()
+    # stored: the hash of the added rows the erasure changes, as `prepare` checked them,
+    # which the saga's copy of the record must match; '' for none
+    added_sha256: str = ""
 
     @property
     def included_mirrors(self) -> tuple[str, ...]:
@@ -639,6 +659,19 @@ def _mirrors(value: object, namespaces: Collection[str]) -> dict[str, MirrorChoi
             raise ValueError("speaker scope_value: a mirror choice is include or leave")
         out[str(code)] = choice
     return out
+
+
+def _left_out(value: object) -> tuple[str, ...]:
+    tokens = _strings(value, "added_left_out")
+    if len(tokens) > MAX_SELECTED_DOCUMENTS:
+        raise ValueError(
+            f"speaker scope_value: leave out at most {MAX_SELECTED_DOCUMENTS:,} added rows"
+        )
+    for t in tokens:
+        ns, sep, key = t.partition("/")
+        if not sep or not ns or not key:
+            raise ValueError("speaker scope_value: an added_left_out entry is NS/KEY")
+    return tuple(dict.fromkeys(tokens))
 
 
 def _hashes(value: Mapping[str, Mapping[str, tuple[str, ...]]], what: str) -> int:
@@ -799,6 +832,9 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     for key in (_MIRROR_VERSIONS, _SCOPE_VERSIONS):
         if parsed.get(key, True) is not True:
             raise ValueError(f"speaker scope_value: {key} is true when stored")
+    added_sha256 = parsed.get("added_sha256", "")
+    if added_sha256 and not (isinstance(added_sha256, str) and _HASH.match(added_sha256)):
+        raise ValueError("speaker scope_value: added_sha256 is a 64-hex hash")
     return SpeakerScope(
         namespaces=namespaces,
         emails=emails,
@@ -817,6 +853,9 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         decisions_reach=reach,
         upstream_ids=upstream,
         mirrors=_mirrors(parsed.get("mirrors", {}), namespaces),
+        added_left_out=_left_out(parsed.get("added_left_out", [])),
+        added_namespaces=tuple(_strings(parsed.get("added_namespaces", []), "added_namespaces")),
+        added_sha256=str(added_sha256 or ""),
     )
 
 
@@ -866,6 +905,8 @@ def hash_speaker_scope(
     decisions_reach: DecisionReach,
     report: tuple[str, str] = ("", ""),
     identified: IdentifiedHashes = _NONE_IDENTIFIED,
+    added_namespaces: Sequence[str] = (),
+    added_sha256: str = "",
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
     `person_hash`, the title token hashes added; `narrowed` holds name hashes already, and
@@ -873,7 +914,8 @@ def hash_speaker_scope(
     identity, each added to the request's of its kind. Sorted keys, compact: the text the
     ledger and every fence reader hold. The upstream ids and the mirror choices are stored
     only when there are any, `mirror_versions` only when a mirror is included, and
-    `scope_versions` always."""
+    `scope_versions` always. The added rows' leave-outs, namespaces and hash only when
+    there are any, so a scope with none reads as the build before them stored it."""
     identifiers = hashed_identifiers(org, scope)
     for kind, found in (("slack_user_ids", identified.slack_ids), (_UPSTREAM_IDS, identified.uids)):
         identifiers[kind] = sorted({*identifiers[kind], *found})
@@ -906,6 +948,12 @@ def hash_speaker_scope(
         stored["mirrors"] = dict(scope.mirrors)
     if scope.included_mirrors:
         stored[_MIRROR_VERSIONS] = True
+    if scope.added_left_out:
+        stored["added_left_out"] = list(scope.added_left_out)
+    if added_namespaces:
+        stored["added_namespaces"] = sorted(set(added_namespaces))
+    if added_sha256:
+        stored["added_sha256"] = added_sha256
     return json.dumps(stored, sort_keys=True, separators=(",", ":"))
 
 

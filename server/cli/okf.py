@@ -520,6 +520,7 @@ async def _fetch_evidence(
                     line_end=int(c.get("line_end") or 0),
                     created_at=str(c.get("created_at") or ""),
                     source_url=str(c.get("source_url") or ""),
+                    source_class=okf_ev.class_named(c),
                 )
             )
         cursor = str(resp.get("next_cursor") or "")
@@ -546,6 +547,7 @@ async def _fetch_evidence(
             derived_from=[str(k) for k in (d.get("derived_from") or [])],
             valid_at=str(d.get("valid_at") or ""),
             created_at=str(d.get("created_at") or ""),
+            source_class=okf_ev.class_named(d),
         )
         for d in (resp.get("digests") or [])
     ]

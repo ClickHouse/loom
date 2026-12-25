@@ -41,6 +41,7 @@ from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from server.auth.directory import code_entries_once
 from server.core import ch, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.background import gather_or_cancel
 from server.core.error_summary import error_summary
@@ -192,12 +193,14 @@ async def removals_ready() -> bool:
 
 async def capability() -> Literal["pending", "enforced"]:
     """Whether this deployment labels a write from what its caller read: `enforced` once
-    every live build stores labelled writes, since each runs
-    `label_scope.WRITE_LABELS_MIGRATION`, and `pending` before. The build before this one
-    stores them unlabelled, though this one stores them labelled while it serves."""
+    every live build labels each write that computes a label, the working-memory writes
+    included, since each runs `label_scope.LABELLED_BLOCKS_MIGRATION`, and `pending` before.
+    A build before `label_scope.WRITE_LABELS_MIGRATION` stores every such write unlabelled,
+    and one before the working-memory gate a working-memory write, though this one stores
+    them labelled while it serves."""
     from server.auth import machines
 
-    ready = await machines.fleet_at_cached(label_scope.WRITE_LABELS_MIGRATION)
+    ready = await machines.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION)
     return "enforced" if ready else "pending"
 
 
@@ -397,9 +400,11 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     if found is not None:
         request_work.note_admitted(found.shadows, label_scope.sql_admitted(found))
         return found
-    found = await _scope(org, targets, await _removals(org))
-    if targets is not None:
-        found = await _with_shadows(org, found)
+    # Each gate check below reads the configured code entries: derive them once per scope.
+    with code_entries_once():
+        found = await _scope(org, targets, await _removals(org))
+        if targets is not None:
+            found = await _with_shadows(org, found)
     memo[(org, targets)] = found
     request_work.note_admitted(found.shadows, label_scope.sql_admitted(found))
     log.debug(

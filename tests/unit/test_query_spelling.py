@@ -439,6 +439,44 @@ async def test_memory_search_trace_reports_the_spelling(monkeypatch, spellings, 
     assert (out.query_spellings, out.query_spellings_skipped) == (reported, skipped)
 
 
+async def test_a_trace_hit_names_the_copied_class_its_row_was_stored_with(monkeypatch):
+    """A trace hit names its row's class when it was copied, so its excerpt is fenced,
+    and `imported` for a row that names none; a row written in Loom names none."""
+    import server.memory.app.retrieval as retrieval
+    from server.memory.api.models_search import MemorySearchTraceInput
+    from server.memory.app.search import trace
+    from server.memory.domain.search_types import SearchTraceHit
+
+    async def lookup(*_a):
+        return {}
+
+    async def hits(_q):
+        return [
+            SearchTraceHit(
+                memory_key=f"k-{cls or 'none'}",
+                memory_type="semantic",
+                content_excerpt="x",
+                distance=0.1,
+                source_class=cls,
+            )
+            for cls in ("asserted", "external", "")
+        ]
+
+    async def kept(*args):
+        return args[-1]
+
+    monkeypatch.setattr(app, "_read_rollup", lookup)
+    monkeypatch.setattr(app, "_scan_own_rows", lookup)
+    monkeypatch.setattr(trace, "get_embedder", lambda: _FakeEmbedder())
+    monkeypatch.setattr(retrieval, "vector_search_trace", hits)
+    monkeypatch.setattr(trace, "_served", kept)
+    monkeypatch.setattr(trace, "without_withheld_definitions", kept)
+    out = await trace.handle_memory_search_trace(
+        MemorySearchTraceInput(org="o", namespace="ns", agent="*", query="deploys")
+    )
+    assert [h.source_class for h in out.results] == ["", "external", "imported"]
+
+
 def test_the_back_off_map_stays_bounded_and_forgets_ended_streaks(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(app.time, "monotonic", lambda: clock[0])
