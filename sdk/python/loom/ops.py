@@ -23405,6 +23405,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    unread: NotRequired[Optional["KnowledgeSourceUnread"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
@@ -23644,6 +23645,30 @@ class KnowledgeSourcePass(TypedDict, total=False):
     withheld: NotRequired[int]
 
 
+class KnowledgeSourceUnread(TypedDict, total=False):
+    "The summary of the source's last complete full listing."
+
+    listing_id: Required[str]
+    at: Required[str]
+    counts: NotRequired[dict[str, int]]
+    uncounted: NotRequired[list[str]]
+    truncated: NotRequired[bool]
+    items: NotRequired[list["UnreadItem"]]
+
+
+class UnreadItem(TypedDict, total=False):
+    "One item the listing did not read, or one keep-out line: `reason` `excluded`,"
+
+    reason: Required[str]
+    address: NotRequired[str]
+    rule_id: NotRequired[str]
+    item_key: NotRequired[str]
+    seen_at: NotRequired[str]
+    entry_id: NotRequired[str]
+    created_at: NotRequired[str]
+    count: NotRequired[int]
+
+
 class KnowledgeSourceListInput(TypedDict, total=False):
     "A namespace's document sources, each with its sync state and who reads its copies."
 
@@ -23732,6 +23757,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    unread: NotRequired[Optional["KnowledgeSourceUnread"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
     withheld_n1: NotRequired[Optional[int]]

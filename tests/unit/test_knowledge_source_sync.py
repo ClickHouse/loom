@@ -40,6 +40,7 @@ from server.knowledge.app import (
     source_gdrive_items,
     source_sync,
     source_sync_slack,
+    source_unread,
     suppression,
     writes,
 )
@@ -3860,6 +3861,67 @@ def test_a_turn_advances_its_listing_and_records_its_pass(
     assert shown["last_full_at"] == detail["last_full_at"] == detail["full_listed_at"]
 
 
+def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a full listing's notes are not recorded at its end, a delta turn's are, a
+    record that cannot be written fails the turn instead of keeping the last one, or a
+    sample is stored before every live replica runs the table's migration."""
+    src = _source()
+    world.sources = [src]
+    world.states[src.name] = {"state_value": "", "detail": json.dumps({})}
+    inserted: list[dict[str, Any]] = []
+    full = {"on": True, "insert_fails": False, "fleet": True}
+
+    async def fleet_at_cached(migration: int) -> bool:
+        assert migration == 407
+        return full["fleet"]
+
+    async def insert(rows: list[dict[str, Any]]) -> None:
+        if full["insert_fails"]:
+            raise RuntimeError("down")
+        inserted.extend(rows)
+
+    async def _turn(source: Any, state: Any, run: Any) -> source_sync.TurnResult:
+        source_unread.note("excluded", "https://docs.example.com/a", rule_id="r-1")
+        source_unread.note("too_large", "https://docs.example.com/b")
+        return source_sync.TurnResult(documents_seen=3, full=full["on"])
+
+    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.store, "insert", insert)
+    monkeypatch.setattr(source_sync, "_turn_of", lambda source: _turn)
+
+    def _run() -> tuple[Any, dict[str, Any]]:
+        run = source_sync.Pass(source_sync._budget(), left=5)
+        turn = asyncio.run(source_sync._sync_turn(src, run, source_sync.PassResult()))
+        return turn, _detail(world, src.name)
+
+    turn, detail = _run()
+    recorded = detail["unread"]
+    assert recorded["listing_id"] == turn.pass_id
+    assert recorded["shared"]["counts"] == {"excluded": 1, "too_large": 1}
+    assert recorded["private"]["counts"] == {}
+    assert [(r["reason"], r["rule_id"], r["namespace"]) for r in inserted] == [
+        ("excluded", "r-1", NS),
+        ("too_large", "", NS),
+    ]
+    assert {r["listing_id"] for r in inserted} == {turn.pass_id}
+    # A delta turn's notes are partial: the last full listing's record stays.
+    full["on"] = False
+    _, detail = _run()
+    assert detail["unread"] == recorded and len(inserted) == 2
+    # A full listing whose record cannot be written still ends, the last record kept.
+    full.update(on=True, insert_fails=True)
+    turn, detail = _run()
+    assert turn is not None and turn.status == "ok"
+    assert detail["unread"] == recorded
+    # While a live replica runs a build without the table, the summary alone is recorded.
+    full.update(insert_fails=False, fleet=False)
+    turn, detail = _run()
+    assert detail["unread"]["listing_id"] == turn.pass_id != recorded["listing_id"]
+    assert detail["unread"]["shared"] == recorded["shared"] and len(inserted) == 2
+
+
 @pytest.mark.parametrize(
     ("kind", "provider", "status", "expected_failures"),
     [
@@ -4117,6 +4179,10 @@ def test_a_prompt_turn_writes_what_a_poll_turn_writes(
         # Either turn stamps its cut reason with the turn's own time (`sync_of`).
         assert detail["cut_at"] == detail["last_synced_at"]
         state = {k: v for k, v in detail.items() if k not in times}
+        # The unread record names its own listing and the time it was recorded.
+        state["unread"] = {
+            k: v for k, v in state["unread"].items() if k not in {"listing_id", "at"}
+        }
         audits = [{k: v for k, v in a.items() if k != "ts"} for a in world.audits]
         return docs, state, world.states["decks"]["state_value"], audits
 

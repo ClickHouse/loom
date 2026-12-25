@@ -30,6 +30,7 @@ from server.knowledge.app import (
     legal_holds,
     source_controls,
     source_rules,
+    source_unread,
     suppression,
 )
 from server.knowledge.domain import sources as domain
@@ -171,15 +172,18 @@ class Gate:
         return hit[1] if hit[0] == utc_instant(meta.item_time) else ""
 
     def kept(self, reason: str, meta: ItemMeta, *, prior: Mapping[str, str] | None = None) -> None:
-        """Record the item's id and item time in kept_out, within PER_REASON. A rule that
-        keeps out an item whose stored copy it leaves served (`prior`) records the copy's
-        address for governance to delete (`rule_stale`, within STALE_MAX)."""
+        """Record the item's id and item time in kept_out, within PER_REASON, and note it
+        excluded for the listing's unread record at its stored address: the prior copy's,
+        else the bound address the listing gave it (`meta.address`). A rule that keeps out
+        an item whose stored copy it leaves served (`prior`) records the copy's address
+        for governance to delete (`rule_stale`, within STALE_MAX)."""
         address = (prior or {}).get("source_uri", "")
         if address and reason != RETENTION and len(self.rule_stale) < STALE_MAX:
             self.rule_stale.setdefault(address, reason)
         ids = self.kept_now.setdefault(reason, {})
         if meta.item_id in ids:
             return
+        source_unread.note("excluded", address or meta.address, rule_id=reason)
         if len(ids) >= PER_REASON:
             self.cut_now.add(reason)
             return

@@ -477,6 +477,54 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
         assert all(secret not in answer.model_dump_json() for secret in (SECRET, sealed, "x/mined"))
 
 
+def test_list_and_inspect_show_what_the_last_listing_did_not_read_to_admins_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, no_grant_reads: None
+) -> None:
+    """Fails when an admin is not shown the last full listing's unread record, inspect
+    leaves out its sampled items, or a writer is shown any of it."""
+    from server.knowledge.app import source_unread
+    from server.knowledge.domain.source_unread import Part, Summary
+    from tests.unit.principals import acting_as
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    summary = Summary("pass-1", "2026-12-20T08:00:00+00:00", Part({"excluded": 1}), Part())
+    fake.states["design-decks"] = {
+        "state_value": "stamp",
+        "detail": json.dumps({"status": "ok", "unread": summary.stored()}),
+    }
+    row = {
+        "namespace": NS,
+        "reason": "excluded",
+        "rule_id": "r-1",
+        "address": "https://docs.example.com/a",
+        "item_key": "",
+        "item_private": False,
+        "seen_at": datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
+    }
+
+    async def read_listing(org: str, namespaces: list[str], sid: str, lid: str) -> Any:
+        assert (namespaces, lid) == ([NS], "pass-1")
+        return [row]
+
+    monkeypatch.setattr(source_unread.store, "read_listing", read_listing)
+    list_body = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    with acting_as(_auth(Role.ADMIN)):
+        listed = asyncio.run(app.handle_knowledge_source_list(list_body))
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    shown = listed.sources[0].unread
+    assert shown is not None and (shown.listing_id, shown.counts) == ("pass-1", {"excluded": 1})
+    assert shown.items == []
+    assert seen.unread is not None
+    assert [(i.reason, i.rule_id, i.address) for i in seen.unread.items] == [
+        ("excluded", "r-1", "https://docs.example.com/a")
+    ]
+    with acting_as(_auth(Role.WRITER)):
+        listed = asyncio.run(app.handle_knowledge_source_list(list_body))
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert listed.sources[0].unread is None and seen.unread is None
+
+
 class _Counted:
     """The fake store with each call's name recorded, in order."""
 

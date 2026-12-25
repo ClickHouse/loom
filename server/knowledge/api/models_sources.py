@@ -42,6 +42,7 @@ from server.knowledge.api.models_source_progress import (
     KnowledgeSourcePass,
     KnowledgeSourceProgress,
 )
+from server.knowledge.api.models_source_unread import UNREAD_DESCRIPTION, KnowledgeSourceUnread
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_DOCUMENTS,
@@ -1435,6 +1436,7 @@ class KnowledgeSourceEntry(BaseModel):
     last_good_pass: list[KnowledgeSourcePass] = Field(
         default_factory=list, description=LAST_GOOD_DESCRIPTION
     )
+    unread: KnowledgeSourceUnread | None = Field(default=None, description=UNREAD_DESCRIPTION)
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
@@ -2347,6 +2349,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     last_good_pass: list[KnowledgeSourcePass] = Field(
         default_factory=list, description=LAST_GOOD_DESCRIPTION
     )
+    unread: KnowledgeSourceUnread | None = Field(default=None, description=UNREAD_DESCRIPTION)
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
         description="A chat source's newest five archive import jobs, newest first; namespace "

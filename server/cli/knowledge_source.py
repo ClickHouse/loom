@@ -262,11 +262,18 @@ def _register_reads(ssub: Any) -> None:
     """`list`, then `inspect` and `check`."""
     p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
     _common(p_list)
-    p_list.add_argument(
+    shown = p_list.add_mutually_exclusive_group()
+    shown.add_argument(
         "--progress",
         action="store_true",
         help="Print a table of each source's first and last complete listing, listing "
         "progress, write rate and last good pass instead",
+    )
+    shown.add_argument(
+        "--unread",
+        action="store_true",
+        help="Print a table of what each source's last complete full listing did not read, "
+        "by reason, instead; an admin of the namespace is shown the counts",
     )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
@@ -1687,6 +1694,8 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 def _cmd_list(args: argparse.Namespace) -> int:
     if args.progress:
         return _call(args, "knowledge.source.list", {}, show=_print_progress)
+    if args.unread:
+        return _call(args, "knowledge.source.list", {}, show=_print_unread)
 
     def notes(out: dict[str, Any]) -> list[str]:
         return (
@@ -1752,6 +1761,43 @@ def _print_progress(out: dict[str, Any]) -> None:
         print(
             "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         )
+
+
+def _print_unread(out: dict[str, Any]) -> None:
+    """`list --unread`: one row a source, when its last complete full listing was recorded
+    and what it did not read (`unread_counts`); '—' for a source the answer gives no
+    summary of."""
+    rows = [("SOURCE", "LISTING", "NOT READ")]
+    for source in out.get("sources") or ():
+        if not isinstance(source, dict):
+            continue
+        found = source.get("unread")
+        unread: dict[str, Any] = found if isinstance(found, dict) else {}
+        rows.append(
+            (
+                _one_line(str(source.get("name") or "")),
+                _one_line(str(unread.get("at") or "—")),
+                unread_counts(unread) if unread else "—",
+            )
+        )
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        print(
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        )
+
+
+def unread_counts(unread: dict[str, Any]) -> str:
+    """An `unread` summary's counts as `reason=n`, then `reason=unknown` for each reason
+    whose count could not be read; `none` when it counts nothing."""
+    counts = unread.get("counts")
+    pairs = [
+        f"{_one_line(str(reason))}={n:,}"
+        for reason, n in (counts.items() if isinstance(counts, dict) else ())
+        if type(n) is int
+    ]
+    pairs += [f"{_one_line(str(r))}=unknown" for r in unread.get("uncounted") or ()]
+    return ", ".join(pairs) or "none"
 
 
 def _progress_words(progress: dict[str, Any]) -> str:

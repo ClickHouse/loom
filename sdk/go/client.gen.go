@@ -2786,6 +2786,9 @@ type KnowledgeSourceSyncNowInput = wire.KnowledgeSourceSyncNowInput
 // KnowledgeSourceSyncNowOutput is the response from knowledge.source.sync_now.
 type KnowledgeSourceSyncNowOutput = wire.KnowledgeSourceSyncNowOutput
 
+// KnowledgeSourceUnread is a model used by Loom operations.
+type KnowledgeSourceUnread = wire.KnowledgeSourceUnread
+
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 
@@ -5992,6 +5995,9 @@ type UIVitalsInput = wire.UIVitalsInput
 
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
+
+// UnreadItem is a model used by Loom operations.
+type UnreadItem = wire.UnreadItem
 
 // UpgradeSeparated is a model used by Loom operations.
 type UpgradeSeparated = wire.UpgradeSeparated

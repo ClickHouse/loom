@@ -193,6 +193,62 @@ from its card. A source's last good passes go only to a caller shown its `sync` 
 read from the passes of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 
+### What Loom has not read
+
+A native turn binds one collector for its listing (`source_unread.collecting`,
+`server/knowledge/app/source_unread.py`), and the turn's readers note into it each item the
+listing saw and did not read, with a reason (`server/knowledge/domain/source_unread.py`):
+
+| Reason                     | Noted by                                                                                                                                                                                                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded`                 | the sync gate, for an item a rule (`rule_id` the rule's id) or the retention (`retention`) keeps out; a Slack turn, for a channel the follow item's patterns refuse (`follow_exclude`); `write_document`, for a document a person erasure's keep-out entry keeps out whole |
+| `not_member`               | a Slack turn, for a channel the app is not in                                                                                                                                                                                                                              |
+| `shared_channel`           | a Slack turn, for a channel shared with another organisation                                                                                                                                                                                                               |
+| `pending_notice`           | a Slack turn, for a followed channel waiting for its notice                                                                                                                                                                                                                |
+| `over_cap`                 | a Slack turn, for a channel past the follow limit; a worker's commit, from its count                                                                                                                                                                                       |
+| `acl_stale`                | the record itself, for a copy whose access list was read longer ago than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`; a worker's commit                                                                                                                                      |
+| `too_large`, `over_budget` | a worker's commit, from its counts                                                                                                                                                                                                                                         |
+
+Outside the collector a note does nothing, and a repeated (reason, address) counts once.
+Only the turn that ends a complete full listing records it, at its end and before its
+state is written (`flush`): a full turn that completed, or a Slack turn that dates a new
+`full_listed_at`. A delta turn's notes are partial and are dropped, so the record always
+describes the last complete full listing. A worker source's commit that ends a complete
+full listing records the counts it carried, with no address (`counted`).
+
+The record has three parts. The summary lives in the source's sync state under `unread`,
+in the namespace row or, for a source whose sync state lives in the mirror, in the mirror
+row: the listing's id (its pass id), when it was recorded, and two parts, `shared` and
+`private`, each with exact counts by reason, the reasons whose count could not be read
+(`uncounted`), whether the sample left an address out (`truncated`) and the keep-out lines.
+A sample of at most 500 addresses a part, drawn round robin across the reasons so none
+crowds out another, goes into `loom.knowledge_source_unread`, the shared part's rows under
+the source's namespace and the private part's under its mirror; the rows expire after 30
+days. Each keep-out entry that held a document gets one line in its part, at most 200 a
+part: the entry's id, its date and how many documents it held, never an address, a title
+or the person. A held document the turn did not fetch, past the source's or the org's
+document bound, is not in the count.
+
+An entry is private when every copy of its source is a private entry (a mirrored source,
+or one whose copies live in the mirror), when the item itself is private (a private
+channel), or, for a keep-out line, when the entry belongs to another namespace (the
+mirror). `knowledge.source.list` and `knowledge.source.inspect` answer `unread` to a
+namespace admin alone (`answers`): a platform admin sees both parts summed, and any other
+admin the shared part alone, byte-identical whether or not the listing noted private
+entries, so nothing such an admin receives is computed from one. Inspect adds the keep-out
+lines and the sampled rows, the mirror's rows only to a platform admin. The mirror row of
+every mirrored source in a list is read once, and only when the caller administers one of
+them. A failed read answers `unread: null` and names `unread_failed` in `degraded`.
+
+The copies past the permission lag are read once per record, for a source whose copies
+carry access lists, from its mirror under `FINAL` within 30 seconds; a failed read leaves
+`acl_stale` in `uncounted`. A failed date read of the keep-out entries keeps their lines
+with no date. The rows are inserted only once every live replica runs migration 407, since
+an older build's namespace erasure has no step for the table; a failed insert keeps the
+summary the source had and never fails the turn. The namespace erasure deletes the rows
+of the namespace and of its mirrors (`knowledge_sources.retire`). The metric
+`loom.source.unread_items` counts the items each record did not read, by `reason`.
+
 ### A repository's own documents in a collection
 
 A repository's Markdown files are no source: the code ingest pass writes them from the

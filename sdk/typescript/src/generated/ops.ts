@@ -11192,6 +11192,40 @@ export interface KnowledgeSourcePass {
   withheld?: number;
 }
 
+export interface KnowledgeSourceUnread {
+  /** The id of the pass that made the listing. */
+  listing_id: string;
+  /** When the listing was recorded, ISO UTC. */
+  at: string;
+  /** Items not read, by reason: exact, and only of the reasons counted, so their sum is a total. */
+  counts?: Record<string, number>;
+  /** The reasons whose count could not be read. */
+  uncounted?: string[];
+  /** Whether the sample leaves out an item the listing did not read. */
+  truncated?: boolean;
+  /** One keep-out line per person erasure's entry that kept documents out, oldest first; on inspect then the sampled items, at most 500 a part. */
+  items?: UnreadItem[];
+}
+
+export interface UnreadItem {
+  /** Why the item was not read: one of the reason ids. */
+  reason: string;
+  /** The item's address as its source names it; '' on a keep-out line. */
+  address?: string;
+  /** The rule that kept the item out: a rule id, `retention`, `follow_exclude`, or `person` on a keep-out line; '' for a reason no rule gives. */
+  rule_id?: string;
+  /** The source item the address belongs to, such as `channel:<id>`. */
+  item_key?: string;
+  /** When the listing saw it, ISO UTC; '' on a keep-out line. */
+  seen_at?: string;
+  /** The keep-out entry's id, on a keep-out line. */
+  entry_id?: string;
+  /** When the keep-out entry was made, ISO UTC, on a keep-out line; '' when it could not be read. */
+  created_at?: string;
+  /** The documents the keep-out entry kept out whole, on a keep-out line. */
+  count?: number;
+}
+
 export interface KnowledgeSourceInspectOutput {
   audience?: string | null;
   name: string;
@@ -11289,6 +11323,8 @@ export interface KnowledgeSourceInspectOutput {
   progress?: KnowledgeSourceProgress | null;
   /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whos */
   last_good_pass?: KnowledgeSourcePass[];
+  /** What the source's last complete full listing saw and did not read, by reason, to an administrator of the namespace: counts on list, and on inspect also a sample */
+  unread?: KnowledgeSourceUnread | null;
   /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
   archive_imports?: KnowledgeSourceArchiveImport[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
@@ -11397,6 +11433,8 @@ export interface KnowledgeSourceEntry {
   progress?: KnowledgeSourceProgress | null;
   /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whos */
   last_good_pass?: KnowledgeSourcePass[];
+  /** What the source's last complete full listing saw and did not read, by reason, to an administrator of the namespace: counts on list, and on inspect also a sample */
+  unread?: KnowledgeSourceUnread | null;
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */

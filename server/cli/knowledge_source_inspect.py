@@ -25,6 +25,7 @@ from server.cli.knowledge_source import (
     _held_lines,
     _one_line,
     _suite_held_lines,
+    unread_counts,
 )
 from server.core.hashing import sha256_text
 
@@ -89,7 +90,14 @@ CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status"))
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")
 # Never a line of the text form: the mark of private source text, which `_call` words on
 # standard error, and for `inspect` the config, which says what the items say.
-INSPECT_UNPRINTED = ("config", "mirrored", "deferred_deletions", "retirements", *NOTE_KEYS)
+INSPECT_UNPRINTED = (
+    "config",
+    "mirrored",
+    "deferred_deletions",
+    "retirements",
+    "unread",
+    *NOTE_KEYS,
+)
 CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
@@ -239,7 +247,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
         for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
-        for line in _deferred(out) + _retirements(out):
+        for line in _deferred(out) + _retirements(out) + _not_read(out):
             print(line)
         for line in waiting(out):
             print(line, file=sys.stderr)
@@ -335,6 +343,40 @@ def _retirements(out: dict[str, Any]) -> list[str]:
             f" profile {profile}, {last.get('retired') or 0} retired"
         )
     return lines
+
+
+def _not_read(out: dict[str, Any]) -> list[str]:
+    """An admin's `unread` block under "Not read": when the listing was recorded and its
+    counts (`unread_counts`), then a line per keep-out entry and the first `SHOWN_ROWS`
+    sampled items, each its reason, rule and address, and whether the sample leaves items
+    out. Nothing for an answer that holds none."""
+    unread = out.get("unread")
+    if not isinstance(unread, dict):
+        return []
+    lines = [
+        f"Not read (listing {_one_line(str(unread.get('listing_id') or ''))},"
+        f" {_one_line(str(unread.get('at') or ''))}): {unread_counts(unread)}"
+    ]
+    items = [i for i in unread.get("items") or () if isinstance(i, dict)]
+    kept = [i for i in items if i.get("entry_id")]
+    sampled = [i for i in items if not i.get("entry_id")]
+    lines += [
+        f"  kept out by a person erasure: entry {_one_line(str(i['entry_id']))},"
+        f" {_one_line(str(i.get('created_at') or '')) or 'date unknown'},"
+        f" {_documents(i.get('count'))}"
+        for i in kept
+    ]
+    lines += [f"  {_row(i, ('reason', 'rule_id', 'address'))}" for i in sampled[:SHOWN_ROWS]]
+    if len(sampled) > SHOWN_ROWS:
+        lines.append(f"  and {len(sampled) - SHOWN_ROWS} more")
+    if unread.get("truncated"):
+        lines.append("  the sample leaves out some of the items not read")
+    return lines
+
+
+def _documents(count: Any) -> str:
+    n = count if type(count) is int else 0
+    return f"{n:,} document" if n == 1 else f"{n:,} documents"
 
 
 def _cmd_check(args: argparse.Namespace) -> int:

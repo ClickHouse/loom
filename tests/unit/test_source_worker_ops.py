@@ -3805,6 +3805,34 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
     assert listing["ended_at"] == "" and recorded[2].total_estimate is None
 
 
+def test_the_commit_that_completes_a_full_listing_records_the_counts_it_did_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a worker's complete full listing leaves no record of what it did not read,
+    the record holds an address, or a partial listing's commit replaces the last record."""
+
+    async def record(records: list[Any]) -> None:
+        pass
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    world.assign()
+    claim = _claim().claim
+    counts = {"listed": 9, "uploaded": 5, "too_large": 2, "over_budget": 1, "failed": 1}
+    assert _done(claim, counts=counts).status == "ok"
+    detail = world.detail()
+    recorded = detail["unread"]
+    assert recorded["listing_id"] == detail["turn"]
+    shown = {**recorded["shared"]["counts"], **recorded["private"]["counts"]}
+    assert shown == {"too_large": 2, "over_budget": 1}
+    assert recorded["shared"]["person"] == recorded["private"]["person"] == []
+    # A listing the worker could not finish leaves the last record as it was.
+    world.tick(INTERVAL)
+    again = _claim().claim
+    counts = {"listed": 3, "too_large": 7}
+    assert _done(again, counts=counts, listing="partial").status == "ok"
+    assert world.detail()["unread"] == recorded
+
+
 def test_a_turn_claimed_with_no_checkpoint_starts_a_new_listing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

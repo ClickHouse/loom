@@ -82,6 +82,7 @@ from server.knowledge.app import (
     slack_sources,
     source_gate,
     source_revocation,
+    source_unread,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -95,6 +96,7 @@ from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_unread import channel_reason
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -582,6 +584,7 @@ async def _read_channels(t: _Turn) -> None:
 
     t.excluded = {e.source_uri for e in await source_exclusions.held(t.src)}
     await _probe_channels(t, await _resolve_follow(t))
+    _note_unread_channels(t)
     # Postgres first: a copy it no longer names is in ClickHouse by the read below.
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
@@ -595,6 +598,15 @@ async def _read_channels(t: _Turn) -> None:
     t.by_channel = _by_channel(t.stored)
     if not t.held.empty():
         t.deferred = await document_removals.deferred_uris(t.src.org, t.ns, source_name=t.src.name)
+
+
+def _note_unread_channels(t: _Turn) -> None:
+    """Each channel the turn holds an entry of and does not read, with its reason
+    (`channel_reason`), for its listing's unread record."""
+    for cid, entry in t.entries.items():
+        if reason := channel_reason(entry):
+            address = slack_domain.channel_prefix(t.auth.team_id, cid)
+            source_unread.note(reason, address, item_key=f"channel:{cid}")
 
 
 def _limited(result: sync.TurnResult) -> None:
@@ -883,6 +895,15 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         slack_follow.Candidate(c.id, c.name, c.is_private, c.is_external, c.is_archived)
         for c in listed.values()
     ]
+    for c in listing:
+        if c.channel_id not in t.items and not slack_follow.matches(c.name, follow):
+            source_unread.note(
+                "excluded",
+                slack_domain.channel_prefix(t.auth.team_id, c.channel_id),
+                item_key=f"channel:{c.channel_id}",
+                rule_id="follow_exclude",
+                item_private=c.private,
+            )
     # Read after the lookups, so a failed resolution keeps the statuses they set.
     held = {cid: e for cid, e in t.entries.items() if e["follow"] in slack_domain.FOLLOW_STATES}
     res = slack_follow.resolve(

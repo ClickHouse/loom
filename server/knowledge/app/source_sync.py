@@ -166,6 +166,7 @@ from server.knowledge.app import (
     source_draw,
     source_gate,
     source_passes,
+    source_unread,
     suite_checks,
     suppression,
     sync_health,
@@ -200,6 +201,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
+from server.knowledge.domain.source_unread import SUMMARY_KEY
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
@@ -1111,7 +1113,10 @@ async def _sync_turn(
                 # Every upstream call of the turn draws from the source's budget, waiting
                 # out a refusal until the pass's end: a turn runs past the pass's start
                 # window.
-                with source_draw.sync_scope(src, deadline=_pass_end(run)) as draws:
+                with (
+                    source_draw.sync_scope(src, deadline=_pass_end(run)) as draws,
+                    source_unread.collecting(src) as unread,
+                ):
                     try:
                         turn, gate = await _kind_turn(src, state, run)
                     except SourceGone:
@@ -1122,7 +1127,9 @@ async def _sync_turn(
                         return None
                 turn.started_at = started_at
                 _budget_ending(src, turn, draws)
-                recorded = await _end_turn(src, state, gate, turn, wait_s=lease_wait_s)
+                recorded = await _end_turn(
+                    src, state, gate, turn, unread=unread, wait_s=lease_wait_s
+                )
                 if _mirrored(src) and turn.mirror:
                     # A mirror's copies are retagged in its private scope, never by the
                     # governance pass, under bounds of their own from the turn's end.
@@ -1251,16 +1258,32 @@ async def _end_turn(
     gate: source_gate.Gate | None,
     turn: TurnResult,
     *,
+    unread: source_unread.Collector,
     wait_s: float,
 ) -> list[passes.PassRecord]:
-    """What a turn records once it ran: what its gate learned and its sync state, and the
-    records of its pass for the caller to insert. Its read of every copy is dropped then,
-    since only the turn reads it and a pass keeps the turn's result through the next
-    turn."""
+    """What a turn records once it ran: what its gate learned, what its listing did not
+    read when it ended a complete full listing (`_record_unread`), and its sync state, and
+    the records of its pass for the caller to insert. Its read of every copy is dropped
+    then, since only the turn reads it and a pass keeps the turn's result through the
+    next turn."""
     await _close_gate(gate, turn)
+    if _ends_full_listing(turn, json_object(state.get("detail", ""))):
+        await _record_unread(unread, turn)
     recorded = await _write_state(src, state, turn, wait_s=wait_s)
     turn.copies = None
     return recorded
+
+
+async def _record_unread(unread: source_unread.Collector, turn: TurnResult) -> None:
+    """The summary of what the turn's complete full listing did not read, into the kind
+    state its sync state is written with: before the sources lease, so a slow insert holds
+    none. A record that fails leaves the summary the state had."""
+    try:
+        summary = await source_unread.flush(unread, listing_id=turn.pass_id, mirror=turn.mirror)
+    except Exception as e:  # noqa: BLE001 — the unread record must not fail the turn
+        log.warning("knowledge_source_sync: %s: unread not recorded: %s", _cursor_of(unread.src), e)
+        return
+    turn.kind_state[SUMMARY_KEY] = summary.stored()
 
 
 async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
@@ -2750,7 +2773,9 @@ async def write_document(
         return False
     title = str(f.get("name") or "")
     suppress = suppressor or await discussion_writes.turn_suppressor(src)
-    if await suppress.kept_out_by(uri, title, content):
+    if held := await suppress.holders(uri, title, content):
+        for entry in held:
+            source_unread.note_kept_out(entry.entry_id, uri, namespace=namespace)
         await _retire_kept_out(src, uri)
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
@@ -3120,13 +3145,20 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
 
 def _date_last_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     """When the source's last complete full listing ended (`last_full_at`), set in the sync
-    state `detail` before the turn's kind state joins it: `now`, when a full turn
-    completes, or when a kind that lists in full over many turns records a new
-    `full_listed_at` in its own state. Slack dates that one by the start of its oldest
-    finished channel walk, so the listing ended with the turn that moved it."""
-    walked = turn.kind_state.get("full_listed_at")
-    if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
+    state `detail` before the turn's kind state joins it: `now`, when the turn ended one
+    (`_ends_full_listing`)."""
+    if _ends_full_listing(turn, detail):
         detail["last_full_at"] = now
+
+
+def _ends_full_listing(turn: TurnResult, detail: Mapping[str, Any]) -> bool:
+    """Whether `turn` ended a complete full listing of the source whose sync state
+    `detail` it started from: a full turn that completed, or a turn of a kind that lists
+    in full over many turns that records a new `full_listed_at` in its own state. Slack
+    dates that one by the start of its oldest finished channel walk, so the listing ended
+    with the turn that moved it."""
+    walked = turn.kind_state.get("full_listed_at")
+    return (turn.full and turn.complete) or bool(walked and walked != detail.get("full_listed_at"))
 
 
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:

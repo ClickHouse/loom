@@ -121,6 +121,7 @@ from server.knowledge.app import (
     source_probes,
     source_publication,
     source_titles,
+    source_unread,
     sources_queue,
     sync_health,
 )
@@ -156,7 +157,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
-from server.knowledge.domain.source_passes import counts_shown
+from server.knowledge.domain.source_passes import counts_shown, listing_in_mirror
 from server.knowledge.domain.source_rules import Rule, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.transcripts import parse_time
@@ -169,6 +170,7 @@ from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import source_rules as rules_store
+from server.knowledge.store import source_unread as unread_store
 from server.knowledge.store import sources as store
 from server.knowledge.store import store_check as check_store
 from server.knowledge.store.source_retirements import REMOVED, Retirement
@@ -1285,6 +1287,7 @@ async def handle_knowledge_source_list(
         platform_admin=authz.is_platform_admin(current_auth()),
         sync_block_shown=synced,
     )
+    await _fill_unread(found, entries, parsed, viewer, op="knowledge.source.list")
     return KnowledgeSourceListOutput(
         accepts_sources=await place_refusal(input.org, input.namespace) is None,
         sources=entries,
@@ -1292,6 +1295,34 @@ async def handle_knowledge_source_list(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
     )
+
+
+async def _fill_unread(
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[Any],
+    details: Mapping[str, dict[str, Any]],
+    viewer: _WorkerViewer,
+    *,
+    op: str,
+    rows: bool = False,
+) -> None:
+    """Each entry's `unread` (`source_unread.answers`), from the sources' sync states
+    `details` by name, to a caller who administers their namespace; with `rows`
+    (inspect) the sampled items too."""
+    if not found:
+        return
+    answered = await source_unread.answers(
+        found[0].org,
+        found[0].namespace,
+        found,
+        details,
+        admin=viewer.admin,
+        platform_admin=authz.is_platform_admin(current_auth()),
+        op=op,
+        rows=rows,
+    )
+    for src, entry in zip(found, entries, strict=True):
+        entry.unread = answered.get(src.name)
 
 
 async def _fill_coverage(
@@ -1604,7 +1635,28 @@ async def handle_knowledge_source_inspect(
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         await _fill_inspected_coverage(src, output, detail, read=read, details=details)
+        await _fill_inspected_unread(src, output, detail, viewer, read=read)
         return output
+
+
+async def _fill_inspected_unread(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    detail: dict[str, Any],
+    viewer: _WorkerViewer,
+    *,
+    read: bool,
+) -> None:
+    """Inspect's `unread` of `src`, with its sampled items, from the sync-state `detail`
+    the handler read (`read`); a namespace row it did not read is read here, only for an
+    administrator of the namespace whose summary that row holds."""
+    if not read and not listing_in_mirror(src) and await viewer.admin(src):
+        with sequential_reads():
+            unread = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+        detail = _state_detail(unread.get(src.name))
+    await _fill_unread(
+        [src], [output], {src.name: detail}, viewer, op="knowledge.source.inspect", rows=True
+    )
 
 
 async def _fill_inspected_coverage(
@@ -4008,6 +4060,7 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
     await catalog_store.delete_namespaces(org, namespaces)
+    await unread_store.delete_namespaces(org, namespaces)
     return retired
 
 
@@ -4021,6 +4074,7 @@ async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
     await catalog_store.delete_namespaces(org, namespaces)
+    await unread_store.delete_namespaces(org, namespaces)
     return retired
 
 

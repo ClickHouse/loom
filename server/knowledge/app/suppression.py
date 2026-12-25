@@ -117,6 +117,15 @@ class Suppressor:
         erased = [self.entries[i] for i in self.by_added.get(at, ())]
         return await _held_off_loop(self.org, erased, at, title, text)
 
+    async def holders(self, address: str, title: str, text: str) -> tuple[SuppressionEntry, ...]:
+        """Every entry that keeps this version of the document at `address` out
+        (`keep_out.holders`), read as `kept_out_by` reads, in a worker thread."""
+        at = address_sha256(address)
+        erased = [self.entries[i] for i in self.by_added.get(at, ())]
+        if not erased:
+            return ()
+        return await asyncio.to_thread(keep_out.holders, self.org, erased, at, title, text)
+
     def _keyed(self, keys: Iterable[str]) -> set[int]:
         found: set[int] = set()
         for k in keys:

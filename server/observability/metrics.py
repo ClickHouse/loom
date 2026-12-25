@@ -98,6 +98,7 @@ _access_stale_sources: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_pass_records: Any = None
+_source_unread_items: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _source_fields_dropped: Any = None
@@ -563,7 +564,7 @@ def _init_access_instruments(meter: Any) -> None:
 def _init_catalog_instruments(meter: Any) -> None:
     """The instruments of the source card lint, the catalogue's reads and its clocks."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
-    global _source_pass_records
+    global _source_pass_records, _source_unread_items
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -579,6 +580,12 @@ def _init_catalog_instruments(meter: Any) -> None:
         name="loom.source.pass_records",
         description="Records of document source passes, by result (written, waiting while "
         "a replica runs an older build, or failed)",
+        unit="1",
+    )
+    _source_unread_items = meter.create_counter(
+        name="loom.source.unread_items",
+        description="Items the complete full listings of document sources saw and did not "
+        "read, by reason, added once a listing is recorded",
         unit="1",
     )
     _source_qualification = meter.create_counter(
@@ -2331,6 +2338,19 @@ def record_source_pass_records(result: str, count: int) -> None:
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_unread(counts: Mapping[str, int]) -> None:
+    """Add the items one recorded listing did not read, by reason. No org, namespace or
+    source. Never raises."""
+    try:
+        if _source_unread_items is not None:
+            for reason, n in counts.items():
+                if n > 0:
+                    _source_unread_items.add(n, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
