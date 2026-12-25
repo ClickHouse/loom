@@ -1520,7 +1520,7 @@ function ConflictsPanel() {
   const readsOut = useRef(new Set<Set<string>>());
   // A third memory can still name a peer the decision made active. Its
   // unchanged reference is not evidence that the peer was flagged again.
-  const earlierLinks = useRef(new Map<string, ConflictVersions>());
+  const earlierLinks = useRef(new Map<string, { links: ConflictVersions; settled?: ConflictRevision }>());
   const rememberDecisions = (history: ConflictDecision[] | undefined, after: number) => {
     for (const decision of history ?? []) {
       if (decision.sequence <= after) continue;
@@ -1528,7 +1528,7 @@ function ConflictsPanel() {
         if (laterRevision(version, decidedAt.current.get(key))) decidedAt.current.set(key, version);
       }
       for (const [key, links] of decision.unseen ?? []) {
-        earlierLinks.current.set(key, links);
+        earlierLinks.current.set(key, { links, settled: decision.resolved?.get(key) });
         for (const out of readsOut.current) out.add(key);
       }
     }
@@ -1550,20 +1550,20 @@ function ConflictsPanel() {
     const open = [...candidates.values()].filter((row) => {
       if (!undecided(row)) return false;
       const key = decisionKey(row.memory_id);
-      const links = previous.get(key);
-      if (!links) return true;
+      const earlier = previous.get(key);
+      if (!earlier) return true;
       const fresh = row.conflict_with.some((id) => {
         const other = partners.get(id);
-        return other?.conflict_with.includes(row.memory_id) && id !== row.memory_id && newer(other, links);
+        return other?.conflict_with.includes(row.memory_id) && id !== row.memory_id && newer(other, earlier.links);
       });
       if (!fresh && more) {
         waiting.set(row.memory_id, row);
         return false;
       }
-      // A restatement has no reciprocal peer. Its exact revision can
-      // establish that it was flagged after the decision on the old pair.
+      // A restatement has no reciprocal peer. Compare it with this decision's
+      // receipt. An unseen peer has no visible text to break a rounded tie.
       if (!fresh) {
-        if (!row.version_text || decidedAt.current.get(key)?.exact === undefined) return false;
+        if (!earlier.settled || !laterRevision(revision(row), earlier.settled)) return false;
         recheckFlags = true;
       }
       previous.delete(key);
