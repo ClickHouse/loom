@@ -109,7 +109,7 @@ from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.labels import Pair
 from server.memory.domain.past_time import Verdict
-from server.memory.domain.provenance import fenced_class
+from server.memory.domain.provenance import chunk_class, fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
@@ -126,6 +126,7 @@ from server.memory.store.delete_checks import (
 from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
+from server.memory.store.lookups import with_parent_classes
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -337,7 +338,9 @@ def chunk_parent_key(memory_key: str) -> str:
 async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     """Resolve a `chunk:{session_id}:{chunk_index}` key from
     loom.memory_chunks, plus chunk_index ±1 neighbors, stitched into the
-    `value` field so callers get a coherent passage."""
+    `value` field so callers get a coherent passage. The passage names the class of
+    the strictest of its chunks (`provenance.chunk_class`), from their traces and their
+    parents' classes (`with_parent_classes`)."""
     # `chunk:<session_id>:<chunk_index>` — the session id may itself carry colons
     # (`memory.set:<memory_key>`), so the index is the last field, not the third.
     session_id, idx = split_chunk_key(input.memory_key)
@@ -369,7 +372,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     ch = get_client()
     rows = await ch.query_all(
         f"""
-        SELECT chunk_index, content, parent_memory_key, embedding_dim
+        SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
           AND {in_label}
@@ -408,6 +411,10 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         )
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
+    # The passage is built from several chunks: it takes the strictest of their classes.
+    copied = chunk_class(
+        *await with_parent_classes(rows, org=input.org, namespace=input.namespace, ch=ch)
+    )
 
     return MemoryGetOutput(
         found=True,
@@ -424,6 +431,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         pinned=False,
         tags=[],
         entities=[],
+        source_class=copied,
     )
 
 

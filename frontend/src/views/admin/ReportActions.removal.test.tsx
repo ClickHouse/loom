@@ -83,6 +83,7 @@ const request = (over: Partial<ReportDetail> = {}): ReportDetail => ({
   state: "open",
   target_kind: "document",
   target_key: ADDRESS,
+  target_discussion: "meeting",
   target_version_text: "0",
   reporter: "ana@example.com",
   assignee: "",
@@ -198,10 +199,10 @@ describe("a removal request opened by an administrator", () => {
     expect(buttons(dialog)).toEqual([
       "Take",
       "Link a related report",
-      "Start a speaker preview",
+      "Preview their words and items in team",
       "Exclude from its source…",
       "Decline…",
-      "Done by a speaker erasure…",
+      "Done by an erasure of their words and items in team…",
     ]);
     expect(dialog.textContent).not.toMatch(/Keep out/i);
     expect(within(dialog).getByText("remove this meeting")).toBeInTheDocument();
@@ -307,8 +308,10 @@ describe("a removal request opened by an administrator", () => {
       });
     vi.mocked(updateReport).mockResolvedValue({ report_id: "rep-1", state: "taken", version: 5 });
     const dialog = await open({ remove_what: "my_words" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Done by a speaker erasure…" }));
-    const picker = await within(dialog).findByRole("radiogroup", { name: "Speaker erasure" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Done by an erasure of their words and items in team…" }),
+    );
+    const picker = await within(dialog).findByRole("radiogroup", { name: "Erasure of a person's words and items" });
     // This namespace's speaker erasures, newest first, read past the page that held none.
     expect(vi.mocked(listErasures).mock.calls.map(([, opts]) => opts?.cursor)).toEqual([undefined, "c1"]);
     expect(
@@ -349,20 +352,22 @@ describe("a removal request opened by an administrator", () => {
       return { rows: [elsewhere(calls)], next_cursor: `c${calls}` };
     });
     const dialog = await open({ remove_what: "my_words" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Done by a speaker erasure…" }));
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Done by an erasure of their words and items in team…" }),
+    );
     expect(
       await within(dialog).findByText(
         "Only the organization's 1,000 newest erasures were read; an older one is not listed.",
       ),
     ).toBeInTheDocument();
     expect(listErasures).toHaveBeenCalledTimes(10);
-    expect(within(dialog).queryByText("No speaker erasure covers this namespace.")).toBeNull();
+    expect(within(dialog).queryByText("No erasure of a person's words and items covers this namespace.")).toBeNull();
   });
 
   // Fails when the email rides the address, or the page is not told which request it answers.
   it("starts a speaker preview prefilled from the store, not the address", async () => {
     const dialog = await open({ remove_what: "my_words" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Start a speaker preview" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview their words and items in team" }));
     expect(useStore.getState().speakerErasureStart).toEqual({
       namespace: "team",
       emails: ["ana@acme.com"],
@@ -378,7 +383,7 @@ describe("a removal request opened by an administrator", () => {
   it("says when the requester has no verified email", async () => {
     const dialog = await open({ requester_email: "" });
     expect(within(dialog).getByText(NO_EMAIL)).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Start a speaker preview" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview their words and items in team" }));
     expect(useStore.getState().speakerErasureStart?.emails).toEqual([]);
   });
 
@@ -411,7 +416,7 @@ describe("a removal request opened by its requester", () => {
       requester_email: "",
       resolution_action: { kind: "deleted_for_good", ref: "" },
     });
-    expect(within(dialog).queryByRole("button", { name: "Start a speaker preview" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Preview their words and items in team" })).toBeNull();
     expect(
       within(dialog).getByText("This meeting is being removed from Loom (started Dec 3, 2026)."),
     ).toBeInTheDocument();

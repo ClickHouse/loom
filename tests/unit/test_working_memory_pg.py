@@ -661,7 +661,9 @@ async def test_an_export_counts_the_blocks_it_leaves_behind_in_postgres(
 
     ch = Counts()
     left = await instance_export._left_behind(ch, ["o"], {"o": ["n"]})
-    assert "loom.working_memory" not in ch.sql[-1]
+    # The count statement; the skills' acts are read apart (`_SKILL_ACTS`).
+    (legs,) = [s for s in ch.sql if "UNION ALL" in s]
+    assert "loom.working_memory" not in legs
     assert ("loom.working_memory", ["o"], ["o/n", "o/"]) in asked
     assert [(r["kind"], r["n"]) for r in left["rows"]] == [
         ("conversations", 1),

@@ -268,6 +268,7 @@ pythonpath = ["extractor"]
 strict_markers = true
 markers = [
   "slow: takes more than a few seconds; runs in the integration job, never in unit",
+  "bench: runs a bench harness end to end on containers and a server it starts itself; skips unless LOOM_BENCH_STACKS=1, and under tests/integration also needs LOOM_CH_HOST, which it does not use",
   "lite_differs(reason): needs what Loom Lite does not have by design; skips under the Lite harness (tests/integration/_lite_server.py)",
   "destructive: stops merges, drops or rewrites shared objects; needs a disposable ClickHouse",
   "provider: calls a real LLM or embedding provider; skips without its key",

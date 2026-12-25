@@ -14,6 +14,11 @@ I3 no cross-org read: every result carries only its reader's org's sentinels.
 R the stores agree: every Postgres head is in ClickHouse at its version on every replica.
 Under ClickHouse-only, with one store: every replica holds replica 1's rows of what the
 workload wrote.
+
+At a hosted rung the oracle reads less (`judge_rung`): I1 reads back the seeded keys and the
+keys written within a minute of a fault (`rung_writes`) and the Postgres heads of those it
+does not find, the store scan reads only the erasures' scopes, and R compares each store's
+count and sum per partition, reading keys only where they differ.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
@@ -297,6 +302,11 @@ class Snapshot:
     # Scope type -> the tables census.census_tables names for it.
     census: dict[str, list[str]] = field(default_factory=dict)
     markers: int = 0
+    # At a hosted rung, the partitions whose sums differed, which R read key by key.
+    keyed: list[str] = field(default_factory=list)
+    # At a hosted rung, the Postgres heads read by key of the judged keys the readback did
+    # not find (`unfound`); a key with no row has none.
+    key_heads: dict[Ident, tuple[str, int, bool]] = field(default_factory=dict)
 
 
 @dataclass
@@ -819,6 +829,69 @@ def stale_term_writes(released: Sequence[Released], report: Report) -> None:
         m = _ROWS.match(r.outcome)
         if (m and int(m.group(1)) > 0) or r.outcome in ("t", "true"):
             report.add("F6", r.text[:120], f"a stale term's fenced statement wrote: {r.outcome}")
+
+
+# I1 at a hosted rung reads back the keys written this close to a fault's start or heal.
+NEAR_FAULT_S = 60.0
+
+
+def rung_writes(
+    writes: Sequence[Write], seeded_until: float, marks: Sequence[float]
+) -> list[Write]:
+    """The writes I1 judges at a hosted rung: every write of a key or document the preload
+    seeded (sent by `seeded_until`) or a write acknowledged within NEAR_FAULT_S of a fault's
+    start or heal wrote, and every write of a key their content went to. Turns are left to
+    the local rung, whose store scan reads every row."""
+    keys: set[Ident] = set()
+    docs: set[tuple[str, str, str]] = set()
+    for w in writes:
+        near = w.acknowledged() and any(abs(w.answered - t) <= NEAR_FAULT_S for t in marks)
+        if not (w.sent <= seeded_until or near):
+            continue
+        if w.op in MEMORY_WRITES:
+            keys.add(w.ident())
+            keys.update(
+                w.ident(k) for k in (w.merged_into, w.keeper, w.duplicate_of, *w.peers) if k
+            )
+        elif w.op in ("knowledge.upsert", "meeting"):
+            docs.add((w.org, w.namespace, w.key))
+    return [
+        w
+        for w in writes
+        if (w.op in MEMORY_WRITES and w.ident() in keys)
+        or (w.op in ("knowledge.upsert", "meeting") and (w.org, w.namespace, w.key) in docs)
+    ]
+
+
+def unfound(judged: Sequence[Write], readback: Mapping[Ident, ReadBack]) -> list[Ident]:
+    """The memory keys of `judged` that memory.bulk_get did not find: the keys whose
+    Postgres heads I1 reads, to tell a tombstone from a lost write."""
+    keys = {w.ident() for w in judged if w.op in MEMORY_WRITES}
+    return sorted(k for k in keys if not readback.get(k, ReadBack(found=False)).found)
+
+
+def judge_rung(
+    writes: Sequence[Write],
+    judged: Sequence[Write],
+    reads: Sequence[Read],
+    erasures: Sequence[Erasure],
+    readback: Mapping[Ident, ReadBack],
+    docs: Mapping[tuple[str, str, str], ReadBack],
+    snapshot: Snapshot,
+) -> Report:
+    """Every check at a hosted rung: I1 over `judged` (rung_writes), the reads during faults
+    and I2 over the whole ledger, and R over the partitions whose sums differed. No org is
+    deleted at a rung."""
+    report = Report()
+    # The snapshot's Postgres heads cover only the partitions whose sums differ, so I1 takes
+    # the heads read by key of the keys the readback did not find.
+    by_key = replace(snapshot, pg_heads=snapshot.key_heads)
+    invariant_1(judged, readback, docs, by_key, erasures, set(), report)
+    during_reads(reads, writes, erasures, report)
+    invariant_2(writes, erasures, snapshot, set(), report)
+    reconcile(snapshot, {w.ident() for w in writes if w.op in MEMORY_WRITES}, report)
+    report.notes += [f"read by key: {p}" for p in snapshot.keyed]
+    return report
 
 
 def judge(
