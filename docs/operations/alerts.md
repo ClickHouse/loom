@@ -360,8 +360,12 @@ later change of a departed person's SCIM user such as a new userName or email li
 starts the count again. With more than 10,000 deactivated users, one read keeps the most
 recent departures and leaves out those who left longest ago, so the gauge is a floor:
 the pass's `owners_capped_orgs` (`/v1/admin/workers.status`) counts the orgs it is one
-for, and the alert fires only on the decisions of the people the read kept. Nothing is
-lost while the alert fires: the decisions keep being served, with their old owner.
+for, and the alert fires only on the decisions of the people the read kept. A pass that
+runs out of time before every org is read counts the orgs it left in
+`owners_unread_orgs`, publishes the count of the orgs it read when above 0, also a floor,
+and the next pass reads on from there. No decision records its owner's person keys yet, so
+until decisions carry them the alert stays quiet. Nothing is lost while the alert fires:
+the decisions keep being served, with their old owner.
 
 First steps:
 

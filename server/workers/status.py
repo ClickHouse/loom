@@ -154,6 +154,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "namespaces",
             "review_records_backfilled",
             "owners_capped_orgs",
+            "owners_unread_orgs",
         }
     ),
     "doc_decision_links": frozenset(

@@ -342,8 +342,8 @@ the least recently used are resolved again at their org's next refresh, and
 `decision:owner:<key>` tags hold, never by a name. A decision is open while its row
 is served (not deleted, superseded, rejected or expired) and carries no
 `decision:outcome-known` tag, whatever its date and whether a person confirmed it:
-`decision_owners.open_owned_sql()`, the one predicate of an open decision an owner
-holds.
+`open_owned_sql()` in `server/memory/store/decision_owners.py`, the one predicate of an
+open decision an owner holds.
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -374,13 +374,18 @@ holds.
   the 20 with the most first, and the worklist names them too. Like every org-wide read,
   it reads no derived shadow, so it counts each namespace's own rows. No org's count
   starts past 95% of the pass's deadline, so a pass whose ring stopped at its 80% share
-  still counts them. A read that fails is noted on the pass and, like a pass past 95% of
-  its deadline before every org is read, publishes nothing, so the gauge goes quiet an
-  hour after its last whole count. A directory read past the 10,000 people it takes keeps
-  the most recent departures and so leaves out those who left longest ago. That size
-  lasts and no operator clears it, so it is not noted, which would fail every pass: the
-  gauge adds the org's count as a floor, and the pass's `owners_capped_orgs` counts such
-  orgs. `LoomDecisionOwnersInactive` fires when the gauge stays above 0 for an hour.
+  still counts them, and each pass starts at the org after the last one the pass before
+  read (the cursor's `owners_after`), so every org is read in turn. A pass past 95% of
+  its deadline before every org is read counts the orgs it left in the pass's
+  `owners_unread_orgs` and publishes the sum of the orgs it read when that is above 0, a
+  floor, as the alert asks only whether any decision waits; a sum of 0 would claim the
+  orgs left hold none, so it publishes nothing. A read that fails is noted on the pass
+  and publishes nothing. The gauge goes quiet an hour after the last count published. A
+  directory read past the 10,000 people it takes keeps the most recent departures and so
+  leaves out those who left longest ago. That size lasts and no operator clears it, so it
+  is not noted, which would fail every pass: the gauge adds the org's count as a floor,
+  and the pass's `owners_capped_orgs` counts such orgs. `LoomDecisionOwnersInactive`
+  fires when the gauge stays above 0 for an hour.
 
 A writer reviews each decision with `decision.review`, which reads it by the entry's
 `ref` (`loom review show`). A decision stops counting once its own row's newest version
