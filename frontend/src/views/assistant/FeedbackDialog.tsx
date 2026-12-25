@@ -9,7 +9,9 @@ import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { fieldError } from "../../components/ui/fieldError";
 import { docsUrl } from "../../lib/docsLinks";
+import { fmtCount, fmtInt } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
+import { stewardName } from "../../lib/stewardship";
 import type { Turn } from "./conversations";
 
 /** What a send told the dialog: stored, failed (the thumbs said why), or refused for the
@@ -30,27 +32,27 @@ const TO_ADMINS = "A note goes to this namespace's admins, with your name.";
 /** The owner line's read gives up after this long; Send never waits for it. */
 const OWNER_READ_MS = 1500;
 
-const fmt = (n: number) => n.toLocaleString("en-US");
-const characters = (n: number) => `${fmt(n)} ${n === 1 ? "character" : "characters"}`;
+const characters = (n: number) => fmtCount(n, "character");
 
 /** A note's length as the server counts it: code points, not UTF-16 units. */
 const charCount = (s: string) => Array.from(s).length;
 
-const display = (account: string) => (account.startsWith("group:") ? `group ${account.slice(6)}` : account);
-
 /** Who maintains what the answer rests on: the cited document's responsible account (its
- *  steward while it has no problem), else the namespace's steward; "" for nobody, and when
- *  a read fails or gives up. */
+ *  steward while it has no problem), read in the namespace the answer found it in, else the
+ *  home namespace's steward; "" for nobody, and when a read fails or gives up. */
 async function maintainer(
-  scope: { org: string; namespace: string },
-  docRef: string,
+  home: { org: string; namespace: string },
+  doc: { namespace: string; uri: string } | null,
   signal: AbortSignal,
 ): Promise<string> {
   try {
-    const item = docRef ? (await getStewardship(scope, { kind: "document", uri: docRef }, { signal })).item : null;
+    const read = doc
+      ? await getStewardship({ ...home, namespace: doc.namespace }, { kind: "document", uri: doc.uri }, { signal })
+      : null;
+    const item = read?.item;
     const who = item ? item.responsible || (item.problem ? "" : item.steward) : "";
     if (who) return who;
-    const ns = await getStewardship(scope, { kind: "namespace" }, { signal });
+    const ns = await getStewardship(home, { kind: "namespace" }, { signal });
     return (ns.found && !ns.item?.problem && ns.item?.steward) || "";
   } catch {
     return "";
@@ -95,13 +97,17 @@ export function FeedbackDialog({
   const [bound, setBound] = useState(noteChars);
   const [sending, setSending] = useState<"send" | "remove" | null>(null);
   const [who, setWho] = useState("");
-  const docRef = turn.citations?.find((c) => c.kind === "doc" && c.verified && c.ref)?.ref ?? "";
+  const cited = turn.citations?.find((c) => c.kind === "doc" && c.verified && c.ref);
+  const docRef = cited?.ref ?? "";
+  // An answer can read several namespaces: the document's stewardship is read in its own.
+  const docNamespace = cited?.namespace || namespace;
 
   // Read once as the dialog opens; closing it stops the read.
   useEffect(() => {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), OWNER_READ_MS);
-    void maintainer({ org, namespace }, docRef, ctl.signal).then((found) => {
+    const doc = docRef ? { namespace: docNamespace, uri: docRef } : null;
+    void maintainer({ org, namespace }, doc, ctl.signal).then((found) => {
       clearTimeout(timer);
       if (!ctl.signal.aborted) setWho(found);
     });
@@ -109,7 +115,7 @@ export function FeedbackDialog({
       clearTimeout(timer);
       ctl.abort();
     };
-  }, [org, namespace, docRef]);
+  }, [org, namespace, docRef, docNamespace]);
 
   const text = note.trim();
   const length = charCount(text);
@@ -119,7 +125,7 @@ export function FeedbackDialog({
     noteError ?? (choice || length > 0 ? null : bound === 0 ? "Choose a label." : "Choose a label or write a note.");
   // Said from 90 percent of the bound, so a screen reader hears it near the limit only.
   const near = bound > 0 && length >= bound * 0.9;
-  const owner = [who && `Maintained by ${display(who)}.`, noteChars > 0 && TO_ADMINS].filter(Boolean).join(" ");
+  const owner = [who && `Maintained by ${stewardName(who)}.`, bound > 0 && TO_ADMINS].filter(Boolean).join(" ");
 
   const act = async (what: "send" | "remove", action: () => Promise<unknown>) => {
     setSending(what);
@@ -166,7 +172,7 @@ export function FeedbackDialog({
             {bound > 0 && (
               <>
                 <p className={`mt-1 text-xs tabular-nums ${over ? "text-danger" : "text-text-muted"}`}>
-                  {`${fmt(length)} / ${fmt(bound)}${over ? `, ${fmt(length - bound)} over` : ""}`}
+                  {`${fmtInt(length)} / ${fmtInt(bound)}${over ? `, ${fmtInt(length - bound)} over` : ""}`}
                 </p>
                 <p className="sr-only" aria-live="polite">
                   {near ? (over ? `${characters(length - bound)} over` : `${characters(bound - length)} left`) : ""}

@@ -3429,8 +3429,8 @@ nothing is chosen. Closing the dialog sends nothing, so `unsure` stays. Pressing
 pressed thumbs-up withdraws your label. Pressing the pressed thumbs-down sends nothing and
 opens the dialog again with your choice selected: **Send** replaces your earlier label and
 note, and **Remove my label** withdraws it. While a label is saved both thumbs read
-"Saving…". Whatever keeps Ask AI from asking a question leaves the thumbs as they are: a
-label names the answer's run.
+"Saving…". While chat is set up, whatever keeps Ask AI from asking a question leaves the
+thumbs as they are: a label names the answer's run.
 
 A note goes to the namespace's admins with your name, whatever you chose: it waits as an
 answer report under Review queue → Reports → Answers, and only an admin who reads every
@@ -3438,13 +3438,16 @@ namespace the answer read sees it
 ([answer reports](../architecture/assistant.md#review-drafts-and-answer-reports)).
 **Wrong** also opens a review draft on each item the answer cited that you read, and
 "Sent." says how many. The dialog names the account that maintains the first document the
-answer cited, or the namespace's steward, when one is set. A note longer than the server
+answer cited that Loom verified, in the namespace the answer read it from, or the
+namespace's steward, when one is set. A note longer than the server
 takes now is said on the note field, which keeps the text, and **Send** waits until it
 fits. An answer the server no longer holds says "This answer can't take feedback."; any
 other failure says "Not recorded:" with the server's words and the request id. Your label
 is kept with the conversation in this browser, so a reload shows the pressed thumb; the
 note is not. An answer whose record the server did not keep, or from a server that records
 none, shows no thumbs ([answer feedback](../architecture/assistant.md#answer-feedback)).
+Nor does a conversation History opens while chat is not set up: it is read-only and keeps
+no label.
 
 ### A page's address and its namespace
 

@@ -1,6 +1,7 @@
 // The thumbs under an Ask AI answer and the feedback dialog a thumbs-down opens. A label is
 // `POST /v1/assistant.feedback.submit` with the answer's run id (`run_id` in the stream's
-// `loom.done` completion); the dialog's owner line reads `stewardship.get`.
+// `loom.done` completion); the dialog's owner line reads `stewardship.get`. Ask again
+// streams a new answer from `/v1/assistant/chat/completions`.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +13,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toastErrorLine: vi.fn(),
 }));
 
-import type { Completion } from "../../api/assistantChat";
+import { CHAT_PATH, type Completion } from "../../api/assistantChat";
 import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
@@ -22,6 +23,7 @@ import { resetChat, useChat } from "./chatStore";
 import { adoptEpoch, readConversation, type Turn } from "./conversations";
 
 const RUN = `assistant-${"0".repeat(32)}`;
+const enc = new TextEncoder();
 const alice = { subject: "alice", org: "acme", scope: "-", user: "-" };
 const HELP = "https://loom.clickhouse.com/docs/features/dashboard#answer-feedback";
 const TO_ADMINS = "A note goes to this namespace's admins, with your name.";
@@ -63,10 +65,13 @@ let submits: Submit[] = [];
 let answers: Array<() => Response | Promise<Response>> = [];
 let steward: (target: Record<string, unknown>, signal?: AbortSignal) => Response | Promise<Response> = () =>
   json({ found: false });
+/** The answers Ask again streams, in order. */
+let chats: Array<() => Response> = [];
 
 beforeEach(() => {
   submits = [];
   answers = [];
+  chats = [];
   steward = () => json({ found: false });
   localStorage.setItem("loom_token_v1", "session-token");
   adoptEpoch(null);
@@ -77,6 +82,8 @@ beforeEach(() => {
     vi.fn(async (url: string, init: RequestInit) => {
       const { consumer: _every, ...body } = JSON.parse(String(init.body));
       if (url === "/v1/stewardship.get") return steward(body, init.signal ?? undefined);
+      const chat = url === CHAT_PATH ? chats.shift() : undefined;
+      if (chat) return chat();
       if (url !== "/v1/assistant.feedback.submit") throw new Error(`unexpected ${url}`);
       submits.push(body);
       return (answers.shift() ?? stored(body.label))();
@@ -85,6 +92,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.mocked(toast).mockClear();
   vi.mocked(toastError).mockClear();
@@ -159,6 +167,57 @@ describe("the thumbs", () => {
     await act(async () => answer(stored("correct")()));
     await waitFor(() => expect(up()).not.toHaveAttribute("aria-disabled"));
     expect(up()).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keep a label sent before Ask again off the new answer, whose run is another", async () => {
+    const RUN2 = `assistant-${"2".repeat(32)}`;
+    let answer!: (r: Response) => void;
+    answers.push(() => new Promise<Response>((resolve) => (answer = resolve)));
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    chats.push(
+      () =>
+        new Response(new ReadableStream<Uint8Array>({ start: (c) => void (stream = c) }), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+    );
+    show();
+    const user = userEvent.setup();
+    await user.click(up());
+    await user.click(screen.getByRole("button", { name: "Ask again, answer 1" }));
+    await waitFor(() => expect(turnOf().state).toBe("answering"));
+    await act(async () => answer(stored("correct")()));
+    expect(turnOf()).not.toHaveProperty("feedback");
+
+    const event = (o: object) => stream.enqueue(enc.encode(`data: ${JSON.stringify(o)}\n\n`));
+    await act(async () => {
+      event({ choices: [{ delta: { content: "On Thursdays." } }] });
+      event({ object: "loom.citations", id: RUN2, choices: [], citations: [], support: "none" });
+      event({
+        object: "loom.done",
+        id: RUN2,
+        completion: { run_id: RUN2, duration_ms: 900, feedback_recorded: true, feedback_note_chars: 500 },
+      });
+      stream.enqueue(enc.encode("data: [DONE]\n\n"));
+      stream.close();
+    });
+    await waitFor(() => expect(turnOf().state).toBe("done"));
+    expect(turnOf().completion?.runId).toBe(RUN2);
+    expect(turnOf()).not.toHaveProperty("feedback");
+    expect(up()).toHaveAttribute("aria-pressed", "false");
+    expect(down()).toHaveAttribute("aria-pressed", "false");
+    expect(submits).toEqual([{ org: "acme", run_id: RUN, label: "correct" }]);
+  });
+
+  it("show none on a conversation opened while chat is not set up, which keeps no label", () => {
+    window.__LOOM_ASSISTANT = false;
+    try {
+      show();
+      expect(screen.getByRole("button", { name: "Copy answer 1" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^(Good|Bad) answer/ })).toBeNull();
+    } finally {
+      window.__LOOM_ASSISTANT = undefined;
+    }
   });
 
   it("leave no axe violation on the answer's row", async () => {
@@ -350,12 +409,15 @@ describe("the note", () => {
     show();
     const user = await thumbsDown();
     answers.push(refusal(422, { code: "VALIDATION_FAILED", message: "too long", reason: "note_too_long", limit: 0 }));
+    expect(await screen.findByText(TO_ADMINS)).toBeInTheDocument();
     await user.type(note(), "Thursday.");
     await user.click(send());
     const words = "This server no longer takes notes. Clear the note and send your label.";
     await waitFor(() => expect(note()).toHaveAccessibleDescription(words));
     expect(screen.queryByText(/ \/ /)).toBeNull();
     expect(screen.queryByText(/at most 0/)).toBeNull();
+    // No note can be sent now, so the dialog no longer says where one goes.
+    expect(screen.queryByText(TO_ADMINS, { exact: false })).toBeNull();
     expect(send()).toHaveAccessibleDescription(words);
     await user.clear(note());
     expect(send()).toHaveAccessibleDescription("Choose a label.");
@@ -434,16 +496,62 @@ describe("the owner line", () => {
     expect(await screen.findByText(`Maintained by ada@example.com. ${TO_ADMINS}`)).toBeInTheDocument();
   });
 
-  it("says only where a note goes when the read fails or is slow, and never holds Send", async () => {
+  it("reads a document cited from another namespace in that namespace", async () => {
+    const reads: Array<Record<string, unknown>> = [];
+    steward = (target) => {
+      reads.push(target);
+      if (target.target_kind === "namespace") return json({ found: false });
+      // The home namespace holds a document at the same address, maintained by someone else.
+      const account = target.namespace === "ops" ? "ada@example.com" : "bob@example.com";
+      return json({
+        found: true,
+        item: { target_kind: "document", target_key: target.target_key, responsible: account },
+      });
+    };
+    show([
+      done({
+        citations: [
+          {
+            kind: "doc",
+            text: "[doc:y]",
+            verified: true,
+            reason: "",
+            ref: "https://example.com/runbook",
+            namespace: "ops",
+          },
+        ],
+      }),
+    ]);
+    await thumbsDown();
+    expect(await screen.findByText(`Maintained by ada@example.com. ${TO_ADMINS}`)).toBeInTheDocument();
+    expect(reads).toEqual([
+      { org: "acme", namespace: "ops", target_kind: "document", target_key: "https://example.com/runbook" },
+    ]);
+  });
+
+  it("names a steward an erasure removed as a removed account", async () => {
+    steward = (target) =>
+      json(
+        target.target_kind === "namespace"
+          ? { found: true, item: { target_kind: "namespace", target_key: "", steward: "<erased>" } }
+          : { found: false },
+      );
+    show();
+    await thumbsDown();
+    expect(await screen.findByText(`Maintained by a removed account. ${TO_ADMINS}`)).toBeInTheDocument();
+  });
+
+  it("says only where a note goes when the read fails, and never holds Send", async () => {
     steward = () => json({ detail: { code: "INTERNAL_ERROR", message: "boom" } }, 500);
     show();
     const user = await thumbsDown();
     expect(await screen.findByText(TO_ADMINS)).toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: "Wrong" }));
     expect(send()).not.toHaveAttribute("aria-disabled");
-    cleanup();
+  });
 
-    // A read that never answers gives up after a second and a half.
+  it("gives up a read that never answers after a second and a half", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     let aborted = false;
     steward = (_target, signal) =>
       new Promise<Response>((_, reject) =>
@@ -455,7 +563,8 @@ describe("the owner line", () => {
     show();
     await thumbsDown();
     expect(screen.getByText(TO_ADMINS)).toBeInTheDocument();
-    await waitFor(() => expect(aborted).toBe(true), { timeout: 3000 });
+    act(() => vi.advanceTimersByTime(1500));
+    expect(aborted).toBe(true);
     expect(screen.getByText(TO_ADMINS)).toBeInTheDocument();
   });
 });

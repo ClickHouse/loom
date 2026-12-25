@@ -958,16 +958,17 @@ export function saveOnHide(): void {
   if (useChat.getState().turns.length > 0) save();
 }
 
-/** The person's label of an answer, stored by the server, kept on its turn (null: withdrawn)
- *  and saved, so a reload and another tab show the pressed thumb (the newer copy of a turn
- *  wins a merge). The note sent with it is never kept. A turn no longer shown changes
- *  nothing. */
-export function setFeedback(turnId: string, label: AnswerLabel | null): void {
+/** The person's label of the answer whose run is `runId`, stored by the server, kept on its
+ *  turn (null: withdrawn) and saved, so a reload and another tab show the pressed thumb (the
+ *  newer copy of a turn wins a merge). The note sent with it is never kept. Matched by run,
+ *  not by turn: a turn asked again keeps its id, and a label sent before is not its new
+ *  answer's. An answer no longer shown changes nothing. */
+export function setFeedback(runId: string, label: AnswerLabel | null): void {
   const { turns } = useChat.getState();
-  if (!turns.some((t) => t.id === turnId)) return;
+  if (!turns.some((t) => t.completion?.runId === runId)) return;
   useChat.setState({
     turns: turns.map((t) => {
-      if (t.id !== turnId) return t;
+      if (t.completion?.runId !== runId) return t;
       const { feedback: _before, ...rest } = t;
       return { ...rest, ...(label ? { feedback: label } : {}), at: Date.now() };
     }),

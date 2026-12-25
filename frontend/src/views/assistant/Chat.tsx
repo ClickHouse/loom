@@ -12,6 +12,7 @@ import { chatOff, useDock } from "../../lib/assistantDock";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { fmtDuration } from "../../lib/duration";
 import { ApiError } from "../../lib/errors";
+import { fmtCount } from "../../lib/format";
 import { useStore } from "../../lib/state";
 import { usd } from "../../lib/usd";
 import { ANSWER_READ_HOME_ONLY, ANSWER_SET_UNREAD, homeKind } from "../../lib/answerSetWords";
@@ -147,10 +148,11 @@ interface LabelledRun {
 
 /** The run of an answer that takes a label: one that ended, whose run the server says it
  *  recorded. A turn from a server that predates labels, or whose record was not kept, has
- *  none, so no thumb is offered that can only fail. */
+ *  none, so no thumb is offered that can only fail. With the chat off a conversation is
+ *  read-only and keeps no label, so none is offered there either. */
 function labelledRun(turn: Turn): LabelledRun | null {
   const c = turn.completion;
-  return turn.state === "done" && c?.runId && c.feedbackRecorded === true
+  return !chatOff() && turn.state === "done" && c?.runId && c.feedbackRecorded === true
     ? { runId: c.runId, noteChars: c.feedbackNoteChars ?? 0 }
     : null;
 }
@@ -175,7 +177,7 @@ function failFeedback(e: unknown): void {
 /** What a stored label says, with how many cited items a Wrong flagged for review. */
 function sentWords(label: AnswerLabel | "retracted", drafts: number): string {
   if (label === "retracted") return "Label removed.";
-  return drafts > 0 ? `Sent. ${drafts} cited ${drafts === 1 ? "item" : "items"} flagged for review.` : "Sent.";
+  return drafts > 0 ? `Sent. ${fmtCount(drafts, "cited item")} flagged for review.` : "Sent.";
 }
 
 /** The thumbs under an answer that takes a label. A thumbs-up stores `correct`; a
@@ -205,7 +207,7 @@ function AnswerThumbs({
     setBusy(true);
     try {
       const out = await submitAnswerFeedback({ org, run_id: run.runId, label, ...(note ? { note } : {}) });
-      setFeedback(turn.id, label === "retracted" ? null : label);
+      setFeedback(run.runId, label === "retracted" ? null : label);
       // A thumb pressed with no note says it was stored by staying pressed.
       if (note || (label !== "correct" && label !== "unsure")) toast(sentWords(label, out.drafts_opened ?? 0));
       return { ok: true };

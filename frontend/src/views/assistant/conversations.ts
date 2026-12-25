@@ -24,6 +24,7 @@ import {
 } from "../../lib/assistantStorage";
 import { isOwner, readIndex, storedSets } from "./storedIndex";
 import {
+  ANSWER_LABELS,
   amountOf,
   chartOf,
   coverageOf,
@@ -317,11 +318,9 @@ function keptTurn(t: Turn): Turn {
   };
 }
 
-const LABELS: readonly string[] = ["correct", "partly_correct", "wrong", "unsure"] satisfies AnswerLabel[];
-
 /** A stored turn without a label this build does not know, which no thumb could show. */
 function knownLabel(t: Turn): Turn {
-  if (t.feedback === undefined || LABELS.includes(t.feedback)) return t;
+  if (t.feedback === undefined || ANSWER_LABELS.includes(t.feedback)) return t;
   const { feedback: _unknown, ...rest } = t;
   return rest;
 }

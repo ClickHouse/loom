@@ -231,9 +231,10 @@ export function completionOf(raw: unknown): Completion | null {
     : { costUsd: null, costStatus: "unknown", durationMs, ...run };
 }
 
-/** A label an answer's run can hold; a submit also takes `retracted`, which withdraws the
- *  caller's label. */
-export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure";
+/** The labels an answer's run can hold; a submit also takes `retracted`, which withdraws
+ *  the caller's label. */
+export const ANSWER_LABELS = ["correct", "partly_correct", "wrong", "unsure"] as const;
+export type AnswerLabel = (typeof ANSWER_LABELS)[number];
 
 /** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
  *  label with `retracted`. The label is stored under the person the session stands for and
