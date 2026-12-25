@@ -53,7 +53,9 @@ async def checked_write(
     refused by ClickHouse before the statement ran (`ch.write_attempts`), has no insert
     that can still land, and releases them at once. The count is read when the body
     fails, so it holds for a body that awaits each statement it sends and starts no
-    task, as the one caller's does (`insert_memory_versions`, one insert).
+    task, as the one caller's does (`insert_memory_versions`, one insert). It sees the
+    sends of the client and its driver alone: it rests on nothing between them and
+    ClickHouse sending a request again by itself, as a proxy that replays requests would.
     An expected head no row writes is a guard: fenced and checked, not written.
     """
     keys = {identity_key(r) for r in rows}

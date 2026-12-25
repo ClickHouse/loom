@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
+import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
 from server.core.ch_errors import (
@@ -10,6 +14,7 @@ from server.core.ch_errors import (
     refused_a_row,
     refused_before_it_ran,
 )
+from tests.unit.ch_fake import chdb_error, server_error
 
 
 def test_error_code_reads_the_server_code_or_none() -> None:
@@ -43,31 +48,103 @@ def test_a_row_refusal_is_a_value_the_driver_or_the_server_refused() -> None:
     assert not refused_a_row(ValueError("Code: 321. quoted, not ClickHouse's answer"))
 
 
-def _missing_grant(grant: str) -> str:
-    """The server's 497 for a statement whose user lacks `grant`."""
-    return (
-        "Code: 497. DB::Exception: writer: Not enough privileges. To execute this query, it's "
-        f"necessary to have the grant {grant}. (ACCESS_DENIED) (version 26.12.4.14)"
-    )
+# The server's 497 for a statement whose user lacks the grant it names.
+_DENIED = (
+    "writer: Not enough privileges. To execute this query, it's necessary to have the grant {}. "
+    "(ACCESS_DENIED) (version 26.12.4.14)"
+)
+_OWN_GRANT = _DENIED.format("INSERT ON loom.memory")
+_SIGN_IN = "Authentication failed. (AUTHENTICATION_FAILED)"
+
+
+def _missing_grant(grant: str, **shape: Any) -> DatabaseError:
+    """The server's 497 for a statement whose user lacks `grant`, as the driver relays it."""
+    return server_error(_DENIED.format(grant), 497, **shape)
+
+
+def _before_it_ran(e: BaseException) -> bool:
+    return refused_before_it_ran(e, insert_into="loom.memory")
 
 
 def test_a_read_only_user_or_a_refused_sign_in_is_refused_before_the_statement_ran() -> None:
     """Fails when a code that ClickHouse raises once a statement runs reads as a refusal
     before it: a write answered with it may have landed."""
-    refusals = (
-        "Code: 164. DB::Exception: Cannot execute query in readonly mode. (READONLY)",
-        "Code: 516. DB::Exception: Authentication failed. (AUTHENTICATION_FAILED)",
-    )
-    for refusal in refusals:
-        assert refused_before_it_ran(DatabaseError(refusal))
-        assert refused_before_it_ran(DatabaseError(refusal), insert_into="loom.memory")
-        # Another error that quotes the text is not ClickHouse's answer.
-        assert not refused_before_it_ran(RuntimeError(refusal))
+    refusals = ((164, "Cannot execute query in readonly mode. (READONLY)"), (516, _SIGN_IN))
+    for code, message in refusals:
+        assert _before_it_ran(server_error(message, code))
+        assert _before_it_ran(server_error(message, code, detail="scrub"))
     # A statement that started: a memory limit, a refused row, a table gone read-only.
     for started in (241, 321, 242):
-        assert not refused_before_it_ran(DatabaseError(f"Code: {started}. DB::Exception: no"))
+        assert not _before_it_ran(server_error("no", started))
     # No answer at all says nothing of the statement.
-    assert not refused_before_it_ran(OperationalError("Network Error: Server disconnected"))
+    assert not _before_it_ran(OperationalError("Network Error: Server disconnected"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(lambda: RuntimeError(str(server_error(_SIGN_IN, 516))), id="another type"),
+        pytest.param(lambda: DataError(str(server_error(_SIGN_IN, 516))), id="a value's error"),
+        pytest.param(
+            lambda: DataError(f"Failed to write column 'k': Code: 516. DB::Exception: {_SIGN_IN}"),
+            id="a value quoting a sign-in",
+        ),
+        pytest.param(
+            lambda: DataError(
+                f"Failed to write column 'k': Code: 497. DB::Exception: {_OWN_GRANT}"
+            ),
+            id="a value quoting a grant",
+        ),
+        # With no driver prefix, as Lite's chDB raises an engine error.
+        pytest.param(lambda: chdb_error(_SIGN_IN, 516), id="no driver prefix"),
+        pytest.param(lambda: chdb_error(_OWN_GRANT, 497), id="no driver prefix, a grant"),
+        pytest.param(
+            lambda: DatabaseError(str(server_error(_SIGN_IN, 516))), id="no code of the driver's"
+        ),
+        pytest.param(
+            lambda: DatabaseError(str(server_error(_SIGN_IN, 516)), code=164),
+            id="another code of the driver's",
+        ),
+        pytest.param(
+            lambda: server_error("Cannot execute query in readonly mode.", 164, with_header=False),
+            id="a status with no exception code",
+        ),
+        pytest.param(lambda: server_error(_SIGN_IN, 516, body_code=241), id="two codes"),
+        pytest.param(lambda: server_error(_SIGN_IN, 241, body_code=516), id="two codes, swapped"),
+        pytest.param(
+            lambda: server_error(f"Received from replica-2:9000. DB::Exception: {_SIGN_IN}", 516),
+            id="relayed from another server",
+        ),
+        pytest.param(
+            lambda: server_error(f"Received from replica-2:9000. DB::Exception: {_OWN_GRANT}", 497),
+            id="a grant relayed from another server",
+        ),
+        pytest.param(lambda: server_error(_SIGN_IN, 516, retried=True), id="a retried status"),
+        pytest.param(
+            lambda: _missing_grant("INSERT ON loom.memory", retried=True),
+            id="a grant, a retried status",
+        ),
+        pytest.param(lambda: server_error(_SIGN_IN, 516, detail=False), id="no server text"),
+        pytest.param(
+            lambda: _missing_grant(
+                f"SELECT(org) ON loom.memory_versions. It followed: {_OWN_GRANT}"
+            ),
+            id="the grant later in the text",
+        ),
+        pytest.param(
+            lambda: server_error(f"A view failed with {_OWN_GRANT}", 497),
+            id="the grant after other words",
+        ),
+    ],
+)
+def test_an_error_that_only_resembles_a_refusal_before_the_statement_is_not_one(
+    error: Callable[[], BaseException],
+) -> None:
+    """Fails when an error that is not the driver's relay of this server's own answer
+    reads as a refusal before the statement ran, and its write gives up its fences: one
+    that quotes such an answer, a status with no exception code, an answer relayed from
+    another server, or one under a status the driver retries (`OperationalError`)."""
+    assert not _before_it_ran(error())
 
 
 def test_a_missing_grant_precedes_an_insert_only_as_insert_on_its_own_table() -> None:
@@ -75,18 +152,19 @@ def test_a_missing_grant_precedes_an_insert_only_as_insert_on_its_own_table() ->
     ran: a view's read of the inserted block is checked once the row is in the table."""
     own = ("INSERT ON loom.memory", "INSERT(org, namespace, key) ON loom.memory")
     for grant in own:
-        denied = DatabaseError(_missing_grant(grant))
+        denied = _missing_grant(grant)
         assert error_code(denied) == 497
-        assert refused_before_it_ran(denied, insert_into="loom.memory")
-        # A statement that is no insert names no table of its own.
-        assert not refused_before_it_ran(denied)
-        assert not refused_before_it_ran(RuntimeError(str(denied)), insert_into="loom.memory")
+        assert _before_it_ran(denied)
+        assert _before_it_ran(_missing_grant(grant, detail="scrub"))
+        assert not refused_before_it_ran(denied, insert_into="loom.memory_versions")
     # A database name the server quotes, as the statement does.
-    quoted = DatabaseError(_missing_grant("INSERT(org) ON `acme-loom`.memory"))
+    quoted = _missing_grant("INSERT(org) ON `acme-loom`.memory")
     assert refused_before_it_ran(quoted, insert_into="`acme-loom`.memory")
     kept = (
         # The read a view makes of the block the insert wrote.
         "SELECT(org, namespace, key) ON loom.memory",
+        # The read of the column types the driver makes for an insert handed none.
+        "SHOW COLUMNS ON loom.memory",
         # Another table: a view's target, or one whose name the insert's begins.
         "INSERT ON loom.memory_versions",
         "INSERT ON loom.mem",
@@ -96,8 +174,6 @@ def test_a_missing_grant_precedes_an_insert_only_as_insert_on_its_own_table() ->
         "INSERT ON loom.memory WITH GRANT OPTION",
     )
     for grant in kept:
-        denied = DatabaseError(_missing_grant(grant))
-        assert not refused_before_it_ran(denied, insert_into="loom.memory"), grant
+        assert not _before_it_ran(_missing_grant(grant)), grant
     # A wording the pattern does not know.
-    bare = DatabaseError("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
-    assert not refused_before_it_ran(bare, insert_into="loom.memory")
+    assert not _before_it_ran(server_error("Not enough privileges. (ACCESS_DENIED)", 497))

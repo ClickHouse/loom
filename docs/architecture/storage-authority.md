@@ -1194,37 +1194,49 @@ younger; the lanes embed nothing. The send admits a document only while the head
 under its lock has the document's content and status; one it refuses stays owed, and its
 claim is held back, due again in 0.2 s.
 
-With ClickHouse alone, a fenced send treats any error after it passed its refusal fences (a
-timeout, a late start, a ClickHouse refusal, even a refusal known to precede the send) as
-one that may have started the insert, so it leaves its fences to expire, about 142 s at the
-defaults, and logs the error that left it uncertain. A memory version write
-(`write_fence.checked_write`) releases them at once when no insert of it can still land. It
-counts every attempt of its inserts and statements, reads aside (`ch.write_attempts`): a
-retry's, a resend's, and each send of a guarded batch that the driver makes again by itself,
-after a peer close or a connection that timed out. It releases when it failed having started
-no attempt, or with every attempt a guarded batch, sent once, that ClickHouse refused before
-the statement ran (`ch_errors.refused_before_it_ran`): a read-only user (164 `READONLY`), a
-sign-in it does not accept (516 `AUTHENTICATION_FAILED`), or the missing `INSERT` grant on
-the table the batch is inserted into (a 497 `ACCESS_DENIED` that names that grant), which
-ClickHouse checks before it builds the insert's pipeline. Every other attempt keeps the
-fences, whatever a later attempt was answered. A 497 that names another grant or another
-table, or whose wording Loom does not recognise, may follow the write: a view of the table
-reads the inserted block under the writer's grants once the row is in the table, so a writer
-who holds `INSERT` and not `SELECT` is refused after the row landed. A refusal that answers
-a send the driver made again, or a reconnect, says nothing of the earlier send, which got no
-answer. An attempt that a check of its own ended before the send (the write deadline, a
-block's attempt check, retention stamps too old to send) counts as started and not as
-refused. A refused insert sent without the guard, or a refused statement, never counts as
-refused: the driver can send those again without the count seeing it. The process's carry
-acknowledgement (`loom.carry_acks`), which a write renews first when it finds it stale, is
-not counted: it is no send of the write's rows. A write that meets a stripe left to expire
-takes another stripe of that scope. A deletion of that scope that meets one waits for it as
-for a write in flight until the stripe has gone unrenewed past its holder's block deadline,
-about a minute at the defaults. From then the deletion releases what it holds, so writes are
-not held back meanwhile; when the stripe expires within its wait it waits for that and takes
-everything again, and otherwise a forget answers 503 with `retry_after_s` and an erasure
-step fails without spending one of the saga's attempts. Under Postgres no send takes these
-fences ([content deliveries](#content-deliveries)).
+With ClickHouse alone, a fenced send other than a memory version write treats any error
+after it passed its refusal fences (a timeout, a late start, a ClickHouse refusal, even a
+refusal known to precede the send) as one that may have started the insert, so it leaves its
+fences to expire, about 142 s at the defaults, and logs the error that left it uncertain.
+
+A memory version write (`write_fence.checked_write`) leaves them to expire in the same way,
+unless no insert of it can still land: it then releases them at once. It counts every
+attempt the client starts of its inserts and statements, reads aside (`ch.write_attempts`),
+and releases when it failed having started no attempt, or with every attempt it started
+refused by ClickHouse before the statement ran (`ch_errors.refused_before_it_ran`): a
+read-only user (164 `READONLY`), a sign-in it does not accept (516 `AUTHENTICATION_FAILED`),
+or the missing `INSERT` grant on the table the batch is inserted into (a 497 `ACCESS_DENIED`
+that names that grant), which ClickHouse checks before it builds the insert's pipeline. Only
+an attempt of a guarded batch can count as refused: one whose batch the driver sent once, or
+one that sent no batch because the driver's read of the column types, which it makes first
+for a batch handed none, got such a refusal. Every other attempt keeps the fences, whatever
+a later attempt was answered.
+
+A refusal is read only from the driver's relay of the connected server's own answer, which
+carries the exception code in a header. An error that quotes such an answer, a status with
+no exception code, and an answer the server relays from another server keep the fences. So
+does a 497 that names another grant or another table, or whose wording Loom does not
+recognise, since it may follow the write: a view of the table reads the inserted block under
+the writer's grants once the row is in the table, so a writer who holds `INSERT` and not
+`SELECT` is refused after the row landed. A refusal that answers a send the driver made
+again by itself (after a peer close or a connection that timed out), or a reconnect, says
+nothing of the earlier send, which got no answer. An attempt that a check of its own ended
+before the send (the write deadline, a block's attempt check, retention stamps too old to
+send) counts as started and not as refused. A refused insert sent without the guard, or a
+refused statement, never counts as refused: the driver can send those again without the
+count seeing it. The process's carry acknowledgement (`loom.carry_acks`), which a write
+renews first when it finds it stale, is not counted: it is no send of the write's rows. The
+count sees the sends of Loom and its driver alone, so it rests on nothing between them and
+ClickHouse sending a request again by itself, as a proxy that replays requests would.
+
+A write that meets a stripe left to expire takes another stripe of that scope. A deletion of
+that scope that meets one waits for it as for a write in flight until the stripe has gone
+unrenewed past its holder's block deadline, about a minute at the defaults. From then the
+deletion releases what it holds, so writes are not held back meanwhile; when the stripe
+expires within its wait it waits for that and takes everything again, and otherwise a forget
+answers 503 with `retry_after_s` and an erasure step fails without spending one of the
+saga's attempts. Under Postgres no send takes these fences
+([content deliveries](#content-deliveries)).
 
 A publication lane's send takes no fence. Its memory rows, search documents and old
 vectors' retirement are a delivery's sends (`refusals.publication(delivered=True)`): each

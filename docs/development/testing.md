@@ -433,10 +433,11 @@ uncertain sends separately: privacy cleanup and lease retention depend on whethe
 may have committed. Preserve the original backend exception, including cancellation. A
 memory write that fails having started no ClickHouse attempt (`ch.write_attempts`)
 releases its fences, so a fake client that models an uncertain send raises inside
-`write_attempt()` of `tests/unit/ch_fake.py`, which counts one attempt as started, as
-the real client does. A refusal raised there keeps the fences whatever its code: only
-the real client reads one as preceding the statement, and only for a guarded batch it
-sent once (`ch_errors.refused_before_it_ran`).
+`write_attempt()` of `tests/unit/ch_fake.py`, which counts one attempt as started, as the
+real client does. A refusal raised there keeps the fences whatever its code: only the
+real client reads one as preceding the statement, from an answer its driver relays
+(`server_error()` of the same module builds one) to a guarded batch the driver sent once
+or not at all (`ch_errors.refused_before_it_ran`).
 
 Pause fence release after the database acknowledges a write, then cancel the caller or
 fail the release. Verify that every owed audit receipt, announcement and privacy cleanup

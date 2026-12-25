@@ -683,8 +683,9 @@ def _check_attempt() -> None:
 @dataclass
 class WriteAttempts:
     """The attempts of the inserts and statements of a `write_attempts` block, reads
-    aside: how many started, and how many of those were a guarded batch, sent once, that
-    ClickHouse refused before the statement ran (`_count_guarded_sends`)."""
+    aside: how many the client started, and how many of those were a guarded batch that
+    ClickHouse refused before the statement ran (`_count_refusal`), the driver having
+    sent it once or not at all."""
 
     started: int = 0
     refused: int = 0
@@ -703,20 +704,24 @@ _write_attempts: ContextVar[WriteAttempts | None] = ContextVar("ch_write_attempt
 
 @contextmanager
 def write_attempts() -> Iterator[WriteAttempts]:
-    """Count in the tally it yields every attempt of each insert and statement of the
-    block, reads aside: a retry's, a resend's, and each send of a guarded batch (one
-    carried, or sent under a lease) that the driver makes again by itself. The tally does
-    not see the driver send any other insert again by itself (after a peer close, or a
-    connection that timed out), or an `execute` statement (after a connection that timed
-    out), so only a guarded batch can read as refused. It does not see the attempts of a
-    block inside this one, which counts its own, or of a task started in
-    `shared_context()`."""
+    """Count in the tally it yields every attempt the client starts of each insert and
+    statement of the block, reads aside: its first, and each one the client makes again.
+    A send the driver makes again by itself (after a peer close, or a connection that
+    timed out) starts no attempt. That of a guarded batch (one carried, or sent under a
+    lease) is seen, and its attempt cannot read as refused (`_GuardedBatch`); that of any
+    other insert, or of an `execute` statement, is not seen, so only a guarded batch can
+    read as refused. A block inside this one counts its own attempts and adds them to
+    this tally as it ends. The attempts of an `uncounted_attempts` block, and of a task
+    started in `shared_context()`, are counted in no block around them."""
     tally = WriteAttempts()
     token = _write_attempts.set(tally)
     try:
         yield tally
     finally:
         _write_attempts.reset(token)
+        if (outer := _write_attempts.get()) is not None:
+            outer.started += tally.started
+            outer.refused += tally.refused
 
 
 @contextmanager
@@ -739,17 +744,14 @@ def _count_attempt(cls: str) -> None:
         tally.started += 1
 
 
-def _count_guarded_sends(resent: int, answer: BaseException | None, table: str) -> None:
-    """One attempt of a guarded insert into `table` ended, with `answer` when it failed,
-    after the driver sent its batch again `resent` times: counted in the `write_attempts`
-    block around it. Each resend counts as started. The attempt counts as refused only
-    when the driver sent it once and ClickHouse refused that send before it ran: after a
-    resend, the answer says nothing of the sends before it."""
+def _count_refusal(answer: BaseException, table: str, resent: int = 0) -> None:
+    """One attempt of a guarded insert into `table` failed with `answer`, the driver
+    having sent its batch again `resent` times: counted as refused, in the
+    `write_attempts` block around it, only when ClickHouse refused it before the
+    statement ran and the driver had not sent the batch again. After a resend, the answer
+    says nothing of the sends before it."""
     tally = _write_attempts.get()
-    if tally is None:
-        return
-    tally.started += resent
-    if resent or answer is None:
+    if tally is None or resent:
         return
     if refused_before_it_ran(answer, insert_into=qualify(table)):
         tally.refused += 1
@@ -757,15 +759,17 @@ def _count_guarded_sends(resent: int, answer: BaseException | None, table: str) 
 
 class _GuardedBatch(InsertContext):
     """The driver's context of a guarded batch, counting in `resent` the sends of it the
-    driver makes again by itself. Before each one the driver sets the context back to its
-    first block (`AsyncClient.data_insert`), on the event loop and before the send leaves,
-    so the count is complete when that send's answer is read there. A count of the bodies
+    driver makes again by itself, which the attempt's answer is read against
+    (`_count_refusal`). Before each one the driver sets the context back to its first
+    block (`AsyncClient.data_insert`), on the event loop and before the send leaves, so
+    the count is complete when that send's answer is read there. A count of the bodies
     built would not be: a thread builds each one."""
 
     resent = 0
 
     def __setattr__(self, name: str, value: Any) -> None:
-        # The data, as it is set or cleared, sets the block back too: no send.
+        # The data, as it is cleared, sets the block back too: no send. As it is set it
+        # would count, so a context takes this class once it holds its data.
         if name == "current_block" and value == 0 and self.data is not None:
             self.resent += 1
         super().__setattr__(name, value)
@@ -2497,9 +2501,15 @@ class CHClient:
         driver's plain INSERT (the first block carries the statement). chDB has no
         request body for `input()` to read, so on Lite the chDB client stages the rows
         and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
-        ctx = await self.client.create_insert_context(
-            table, columns, column_type_names=type_names, settings=settings
-        )
+        try:
+            ctx = await self.client.create_insert_context(
+                table, columns, column_type_names=type_names, settings=settings
+            )
+        except Exception as e:
+            # Handed no types, the driver reads them from the server first. No batch was
+            # sent: what that read was answered is the attempt's answer.
+            _count_refusal(e, table)
+            raise
         types = [t.name for t in ctx.column_types]
         condition = _fenced_condition(table, stored, deadline)
         # Only the chDB client has `fenced_insert`.
@@ -2523,14 +2533,11 @@ class CHClient:
         ctx.next_block = fenced  # type: ignore[method-assign]
         ctx.data = data
         ctx.__class__ = _GuardedBatch  # once the data is set: from here a reset is a resend
-        answer: BaseException | None = None
         try:
             return await self.client.data_insert(ctx)
         except Exception as e:
-            answer = e
+            _count_refusal(e, table, cast(_GuardedBatch, ctx).resent)
             raise
-        finally:
-            _count_guarded_sends(cast(_GuardedBatch, ctx).resent, answer, table)
 
     async def _insert_rows(
         self,

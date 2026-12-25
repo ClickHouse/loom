@@ -219,37 +219,49 @@ _BEFORE_THE_STATEMENT_CODES = frozenset({164, 516})
 _ACCESS_DENIED_CODE = 497
 
 
-def refused_before_it_ran(e: BaseException, *, insert_into: str | None = None) -> bool:
-    """ClickHouse refused the statement before it ran, so it wrote nothing and none of it
-    runs on: a read-only user, a sign-in it does not accept or, for an insert into
-    `insert_into` (the table as the statement names it), the missing `INSERT` grant on
-    that table. Any other 497 is not one: it names another grant or another table, as
-    the read a view makes once the row is in the table does, it is in a wording
-    `_MISSING_INSERT_GRANT` does not know, or it answers a statement that is no insert.
-    It is the answer to one attempt, and says nothing of an attempt sent before it."""
-    if not isinstance(e, DatabaseError):
+def refused_before_it_ran(e: BaseException, *, insert_into: str) -> bool:
+    """ClickHouse refused an insert into `insert_into` (the table as the statement names
+    it), or a read made for it, before the statement ran, so it wrote nothing and none of
+    it runs on: a read-only user, a sign-in it does not accept, or the missing `INSERT`
+    grant on that table. Any other 497 is not one: it names another grant or another
+    table, as the read a view makes once the row is in the table does, or it is in a
+    wording `_MISSING_INSERT_GRANT` does not know. Only the driver's relay of the
+    connected server's own answer is read (`_OWN_ANSWER_START`): an error that quotes
+    such an answer, a status with no exception code, and an answer the server relays
+    from another server are not refusals. It is the answer to one attempt, and says
+    nothing of an attempt sent before it."""
+    # The driver relays an answer as this class itself. A subclass is an error of its own
+    # or, as `OperationalError`, an answer under a status that a proxy gives too.
+    if type(e) is not DatabaseError:
         return False
-    code = error_code(e)
+    text = str(e)
+    start = _OWN_ANSWER_START.match(text)
+    if start is None or e.code != (code := int(start.group(1))):
+        return False
     if code != _ACCESS_DENIED_CODE:
         return code in _BEFORE_THE_STATEMENT_CODES
-    named = _MISSING_INSERT_GRANT.search(str(e))
-    return (
-        named is not None
-        and insert_into is not None
-        and named.group(1).replace("`", "") == insert_into.replace("`", "")
-    )
+    named = _MISSING_INSERT_GRANT.match(text, start.end())
+    return named is not None and named.group(1).replace("`", "") == insert_into.replace("`", "")
 
 
 _SERVER_CODE = re.compile(r"Code: (\d+)\.")
 _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
-# The table a 497 names when the one grant it misses is `INSERT`, on all or some columns.
-_MISSING_INSERT_GRANT = re.compile(
-    r"necessary to have the grant INSERT(?:\([^)]*\))? ON (\S+?)\.(?:\s|$)"
-)
 
 
-_DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: \d+, server response: "
+_DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: (\d+), server response: "
 _DRIVER_PREFIX = re.compile("^" + _DRIVER_PREFIX_TEXT)
+# A server's own answer as the HTTP driver relays it with the exception-code header, whose
+# code the text repeats; `Received from` starts one the server relays from another server.
+# Lite's chDB raises no such text: it has no user, grant or read-only mode to refuse with.
+_OWN_ANSWER_START = re.compile(
+    _DRIVER_PREFIX_TEXT + r"Code: \1\. DB::Exception: (?!Received from )"
+)
+# What follows that start in a 497 whose one missing grant is `INSERT`, on all or some
+# columns of the table it captures, after the user's name: one word with no colon.
+_MISSING_INSERT_GRANT = re.compile(
+    r"[^\s:]+: Not enough privileges\. To execute this query, it's necessary to have the "
+    r"grant INSERT(?:\([^)]*\))? ON (\S+?)\.(?:\s|$)"
+)
 # The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the HTTP
 # driver relays it with or without the exception-code header.
 _THROW_IF_START = re.compile(
