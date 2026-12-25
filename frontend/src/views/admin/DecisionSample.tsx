@@ -27,7 +27,7 @@ import {
 import { confirmAction } from "../../components/ConfirmDialog";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
-import { Alert, fieldError, Unavailable } from "../../components/ui";
+import { Alert, described, fieldError, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { useSharedCollections } from "../../lib/collectionPlaces";
@@ -104,9 +104,10 @@ interface Read {
 /** The task's two reads, each made once and only by a role not known to be refused it:
  *  the admin's `get` (the task, its progress and its stored report) and the writer's
  *  `list` of `kind`. A refused `get` shows the writer's part, with the admin's controls
- *  unavailable for the admin role. `reload` reads both again, and the answers held stay
- *  on screen until the new ones land, so an open label form keeps its draft. */
-export function useStrata(scope: SuitesScope, kind: ItemKind): [Strata, () => void] {
+ *  unavailable for the admin role. `reload`, and each change of `again`, reads both again,
+ *  and the answers held stay on screen until the new ones land, so an open label form
+ *  keeps its draft. */
+export function useStrata(scope: SuitesScope, kind: ItemKind, again = 0): [Strata, () => void] {
   const whoami = useStore((s) => s.whoami);
   const title = useScopeTitle(scope);
   const adminReason = useSuitesReason("knowledge.suites.decision_sample", scope);
@@ -132,11 +133,11 @@ export function useStrata(scope: SuitesScope, kind: ItemKind): [Strata, () => vo
         sample: got.status === "fulfilled" ? got.value : null,
         labels: listed.status === "fulfilled" ? listed.value : null,
         refused,
-        absent: failures.some(isOpAbsent) || (refused && listed.status === "rejected" && isOpAbsent(listed.reason)),
+        absent: failures.some(isOpAbsent),
         error: failures[0] ?? null,
       });
     },
-    [key, reload],
+    [key, reload, again],
   );
   const adminShut = adminReason ?? (read?.refused ? needsRole("admin", title, whoami) : null);
   return [
@@ -254,6 +255,16 @@ function wholeIn(text: string, min: number, max: number): number | null {
   return text.trim() !== "" && Number.isInteger(n) && n >= min && n <= max ? n : null;
 }
 
+/** The largest seed the server takes, as its draws print it. */
+const SEED_MAX = 2n ** 63n - 1n;
+
+/** A seed from a field's text, as its decimal digits, else null. A seed past 2^53 is no
+ *  exact JS number, so it travels as text, which the server reads as the number. */
+function seedIn(text: string): string | null {
+  const digits = text.trim();
+  return /^\d{1,19}$/.test(digits) && BigInt(digits) <= SEED_MAX ? BigInt(digits).toString() : null;
+}
+
 /** The dialog that draws a task. It starts at the server's defaults: all five origins,
  *  100 decisions and 30 documents per origin, the last 90 days, linked sets, every source
  *  that mines decisions and no seed. After the draw it shows the rule as the server
@@ -283,15 +294,21 @@ export function DrawSampleDialog({
 
   const perDecisions = wholeIn(precision, 0, 500);
   const perDocuments = wholeIn(documents, 0, 200);
-  const seedNumber = seed.trim() === "" ? null : wholeIn(seed, 0, Number.MAX_SAFE_INTEGER);
+  const seedText = seed.trim() === "" ? null : seedIn(seed);
   const errors = {
     origins: origins.size === 0 ? "Pick at least one origin." : null,
     precision: perDecisions === null ? "A whole number from 0 to 500." : null,
     documents: perDocuments === null ? "A whole number from 0 to 200." : null,
-    seed: seed.trim() !== "" && seedNumber === null ? "A whole number from 0." : null,
+    seed: seed.trim() !== "" && seedText === null ? `A whole number from 0 to ${SEED_MAX}.` : null,
     window: since && until && since > until ? "The window ends before it starts." : null,
   };
   const valid = Object.values(errors).every((e) => e === null);
+  // The window's hint, and its error once shown, describe both of its dates.
+  const windowError = checked ? errors.window : null;
+  const windowDescribed = {
+    "aria-describedby": windowError ? `${id}w-hint ${id}w-error` : `${id}w-hint`,
+    "aria-invalid": windowError ? true : undefined,
+  };
 
   const draw = async () => {
     setChecked(true);
@@ -307,7 +324,7 @@ export function DrawSampleDialog({
         .filter(Boolean),
       ...(since ? { since: `${since}T00:00:00Z` } : {}),
       ...(until ? { until: `${until}T23:59:59Z` } : {}),
-      ...(seedNumber === null ? {} : { seed: seedNumber }),
+      ...(seedText === null ? {} : { seed: seedText }),
     };
     setBusy(true);
     setRefusal(null);
@@ -398,15 +415,21 @@ export function DrawSampleDialog({
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <label className="flex items-center gap-1.5 text-sm">
                 <span className="text-text-muted">From</span>
-                <input type="date" value={since} onChange={(e) => setSince(e.target.value)} />
+                <input type="date" value={since} onChange={(e) => setSince(e.target.value)} {...windowDescribed} />
               </label>
               <label className="flex items-center gap-1.5 text-sm">
                 <span className="text-text-muted">To</span>
-                <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+                <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} {...windowDescribed} />
               </label>
             </div>
-            <p className="m-0 mt-1 text-xs text-text-muted">Empty: the last 90 days.</p>
-            {checked && errors.window && <p className="m-0 mt-1 text-xs text-danger">{errors.window}</p>}
+            <p id={`${id}w-hint`} className="m-0 mt-1 text-xs text-text-muted">
+              Empty: the last 90 days.
+            </p>
+            {windowError && (
+              <p id={`${id}w-error`} className="m-0 mt-1 text-xs text-danger">
+                {windowError}
+              </p>
+            )}
           </fieldset>
           <Switch
             label="Draw linked documents with each sampled document"
@@ -431,9 +454,11 @@ export function DrawSampleDialog({
               label="Seed (optional)"
               value={seed}
               onChange={setSeed}
-              {...fieldError(`${id}e-error`, checked && errors.seed)}
+              {...described(`${id}e-hint`, fieldError(`${id}e-error`, checked && errors.seed))}
             />
-            <p className="m-0 mt-1 text-xs text-text-muted">Set the seed of an earlier sample to draw it again.</p>
+            <p id={`${id}e-hint`} className="m-0 mt-1 text-xs text-text-muted">
+              Set the seed of an earlier sample to draw it again.
+            </p>
           </div>
           {refusal && <Alert role="alert" state="warning" text={refusal} />}
           <ModalFooter>
@@ -463,8 +488,8 @@ export function strataGap(strata: Strata, absent: string, things: string, retry:
 }
 
 /** The writer's claimed decisions in Sample mode: **Take 5 decisions**, then each claimed
- *  decision opened as the Decisions tab's own row with its review actions (`render`),
- *  **Reviewed** once a person's review stands on it, and **Give back**. */
+ *  decision opened with its review actions (`render`), **Reviewed** once a person's review
+ *  stands on it, and **Give back**. */
 function WriterSample({
   scope,
   labels,
@@ -545,8 +570,9 @@ function WriterSample({
 
 /** Sample mode of the Decisions tab: the measurement owner draws a sample and follows its
  *  progress, and writers take sampled decisions and review them with the tab's own review
- *  actions (`render`, the tab's row read on its scope). It reads the scope `sample_of`
- *  names, else the header's namespace, and sends that namespace on every call. */
+ *  actions (`render`: the tab's row read on its scope, or the memory drawer). It reads the
+ *  scope `sample_of` names, else the header's namespace, and sends that namespace on every
+ *  call. */
 export function DecisionSampleMode({
   render,
 }: {
@@ -555,7 +581,9 @@ export function DecisionSampleMode({
   const scope = useSampleScope();
   const title = useScopeTitle(scope);
   const navigate = useStore((s) => s.navigate);
-  const [strata, reload] = useStrata(scope, "precision");
+  // A decision reviewed in the memory drawer writes there, which reads the sample again.
+  const drawerWrites = useStore((s) => s.memoriesVersion);
+  const [strata, reload] = useStrata(scope, "precision", drawerWrites);
   const [drawing, setDrawing] = useState(false);
   const gap = strataGap(strata, SAMPLES_ABSENT, "the decision sample", reload);
   const { sample, labels, adminShut } = strata;

@@ -7,7 +7,7 @@
 // without turns, where a selection becomes a span in code points. The labeller sees no
 // mined decision: the form reads the item and its document only. The draft outlives
 // every refusal, and leaving with unsaved edits asks first.
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -28,12 +28,13 @@ import {
   type CodePointSpan,
   codePointSpan,
   decisionRef,
+  labelProblems,
   linesByRow,
   type Paragraph,
   paragraphs,
 } from "../../lib/decisionSpans";
 import { codePointSlice } from "../../lib/discussion";
-import { isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
+import { errorLine, isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { truncate } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -51,6 +52,17 @@ export const CHANGED =
 export const CLOSED = "An admin closed this sample. Your saved labels stay in its report.";
 export const LOST = "This item is no longer yours.";
 const MOVED = "This document changed since it was read. Read it again to label it.";
+export const REPINNED = "A document this label names changed since it was read. Read it again to label it.";
+
+/** Asks before unsaved edits to a label are dropped; true to drop them. */
+export const confirmLeave = () =>
+  confirmAction({
+    title: "Leave without saving?",
+    message: "Your edits to this label are lost.",
+    confirmLabel: "Leave",
+    cancelLabel: "Keep editing",
+    danger: true,
+  });
 
 /** One decision of the draft. */
 interface Row {
@@ -87,7 +99,8 @@ const decisionsOf = (rows: Row[]): GoldDecision[] =>
 const sameSpan = (a: LabelSpan, b: LabelSpan) => a.turn === b.turn && a.start === b.start && a.end === b.end;
 const wholeTurn = (turn: number): LabelSpan => ({ turn, start: -1, end: -1 });
 
-/** A turn of a document, numbered from 1 in its turn map, with its own text. */
+/** A turn of a document, by its number in the document's turn map (from 1), with its own
+ *  text. */
 interface TurnText {
   n: number;
   speaker: string;
@@ -102,21 +115,27 @@ interface ItemText {
 }
 
 /** The document of `item` with every page of its stored turns, each turn's text cut from
- *  the document's text by its code-point range. */
+ *  the document's text by its code-point range. The text holds its hidden passages (a
+ *  person's read): the server counts a label's spans in the whole stored text. */
 async function readText(scope: SuitesScope, item: LabelItem, signal: AbortSignal): Promise<ItemText> {
   const at = { org: scope.org, namespace: item.namespace };
-  const doc = await getKnowledge(at, item.source_uri, { includeTurns: true, signal });
+  const read = { includeHidden: true, includeTurns: true, signal };
+  const doc = await getKnowledge(at, item.source_uri, read);
   const content = doc.content ?? "";
   const turns = [...(doc.discussion?.turns ?? [])];
   for (let cursor = doc.discussion?.next_turns_cursor ?? null; cursor; ) {
-    const page = await getKnowledge(at, item.source_uri, { includeTurns: true, turnsCursor: cursor, signal });
+    const page = await getKnowledge(at, item.source_uri, { ...read, turnsCursor: cursor });
     turns.push(...(page.discussion?.turns ?? []));
     cursor = page.discussion?.next_turns_cursor ?? null;
   }
   return {
     revision: doc.revision ?? 0,
     turns: turns.length
-      ? turns.map((t, i) => ({ n: i + 1, speaker: t.speaker, text: codePointSlice(content, t.char_start, t.char_end) }))
+      ? turns.map((t) => ({
+          n: t.turn_id,
+          speaker: t.speaker,
+          text: codePointSlice(content, t.char_start, t.char_end),
+        }))
       : null,
     paragraphs: turns.length ? [] : paragraphs(content),
   };
@@ -140,7 +159,7 @@ function excerpt(text: ItemText | null, span: LabelSpan): string {
     for (const x of text.paragraphs) if (x.start <= span.start) p = x;
     return p ? truncate(codePointSlice(p.text, span.start - p.start, span.end - p.start), 80) : "";
   }
-  const turn = text.turns?.[span.turn - 1];
+  const turn = text.turns?.find((t) => t.n === span.turn);
   return turn ? truncate(codePointSlice(turn.text, span.start, span.end), 80) : "";
 }
 
@@ -284,10 +303,13 @@ function Passages({
   );
 }
 
-/** A refusal the form keeps on screen beside the draft. */
+/** A refusal the form keeps on screen beside the draft. `repinned`: a document the label
+ *  names changed since it was read; `seat`: a write the caller's seat in the set does not
+ *  allow, on an item it still holds. */
 type Refusal =
   | { kind: "invalid"; byRow: Map<number, string[]>; other: string[] }
-  | { kind: "stale" | "changed" | "closed" | "lost" | "rollout" };
+  | { kind: "seat"; line: string }
+  | { kind: "stale" | "changed" | "repinned" | "closed" | "lost" | "rollout" };
 
 interface Read {
   item: LabelItem;
@@ -295,7 +317,8 @@ interface Read {
 }
 
 /** The form for `item`, one of the claimed set `set`. `onChanged` reads the list again (a
- *  save, an item lost); `onGiveBack` asks, then releases the whole set. */
+ *  save, an item lost); `onGiveBack` asks, then releases the whole set; `onDirty` says
+ *  whether the draft holds unsaved edits, so the page asks before it drops the form. */
 export function DecisionLabelForm({
   scope,
   taskId,
@@ -304,6 +327,7 @@ export function DecisionLabelForm({
   onChanged,
   onGiveBack,
   onClose,
+  onDirty,
 }: {
   scope: SuitesScope;
   taskId: string;
@@ -312,6 +336,7 @@ export function DecisionLabelForm({
   onChanged: () => void;
   onGiveBack: () => void;
   onClose: () => void;
+  onDirty: (dirty: boolean) => void;
 }) {
   const [again, setAgain] = useState(0);
   const [read, setRead] = useState<Read | null>(null);
@@ -342,6 +367,8 @@ export function DecisionLabelForm({
         setRead({ item: got, text });
         setVersion(got.label_version);
         setRows((held) => (dirty ? held : rowsOf(got.label)));
+        // Read again at the revision the server pinned: the label may be sent again.
+        setRefusal((held) => (held?.kind === "repinned" ? null : held));
       } catch (e) {
         if (!live()) return;
         if (e instanceof ApiError && e.detail.reason === "not_assigned") {
@@ -365,18 +392,16 @@ export function DecisionLabelForm({
         if (live()) toastError("Couldn't read the other document", e, { read: true });
       }
     },
-    [scope.org, target],
+    [scope.org, target, again],
   );
 
-  const askLeave = () =>
-    confirmAction({
-      title: "Leave without saving?",
-      message: "Your edits to this label are lost.",
-      confirmLabel: "Leave",
-      cancelLabel: "Keep editing",
-      danger: true,
-    });
-  useLeaveGuard(dirty, askLeave);
+  useLeaveGuard(dirty, confirmLeave);
+  // The page asks too before it drops the form: another document opened, another tab.
+  useEffect(() => {
+    if (!dirty) return;
+    onDirty(true);
+    return () => onDirty(false);
+  }, [dirty, onDirty]);
 
   /** `change` applied to the decision marks go to, made first when there is none. */
   const edit = (change: (row: Row) => Row) => {
@@ -418,9 +443,19 @@ export function DecisionLabelForm({
   const moved = !!read && !drifted && read.text.revision !== read.item.revision;
   const kind = refusal?.kind;
   const writeShut = kind === "closed" ? CLOSED : kind === "lost" ? LOST : null;
-  const saveShut = writeShut ?? (kind === "changed" || drifted ? CHANGED : moved ? MOVED : null);
+  const seatShut = refusal?.kind === "seat" ? refusal.line : null;
+  const saveShut =
+    writeShut ??
+    seatShut ??
+    (kind === "changed" || drifted ? CHANGED : kind === "repinned" ? REPINNED : moved ? MOVED : null);
 
   const save = async () => {
+    // A row the label's shape refuses lands on its row, unsent.
+    const problems = labelProblems(rows);
+    if (problems) {
+      setRefusal({ kind: "invalid", ...problems });
+      return;
+    }
     setBusy(true);
     try {
       const answer = await decisionLabel(scope, adjudicating ? "adjudicate" : "label", {
@@ -440,15 +475,24 @@ export function DecisionLabelForm({
       toast(adjudicating ? "Adjudication saved." : "Label saved.");
       onChanged();
     } catch (e) {
-      const reason = e instanceof ApiError ? e.detail.reason : null;
-      if (e instanceof ApiError && reason === "invalid_labels" && Array.isArray(e.detail.lines)) {
-        setRefusal({ kind: "invalid", ...linesByRow(e.detail.lines.map(String), rows.length) });
+      const detail: Record<string, unknown> = e instanceof ApiError ? e.detail : {};
+      const reason = detail.reason;
+      if (reason === "invalid_labels" && Array.isArray(detail.lines)) {
+        setRefusal({ kind: "invalid", ...linesByRow(detail.lines.map(String), rows.length) });
       } else if (reason === "stale") setRefusal({ kind: "stale" });
-      else if (reason === "item_changed") setRefusal({ kind: "changed" });
+      // With `revisions`, the label's own read pinned a document it names again; without,
+      // the item drifted after it was labelled.
+      else if (reason === "item_changed") setRefusal({ kind: detail.revisions ? "repinned" : "changed" });
       else if (reason === "task_closed") setRefusal({ kind: "closed" });
       else if (reason === "not_assigned") {
-        setRefusal({ kind: "lost" });
-        onChanged();
+        // A set's third holder labelling an item not in dispute is refused so too, and still
+        // holds it: a `get` tells that refusal from an item lost.
+        const held = await decisionLabel(scope, "get", { taskId, itemId: item.item_id }).then(
+          (answer) => answer.items.length > 0,
+          () => false,
+        );
+        setRefusal(held ? { kind: "seat", line: errorLine(e) } : { kind: "lost" });
+        if (!held) onChanged();
       } else if (isRolloutIncomplete(e)) setRefusal({ kind: "rollout" });
       else toastError(adjudicating ? "Couldn't save the adjudication" : "Couldn't save the label", e);
     } finally {
@@ -474,8 +518,9 @@ export function DecisionLabelForm({
     }
   };
 
+  const readAgain = () => setAgain((n) => n + 1);
   const close = async () => {
-    if (dirty && !(await askLeave())) return;
+    if (dirty && !(await confirmLeave())) return;
     setDirty(false);
     onClose();
   };
@@ -501,7 +546,7 @@ export function DecisionLabelForm({
         ) : isOpAbsent(failure) ? (
           <p className="m-0 text-sm text-text-muted">{LABELLING_ABSENT}</p>
         ) : (
-          <ListState kind="error" things="the document" error={failure} onRetry={() => setAgain((n) => n + 1)} />
+          <ListState kind="error" things="the document" error={failure} onRetry={readAgain} />
         )}
       </section>
     );
@@ -539,9 +584,21 @@ export function DecisionLabelForm({
   return (
     <section className="space-y-4 rounded border border-border p-3" aria-label={item.source_uri}>
       {heading}
+      {failure !== null && kind !== "lost" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Alert
+            role="alert"
+            state="danger"
+            text={`Couldn't read the document again: ${errorLine(failure, { read: true })}`}
+          />
+          <Button type="secondary" htmlType="button" onClick={readAgain}>
+            Retry
+          </Button>
+        </div>
+      )}
       {line}
-      {moved && (
-        <Button type="secondary" htmlType="button" onClick={() => setAgain((n) => n + 1)}>
+      {(moved || kind === "repinned") && (
+        <Button type="secondary" htmlType="button" onClick={readAgain}>
           Read it again
         </Button>
       )}

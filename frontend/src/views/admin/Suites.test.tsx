@@ -508,11 +508,10 @@ describe("Suites", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails if a writer or a viewer who opens the address triggers a refused request, sees
-  // rows, or sees an error in place of the role the page needs.
-  // Fails if a role below admin reads a suite, loses the reason, or is left on a tab it
-  // cannot use: the page opens on Decision labelling, where a writer labels and a viewer
-  // reads the writer role it needs.
+  // Fails if a writer or a viewer who opens the address sends a refused request (a suite
+  // read, or the admin's sample read), sees rows or an error, loses the reason the Suites
+  // tab and a suite's address give, or is left on a tab it cannot use: the page opens on
+  // Decision labelling, where a writer labels and a viewer reads the writer role it needs.
   it("a role below admin sees the reason and sends nothing", async () => {
     for (const role of ["writer", "viewer"] as const) {
       seed(role);

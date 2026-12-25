@@ -34,7 +34,7 @@ import {
   useScopeTitle,
   useStrata,
 } from "./DecisionSample";
-import { DecisionLabelForm, LABELLING_ABSENT } from "./DecisionLabelForm";
+import { confirmLeave, DecisionLabelForm, LABELLING_ABSENT } from "./DecisionLabelForm";
 import { DecisionStrataReport } from "./DecisionStrataReport";
 
 export const REVIEW_SAMPLED = "Review sampled decisions";
@@ -73,17 +73,27 @@ function StoredReport({ sample }: { sample: DecisionSample }) {
   );
 }
 
+/** What the page knows of the open label form's draft: whether it holds unsaved edits,
+ *  and the setter the form tells it with. */
+export interface Unsaved {
+  unsaved: boolean;
+  onUnsaved: (unsaved: boolean) => void;
+}
+
 /** The writer's sets: **Take sets**, each held set with its documents and **Give back**,
- *  and the document open in the label form. */
+ *  and the document open in the label form. Opening another document over unsaved edits
+ *  asks first. */
 function WriterLabelling({
   scope,
   labels,
   onChanged,
+  unsaved,
+  onUnsaved,
 }: {
   scope: SuitesScope;
   labels: DecisionLabels;
   onChanged: () => void;
-}) {
+} & Unsaved) {
   const [count, setCount] = useState("1");
   const [busy, setBusy] = useState(false);
   const [noneLeft, setNoneLeft] = useState(false);
@@ -92,6 +102,10 @@ function WriterLabelling({
   const [open, setOpen] = useState<{ item: LabelItem; set: LabelItem[] } | null>(null);
   const sets = bySet(labels.items);
   const wanted = Math.min(10, Math.max(1, Math.trunc(Number(count)) || 1));
+  const label = async (item: LabelItem, set: LabelItem[]) => {
+    if (unsaved && item.item_id !== open?.item.item_id && !(await confirmLeave())) return;
+    setOpen({ item, set });
+  };
 
   const take = async () => {
     setBusy(true);
@@ -164,7 +178,7 @@ function WriterLabelling({
                         type="empty"
                         htmlType="button"
                         aria-label={`Label ${item.source_uri}`}
-                        onClick={() => setOpen({ item, set })}
+                        onClick={() => void label(item, set)}
                       >
                         Label
                       </Button>
@@ -186,28 +200,26 @@ function WriterLabelling({
           onChanged={onChanged}
           onGiveBack={() => void giveBack(open.set)}
           onClose={() => setOpen(null)}
+          onDirty={onUnsaved}
         />
       )}
     </div>
   );
 }
 
-/** The Decision labelling tab on `scope`. */
-export function DecisionLabelling({ scope }: { scope: SuitesScope }) {
+/** The Decision labelling tab on `scope`. `unsaved` and `onUnsaved` carry the open label
+ *  form's draft state to the page, which asks before a tab switch drops it. */
+export function DecisionLabelling({ scope, unsaved, onUnsaved }: { scope: SuitesScope } & Unsaved) {
   const title = useScopeTitle(scope);
   const navigate = useStore((s) => s.navigate);
   const [strata, reload] = useStrata(scope, "labelling");
   const [drawing, setDrawing] = useState(false);
-  // The report `report` computed on this visit, in place of the stored one.
-  const [reported, setReported] = useState<DecisionSample | null>(null);
+  // The report `report` computed, with the read it replaces: shown until a newer read lands.
+  const [reported, setReported] = useState<{ over: DecisionSample | null; sample: DecisionSample } | null>(null);
   const [reporting, setReporting] = useState(false);
-  const refresh = () => {
-    setReported(null);
-    reload();
-  };
-  const gap = strataGap(strata, LABELLING_ABSENT, "the decision sample", refresh);
+  const gap = strataGap(strata, LABELLING_ABSENT, "the decision sample", reload);
   const { labels, adminShut } = strata;
-  const sample = reported ?? strata.sample;
+  const sample = reported && reported.over === strata.sample ? reported.sample : strata.sample;
   const admin = adminShut === null && sample !== null;
   const open = admin ? sample.state === "open" : labels?.task_state === "open";
 
@@ -215,10 +227,11 @@ export function DecisionLabelling({ scope }: { scope: SuitesScope }) {
     if (!sample) return;
     setReporting(true);
     try {
-      setReported(await decisionSample(scope, "report", { taskId: sample.task_id }));
+      const over = strata.sample;
+      setReported({ over, sample: await decisionSample(scope, "report", { taskId: sample.task_id }) });
     } catch (e) {
       toastError("Couldn't compute the report", e);
-      if (taskMoved(e)) refresh();
+      if (taskMoved(e)) reload();
     } finally {
       setReporting(false);
     }
@@ -257,7 +270,7 @@ export function DecisionLabelling({ scope }: { scope: SuitesScope }) {
                   {sample.state === "open" && (
                     <div className="flex flex-wrap gap-2">
                       {reportButton(null)}
-                      <CloseTask scope={scope} taskId={sample.task_id} shut={null} onClosed={refresh} />
+                      <CloseTask scope={scope} taskId={sample.task_id} shut={null} onClosed={reload} />
                     </div>
                   )}
                 </>
@@ -269,7 +282,7 @@ export function DecisionLabelling({ scope }: { scope: SuitesScope }) {
                 {open ? (
                   <>
                     {reportButton(adminShut)}
-                    <CloseTask scope={scope} taskId={labels.task_id} shut={adminShut} onClosed={refresh} />
+                    <CloseTask scope={scope} taskId={labels.task_id} shut={adminShut} onClosed={reload} />
                   </>
                 ) : (
                   <>
@@ -283,7 +296,13 @@ export function DecisionLabelling({ scope }: { scope: SuitesScope }) {
           {open && labels && (
             <section className="space-y-3" aria-label="Your sets">
               <SectionHeading label="Your sets" level={2} />
-              <WriterLabelling scope={scope} labels={labels} onChanged={refresh} />
+              <WriterLabelling
+                scope={scope}
+                labels={labels}
+                onChanged={reload}
+                unsaved={unsaved}
+                onUnsaved={onUnsaved}
+              />
               <Button
                 type="secondary"
                 htmlType="button"
@@ -304,7 +323,7 @@ export function DecisionLabelling({ scope }: { scope: SuitesScope }) {
           scope={scope}
           onClose={(drawn) => {
             setDrawing(false);
-            if (drawn) refresh();
+            if (drawn) reload();
           }}
         />
       )}

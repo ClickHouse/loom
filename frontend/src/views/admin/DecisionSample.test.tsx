@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, listCollections, type MyNamespaceEntry, type WhoAmI } from "../../api";
@@ -19,8 +19,9 @@ import { DiscussionReviewTab } from "./DiscussionReview";
 // The Decisions tab's Sample mode. These fail when a role is offered a mode or a control
 // it cannot use (or refused one the server would serve, on a collection), when a call
 // goes to the header's namespace while the mode reads a collection, when a claimed
-// decision is reviewed anywhere but through the tab's own row, when a link drops the
-// collection or carries a key of this page, or when a draw or a close skips its dialog.
+// decision is reviewed anywhere but through the tab's own row or, for one the queue does
+// not list, the memory drawer, when a link drops the collection or carries a key of this
+// page, or when a draw or a close skips its dialog or mangles its seed.
 
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
@@ -72,6 +73,7 @@ function seed(role: MyNamespaceEntry["role"]) {
       ],
       deniedNamespace: null,
       view: "admin:review_queue",
+      inspectedMemoryKey: null,
     });
   });
 }
@@ -129,6 +131,8 @@ describe("Sample mode on the picked namespace", () => {
     const group = screen.getByRole("group", { name: "Decisions" });
     const option = within(group).getByRole("button", { name: "Sample" });
     expect(option).toHaveAttribute("aria-disabled", "true");
+    // styles.css gives it the button group's disabled look.
+    expect(option).toHaveAttribute("data-unavailable", "group");
     expect(option).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
     await user.click(option);
     expect(urlParam("decisions_mode")).toBeNull();
@@ -188,6 +192,39 @@ describe("Sample mode on the picked namespace", () => {
     expect(address.get("decisions_mode")).toBeNull();
   });
 
+  it("an email decision opens in the memory drawer, and a review there reads the sample again", async () => {
+    const email = { ...DECISION, item_id: "p-2", set_id: "p-2", origin: "email" as const, memory_key: "decision:2" };
+    let held: LabelItem[] = [email];
+    vi.mocked(decisionLabel).mockImplementation(async () => labels(held));
+    const user = userEvent.setup();
+    show();
+    const mine = await screen.findByRole("list", { name: "Your sampled decisions" });
+    await user.click(within(mine).getByRole("button", { name: "Open decision" }));
+    // The queue lists only meeting and chat decisions: it is not asked.
+    expect(listReviewQueue).not.toHaveBeenCalled();
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "decision:2",
+      inspectedAgent: "*",
+      inspectedScope: { namespace: "team" },
+    });
+    // The drawer's review writes, which the page hears as a memory write.
+    held = [{ ...email, state: "reviewed" }];
+    const lists = calls("list").length;
+    act(() => useStore.getState().bumpMemoriesVersion());
+    expect(await within(mine).findByText("Reviewed")).toBeInTheDocument();
+    expect(calls("list")).toHaveLength(lists + 1);
+  });
+
+  it("a meeting decision that no longer waits in the queue opens in the memory drawer", async () => {
+    vi.mocked(decisionLabel).mockResolvedValue(labels([DECISION]));
+    const user = userEvent.setup();
+    show();
+    const mine = await screen.findByRole("list", { name: "Your sampled decisions" });
+    await user.click(within(mine).getByRole("button", { name: "Open decision" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("decision:1"));
+    expect(listReviewQueue).toHaveBeenCalledTimes(1);
+  });
+
   it("Give back releases a held decision", async () => {
     let held: LabelItem[] = [DECISION];
     vi.mocked(decisionLabel).mockImplementation(async (_s, action) => {
@@ -218,6 +255,56 @@ describe("Sample mode on the picked namespace", () => {
         .getAllByRole("checkbox")
         .filter((c) => c.getAttribute("aria-checked") === "true"),
     ).toHaveLength(5);
+    // Each hint describes its field.
+    expect(within(dialog).getByLabelText("From")).toHaveAccessibleDescription("Empty: the last 90 days.");
+    expect(within(dialog).getByLabelText("Seed (optional)")).toHaveAccessibleDescription(
+      "Set the seed of an earlier sample to draw it again.",
+    );
+  });
+
+  it("a seed the server prints, past 2^53, is sent as its digits, and one past 2^63 is refused", async () => {
+    seed("admin");
+    vi.mocked(decisionSample).mockImplementation(async (_s, action) =>
+      action === "draw" ? sample() : NO_SAMPLE_DRAWN,
+    );
+    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+    const user = userEvent.setup();
+    show();
+    await user.click(await screen.findByRole("button", { name: "Draw a sample" }));
+    const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
+    const field = within(dialog).getByLabelText("Seed (optional)");
+    await user.type(field, "9223372036854775808");
+    await user.click(within(dialog).getByRole("button", { name: "Draw" }));
+    expect(field).toHaveAccessibleDescription(
+      "Set the seed of an earlier sample to draw it again. A whole number from 0 to 9223372036854775807.",
+    );
+    expect(vi.mocked(decisionSample).mock.calls.some((c) => c[1] === "draw")).toBe(false);
+    await user.clear(field);
+    await user.type(field, "9223372036854775807");
+    await user.click(within(dialog).getByRole("button", { name: "Draw" }));
+    await waitFor(() =>
+      expect(vi.mocked(decisionSample).mock.calls.find((c) => c[1] === "draw")?.[2]?.rule?.seed).toBe(
+        "9223372036854775807",
+      ),
+    );
+  });
+
+  it("a window that ends before it starts marks both dates with its error", async () => {
+    seed("admin");
+    vi.mocked(decisionSample).mockResolvedValue(NO_SAMPLE_DRAWN);
+    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+    const user = userEvent.setup();
+    show();
+    await user.click(await screen.findByRole("button", { name: "Draw a sample" }));
+    const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
+    fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: "2026-12-10" } });
+    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2026-12-01" } });
+    await user.click(within(dialog).getByRole("button", { name: "Draw" }));
+    for (const name of ["From", "To"]) {
+      const date = within(dialog).getByLabelText(name);
+      expect(date).toHaveAttribute("aria-invalid", "true");
+      expect(date).toHaveAccessibleDescription("Empty: the last 90 days. The window ends before it starts.");
+    }
   });
 
   it("an admin follows each origin's progress, and Close task asks before it closes", async () => {

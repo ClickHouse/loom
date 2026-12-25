@@ -23,7 +23,7 @@ import {
   sample,
   figure,
 } from "../../test/decisionStrata";
-import { CHANGED, CLOSED, LABELLING_ABSENT, LOST, SELECT_FIRST, STALE } from "./DecisionLabelForm";
+import { CHANGED, CLOSED, LABELLING_ABSENT, LOST, REPINNED, SELECT_FIRST, STALE } from "./DecisionLabelForm";
 import { NONE_LEFT } from "./DecisionLabelling";
 import { TASK_OPEN } from "./DecisionSample";
 import { Suites } from "./Suites";
@@ -33,8 +33,9 @@ import { Suites } from "./Suites";
 // collection or drops it on the way to Sample mode, when a span is sent in UTF-16 units,
 // relative to the wrong text or with the document's words, when a pointer, a give back
 // or an adjudication goes astray, when a refusal clears the draft or lands nowhere, when
-// a navigation drops unsaved edits without asking, or when the admin's draw, report and
-// close say or send the wrong thing. The tab never reads a mined decision.
+// a navigation, another document or another tab drops unsaved edits without asking, or
+// when the admin's draw, report and close say or send the wrong thing. The tab never
+// reads a mined decision.
 
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
@@ -114,9 +115,9 @@ const NOTES_TEXT = "Intro line.\n\nWe ship on Friday.";
 
 function meetingPage(cursor: string | undefined): KnowledgeDocument {
   let start = 0;
-  const turns = TURNS.map((t) => {
+  const turns = TURNS.map((t, i) => {
     const end = start + Array.from(t.text).length;
-    const turn = { speaker: t.speaker, char_start: start, char_end: end };
+    const turn = { turn_id: i + 1, speaker: t.speaker, char_start: start, char_end: end };
     start = end;
     return turn;
   });
@@ -317,9 +318,11 @@ describe("Decision labelling, writer", () => {
     const user = userEvent.setup();
     const { container } = page();
     await openForm(user);
-    // Both pages of the stored turns were read, of the current document.
+    // Both pages of the stored turns were read, of the current document with its hidden
+    // passages, the text the server counts spans in.
     expect(vi.mocked(getKnowledge).mock.calls.map((c) => c[2]?.turnsCursor)).toEqual([undefined, "c2"]);
-    expect(vi.mocked(getKnowledge).mock.calls[0][2]).toMatchObject({ includeTurns: true });
+    for (const [, , opts] of vi.mocked(getKnowledge).mock.calls)
+      expect(opts).toMatchObject({ includeTurns: true, includeHidden: true });
     const ana = await passage("Turn 1 · Ana");
     await press(user, within(ana).getByRole("button", { name: "Supports" }));
     await press(user, within(ana).getByRole("button", { name: "Decided by this speaker" }));
@@ -396,12 +399,49 @@ describe("Decision labelling, writer", () => {
     await user.click(screen.getByRole("button", { name: "Add decision" }));
     const second = screen.getByRole("group", { name: "Decision 2" });
     expect(within(second).getByRole("button", { name: "Marks go here" })).toHaveAttribute("aria-pressed", "true");
-    await user.click(within(await passage("Turn 2 · Ben")).getByRole("button", { name: "Owner is this speaker" }));
+    const ben = await passage("Turn 2 · Ben");
+    await user.click(within(ben).getByRole("button", { name: "Owner is this speaker" }));
+    // A decision with no place it is stated is kept on its row, unsent.
+    await user.click(saveButton());
+    expect(within(second).getByText("Decision 2: mark where the document states it.")).toBeInTheDocument();
+    expect(calls("label")).toHaveLength(0);
+    await user.click(within(ben).getByRole("button", { name: "Supports" }));
     await user.click(saveButton());
     await waitFor(() => expect(calls("label")).toHaveLength(1));
     expect(lastCall("label")?.[2]?.decisions).toEqual([
       { ref: "d1", support: [{ turn: 1, start: -1, end: -1 }], same_as: [] },
-      { ref: "d2", support: [], owner: { turn: 2, start: -1, end: -1 }, same_as: [] },
+      {
+        ref: "d2",
+        support: [{ turn: 2, start: -1, end: -1 }],
+        owner: { turn: 2, start: -1, end: -1 },
+        same_as: [],
+      },
+    ]);
+  });
+
+  it("a span after a hidden passage counts the hidden passage, as the stored text does", async () => {
+    // The stored text holds a hidden passage before the paragraph marked; a read without
+    // `includeHidden` leaves it out of `content`.
+    const shown = "Intro line.\n\nWe ship on Friday.";
+    const stored = "Intro line.\n\nHidden slide notes.\n\nWe ship on Friday.";
+    vi.mocked(getKnowledge).mockImplementation(async (_at, _uri, opts = {}) => ({
+      ...NOTES_DOC,
+      content: opts.includeHidden ? stored : shown,
+    }));
+    held = [NOTES];
+    const user = userEvent.setup();
+    page();
+    await openForm(user, "doc://launch-notes");
+    const third = await passage("Paragraph 3");
+    await user.click(within(third).getByRole("button", { name: "Mark text" }));
+    select(within(third).getByRole("textbox", { name: "Text of paragraph 3" }), 3, 7);
+    await user.click(within(third).getByRole("button", { name: "Add as support" }));
+    await user.click(saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(1));
+    // "ship" starts at code point 3 of a paragraph that starts at 34 of the stored text.
+    expect(stored.slice(37, 41)).toBe("ship");
+    expect(lastCall("label")?.[2]?.decisions).toEqual([
+      { ref: "d1", support: [{ turn: 0, start: 37, end: 41 }], same_as: [] },
     ]);
   });
 
@@ -486,6 +526,53 @@ describe("Decision labelling, refusals keep the draft", () => {
     });
   });
 
+  it("item_changed after a read pinned the document again offers Read it again, which keeps the draft", async () => {
+    let refused = false;
+    const base = vi.mocked(decisionLabel).getMockImplementation()!;
+    vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
+      if (action === "label" && !refused) {
+        refused = true;
+        throw refusal(409, "item_changed", { revisions: { "i-1": 4 } });
+      }
+      // The server pinned the item at the revision the document now holds.
+      if (action === "get" && refused) return labels([{ ...MEETING, revision: 4 }]);
+      return base(scope, action, opts);
+    });
+    vi.mocked(getKnowledge).mockImplementation(async (_at, _uri, opts = {}) => ({
+      ...meetingPage(opts.turnsCursor),
+      revision: refused ? 4 : 3,
+    }));
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    expect(await screen.findByText(REPINNED, { selector: "[role=alert] *" })).toBeInTheDocument();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(saveButton()).toHaveAccessibleDescription(REPINNED);
+    await user.click(screen.getByRole("button", { name: "Read it again" }));
+    await waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
+    expect(screen.queryByText(REPINNED)).toBeNull();
+    draftKept();
+    await user.click(saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(2));
+  });
+
+  it("a failed Read it again says so above the form, with Retry", async () => {
+    refuseLabel(refusal(409, "item_changed", { revisions: { "i-1": 4 } }));
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    await screen.findByText(REPINNED, { selector: "[role=alert] *" });
+    vi.mocked(getKnowledge).mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED", message: "busy" }));
+    await user.click(screen.getByRole("button", { name: "Read it again" }));
+    expect(await screen.findByText(/^Couldn't read the document again:/)).toBeInTheDocument();
+    draftKept();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(/^Couldn't read the document again:/)).toBeNull());
+    draftKept();
+  });
+
   it("item_changed turns Save unavailable with its line, and Give back stays", async () => {
     refuseLabel(refusal(409, "item_changed"));
     const user = userEvent.setup();
@@ -516,7 +603,14 @@ describe("Decision labelling, refusals keep the draft", () => {
   });
 
   it("not_assigned says the item is no longer yours and reads the list again", async () => {
-    refuseLabel(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", detail: { reason: "not_assigned" } }));
+    const lost = new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", detail: { reason: "not_assigned" } });
+    let refused = false;
+    const base = vi.mocked(decisionLabel).getMockImplementation()!;
+    vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
+      if (action === "label") refused = true;
+      if (refused && (action === "label" || action === "get")) throw lost;
+      return base(scope, action, opts);
+    });
     const user = userEvent.setup();
     page();
     await draft(user);
@@ -525,6 +619,29 @@ describe("Decision labelling, refusals keep the draft", () => {
     expect(await screen.findByText(LOST, { selector: "[role=alert] *" })).toBeInTheDocument();
     await waitFor(() => expect(calls("list").length).toBeGreaterThan(lists));
     expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    draftKept();
+  });
+
+  it("not_assigned on an item still held says the server's reason, and Give back stays", async () => {
+    refuseLabel(
+      new ApiError({
+        status: 403,
+        code: "AUTH_INSUFFICIENT",
+        message: "you hold this set to adjudicate: send the adjudicate action",
+        detail: { reason: "not_assigned" },
+      }),
+    );
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    expect(
+      await screen.findByText(/you hold this set to adjudicate/, { selector: "[role=alert] *" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(LOST)).toBeNull();
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    const form = screen.getByRole("region", { name: "meet://weekly-planning" });
+    expect(within(form).getByRole("button", { name: "Give back" })).not.toHaveAttribute("aria-disabled");
     draftKept();
   });
 
@@ -552,6 +669,45 @@ describe("Decision labelling, refusals keep the draft", () => {
     await user.click(within(form).getByRole("button", { name: "Close" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "meet://weekly-planning" })).toBeNull());
+  });
+
+  it("opening another document with unsaved edits asks first", async () => {
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(screen.getByRole("button", { name: "Label doc://launch-notes" }));
+    const ask = await screen.findByRole("dialog", { name: "Leave without saving?" });
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByRole("region", { name: "doc://launch-notes" })).toBeNull();
+    draftKept();
+    await user.click(screen.getByRole("button", { name: "Label doc://launch-notes" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave" }));
+    expect(await screen.findByRole("region", { name: "doc://launch-notes" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "meet://weekly-planning" })).toBeNull();
+    // The new form holds no edits: opening the first again asks nothing.
+    await user.click(screen.getByRole("button", { name: "Label meet://weekly-planning" }));
+    expect(await screen.findByRole("region", { name: "meet://weekly-planning" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("switching to the Suites tab with unsaved edits asks first", async () => {
+    seed("admin");
+    vi.mocked(decisionSample).mockResolvedValue(sample());
+    vi.mocked(listSuites).mockResolvedValue({ suites: [] });
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    const suites = screen.getByRole("tab", { name: "Suites" });
+    await user.click(suites);
+    const ask = await screen.findByRole("dialog", { name: "Leave without saving?" });
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    expect(screen.getByRole("tab", { name: "Decision labelling" })).toHaveAttribute("aria-selected", "true");
+    expect(listSuites).not.toHaveBeenCalled();
+    draftKept();
+    await user.click(suites);
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(suites).toHaveAttribute("aria-selected", "true"));
+    expect(new URLSearchParams(window.location.search).get("suites_tab")).toBeNull();
   });
 });
 

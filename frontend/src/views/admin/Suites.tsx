@@ -74,7 +74,8 @@ import { SUITES_OF, type SuitesScope, suitesQuery, useSuitesReason, useSuitesSco
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
-import { DecisionLabelling } from "./DecisionLabelling";
+import { confirmLeave } from "./DecisionLabelForm";
+import { DecisionLabelling, type Unsaved } from "./DecisionLabelling";
 import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
 import {
   DRIFTED,
@@ -216,7 +217,7 @@ const SUITES_TAB = "suites_tab";
 const LABELLING = "decision_labelling";
 type SuitesTab = "suites" | typeof LABELLING;
 
-interface TabState {
+interface TabState extends Unsaved {
   open: SuitesTab;
   pick: (value: string) => void;
   /** Why each tab is unavailable, or null. */
@@ -226,7 +227,8 @@ interface TabState {
 
 /** The page's open tab: the address's, else Decision labelling for a role below admin
  *  once the role is read (`suitesReason`, null on a collection, where the server decides),
- *  else Suites. A tab with a reason is not opened by a pick. */
+ *  else Suites. A tab with a reason is not opened by a pick, and a pick that would drop a
+ *  label form's unsaved edits (`unsaved`) asks first. */
 function useSuitesTab(scope: SuitesScope, suitesReason: string | null): TabState {
   const whoami = useStore((s) => s.whoami);
   const { loading } = useNamespaceRoleRead(scope.namespace);
@@ -234,15 +236,25 @@ function useSuitesTab(scope: SuitesScope, suitesReason: string | null): TabState
   const asked = useUrlParam(SUITES_TAB);
   // The tab is the address's; rewriting it in place draws nothing, so a pick draws.
   const [, setPicks] = useState(0);
+  const [unsaved, setUnsaved] = useState(false);
   const suitesShut = whoami !== null && !loading ? suitesReason : null;
   const open: SuitesTab = asked === LABELLING || suitesShut !== null ? LABELLING : "suites";
-  const pick = (value: string) => {
+  const pick = async (value: string) => {
     const next: SuitesTab = value === LABELLING ? LABELLING : "suites";
     if (next === open || (next === LABELLING ? labellingShut : suitesShut)) return;
+    // The inactive tab is unmounted, and the label form with it.
+    if (unsaved && !(await confirmLeave())) return;
     setViewParam(SUITES_TAB, next === LABELLING ? LABELLING : null);
     setPicks((n) => n + 1);
   };
-  return { open, pick, suitesShut, labellingShut };
+  return {
+    open,
+    pick: (value) => void pick(value),
+    suitesShut,
+    labellingShut,
+    unsaved,
+    onUnsaved: setUnsaved,
+  };
 }
 
 /** The page's two tabs around the Suites tab's content. */
@@ -259,7 +271,7 @@ function SuitesTabs({ tab, scope, children }: { tab: TabState; scope: SuitesScop
       </Tabs.TriggersList>
       <Tabs.Content value="suites">{children}</Tabs.Content>
       <Tabs.Content value={LABELLING}>
-        <DecisionLabelling scope={scope} />
+        <DecisionLabelling scope={scope} unsaved={tab.unsaved} onUnsaved={tab.onUnsaved} />
       </Tabs.Content>
     </Tabs>
   );
