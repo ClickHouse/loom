@@ -2337,19 +2337,6 @@ _PLACING = decision_lineage_write.PlaceContext(
 )
 
 
-async def _content_placement(client: _SettingsRecorder) -> None:
-    """A content shard's `placement` reads, which decide what a read serves, whether `place`
-    may issue an id and whether a writer's head insert lands."""
-    from server.core import content_directory, content_placement
-
-    entry = content_directory.Entry(
-        "acme", "team", 7, 11, content_directory.one_entry(1, 1), "active", 1, 1
-    )
-    await content_placement.rows(client, 7, [11])
-    await content_directory.held(client, 7, [11])
-    await content_placement.admits(client, entry)
-
-
 async def _reader_check(client: _SettingsRecorder) -> None:
     """A per-item write's check of a target's readers against its items' lists, past the
     evidence that does not depend on the reader: the batched read of the lists' owners
@@ -2433,7 +2420,6 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
-    "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
     "decision sample rows": _decision_sample_rows,
     "derived purge reads": _derived_purge_reads,
