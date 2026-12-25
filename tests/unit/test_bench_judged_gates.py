@@ -24,7 +24,7 @@ OTHER = "jf1:" + "b" * 32
 
 def test_every_gate_call_in_bench_names_its_judge() -> None:
     missing, calls = [], 0
-    for path in sorted(BENCH.glob("*.py")):
+    for path in sorted(BENCH.rglob("*.py")):  # harnesses in packages too
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.Call):
                 continue

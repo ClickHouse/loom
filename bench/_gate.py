@@ -34,10 +34,10 @@ verdict:
                 n). Under `DEFAULT_BAND_PP` the reason says the band was not
                 measured for the run and sorts the distance as neither.
     advisory    the comparison ran, but its judge is not trusted: a judge
-                model that also answers, ranks or reranks in a compared arm,
-                gold no person wrote or verified, or no passing trust snapshot
-                of the judge's fingerprint. The statistical verdict is kept
-                beside it (`trusted_verdict`)
+                model that also answers in a compared arm (of the models the
+                run names), gold no person wrote or verified, or no passing
+                trust snapshot of the judge's fingerprint. The statistical
+                verdict is kept beside it (`trusted_verdict`)
   A verdict of several parts is the worst of theirs (`worst`): withheld, then
   fail, advisory, unresolved and pass.
 * `JudgeContext` — who judged the labels a gate reads: the judge's fingerprint
@@ -84,6 +84,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -383,7 +384,7 @@ class JudgeContext:
     snapshot: TrustSnapshot | None
     gold: GoldProvenance | None  # None: a model built the gold and no person verified it
     thresholds: TrustThresholds | None = None  # None: the defaults
-    # "<arm>: <model>" for each compared arm a judge model answers, ranks or reranks in
+    # "<arm>: <model>" for each compared arm a judge model answers in (`circular_arms`)
     circular: tuple[str, ...] = ()
 
     @property
@@ -476,24 +477,29 @@ def rows_fingerprint(rows: Iterable[Mapping[str, Any]], *, source: str) -> str:
     return next(iter(counts))
 
 
+# A model id's date suffix, in either spelling: `-20251001` or `-2024-08-06`.
+_DATE_SUFFIX: Final = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+
+
+def _model_family(model: str) -> str:
+    """The model id without its provider prefix or date suffix: `openai/gpt-4o-2024-08-06`
+    is `gpt-4o`, and `claude-haiku-4-5-20251001` is `claude-haiku-4-5`."""
+    return _DATE_SUFFIX.sub("", model.rpartition("/")[2])
+
+
 def circular_arms(
     judge_models: Sequence[str], arms: Mapping[str, Sequence[str]]
 ) -> tuple[str, ...]:
-    """`<arm>: <model>` for each compared arm's model of a judge model's family (the model
-    id without its date suffix), sorted: a judge that grades its own answers, ranking or
-    reranking is circular."""
-    try:
-        from bench.agent_loop import model_family
-    except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.path
-        from agent_loop import model_family  # type: ignore[no-redef]
-
-    judges = {model_family(m) for m in judge_models}
+    """`<arm>: <model>` for each model a compared arm names that is of a judge model's
+    family (`_model_family`), sorted: a judge that grades its own model's answers is
+    circular."""
+    judges = {_model_family(m) for m in judge_models}
     return tuple(
         sorted(
             f"{arm}: {m}"
             for arm, models in arms.items()
             for m in dict.fromkeys(models)
-            if model_family(m) in judges
+            if _model_family(m) in judges
         )
     )
 
@@ -735,7 +741,7 @@ class GateResult:
     flip_rate_b: float | None
     band_pp: float
     min_delta_pp: float
-    verdict: Verdict  # pass | fail | unresolved; a withheld pair is a `WithheldResult`
+    verdict: Verdict  # pass | fail | unresolved | advisory; a withheld pair is a `WithheldResult`
     reason: str
     excluded: int
     health_a: RunHealth
@@ -969,7 +975,7 @@ def paired_gate(
     outputs bracket and do not fix (the methodology's run-health section).
     `confirm_few_clusters` turns on the few-cluster rule (`_confirm_few_clusters`)
     for a gate over fewer clusters than it; 0, the default, leaves it off. `judge` is the
-    judge of the labels, None for labels no model judged: the verdict then passes
+    judge of the labels, None for labels no model judged; otherwise the verdict passes
     through `trusted_verdict` once, after the statistics."""
     health = _paired_health(
         a, b, expected=expected, broken_a=broken_a, broken_b=broken_b, failure_limit=failure_limit

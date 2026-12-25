@@ -32,7 +32,7 @@ from server.observability.judge_trust import (
     TrustSnapshot,
     TrustThresholds,
     parse_snapshot,
-    parse_thresholds,
+    thresholds_from,
 )
 
 # The plan shape `load_plan` reads and `bench/read_surface.py plan` writes. A plan of
@@ -421,7 +421,7 @@ def load_plan(path: Path) -> Plan:
             f"{path.name}: judge.gold {gold!r} is not one of {', '.join(sorted(GOLD_PROVENANCE))}"
         )
     try:
-        thresholds = parse_thresholds(json.dumps(at.obj(gate, "trust_thresholds", "gate")))
+        thresholds = thresholds_from(at.obj(gate, "trust_thresholds", "gate"))
     except ValueError as e:
         raise ValueError(f"{path.name}: gate.trust_thresholds: {e}") from e
     return Plan(

@@ -331,6 +331,7 @@ def test_an_answer_whose_repeats_never_decided_is_undecided_not_broken(
     written = json.loads(out.read_text())
     # One broken answer of 20 is within the 5% limit; two of the 19 left are undecided,
     # and the undecided one people call WRONG is a wrong answer the judge did not catch.
+    # Of the 19, the 16 CORRECT pairs and the UNDECIDED pair repeat one label.
     assert {k: written[k] for k in ("broken", "labels", "n_pos", "n_neg")} == {
         "broken": 1,
         "labels": 19,
@@ -338,7 +339,7 @@ def test_an_answer_whose_repeats_never_decided_is_undecided_not_broken(
         "n_neg": 1,
     }
     assert (written["undecided_rate"], written["wrong_recall"]) == (0.1053, 0.5)
-    assert (written["agreement"], written["self_agreement"]) == (1.0, 0.8421)
+    assert (written["agreement"], written["self_agreement"]) == (1.0, 0.8947)
     assert capsys.readouterr().out.splitlines()[-1] == (
         f"trust snapshot {FP}: FAILING — wrong-answer recall 0.5 < 0.8; undecided 10.5% > 10% "
         f"-> {out}"
@@ -415,3 +416,30 @@ def test_snapshot_mode_reads_peoples_labels_from_loom(
     assert "--labels-from loom needs LOOM_BASE_URL, LOOM_ORG and --namespace" in (
         capsys.readouterr().err
     )
+
+
+def test_a_label_source_failure_is_refused_after_the_judgments_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[str] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        jc.httpx, "Client", lambda *a, **k: real(*a, transport=httpx.MockTransport(refuse), **k)
+    )
+    monkeypatch.setenv("LOOM_BASE_URL", "http://loom.invalid")
+    monkeypatch.setenv("LOOM_ORG", "acme")
+    out = tmp_path / "snapshot.json"
+    argv = ["--mode", "snapshot", "--labels-from", "loom", "--namespace", "support"]
+    argv += ["--out", str(out), "--judgments"]
+    # A judgments file that cannot be read is refused before the server is called.
+    assert jc.main([*argv, str(tmp_path / "missing.jsonl")]) == 2
+    assert calls == [] and "missing.jsonl" in capsys.readouterr().err
+    # A server that refuses the read is a refusal line, not a traceback.
+    assert jc.main([*argv, str(FIXTURES / "judgments.jsonl")]) == 2
+    assert calls == ["/v1/assistant.feedback.list"] and not out.exists()
+    assert capsys.readouterr().err.startswith("no trust snapshot: 401 Unauthorized")

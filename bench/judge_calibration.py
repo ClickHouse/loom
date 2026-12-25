@@ -70,7 +70,6 @@ from bench._gate import (
     DEFAULT_FAILURE_LIMIT,
     JUDGED,
     MixedFingerprintError,
-    is_unstable,
     load_thresholds,
     majority_label,
     rows_fingerprint,
@@ -324,10 +323,8 @@ def build_snapshot(
     pos = [judge for judge, people in decided if people == "CORRECT"]
     neg = [judge for judge, people in decided if people == "WRONG"]
     tpr, fpr = _rate(pos.count("CORRECT"), len(pos)), _rate(neg.count("CORRECT"), len(neg))
-    steady = sum(
-        not is_unstable(j.repeat_labels) and not {"UNDECIDED", "ERROR"} & set(j.repeat_labels)
-        for j, _ in usable
-    )
+    # Identical repeats are steady, a repeated abstention included: undecided_rate counts it.
+    steady = sum(len(set(j.repeat_labels)) == 1 for j, _ in usable)
     usd, budget = sum(j.usd for j, _ in rows), sum(j.budget_usd for j, _ in rows)
     return TrustSnapshot(
         fingerprint=fp,
@@ -366,14 +363,14 @@ def snapshot_command(args: argparse.Namespace) -> int:
             thresholds = dataclasses.replace(
                 thresholds, cohorts=tuple(c for c in args.cohorts.split(",") if c)
             )
-        labels = _snapshot_labels(args)
+        # The local file first: a bad one is refused before a call to the server.
         judged = read_judgments(Path(args.judgments))
-        majority = human_majority(labels)
+        majority = human_majority(_snapshot_labels(args))
         created_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         snapshot = build_snapshot(
             judged, majority, failure_limit=args.failure_limit, created_at=created_at
         )
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, httpx.HTTPError) as e:
         print(f"no trust snapshot: {e}", file=sys.stderr)
         return 2
     unjudged = len(majority.keys() - {j.answer_id for j in judged})

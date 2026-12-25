@@ -60,6 +60,7 @@ from bench._gate import (
     DEFAULT_FAILURE_LIMIT,
     FEW_CLUSTERS,
     GateResult,
+    GoldProvenance,
     JudgeCalibration,
     JudgeContext,
     WithheldResult,
@@ -2873,7 +2874,7 @@ JUDGED_HARNESSES: Final = ("longmemeval", "beam")
 
 
 @functools.cache
-def _harness_judge(harness: str, model: str) -> tuple[str, Any]:
+def _harness_judge(harness: str, model: str) -> tuple[str, GoldProvenance]:
     """The fingerprint of a harness's judge with `model`, and the gold provenance its
     dataset declares. Both are read here: the adapters' modules import this one."""
     if harness not in JUDGED_HARNESSES:

@@ -504,11 +504,14 @@ PYTHONPATH=$PWD .venv/bin/python bench/locomo_qa.py --compare A.csv B.csv --gate
 ```
 
 `--labels-from loom --namespace <ns>` reads people's labels from Loom in place of
-`--labels`. Each judgments line is one answer: `answer_id`, `item_id`, `cohort`, `judge`
-(the fingerprint), `repeat_labels` (two or more), `usd` and `budget_usd`. The command
-prints `PASSING`, or `FAILING` with each figure that misses, and exits 2 with nothing
-written when its inputs cannot measure the judge. `bench/fixtures/judge_trust/` holds
-inputs that write a passing snapshot. A `read_surface.py` plan states the thresholds
+`--labels`. Each judgments line is one answer: `answer_id` (the id people's labels
+name), `item_id`, `cohort`, `judge` (the fingerprint), `repeat_labels` (two or more),
+`usd` and `budget_usd`. No harness in `bench/` writes this file: write it from a run of
+the judge over the labelled answers, in the shape of
+`bench/fixtures/judge_trust/judgments.jsonl`. The command prints `PASSING`, or `FAILING`
+with each figure that misses, and exits 2 with nothing written when its inputs cannot
+measure the judge. `bench/fixtures/judge_trust/` holds inputs that write a passing
+snapshot. A `read_surface.py` plan states the thresholds
 (`plan --trust-thresholds`) and `goal_report.py` reads the snapshot its manifest names.
 
 ### Replaying a ranking-neutral change

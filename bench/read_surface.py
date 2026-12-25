@@ -149,7 +149,7 @@ from bench.trace_decompose import (
 from server.core.ch_names import SCHEMA, physical, qualify
 from server.core.naming import DECLARED_ID
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
-from server.observability.judge_trust import TrustThresholds, parse_thresholds
+from server.observability.judge_trust import TrustThresholds, parse_thresholds, thresholds_from
 
 STRATA: Final = (
     "single_fact",
@@ -793,7 +793,7 @@ def _thresholds_record(t: TrustThresholds | None) -> dict[str, Any] | None:
 def _planned_thresholds(plan: Mapping[str, Any]) -> TrustThresholds | None:
     entry = (plan.get("gate") or {}).get("trust_thresholds")
     try:
-        return parse_thresholds(json.dumps(entry)) if isinstance(entry, dict) else None
+        return thresholds_from(entry) if isinstance(entry, dict) else None
     except ValueError:
         return None
 

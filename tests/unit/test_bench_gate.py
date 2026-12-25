@@ -1235,6 +1235,13 @@ def test_a_judge_model_that_answers_in_a_compared_arm_is_circular() -> None:
         "b: model-a-20250101",
     )
     assert circular_arms(("model-c",), arms) == ()
+    # A dated snapshot in either spelling, and a provider prefix, name the same family.
+    assert circular_arms(("gpt-4o-2024-08-06",), {"b": ("gpt-4o",)}) == ("b: gpt-4o",)
+    assert circular_arms(("gpt-4.1",), {"b": ("gpt-4.1-2025-04-14",)}) == ("b: gpt-4.1-2025-04-14",)
+    assert circular_arms(("openai/gpt-4o",), {"b": ("gpt-4o-2024-08-06",)}) == (
+        "b: gpt-4o-2024-08-06",
+    )
+    assert circular_arms(("gpt-4o",), {"b": ("gpt-4o-mini", "loom:memory.ask")}) == ()
     judge = judge_context(
         argparse.Namespace(), fingerprint=FP, judge_models=("model-a",), arms=arms, gold=None
     )

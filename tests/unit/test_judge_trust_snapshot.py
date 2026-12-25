@@ -18,6 +18,7 @@ from server.observability.judge_trust import (
     parse_thresholds,
     passes,
     snapshot_json,
+    thresholds_from,
 )
 
 FP = "jf1:" + "0123456789abcdef" * 2
@@ -116,6 +117,8 @@ def test_a_snapshot_round_trips() -> None:
         ({"fingerprint": "jf1:XYZ"}, "trust snapshot fingerprint jf1:XYZ: not jf1 and 32"),
         ({"created_at": "2026-03-14"}, "is not an ISO-8601 UTC time ending in Z"),
         ({"created_at": "yesterdayZ"}, "is not an ISO-8601 UTC time ending in Z"),
+        ({"created_at": "2026-03-14Z"}, "is not an ISO-8601 UTC time ending in Z"),
+        ({"created_at": "2026-03-14T00:00:00+05:00Z"}, "is not an ISO-8601 UTC time ending"),
         ({"labels_by_cohort": {"a": 1}}, "is not a list of [name, figure] pairs"),
         ({"labels_by_cohort": [["a", -2]]}, "trust snapshot labels_by_cohort a: -2 is not a"),
         ({"coverage_by_tier": [["second_opinion", 0.5]]}, "tier second_opinion is not one of"),
@@ -216,3 +219,7 @@ def test_thresholds_read_their_fields_and_refuse_others() -> None:
         parse_thresholds('{"cohorts": "cohort-a"}')
     with pytest.raises(ValueError, match="^trust thresholds is not a JSON object$"):
         parse_thresholds("[]")
+    # A plan holds its thresholds already parsed; they read the same from the object.
+    assert thresholds_from(json.loads(stored)) == parse_thresholds(stored)
+    with pytest.raises(ValueError, match="^trust thresholds have an unknown key min_lables$"):
+        thresholds_from({"min_lables": 5})

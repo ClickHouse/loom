@@ -56,7 +56,6 @@ from bench._gate import (
     FEW_CLUSTERS,
     JUDGE_J_FLOOR,
     GateResult,
-    JudgeCalibration,
     JudgeContext,
     WithheldResult,
     band_from_null,
@@ -64,6 +63,7 @@ from bench._gate import (
     judged_set_size,
     majority_label,
     paired_gate,
+    snapshot_calibration,
 )
 from bench.bootstrap import (
     BootResult,
@@ -412,14 +412,6 @@ def judge_context_for(m: Manifest) -> JudgeContext:
     )
 
 
-def calibration_for(m: Manifest) -> JudgeCalibration | None:
-    """The snapshot's people-labelled rates when the manifest names a snapshot of the plan's
-    judge (`JudgeContext.calibration`); else the run's calibration.json. A snapshot of
-    another judge says nothing about this one: its verdicts read advisory, and its rates
-    are not used."""
-    return judge_context_for(m).calibration or m.calibration
-
-
 def _quality_gate(
     m: Manifest, a: _Arm, b: _Arm, *, band_pp: float, min_delta_pp: float
 ) -> tuple[GateResult | WithheldResult, dict[str, list[str]], dict[str, list[str]]]:
@@ -428,17 +420,19 @@ def _quality_gate(
     the broken share or reads unfinished. The one question the rows cannot show is one
     without gold evidence whose every trial broke before the judge in both arms: it leaves
     the inventory and both broken shares. The run's label judge and its trust decide what
-    the verdict may claim."""
+    the verdict may claim. A trust snapshot of the plan's judge is the calibration, else
+    the run's calibration.json: a snapshot of another judge says nothing about this one."""
     la, lb = _labels(a), _labels(b)
     judged = a.judged | b.judged
+    judge = judge_context_for(m)
     result = paired_gate(
         la,
         lb,
-        judge=judge_context_for(m),
+        judge=judge,
         clusters={**a.clusters, **b.clusters},
         band_pp=band_pp,
         min_delta_pp=min_delta_pp,
-        calibration=calibration_for(m),
+        calibration=judge.calibration or m.calibration,
         resamples=RULES.resamples,
         seed=RULES.seed,
         expected=sorted(judged),
@@ -1105,9 +1099,10 @@ def _arm_figures(arm: _Arm) -> dict[str, Any]:
 
 def _judge_j(m: Manifest) -> tuple[float | None, str]:
     """The label judge's Youden J: its trust snapshot's, the run's calibration, else the
-    plan's; the gates' Δ/J correction reads the same calibration (`calibration_for`)."""
-    if m.plan is not None and (own := judge_context_for(m).calibration) is not None:
-        return round(own.youden, 4), "trust snapshot"
+    plan's; the gates' Δ/J correction reads the same calibration (`_quality_gate`)."""
+    s = m.trust_snapshot
+    if s is not None and m.plan is not None and s.fingerprint == m.plan.judge_fingerprint:
+        return round(snapshot_calibration(s).youden, 4), "trust snapshot"
     if m.calibration is not None:
         return round(m.calibration.youden, 4), "calibration"
     if m.plan is not None and m.plan.judge_youden_j is not None:

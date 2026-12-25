@@ -22,6 +22,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -131,7 +132,7 @@ class TrustSnapshot:
     n_neg: int
     cost_ratio: float  # judge USD / judge budget USD over the labelled answers
     judge_usd_per_item: float
-    alpha: float | None  # the recorded risk level of an abstaining judge; None without
+    alpha: float | None  # the recorded risk level of an abstaining judge; None without abstention
     coverage: float  # share of operative claims decided; 1.0 without abstention
     coverage_by_tier: tuple[tuple[str, float], ...]  # TIERS order; () without a cascade
     grounding_agreement: float | None  # grounding checker against the verifier
@@ -256,10 +257,15 @@ _THRESHOLD_KINDS: Final[dict[str, str]] = {
 
 
 def parse_thresholds(text: str) -> TrustThresholds:
-    """A JSON object of `TrustThresholds` fields; a field left out keeps its default, so
-    `{}` gives the defaults. Raises ValueError on an unknown key or a value of the wrong
+    """A JSON object of `TrustThresholds` fields (`thresholds_from`). Raises ValueError on
+    a text that is not a JSON object."""
+    return thresholds_from(_json_object(text, "trust thresholds"))
+
+
+def thresholds_from(obj: Mapping[str, Any]) -> TrustThresholds:
+    """`TrustThresholds` from an object of its fields; a field left out keeps its default,
+    so `{}` gives the defaults. Raises ValueError on an unknown key or a value of the wrong
     type or range."""
-    obj = _json_object(text, "trust thresholds")
     if unknown := sorted(obj.keys() - _THRESHOLD_KINDS.keys()):
         raise ValueError(f"trust thresholds have an unknown key {unknown[0]}")
     return TrustThresholds(
@@ -281,7 +287,7 @@ def _json_object(text: str, what: str) -> dict[str, Any]:
     return obj
 
 
-def _field(obj: dict[str, Any], key: str, kind: str, what: str = "trust snapshot") -> Any:
+def _field(obj: Mapping[str, Any], key: str, kind: str, what: str = "trust snapshot") -> Any:
     """`obj[key]` read as `kind`; a kind ending in "?" may be null."""
     value = obj[key]
     if kind.endswith("?"):
@@ -297,7 +303,7 @@ def _field(obj: dict[str, Any], key: str, kind: str, what: str = "trust snapshot
     if kind in _RANGES:
         return _number(value, f"{what} {key}", *_RANGES[kind])
     if kind == "utc":
-        if not isinstance(value, str) or not value.endswith("Z") or _not_iso(value[:-1]):
+        if not _is_utc(value):
             raise ValueError(f"{what} {key}: {value!r} is not an ISO-8601 UTC time ending in Z")
         return value
     if kind == "names":
@@ -330,12 +336,14 @@ def _number(value: Any, at: str, low: float, high: float) -> float:
     return float(value)
 
 
-def _not_iso(text: str) -> bool:
+def _is_utc(value: Any) -> bool:
+    """An ISO-8601 date and time ending in Z, with no other offset before it."""
+    if not isinstance(value, str) or not value.endswith("Z") or "T" not in value:
+        return False
     try:
-        datetime.fromisoformat(text)
+        return datetime.fromisoformat(value[:-1]).tzinfo is None
     except ValueError:
-        return True
-    return False
+        return False
 
 
 def _pairs(value: Any, at: str, kind: str) -> tuple[tuple[str, Any], ...]:
