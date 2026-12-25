@@ -126,7 +126,7 @@ class Session:
             start != len(self.spans.events)
             and not failed
             and (
-                name in ("Read", "Bash", "command_execution")
+                name in ("Read", "Grep", "Bash", "command_execution")
                 or any(e["kind"] == "reset" for e in self.spans.events[start:])
             )
         ):
