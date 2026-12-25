@@ -11,8 +11,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
+from server.core.input_bounds import ClosedModel
 from server.core.listed_names import quoted_name
 from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES, EventType
 from server.operations.arguments import unread_keys
@@ -20,10 +21,8 @@ from server.operations.arguments import unread_keys
 DeliveryStatus = Literal["pending", "delivered", "dead"]
 
 
-class TaggedEvents(BaseModel):
+class TaggedEvents(ClosedModel):
     """Only send writes and revisions whose new version includes this exact tag."""
-
-    model_config = ConfigDict(extra="forbid")
 
     types: list[Literal["memory.written", "memory.revised"]] = Field(min_length=1, fail_fast=True)
     require_tag: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
