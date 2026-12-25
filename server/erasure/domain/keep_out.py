@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from server.core.keyed_hash import CONTACT_RE
 from server.erasure.domain.person_hash import (
@@ -33,6 +34,9 @@ from server.erasure.domain.speaker_match import CODE_HOST_KIND, SuppressionEntry
 KEEP_OUT_UIDS_MIGRATION = 296  # not a setting: the number of the migration
 # The most active entries a build before KEEP_OUT_UIDS_MIGRATION reads in one namespace.
 KEEP_OUT_BEFORE_GATE = 10_000  # not a setting: the bound of the previous release
+# How a text writes one of the person's forms: an identifier (an email, a login, `@` and a
+# login or chat member id, a raw mention), a mention of a display name, or a name's words.
+FormKind = Literal["identifier", "display_name", "name"]
 
 # A chat's unrendered mention of an account, `<@U024BE7LH>` or `<@U024BE7LH|ana>`.
 _RAW_MENTION = re.compile(r"<@([\w.-]+)(?:\|[^>]*)?>")
@@ -87,14 +91,31 @@ def forms_of(identifiers: Identifiers, names: Sequence[str]) -> tuple[str, ...]:
     return (*forms, *given)
 
 
+def form_kinds(org: str, identifiers: Identifiers, names: Sequence[str]) -> dict[str, FormKind]:
+    """`form_sha256` with how each form writes the person: a name's run hash as `name`, `@`
+    and a display name as `display_name`, every other form as `identifier`. A display
+    name that hashes as an identifier form does (`@octo-ana`, the login `octo-ana`'s
+    mention) is that identifier."""
+
+    def hashed(written: Iterable[str], kind: FormKind) -> dict[str, FormKind]:
+        return {person_hash(org, "form", f): kind for f in written if normalize_form(f)}
+
+    bare = Identifiers(
+        identifiers.emails, identifiers.upstream_ids, dict.fromkeys(identifiers.member_ids, ())
+    )
+    forms, given = _split(bare, names)
+    shown = _distinct(f"@{d}" for display in identifiers.member_ids.values() for d in display)
+    runs: dict[str, FormKind] = {
+        title_token_hash(org, t): "name" for t in title_token_sequences(given, ())
+    }
+    return runs | hashed(shown, "display_name") | hashed(forms, "identifier")
+
+
 def form_sha256(org: str, identifiers: Identifiers, names: Sequence[str]) -> frozenset[str]:
     """What an entry stores of the person's forms: `person_hash(org, "form", f)` of each
     identifier form and the run hash of each name's words (a name too short to search
     for, as `title_token_sequences` judges it, adds none)."""
-    forms, given = _split(identifiers, names)
-    hashes = {person_hash(org, "form", f) for f in forms if normalize_form(f)}
-    hashes |= {title_token_hash(org, t) for t in title_token_sequences(given, ())}
-    return frozenset(hashes)
+    return frozenset(form_kinds(org, identifiers, names))
 
 
 def _mention_runs(text: str, at: int) -> Iterable[str]:
@@ -148,8 +169,10 @@ def version_held(
 __all__ = [
     "KEEP_OUT_BEFORE_GATE",
     "KEEP_OUT_UIDS_MIGRATION",
+    "FormKind",
     "Identifiers",
     "form_hashes",
+    "form_kinds",
     "form_sha256",
     "forms_of",
     "version_held",

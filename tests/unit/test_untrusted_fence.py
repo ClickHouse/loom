@@ -1528,6 +1528,51 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     assert (fenced["rows"][1], count) == (rows[1], 1)
 
 
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [("imported", "imported"), ("", "imported"), ("legacy", "imported"), ("asserted", "asserted")],
+    ids=["copied", "unclassed", "unknown", "asserted"],
+)
+def test_a_version_that_names_no_class_is_fenced_on_its_history_and_its_changes(
+    stored: str, named: str
+) -> None:
+    """`memory.history` and `memory.changes` name the class a version stores, and
+    `imported` for one that stores none or a class Loom does not know
+    (`provenance.fenced_class`), so the fence reads the `source_trace` its writer sent as
+    copied, exactly as written. A version written in Loom keeps its class and its trace.
+    Fails when an unclassed version names `""`: its trace then reaches a model unfenced."""
+    from server.memory.app.changes import _change
+    from server.memory.store.past_time import ChangedKey
+    from server.memory.store.rows import build_memory_version_row
+
+    trace = f"[{_SAID}](https://example.com/notes)"
+    head = _decision_head("deploy/order", "asserted")
+    row = build_memory_version_row(head, version=1, updated_at=datetime(2026, 1, 1))
+    row |= {"source_class": stored, "source_trace": trace}
+    changed = ChangedKey(
+        key=("a", "-", "-", "deploy/order"),
+        kind="added",
+        version_before=None,
+        version_after=1,
+        retired_at=None,
+        actor="human:ana",
+        source_class=stored,
+        source_trace=trace,
+        text_changed=True,
+        versions_in_window=1,
+    )
+    for answer, field in (
+        ({"rows": [_history_row(row)]}, "rows"),
+        ({"changes": [_change(changed).model_dump(mode="json")]}, "changes"),
+    ):
+        assert answer[field][0]["source_class"] == named
+        fenced, _ = fence_untrusted(answer, NONCE)
+        if named == "asserted":
+            assert fenced == answer
+        else:
+            assert fenced[field][0]["source_trace"] == _fenced("source_trace", trace)
+
+
 @pytest.mark.parametrize("at", [False, True], ids=["live", "at_another_time"])
 def test_a_projected_copied_memory_read_keeps_its_class_so_its_text_is_fenced(at: bool) -> None:
     """`memory.get` (and each `memory.bulk_get` entry) under `fields` keeps the memory's
@@ -2226,6 +2271,10 @@ DECISION_TEXT_UNCLASSED: dict[str, str] = {
     ),
     "server.knowledge.api.models_archive_import:ArchiveUndoOut.outcome": (
         "how an archive import's last undo ended (`undone`, `failed` or `stalled`), Loom's word"
+    ),
+    "server.erasure.api.erasure:AddedOutcome.outcome": (
+        "what a person erasure did to a row its requester added (`erased`, `units_removed`, "
+        "`head_kept`, `held` or `already_removed`), Loom's word"
     ),
 }
 
@@ -3954,6 +4003,88 @@ def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
     assert _joined(pages) == text
 
 
+def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the page's measure (`mcp_outcome.reply_adds`) leaves out something the MCP
+    reply adds after the handler (`gates.handled`, `_success_response`), or adds less of it
+    than they do. The first page of a copied meeting carries every addition: the clamp of
+    `reply_chars`, the `include_per_item` entry, the audience echoed, `ignored_args` with
+    `did_you_mean`, the request's `degraded` notes, the continuation through `loom_op` and
+    `namespace_defaulted`. Its answer as sent (`ReplyBudget.as_sent`) holds every key
+    Claude Code is sent but the mentor's hint, so dropping any addition fails, and its
+    measure (`document_reads._sent_chars`), beside a hint as long as one can be, holds at
+    least what Claude Code is sent."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import aliases
+    from server.auth import reach as auth_reach
+    from server.code.domain.units import reply_chars
+    from server.core import per_item_scope
+    from server.core.read_envelope import current_budget
+    from server.insights.app.mentor_rules import HINT_CHARS
+    from server.knowledge.app import document_reads
+    from server.observability import degradations
+    from server.transport import mcp_call, mcp_tools
+
+    _copied_document(monkeypatch, _meeting_text(800), people=450)
+    discussion = document_reads._discussion
+
+    async def noted(*args: Any, **kwargs: Any) -> Any:
+        per_item_scope.note_left_out(["copy-1", "copy-2"])  # a read that counts
+        for leg in ("turn_map", "person_lookup", "source_evidence", "review_rules"):
+            degradations.partial("knowledge.get", f"{leg}_unread", "a reason of some length")
+        return await discussion(*args, **kwargs)
+
+    async def namespaces(_org: str, _audience: Any) -> frozenset[str]:
+        return frozenset({"team"})
+
+    measured: list[int] = []
+    keys: list[set[str]] = []
+    fit = document_reads._fit_answer
+
+    async def measuring(*args: Any) -> Any:
+        output = await fit(*args)
+        budget = current_budget()
+        measured.append(document_reads._sent_chars(output, budget))
+        keys.append(set(budget.as_sent(output.model_dump(mode="json"))))
+        return output
+
+    monkeypatch.setattr(document_reads, "_discussion", noted)
+    monkeypatch.setattr(document_reads, "_fit_answer", measuring)
+    monkeypatch.setattr(auth_reach, "_namespaces", namespaces)
+    monkeypatch.setattr(auth_reach, "state", AsyncMock(return_value="enforced"))
+    monkeypatch.setattr(aliases, "verified_owner", AsyncMock(return_value="pat"))
+    hint = ("knowledge_" + "h" * 30, ("Read the turns with include_turns. " * 7)[:HINT_CHARS])
+    monkeypatch.setattr(mcp_call, "_mentor_hint", lambda *_args: hint)
+    audience = "user:" + "\u00e9" * 200 + "@" + "x" * 49 + ".org"  # a 254-character address
+    arguments = {
+        "source_uri": _MEETING,
+        "audience": audience,
+        "include_per_item": False,
+        "reply_chars": 60_000,
+        "include_turn": True,
+        "not_an_argument": 1,
+    }
+    try:
+        page = _claude_code(monkeypatch)("loom_fetch", arguments)
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+
+    sent = page["structuredContent"]
+    assert [a["field"] for a in sent["applied"]] == ["include_per_item", "reply_chars"]
+    assert sent["audience"] == audience and len(sent["degraded"]) >= 4
+    assert {"include_turn", "not_an_argument"} <= set(sent["ignored_args"])
+    assert sent["did_you_mean"] and sent["namespace_defaulted"]
+    assert sent["cut"]["next"]["tool"] == "loom_op" and sent["hint"] == hint[1]
+    # The keys sent are those measured, the hint added, less those the op's own trims
+    # drop at their default (`mcp_op_result`), which the measure keeps.
+    assert set(sent) - keys[-1] == {"hint", "hint_code"}
+    assert keys[-1] - set(sent) == {"_meta", "authority", "machine_authored"}
+    full_hint = reply_chars({"hint": hint[1], "hint_code": hint[0]}) - reply_chars({}) + 2
+    assert measured[-1] + full_hint >= _sent_size(page)
+
+
 def test_a_page_of_a_copied_document_read_at_a_past_time_counts_its_coverage_line(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3997,6 +4128,67 @@ def test_a_page_of_a_copied_document_read_at_a_past_time_counts_its_coverage_lin
         assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
     assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
     assert _joined(pages) == text
+
+
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "explained"])
+def test_the_passages_of_a_copied_document_read_at_a_past_time_are_paged_fenced(
+    monkeypatch: pytest.MonkeyPatch, explain: bool
+) -> None:
+    """Fails when a page of the passages of an earlier ingestion is measured unfenced. The
+    reply fences each copied passage's text in 47 characters of markers; a lean reply
+    leaves out more than that of each passage (`chunk_idx`, `section_path`, an empty
+    `hidden`), but a reply that keeps the full output, as an explained call's does, leaves
+    nothing out, so the transport cuts the page again and the passages it drops are never
+    served. Each page of 1,000 short passages fits the ceiling as sent and names the next,
+    and the pages serve every passage once."""
+    from server.core.read_envelope import Coverage
+    from server.knowledge.api.models_knowledge import DocumentPassage, KnowledgeGetOutput
+    from server.knowledge.app import past_time
+    from server.settings import settings
+    from server.transport import mcp_tools
+
+    _copied_document(monkeypatch, "x")
+    passages = [
+        DocumentPassage(
+            chunk_idx=n,
+            content=f"line {n}: the rota for the north gate.",
+            section_path=["Rota", "North gate"],
+            doc_version=9,
+        )
+        for n in range(1_000)
+    ]
+
+    async def get_past(_input: Any) -> KnowledgeGetOutput:
+        return KnowledgeGetOutput(
+            found=True,
+            source_uri=_MEETING,
+            title="Standup",
+            source_class="imported",
+            as_recorded="identified",
+            passages=list(passages),
+            history_coverage=Coverage(complete=True, summary="The passages recorded then."),
+        )
+
+    monkeypatch.setattr(past_time, "get_past", get_past)
+    call = _claude_code(monkeypatch)
+    arguments: dict[str, Any] = {"source_uri": _MEETING, "revision": 1}
+    if explain:
+        arguments["explain"] = "facets"
+    pages: list[dict[str, Any]] = []
+    try:
+        while len(pages) < 20:
+            pages.append(call("loom_fetch", arguments))
+            if (nxt := pages[-1]["structuredContent"].get("cut", {}).get("next")) is None:
+                break
+            arguments = nxt["arguments"]["arguments"]
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    sent = [page["structuredContent"] for page in pages]
+    assert len(pages) > 1
+    assert sent[0]["passages"][0]["content"].startswith("<<data content ")
+    served = [p["content"].split("\n")[1] for page in sent for p in page["passages"]]
+    assert served == [p.content for p in passages]
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
 
 
 def test_a_copied_meeting_cut_for_its_depth_is_planned_with_its_nulls(

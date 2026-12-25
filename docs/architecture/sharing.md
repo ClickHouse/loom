@@ -264,7 +264,10 @@ Under any other audience a read also leaves out:
   who wrote it, so a document is read as its namespace is;
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`, or `partial` with it when the
-  live sources' search operations of the namespaces read were searched.
+  live sources' search operations of the namespaces read were searched;
+- the legal hold fields of documents and sources, and the holds a source's revocation
+  purge names, which a namespace's administrators read
+  ([who sees a hold](legal-holds.md#who-sees-a-hold)).
 
 The gate decides the audience after the caller, in every form it takes
 (`authz.check_authorized`, `row_reach`, `row_in_scope`, the cached gate). A namespace the
