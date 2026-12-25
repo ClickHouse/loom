@@ -7,14 +7,14 @@ import argparse
 import functools
 import getpass
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from server.cli._ch import connect_code_plane
 from server.cli.code_run import _note, _repo_cfg, _require_token
 from server.core.datetimes import naive_utc_now
 
-_Command = Callable[[argparse.Namespace], Awaitable[int]]
+_Command = Callable[[argparse.Namespace], Coroutine[Any, Any, int]]
 
 
 def _cli_actor() -> str:
