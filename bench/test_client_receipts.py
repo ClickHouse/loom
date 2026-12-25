@@ -456,3 +456,14 @@ def test_read_without_windows_before_valid_range(
         END,
     )
     assert collect(rows, context, tmp_path, codex=False)["rereads"] == count
+
+
+def test_optional_file_pin_uses_empty_string_for_no_pin(tmp_path: Path, context: Row) -> None:
+    for pin, expected in (("", 1), (context["revision"], 1), ("0" * 40, None)):
+        rows = stream(
+            INIT,
+            *call("1", READ, answer(context), expected_commit=pin),
+            *call("2", "Read", "2→δ-private", file_path=PATH),
+            END,
+        )
+        assert collect(rows, context, tmp_path, codex=False)["rereads"] == expected

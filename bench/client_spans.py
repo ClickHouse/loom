@@ -192,7 +192,7 @@ class Spans:
         data = json.loads(content)
         for source in (args, data, data.get("as_of", {})):
             self._check_scope(source)
-        if args.get("expected_commit", self.revision) != self.revision:
+        if args.get("expected_commit", "") not in ("", self.revision):
             raise ValueError("continuation revision differs")
         if "as_of" in data:
             commit = data["as_of"]["commit"]
