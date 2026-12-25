@@ -139,8 +139,10 @@ Inside `ch.quorum_writes()`:
   `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`. The wait ends past
   Keeper's default session timeout, by when a replica that died without a clean shutdown
   has lost its active node. Parallel quorum inserts let two removals write one table at once.
-- With `LOOM_CH_REPLICATED_MERGETREE=true`, each such batch reads the table's
-  `total_replicas` from `system.replicas`. A table with exactly one replica uses
+- On replicated MergeTree tables each such batch reads the table's `total_replicas`
+  from `system.replicas`. With `LOOM_CH_REPLICATED_MERGETREE` unset the client reads
+  the engine of `_migrations` once and keeps the layout until it disconnects.
+  A table with exactly one replica uses
   `insert_quorum = 1`. After a replica is dropped, an automatic quorum can wait for
   another acknowledgement until the write deadline expires. A stopped replica still
   counts toward the total. The next batch counts a replacement as soon as it joins.

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
+from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
 
 INACTIVE = (
     "Code: 341. DB::Exception: Mutation is not finished because some replicas are inactive "
@@ -35,11 +36,14 @@ class _Driver:
         self.command_error = command_error
         self.active = 1
         self.total = 2
+        self.engine = "ReplacingMergeTree"
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         self.queries.append((sql, parameters))
         if sql.startswith("DESCRIBE TABLE "):
             return _Rows(["name", "type", "default_type"], [["a", "Int64", ""]])
+        if sql == LEDGER_ENGINE_SQL:
+            return _Rows(["engine"], [[self.engine]])
         if "total_replicas" in sql:
             return _Rows(["n"], [[self.total]])
         return _Rows(["n"], [[self.active]])
@@ -96,10 +100,12 @@ async def test_inserts_in_the_scope_are_quorum_inserts(monkeypatch):
     assert inside["insert_deduplication_token"]
 
 
-async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch):
+@pytest.mark.parametrize("configured", [True, None])
+async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch, configured):
     """A stopped replica still counts. A replacement counts from its first write."""
-    monkeypatch.setattr(ch_mod.settings, "ch_replicated_mergetree", True)
+    monkeypatch.setattr(ch_mod.settings, "ch_replicated_mergetree", configured)
     driver = _Driver()
+    driver.engine = "ReplicatedReplacingMergeTree"
     c = _client(driver, monkeypatch)
     with ch_mod.quorum_writes():
         for total in (2, 1, 2, 0):
@@ -114,6 +120,20 @@ async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch
         "auto",
         2,
     ]
+    assert sum(sql == LEDGER_ENGINE_SQL for sql, _ in driver.queries) == (configured is None)
+
+
+async def test_a_disconnect_forgets_the_replication_layout(monkeypatch):
+    monkeypatch.setattr(ch_mod.settings, "ch_replicated_mergetree", None)
+    driver = _Driver()
+    driver.total = 1
+    c = _client(driver, monkeypatch)
+    with ch_mod.quorum_writes():
+        await c.insert("loom.t", [{"a": 1}])
+        await c.disconnect()
+        driver.engine = "ReplicatedReplacingMergeTree"
+        await c.insert("loom.t", [{"a": 2}])
+    assert [i["settings"]["insert_quorum"] for i in driver.inserts] == ["auto", 1]
 
 
 async def test_a_callers_quorum_wins(monkeypatch):

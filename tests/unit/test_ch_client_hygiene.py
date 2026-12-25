@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import AsyncExitStack
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 import server.core.ch as ch_mod
 from server.core import ch_errors, ch_writes
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
+from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
 from server.core.tenant_pool import TenantPool
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
@@ -60,6 +62,8 @@ class _FakeAsync:
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         await self._act("query", sql, settings)
+        if sql == LEDGER_ENGINE_SQL:
+            return SimpleNamespace(column_names=("engine",), result_rows=[("ReplacingMergeTree",)])
         return _Result()
 
     async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:

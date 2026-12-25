@@ -297,7 +297,10 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
         for r in (*made.values(), *late)
         if r.record_id not in records or records[r.record_id]["status"] == "re-issue"
     }
-    with loom_server("recovered", {**stack.env, **_ON_B}, ready_timeout=_BOOT_S) as url_b:
+    # The returning server can infer the replicated layout from the existing ledger.
+    recovered = {**stack.env, **_ON_B}
+    recovered.pop("LOOM_CH_REPLICATED_MERGETREE")
+    with loom_server("recovered", recovered, ready_timeout=_BOOT_S) as url_b:
         for kind in sorted(again):
             if kind == "revoked_tokens":
                 _revoke_token(url_b, leaver)
