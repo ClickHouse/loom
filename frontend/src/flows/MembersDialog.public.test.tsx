@@ -1,8 +1,8 @@
 /** Grant readable outside the org… in a collection's Share dialog: offered to a collection
  *  admin who is also an org admin and to a platform admin, disabled with who may use it for
- *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A grant to
- *  the public reads "readable outside the org" wherever it is listed, and its removal asks
- *  what it hides first. */
+ *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A refused
+ *  confirm reads the members again. A grant to the public reads "readable outside the org"
+ *  wherever it is listed, and its removal asks what it hides first. */
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
@@ -48,6 +48,9 @@ const grant = (subject: string, role = "viewer") => ({
   granted_at: at,
   granted_by: "ada",
 });
+/** A confirm the server refused for its dry run, by `reason`. */
+const refused = (reason: string) =>
+  new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "run the dry run again", detail: { reason } });
 const COUNTS = {
   items_readable: 12,
   rows_readable: 30,
@@ -171,19 +174,17 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
   });
 
-  it("keeps the confirm open when access changed since the dry run, and runs it again", async () => {
+  // A dry run past its expiry is refused with preview_required: a Confirm kept in its place
+  // would be refused the same way at every click.
+  it.each([
+    ["preview_changed", "Access changed since the dry run. Run it again."],
+    ["preview_required", "The dry run expired. Run it again."],
+  ])("keeps the confirm open after %s, and runs the dry run again", async (reason, said) => {
     signIn("platform_admin");
     const user = userEvent.setup();
     vi.mocked(api.createGrant)
       .mockResolvedValueOnce({ subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } })
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 409,
-          code: "PRECONDITION_FAILED",
-          message: "the collection's grants changed since the dry run",
-          detail: { reason: "preview_changed" },
-        }),
-      )
+      .mockRejectedValueOnce(refused(reason))
       .mockResolvedValueOnce({
         subject: "public",
         role: "viewer",
@@ -193,12 +194,34 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     await user.click(await screen.findByRole("button", { name: ACTION }));
     const step = await screen.findByRole("region", { name: TITLE });
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
-    expect(await within(step).findByText("Access changed since the dry run. Run it again.")).toBeInTheDocument();
+    expect(await within(step).findByText(said)).toBeInTheDocument();
     await user.click(within(step).getByRole("button", { name: "Dry run" }));
     expect(await within(step).findByText("13 items become readable outside the org.")).toBeInTheDocument();
     expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
       dryRun: true,
     });
+  });
+
+  it("reads the members again after a refused confirm, and a grant to the public made meanwhile takes the control's place", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    let stored = [grant("ada", "admin"), grant("carol")];
+    vi.mocked(api.listGrants).mockImplementation(async () => ({ rows: stored }) as never);
+    vi.mocked(api.createGrant)
+      .mockResolvedValueOnce({ subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } })
+      .mockImplementationOnce(async () => {
+        // Another admin granted it to the public after this dry run.
+        stored = [...stored, grant("public")];
+        throw refused("preview_changed");
+      });
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: ACTION }));
+    const step = await screen.findByRole("region", { name: TITLE });
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+    expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
+    expect(api.createGrant).toHaveBeenCalledTimes(2);
   });
 
   it("shows the server's words for a restricted collection, and opens no confirm", async () => {

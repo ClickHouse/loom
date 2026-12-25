@@ -3,13 +3,17 @@
  *  demand, and its rows in words. */
 import { fmtInt } from "./format";
 
-/** Names each of `namespaces` by its collection title, loaded on demand as the boot loads it:
- *  only when there is a place to name. */
+/** Names each of `namespaces` by its collection title, with its name beside a title that
+ *  looks like another place's or another known collection's, loaded on demand as the boot
+ *  loads it: only when there is a place to name. */
 export async function placeTitles(org: string, namespaces: readonly string[]): Promise<(ns: string) => string> {
   if (!namespaces.length) return (ns) => ns;
   const places = await import("./collectionPlaces");
-  const page = await places.sharedCollections(org).catch(() => null);
-  return (ns) => places.collectionTitleOf(ns, page?.collections ?? null, null);
+  const rows = (await places.sharedCollections(org).catch(() => null))?.collections ?? null;
+  return places.withTwinNames(
+    (ns) => places.collectionTitleOf(ns, rows, null),
+    [...namespaces, ...places.knownCollections(rows, null)],
+  );
 }
 
 /** How many rows of a place the confirm names: its estimate, a lower bound while one of the

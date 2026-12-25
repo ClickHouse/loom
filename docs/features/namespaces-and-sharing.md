@@ -531,9 +531,11 @@ shows its counts: the items and rows that become readable outside the org, the s
 write into it, and the places whose rows stay withheld, each place's rows split by whether
 they were written from places shared with everyone in the org or from code everyone in the
 org reads. **Confirm** sends the dry run's hash. A confirm refused with `preview_changed`
-reads "Access changed since the dry run. Run it again.", and **Dry run** takes it again. A
-server a release behind refuses the dry run and grants nothing, and the dialog says the
-grant was not applied. The members list shows the grant as **Public: readable outside the
+reads "Access changed since the dry run. Run it again.", one refused with
+`preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
+A refused dry run or confirm reads the members again, so a grant to the public another
+admin made meanwhile shows in the list in place of the control. A server a release behind
+refuses the dry run and grants nothing, and the dialog says the grant was not applied. The members list shows the grant as **Public: readable outside the
 org**, with no role to change.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with

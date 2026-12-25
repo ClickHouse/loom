@@ -79,7 +79,8 @@ const PUBLIC_UNSEEN_REASON = `Only the first ${fmtInt(GRANTS_READ)} grants were 
  *  collection admin who is also an org admin, or a platform admin; anyone else sees the
  *  control disabled with who may use it. `cut`: the members list holds only the first grants
  *  read, so a grant to the public may be among the rest; the control is disabled, saying so.
- *  A restricted collection is refused by the server, in its words, and a server a release
+ *  `onRefused`: a dry run or a confirm was refused, and the members are read again. A
+ *  restricted collection is refused by the server, in its words, and a server a release
  *  behind as not applied. */
 export function PublicGrant({
   org,
@@ -87,21 +88,26 @@ export function PublicGrant({
   allowed,
   cut,
   onGranted,
+  onRefused,
 }: {
   org: string;
   namespace: string;
   allowed: boolean;
   cut: boolean;
   onGranted: () => void;
+  onRefused: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState<{ hash: string; lines: string[]; counts: PublicGrantCounts } | null>(null);
   const id = { org, namespace };
 
-  /** One create of the grant to the public, which a server a release behind refuses. */
+  /** One create of the grant to the public, which a server a release behind refuses. A
+   *  refusal can rest on a grant made meanwhile, so the members are read again: a grant to
+   *  the public stored by another admin then takes this control's place, never granted twice. */
   const send = (opts: { dryRun?: boolean; previewSha256?: string }) =>
     createGrant(id, PUBLIC_SUBJECT, "viewer", opts).catch((e: unknown) => {
+      onRefused();
       throw unknownToServer(e, "dry_run", "preview_sha256")
         ? new NotAppliedError("grants.create", ["subject"], PUBLIC_NOT_APPLIED)
         : e;
@@ -164,8 +170,8 @@ export function PublicGrant({
             changedLine={PUBLIC_CHANGED_LINE}
             body={
               <ul className="m-0 list-none space-y-0.5 p-0 text-sm">
-                {asked.lines.map((line) => (
-                  <li key={line}>{line}</li>
+                {asked.lines.map((line, i) => (
+                  <li key={i}>{line}</li>
                 ))}
               </ul>
             }

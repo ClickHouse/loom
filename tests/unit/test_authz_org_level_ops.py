@@ -105,8 +105,9 @@ def test_adding_a_repository_takes_a_writer_of_the_org() -> None:
 
 def test_a_token_of_another_org_lists_no_repository_of_this_org() -> None:
     """`code.repos` answers a token of another org nothing of this org, so none of its
-    repositories' audience grants either: the gate refuses it, whatever role it holds,
-    before the handler reads a row."""
+    repositories' audience grants either: the gate refuses it, whatever org role it holds,
+    before the handler reads a row. A platform admin of another org is admitted, as on any
+    org-level op."""
     for refused in (
         _flat("other", Role.VIEWER),
         _flat("other", Role.ADMIN, Role.ORG_ADMIN),

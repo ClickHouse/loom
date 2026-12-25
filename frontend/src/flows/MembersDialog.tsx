@@ -1008,6 +1008,7 @@ export function MembersDialog({
             load();
             onChanged?.();
           }}
+          onRefused={load}
         />
       )}
 
