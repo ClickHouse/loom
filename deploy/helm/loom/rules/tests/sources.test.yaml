@@ -165,15 +165,17 @@ tests:
       - eval_time: 130m
         alertname: LoomDerivedTableDeletedShare
         exp_alerts: []
-  - name: a four-minute gap while the workers' lease changes hands
+  # Seven minutes is past the 5-minute lookback of an instant read, so the alert stays
+  # pending through the gap only because the rule reads each series over [10m].
+  - name: a seven-minute gap while the workers' lease changes hands
     interval: 1m
     input_series:
       - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="item_links"}
-        values: 0.15x60 _x4 0.15x90
+        values: 0.15x60 _x7 0.15x90
       - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="item_links"}
-        values: 200000x60 _x4 200000x90
+        values: 200000x60 _x7 200000x90
       - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
-        values: 0.1x60 _x4 0.1x90
+        values: 0.1x60 _x7 0.1x90
     alert_rule_test:
       - eval_time: 130m
         alertname: LoomDerivedTableDeletedShare

@@ -692,9 +692,12 @@ FROM loom.item_links GROUP BY org, namespace ORDER BY deleted DESC LIMIT 20
 Then the derivation counts of that namespace's sources (`links_written` and
 `links_retracted` in `loom.item_derivations`): a source that retracts about as many as it
 writes on every pass churns, and its rule or upstream is the fix. A share left by a bulk
-removal does not fall by itself: Loom removes a tombstone only when its writer or an
-erasure asks. Raise `knowledge_derived_deleted_share_alert` with `loom settings set` when
-that share is expected.
+retraction does not fall by itself: Loom removes a tombstone only in a privacy purge of
+its document or an erasure. The rows of documents removed for privacy (retention, a
+delete in their store, an exclusion rule, an opt-out) go within the purge's 24 hours
+([LoomDocumentPurgeBehind](#loomdocumentpurgebehind)), so the share they leave falls by
+itself. Raise `knowledge_derived_deleted_share_alert` with `loom settings set` when a
+share is expected to stay.
 
 ## LoomPostgresPoolSaturated
 
