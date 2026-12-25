@@ -530,14 +530,77 @@ def test_confirmed_retirements_out_of_time_answer_how_far_they_got(
     deletes = Deletes(set())
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
-    late = iter([False, True])
     answer = asyncio.run(
         source_sync.retire_confirmed(
-            _source(), [GONE, MOVED], run(), turn, out_of_time=lambda: next(late)
+            _source(), [GONE, MOVED], run(), turn, out_of_time=lambda: bool(deletes.deleted)
         )
     )
     assert answer == (1, {GONE}) and deletes.deleted == [GONE]
     assert _states(inserts[-1]) == {GONE: "removed", MOVED: "cancelled"}
+
+
+def test_confirmed_retirements_out_of_time_before_they_start_write_nothing(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass whose bounds are reached before its first retirement still writes
+    a page's candidate records, and settles them all `cancelled`, every time it runs."""
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    turn = source_sync.TurnResult()
+    answer = asyncio.run(
+        source_sync.retire_confirmed(
+            _source(), [GONE, MOVED], run(), turn, out_of_time=lambda: True
+        )
+    )
+    assert answer == (0, set()) and deletes.deleted == [] and inserts == []
+
+
+def test_confirmed_retirements_page_and_stop_where_the_time_ran_out(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a later page is told apart from an earlier one by the wrong offset: an
+    address the stop left untried taken as refused, or the answer pointing past it."""
+    monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 2)
+    a, b, c, d, e = (f"kb://eng/{n}.md" for n in "abcde")
+    deletes = Deletes({c})  # a hold placed since the turn's read refuses c
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    asked: list[str] = []
+
+    async def free(src: KnowledgeSource, uri: str) -> bool:
+        asked.append(uri)
+        return True
+
+    fresh: list[list[str]] = []
+
+    async def held_documents(org: str, ns: str, uris: Sequence[str], *, held: Any) -> Any:
+        if held is not None:
+            return {}
+        fresh.append(list(uris))
+        return {uri: (11,) for uri in uris if uri in (c, d)}
+
+    monkeypatch.setattr(source_sync, "_free", free)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    turn = source_sync.TurnResult()
+    answer = asyncio.run(
+        source_sync.retire_confirmed(
+            _source(), [a, b, c, d, e], run(), turn, out_of_time=lambda: len(asked) == 3
+        )
+    )
+    assert answer == (3, {a, b, c}) and deletes.deleted == [a, b]
+    assert (turn.removed, turn.deferred) == (2, 1)
+    assert fresh == [[c]] and [call["docs"] for call in records.deferrals] == [{c: (11,)}]
+    assert [_states(rows) for rows in inserts] == [
+        {a: "candidate", b: "candidate"},
+        {a: "removed", b: "removed"},
+        {c: "candidate", d: "candidate"},
+        {c: "cancelled", d: "cancelled"},
+    ]
 
 
 def test_a_removed_or_paused_worker_source_still_names_its_profile() -> None:

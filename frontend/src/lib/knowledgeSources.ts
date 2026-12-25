@@ -1986,8 +1986,9 @@ export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" 
 }
 
 /** What a source's last recheck did, and when its walk over every copy started or the last
- *  one ended; "" before its first pass. A partial pass retires nothing it was not through
- *  with, so a partial pass that retired nothing says so. */
+ *  one ended; "" before its first pass. A pass stopped while it read copies again retires
+ *  none of them, and one stopped while retiring leaves the rest to the next pass, so a
+ *  partial pass that retired nothing says so. */
 export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefined): string {
   if (!r?.last_pass) return "";
   const when = r.rotation_started_at

@@ -826,9 +826,10 @@ class KnowledgeSourceRevalidation(BaseModel):
     )
     last_pass: LastPass = Field(
         default="",
-        description="How the last pass ended: complete, partial (stopped by the sync "
-        "pass's bounds or the upstream's rate, so it retired nothing it was not through "
-        "with) or error; empty before the first.",
+        description="How the last pass ended: complete, partial (stopped early by the "
+        "sync pass's bounds or the upstream's rate: a pass stopped while it read copies "
+        "again retires none of them, and one stopped while retiring leaves the rest to the "
+        "next pass) or error; empty before the first.",
     )
     last_checked: int = Field(
         default=0, ge=0, description="The copies the last pass read again from the upstream."
@@ -1146,7 +1147,7 @@ class KnowledgeSourceSync(BaseModel):
     )
     revalidated: KnowledgeSourceRevalidation | None = Field(
         default=None,
-        description="For a source whose kind reads its copies again by themselves: where "
+        description="For a source whose kind reads its copies again one at a time: where "
         "that stands. Null until its first revalidation pass, and for a source whose copies "
         "are in a mirror.",
     )

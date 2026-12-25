@@ -206,6 +206,17 @@ def test_held_addresses_are_deferred_in_one_write_and_the_others_retired(
     assert (turn.removed, turn.deferred, answer) == (1, 2, (3, {HELD, FREE, other}))
 
 
+def test_held_addresses_past_a_page_are_deferred_a_page_at_a_time(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 2)
+    held = [f"kb://eng/held-{i}.md" for i in range(3)]
+    sync["held"] = held_on(*held)
+    turn, answer = _moved(sync, Deletes(set()), monkeypatch, *held)
+    assert [list(call["docs"]) for call in records.deferrals] == [held[:2], held[2:]]
+    assert (turn.deferred, answer) == (3, (3, set(held)))
+
+
 def test_an_address_whose_retirement_waits_on_the_hold_is_left_as_it_is(
     sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
 ) -> None:

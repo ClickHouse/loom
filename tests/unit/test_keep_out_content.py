@@ -308,6 +308,25 @@ async def test_a_held_version_under_a_legal_hold_defers_the_retirement(sync: Syn
 
 
 @pytest.mark.retirement_records
+async def test_a_held_version_names_the_erasure_on_a_deferral_already_waiting(
+    sync: Synced, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a deferral that waits on the hold already, which a listing naming the
+    address again would cancel, is left as it is rather than written again as the
+    erasure's, which no listing cancels."""
+
+    async def waiting(org: str, ns: str, *, source_name: str) -> set[str]:
+        return {URI}
+
+    monkeypatch.setattr(document_removals, "deferred_uris", waiting)
+    sync.held = HeldSet({}, {URI: (7,)})
+    assert await _write(URI, "Questions go to ana@acme.com") is False
+    [deferred] = sync.records
+    assert _decided(deferred) == (URI, "restorable", "store_retired", "erasure")
+    assert deferred["state"] == "deferred"
+
+
+@pytest.mark.retirement_records
 async def test_a_held_version_with_no_stored_copy_records_nothing(sync: Synced) -> None:
     """Fails when a kept-out item, tested again at each fetch, writes removal records
     where the source holds no copy."""
