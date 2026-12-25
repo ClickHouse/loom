@@ -134,9 +134,13 @@ class _Op:
         async def fallback_origins(org: str, cites: Any) -> dict[str, str]:
             return dict.fromkeys(cites, "document")
 
-        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
+        async def write(
+            row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str, confirmed: bool
+        ) -> int:
             assert via == ""  # no sign-in in a unit test: every mark is a person's
-            op.writes.append({"actor": actor, "verified_at": verified_at, "sha": sha})
+            op.writes.append(
+                {"actor": actor, "verified_at": verified_at, "sha": sha, "confirmed": confirmed}
+            )
             if op.fail_writes:
                 raise op.fail_writes.pop(0)
             version = int(row.version) + 1
@@ -395,6 +399,15 @@ async def test_a_repeat_confirm_writes_no_record_and_keeps_the_projection(op: _O
     again = await _review(BEN)
     assert not again.changed and again.review_id == first.review_id
     assert len(op.world.records) == 1 and op.head == head
+
+
+async def test_a_persons_confirm_moves_the_recheck_time_and_a_withdraw_keeps_it(op: _Op) -> None:
+    """Fails when the attestation a person's confirm projects keeps the decision's recheck
+    time, which their memory.verify of it moves, or when a repeat or a withdraw moves it."""
+    await _review(BEN)
+    await _review(BEN)
+    await _review(BEN, "withdraw")
+    assert [(w["actor"], w["confirmed"]) for w in op.writes] == [(BEN, True), ("", False)]
 
 
 async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:

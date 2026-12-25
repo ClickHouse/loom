@@ -559,8 +559,8 @@ the time the row is still served, and every read says it is due for a fresh look
 | `clear_recheck`         | Drops both. Sent with either field above, the write answers 422.                           |
 
 Over MCP, `loom_memory_set` lists the three fields except on a listing with a `coding`
-part, and `loom_memory_update` lists none of them; every call accepts them, `memory.pin`
-included ([MCP toolsets](../../reference/mcp.md#toolsets)).
+part, and neither `loom_memory_update` nor `memory.update_by_id` lists them; every call
+accepts them, `memory.pin` included ([MCP toolsets](../../reference/mcp.md#toolsets)).
 
 A vendor's rate limit holds until the vendor changes it, so the writer asks to look at
 it again in a week:
@@ -608,7 +608,8 @@ time where it is. A touch, a lock, a status change and a tags-only update leave 
 as it is, and so does the rewrite of a decision's attestation that Loom makes from the
 decision's review records when the two disagree: a `memory.verify` of a decision that
 answers an error may have recorded the confirmation before it failed, so send it again
-to move the time. A `read_only` lock refuses a recheck field that would change the row's
+to move the time. A person's Confirm of a decision (`decision.review`) moves it, as their
+`memory.verify` does. A `read_only` lock refuses a recheck field that would change the row's
 time: `memory.set` and `memory.pin` answer 423 with `refused_action` `expire`, as for an
 expiry, and `memory.update` refuses every revision of such a row.
 

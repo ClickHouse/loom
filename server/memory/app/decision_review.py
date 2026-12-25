@@ -606,11 +606,18 @@ async def _reread(
 
 
 async def sync_projection(
-    row: MemoryRow, records: Sequence[ReviewRecord], *, cause: str, caller: str
+    row: MemoryRow,
+    records: Sequence[ReviewRecord],
+    *,
+    cause: str,
+    caller: str,
+    confirmed: bool = False,
 ) -> int | None:
     """Rewrite the attestation columns to what `adopted(records, row)` projects, when they
     disagree; the version written, None when nothing was (the columns agree, or the head
-    is gone). An upgrade record (an attestation a build
+    is gone). `confirmed`: the rewrite follows a person's confirm of the decision, which
+    moves its recheck time forward as their memory.verify does; a projection of records
+    nobody wrote just now keeps it. An upgrade record (an attestation a build
     without decision reviews wrote after every record) is stored before any rewrite, which
     would otherwise erase the only trace of that confirmation. A head that moved is read
     again, at most PROJECTION_ATTEMPTS times; a memory deletion's fence and the recheck
@@ -641,6 +648,7 @@ async def sync_projection(
                 verified_at=_second(proj.at),
                 sha=facts.current_sha256,
                 via=proj.via,
+                confirmed=confirmed,
             )
         except RecheckRolloutRefused:
             # A wait for the rollout, not a moved head: a read again meets it again.
@@ -835,7 +843,9 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         )
         stored = [*stored, record]
     if after is not None:
-        await _converge(after, stored, reads.edges, caller=actor, cause=action)
+        # A person's new confirm is a look at the decision: it moves the recheck time.
+        confirmed = changed and action == "confirm"
+        await _converge(after, stored, reads.edges, caller=actor, cause=action, confirmed=confirmed)
     if pending is not None:
         raise pending  # committed and converged; ClickHouse does not hold the version yet
     before = derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor)
@@ -1218,6 +1228,7 @@ async def converge(
     *,
     caller: str,
     cause: str,
+    confirmed: bool = False,
 ) -> Converged:
     """Bring the status, the edges and the attestation of the decision `row` in line with
     its records, in that order, writing only what differs; called under its review lease
@@ -1242,7 +1253,7 @@ async def converge(
     if moved:
         state = "refused" if standing is not None else "live"
         await _reconciled(row, caller, facts.status, standing, f"edges_{state}")
-    written = await sync_projection(row, records, cause=cause, caller=caller)
+    written = await sync_projection(row, records, cause=cause, caller=caller, confirmed=confirmed)
     if behind:
         raise ReviewBehind(f"the edges of {row.memory_id} moved while they were written")
     return Converged(status, moved, written)
@@ -1327,11 +1338,12 @@ async def _converge(
     *,
     caller: str,
     cause: str,
+    confirmed: bool = False,
 ) -> None:
     """`converge` at the end of every action and repeat; a write still behind is the
     review leg's to finish."""
     try:
-        await converge(head, records, edges, caller=caller, cause=cause)
+        await converge(head, records, edges, caller=caller, cause=cause, confirmed=confirmed)
     except Exception as e:  # noqa: BLE001 — the record stands; the leg finishes the rest
         log.warning("decision.review: writes of %s behind: %s", head.memory_id, e)
         degradations.partial(_REVIEW, "followup_behind", e)

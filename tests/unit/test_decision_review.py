@@ -653,7 +653,10 @@ def _writes(monkeypatch: pytest.MonkeyPatch, *fail: Exception) -> list[dict[str,
     writes: list[dict[str, Any]] = []
     failures = list(fail)
 
-    async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
+    async def write(
+        row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str, confirmed: bool
+    ) -> int:
+        assert not confirmed, "a projection nobody's confirm caused keeps the recheck time"
         writes.append({"actor": actor, "verified_at": verified_at, "sha": sha, "via": via})
         if failures:
             raise failures.pop(0)
