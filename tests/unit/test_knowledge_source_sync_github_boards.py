@@ -280,14 +280,18 @@ async def test_items_it_may_not_see_are_counted_and_never_fetched(
     hub.board_item("acme", 7, repo=OUTSIDE, n=4)
     hub.board_item("acme", 7, repo=OUTSIDE, n=5)
     hub.board_item("acme", 7, kind="REDACTED")
+    # GitHub answers this one's content null, with an error beside the rest of the page.
+    hub.repo("acme/vault", private=True, installed=False)
+    hub.board_item("acme", 7, repo="acme/vault", n=8)
     hub.board_item("acme", 7, kind="DRAFT_ISSUE")
     hub.board_item("acme", 7, kind="PULL_REQUEST", repo=REPO, n=6)
     world.stored = {github.address(OUTSIDE, 4), github.pull_address(REPO, 6)}
     await _step(world, _src())
     entry = _state(world)["boards"]["acme/7"]
+    assert entry["status"] == "ok"
     assert entry["counts"] == {
         "member": 0,
-        "withheld": 3,
+        "withheld": 4,
         "not_indexed": 1,
         "drafts": 1,
         "pending": 0,

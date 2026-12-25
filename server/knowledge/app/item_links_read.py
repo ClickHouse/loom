@@ -44,7 +44,7 @@ from server.auth.machines import fleet_at_cached
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming
 from server.core.background import bounded_gather
-from server.core.ch import plain_reads, query_tag
+from server.core.ch import plain_reads, query_step_tag, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.label_scope import LabelScope
@@ -2280,7 +2280,7 @@ async def owned_ends(
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
     if not prefixes or not all(prefixes):
         raise ValueError("owned_ends: an empty asserter class reads other writers' rows")
-    with query_tag("knowledge.links.owned_ends"):
+    with query_step_tag("knowledge.links.owned_ends"):
         rows = await store.owned_end_rows(
             org,
             namespace,

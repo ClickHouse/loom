@@ -1,11 +1,13 @@
 """A `github` source's sync turn (server/knowledge/app/source_sync_github.py) runs its board
-step after its repositories, with the repositories the installation reads, and keeps the
-step's flag of whether the board state holds anything in its sync state; a turn a rate
-limit ended runs no board step. Over the world and GitHub API of
+step after its repositories, with the repositories the source reads, and keeps the step's
+flag of whether the board state holds anything in its sync state; a repository whose read
+failed on the turn is still read, one withdrawn from the installation is not, and a turn a
+rate limit ended runs no board step. Over the world and GitHub API of
 test_knowledge_source_sync_github; every repository is made up here."""
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import httpx
@@ -15,9 +17,18 @@ from server.knowledge.app import github_boards
 from tests.unit.github_issues_fake import FakeGitHub
 from tests.unit.test_knowledge_source_sync import _detail, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
-from tests.unit.test_knowledge_source_sync_github import API, WEB, _sync
+from tests.unit.test_knowledge_source_sync_github import (
+    API,
+    WEB,
+    _item,
+    _repositories,
+    _sync,
+)
 from tests.unit.test_knowledge_source_sync_github import hub as hub  # the fixture
 from tests.unit.test_knowledge_source_sync_github import key as key  # the fixture
+from tests.unit.test_knowledge_source_sync_github import (  # the fixture
+    stuck_at_once as stuck_at_once,
+)
 
 
 @pytest.fixture
@@ -43,6 +54,24 @@ def test_the_turn_steps_with_the_repositories_the_installation_reads(
     _sync()
     assert steps == [frozenset({API, WEB})]
     assert _detail(world)[github_boards.HELD] is True
+
+
+def test_a_repository_whose_read_failed_is_read_and_a_withdrawn_one_is_not(
+    world: _World, hub: FakeGitHub, steps: list[frozenset[str]]
+) -> None:
+    hub.repo("acme/open", installed=False)
+    src = world.sources[0]
+    world.sources = [dataclasses.replace(src, items=[*src.items, _item("acme/open")])]
+    _sync()
+    assert steps == [frozenset({API, WEB, "acme/open"})]
+    # The public repository's listing fails, and the installation no longer lists WEB.
+    hub.queue("/repos/acme/open/issues", httpx.Response(502))
+    hub.repos[WEB].installed = False
+    _sync()
+    states = _repositories(world)
+    assert states["acme/open"]["status"] == "no_access"
+    assert states[WEB]["status"] == "withdrawn_pending"
+    assert steps[-1] == frozenset({API, "acme/open"})
 
 
 def test_a_turn_a_rate_limit_ended_runs_no_board_step(

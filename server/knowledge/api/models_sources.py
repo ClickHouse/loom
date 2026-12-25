@@ -4155,8 +4155,10 @@ class SourceDecisions(BaseModel):
 
 
 class ProposedBoard(BaseModel):
-    """A board a `board_rules` pattern matched that no repository item selects: read only
-    once an admin adds its number to an item of its owner (`boards`)."""
+    """A board a `board_rules` pattern matched that no repository item selects.
+
+    Its items are read only once an admin adds its number to an item of its owner
+    (`boards`)."""
 
     # The repository owner's login, lower-cased.
     owner: str

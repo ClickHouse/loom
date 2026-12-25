@@ -25,7 +25,6 @@ class BoardsState(TypedDict, total=False):
     proposals_capped: int  # proposals past the room selection leaves
     proposals_listed_at: str  # when the owners' boards were last listed, ISO UTC
     proposal_rules: list[str]  # the board rules that listing matched titles against
-    boards_unlisted: int  # owners whose board list ran past its page bound
     # each selected board by `<owner>/<number>`: title, status, listed_at, fields
     # {id: name}, counts, withheld_by_repository, error
     boards: dict[str, dict[str, Any]]
@@ -54,7 +53,6 @@ def _parsed(detail: str) -> BoardsState:
         proposal_rules=[str(r) for r in rules]
         if isinstance(rules := found.get("proposal_rules"), list)
         else [],
-        boards_unlisted=int(found.get("boards_unlisted") or 0),
         boards={k: v for k, v in boards.items() if isinstance(v, dict)}
         if isinstance(boards, dict)
         else {},

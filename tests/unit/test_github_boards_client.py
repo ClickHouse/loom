@@ -1,11 +1,13 @@
 """`server.clients.github_issues` for boards: an owner's board list and a board's item pages
-follow their cursors to the end, an item the installation may not see reads `hidden` and a
-draft `draft`, a field value is read by its field's id as the text a link carries, and a
-text field's value is never read. An owner or board GitHub answers null for is NotFound,
-another error a VendorError and a rate limit a RateLimited. The owner and the number are
-variables of the request, never text of its query, and each request draws the `graphql`
-class from the budget. Every request goes through `tests.unit.github_issues_fake`, inside
-the unit suite's draw scope; every board is made up here."""
+follow their cursors to the end, an item the installation may not see reads `hidden`, the
+error GitHub answers beside one failing nothing else, and a draft `draft`, a field value is
+read by its field's id as the text a link carries, and a text field's value is never read.
+An owner or board GitHub answers null for is NotFound, another error a VendorError and a
+rate limit a RateLimited. The owner and the number are variables of the request, never
+text of its query, and each request draws the `graphql` class from the budget, on the one
+credential key of its scope that the installation token and a pull request's detail draw
+on too. Every request goes through `tests.unit.github_issues_fake`, inside the unit
+suite's draw scope; every board is made up here."""
 
 from __future__ import annotations
 
@@ -15,7 +17,8 @@ from typing import Any
 import httpx
 import pytest
 
-from server.clients import github_issues, upstream_draw
+from server.clients import github_feed, github_issues, upstream_draw
+from server.core.upstream_budget import BudgetKey
 from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, pem
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -105,6 +108,25 @@ async def test_a_board_page_reads_every_item_and_each_carried_value(fake: FakeGi
     assert len(fake.board_queries()) == 2
 
 
+async def test_an_item_of_a_private_repository_it_does_not_cover_reads_hidden(
+    fake: FakeGitHub,
+) -> None:
+    fake.repo("acme/vault", private=True, installed=False)
+    fake.board("acme", 7, title="Roadmap", fields=FIELDS)
+    fake.board_item("acme", 7, repo="acme/vault", n=2, values={"PVTSSF_status": "Todo"})
+    fake.board_item("acme", 7, repo=REPO, n=3, values={"PVTSSF_status": "Todo"})
+    page = await github_issues.board_page(_inst(), "acme", 7)
+    assert [(i.kind, i.full_name, i.number, i.values) for i in page.items] == [
+        ("hidden", "", 0, {}),
+        ("issue", REPO, 3, {"PVTSSF_status": ("SINGLE_SELECT", "Todo")}),
+    ]
+    # GitHub answered that item's content null with an error at its path, beside the rest.
+    answer = json.loads(fake._graphql(json.loads(fake.requests[-1].content)).content)
+    assert [(e["type"], e["path"]) for e in answer["errors"]] == [
+        ("FORBIDDEN", ["repositoryOwner", "projectV2", "items", "nodes", 0, "content"])
+    ]
+
+
 @pytest.mark.parametrize(
     ("data_type", "raw", "text"),
     [
@@ -133,6 +155,28 @@ async def test_owner_and_number_are_variables_and_each_call_draws_graphql(
         assert body["variables"]["owner"] == "acme"
         assert "acme" not in body["query"] and "7)" not in body["query"]
     assert {key.method_class for key, *_ in upstream_budgets.log} == {"graphql"}
+
+
+async def test_every_call_of_one_scope_draws_on_its_one_credential_key(
+    fake: FakeGitHub, upstream_budgets: FakeBudgets, key: tuple[str, Any]
+) -> None:
+    fake.board("acme", 7, title="Roadmap")
+    fake.issue(REPO, 12, updated=1, pull_request=True)
+    app = github_feed.Application(APP_ID, INSTALLATION, key[0])
+    with upstream_draw.scope(
+        "acme", "sync", credential_id="cred-1", upstream="github", principal="sync"
+    ):
+        inst = await github_issues.installation(app)
+        await github_issues.pull_detail(inst, REPO, 12, max_bytes=1_000_000)
+        await github_issues.board_list(inst, "acme")
+        await github_issues.board_page(inst, "acme", 7)
+    keys = {k for k, *_ in upstream_budgets.log}
+    assert {k.method_class for k in keys} == {"token", "graphql"}
+    assert {k.credential_id for k in keys} == {"cred-1"}
+    # The detail and both board reads share one GraphQL budget.
+    assert {k for k in keys if k.method_class == "graphql"} == {
+        BudgetKey("acme", "cred-1", "github", "graphql")
+    }
 
 
 async def test_an_owner_or_board_it_cannot_see_is_not_found(fake: FakeGitHub) -> None:

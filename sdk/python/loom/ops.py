@@ -29058,7 +29058,7 @@ class KnowledgeSourceDerivation(TypedDict, total=False):
 
 
 class ProposedBoard(TypedDict, total=False):
-    "A board a `board_rules` pattern matched that no repository item selects: read only"
+    "A board a `board_rules` pattern matched that no repository item selects."
 
     owner: Required[str]
     number: Required[int]

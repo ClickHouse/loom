@@ -991,8 +991,6 @@ BOARD_ITEM_PAGE = 100  # not a setting: as BOARD_LIST_PAGE
 BOARD_FIELDS = 50  # not a setting: the fields a board's answer names, its declared ones first
 ITEM_VALUES = 30  # not a setting: the field values one board item's answer holds
 BOARD_TITLE_CHARS = 256  # not a setting: a board's title as an answer keeps it
-# The field types whose values a board item's answer reads: declared fields, never text.
-BOARD_VALUE_TYPES = frozenset({"SINGLE_SELECT", "NUMBER", "DATE", "ITERATION"})
 _FIELD_ID = "field { ... on ProjectV2FieldCommon { id } }"
 # An owner's boards, a page at a time; the login is a typed variable.
 _BOARD_LIST_QUERY = f"""
@@ -1075,8 +1073,8 @@ class BoardItem:
     full_name: str  # `owner/name` lower-cased; '' for a draft or a hidden item
     number: int
     archived: bool
-    # each value of a field of BOARD_VALUE_TYPES by field id: (its type, its text as a
-    # link carries it, `board_value`)
+    # each value of a single select, number, date or iteration field by field id: (its
+    # type, its text as a link carries it, `board_value`)
     values: Mapping[str, tuple[str, str]]
 
 
@@ -1104,13 +1102,31 @@ def board_value(data_type: str, raw: Any) -> str:
     return ""
 
 
+def _hidden_content(error: Any) -> bool:
+    """A `FORBIDDEN` or `NOT_FOUND` error GitHub answers beside a board page at one item's
+    content, or under it, which the installation may not read (an item of a private
+    repository it does not cover): that content is null, and the item reads `hidden`."""
+    if not isinstance(error, dict) or error.get("type") not in _ELSEWHERE_ERRORS:
+        return False
+    path = error.get("path")
+    return (
+        isinstance(path, list)
+        and len(path) > 5
+        and path[:4] == ["repositoryOwner", "projectV2", "items", "nodes"]
+        and path[5] == "content"
+    )
+
+
 def _owner_field(data: Any, what: str, key: str) -> Any:
     """The owner's field `key` in a board query's answer. RateLimited is `_send`'s;
     NotFound for an owner or a field GitHub answers null or `NOT_FOUND` for, as it answers
-    one the installation may not see; VendorError for any other error or shape."""
+    one the installation may not see; VendorError for any other error or shape. An error
+    at a board item's content (`_hidden_content`) fails nothing: that item is hidden."""
     if not isinstance(data, dict):
         raise VendorError(f"{what}: unexpected answer")
     errors = data.get("errors")
+    if isinstance(errors, list):
+        errors = [e for e in errors if not _hidden_content(e)] or None
     if errors is not None:
         if isinstance(errors, list) and all(
             isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors
@@ -1271,8 +1287,6 @@ __all__ = [
     "BOARD_ITEM_PAGE",
     "BOARD_LIST_PAGE",
     "BOARD_TITLE_CHARS",
-    "BOARD_VALUE_TYPES",
-    "ITEM_VALUES",
     "CLOSED_BY_MAX",
     "CLOSES_MAX",
     "COMMIT_PAGE",
@@ -1280,6 +1294,7 @@ __all__ = [
     "DUPLICATE_EVENTS",
     "EXIST_BATCH",
     "GRAPHQL",
+    "ITEM_VALUES",
     "MAX_COMMENT_PAGES",
     "METHOD_CLASSES",
     "ORIGIN",

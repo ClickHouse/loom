@@ -1,7 +1,8 @@
 """The boards a `github` source reads: the boards an admin selects on its repository items
 (`boards`, numbers within the repository's owner), and those a name rule of the kind's
-`board_rules` option (`kinds.github.BOARD_RULES`) proposes for approval. Pure: no I/O. The client is
-`server.clients.github_issues` and the turn's step `server.knowledge.app.github_boards`.
+`board_rules` option (`kinds.github.BOARD_RULES`) proposes for approval. Pure: no I/O. The
+client is `server.clients.github_issues` and the turn's step
+`server.knowledge.app.github_boards`.
 
 A board lives at `github://<owner>/projects/<number>`, the owner's login lower-cased. Each
 board item the source stores gets one strong `member_of` link from the item to the board,
@@ -25,7 +26,7 @@ from server.knowledge.domain.kinds.github import ADDRESS_ROOT, address, pull_add
 
 BOARD_REFRESH_S: Final = 900  # not a setting: half the kind's content lag bound
 PROPOSAL_REFRESH_S: Final = 3600  # not a setting: proposals are titles, an admin acts on them
-OWNER_LIST_PAGES: Final = 10  # not a setting: 1,000 boards an owner; past it `boards_unlisted`
+OWNER_LIST_PAGES: Final = 10  # not a setting: 1,000 boards an owner; none past it proposed
 BOARD_ITEM_PAGES: Final = 100  # not a setting: 10,000 items a board listing in one turn
 # The field types whose values a link carries: declared fields, never free text.
 CARRIED_TYPES: Final = frozenset({"SINGLE_SELECT", "NUMBER", "DATE", "ITERATION"})
@@ -34,7 +35,6 @@ AUTHORITY_RULE: Final = "default:board_membership"
 RELATION: Final = "member_of"
 STATUS_ATTRIBUTE: Final = "status"
 FIELD_ATTRIBUTE: Final = "field."  # a field's attribute is `field.<field id>`
-TEXT_CHARS: Final = 256  # not a setting: a title or a value carried, at most
 # What a board listing counts of its items besides its members.
 COUNTS: Final = ("member", "withheld", "not_indexed", "drafts", "pending")
 
@@ -223,7 +223,6 @@ __all__ = [
     "RELATION",
     "STATUS_ATTRIBUTE",
     "STATUS_FIELD",
-    "TEXT_CHARS",
     "BoardId",
     "ListedItem",
     "Plan",

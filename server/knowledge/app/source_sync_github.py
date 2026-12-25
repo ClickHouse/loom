@@ -305,11 +305,11 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         kept[key]["pull_documents"] = _documents_left(_pulls_of(by_repo[key]), stored, retired)
     result.kind_state |= {REPOSITORIES: kept, NEXT: next_key, NO_ACCESS: _unreadable(keys, kept)}
     if result.status not in _TURN_ENDED:
-        # The repositories the installation reads: those its list named, and those GitHub
-        # answered the token for this turn, which a list that stopped early may miss.
-        # A repository a cut turn did not reach has no state yet.
-        ok = {k for k in keys if (kept.get(k) or {}).get("status") == "ok"}
-        reads = frozenset(installed.by_name) | ok
+        # The repositories the source reads: those the installation's list named, and each
+        # of its own not withdrawn from it, whatever this turn's read of it answered, so a
+        # page that failed once withholds none of its board items and removes no link.
+        held = {k for k in keys if (kept.get(k) or {}).get("status") != WITHDRAWN}
+        reads = frozenset(installed.by_name) | held
         await github_boards.step(src, inst, reads, detail, run, result)
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)

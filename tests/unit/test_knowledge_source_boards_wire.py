@@ -3,12 +3,14 @@
 for every build that reads them and needs the installation's organization projects read,
 an update answers and audits the boards it added and removed, and inspect answers each
 selected board, `pending` before its first listing, and the proposals while the source has
-rules. Over the in-memory registry of the source ops' tests and the GitHub API of
-`tests.unit.github_issues_fake`; every repository and board is made up here.
+rules, to a caller shown the source's details alone. Over the in-memory registry of the
+source ops' tests and the GitHub API of `tests.unit.github_issues_fake`; every repository
+and board is made up here.
 
 A defect these fail on: a source past the bound stored, boards stored while an older build
-runs, boards stored for an installation that cannot read them, an update whose answer or
-audit row misses a board it changed, and a board answered that no item selects."""
+runs, boards stored or audited for an installation that cannot read them, an update whose
+answer or audit row misses a board it changed, a board answered that no item selects, and
+a board's title or field names answered to a caller not shown the source's details."""
 
 from __future__ import annotations
 
@@ -26,11 +28,11 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.kinds import github
 from server.knowledge.store import source_boards
+from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit.github_issues_fake import FakeGitHub, credential
+from tests.unit.github_issues_fake import FakeGitHub
 from tests.unit.test_knowledge_source_github import API, _add, _refusal, _repo, _stored, _update
 from tests.unit.test_knowledge_source_github import hub as hub  # the fixture
 from tests.unit.test_knowledge_source_github import key as key  # the fixture
@@ -49,6 +51,21 @@ def boards(hub: FakeGitHub, world: _World) -> FakeGitHub:
     hub.permissions |= PROJECTS
     world.fleet["runs"] = domain.GITHUB_BOARDS_MIGRATION
     return hub
+
+
+@pytest.fixture
+def audits(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The event of each audit row a handler writes itself. An op's own row is written
+    only once its handler answered (`server.transport.post_rows`), so a refusal has none."""
+    events: list[str] = []
+
+    async def emit(event_type: str, **_: Any) -> str:
+        events.append(event_type)
+        return ""
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(audit, "emit_strict", emit)
+    return events
 
 
 def test_the_gate_names_boards_and_board_rules() -> None:
@@ -121,7 +138,7 @@ def test_boards_wait_for_every_build_that_reads_them(
 
 @pytest.mark.parametrize("sent", ["boards", "rules"])
 def test_boards_need_the_installations_projects_read(
-    world: _World, boards: FakeGitHub, key: tuple[str, Any], sent: str
+    world: _World, boards: FakeGitHub, key: tuple[str, Any], audits: list[str], sent: str
 ) -> None:
     body: dict[str, Any] = (
         {"items": [_repo(API, boards=[7])]} if sent == "boards" else {"kind_options": RULES}
@@ -134,7 +151,7 @@ def test_boards_need_the_installations_projects_read(
         ["organization_projects:read"],
     )
     assert refused["checks"][-1]["name"] == "permissions"
-    assert world.store.rows == {}
+    assert world.store.rows == {} and audits == []
     # A projects write is refused as every permission beyond read is.
     boards.permissions["organization_projects"] = "write"
     refused = _refusal(app.handle_knowledge_source_add(_add(key, **body)))
@@ -145,13 +162,14 @@ def test_boards_need_the_installations_projects_read(
 
 
 def test_an_update_that_sets_rules_checks_the_permission_and_probes_no_item(
-    world: _World, boards: FakeGitHub, key: tuple[str, Any]
+    world: _World, boards: FakeGitHub, key: tuple[str, Any], audits: list[str]
 ) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add(key)))
     del boards.permissions["organization_projects"]
+    audits.clear()
     refused = _refusal(app.handle_knowledge_source_update(_update(kind_options=RULES)))
     assert refused["reason"] == "permission_missing"
-    assert "board_rules" not in _stored(world).kind_options
+    assert "board_rules" not in _stored(world).kind_options and audits == []
     boards.permissions |= PROJECTS
     boards.requests.clear()
     asyncio.run(app.handle_knowledge_source_update(_update(kind_options=RULES)))
@@ -198,12 +216,10 @@ def test_an_approval_by_a_writer_is_refused(
     assert "boards" not in _stored(world).items[0]
 
 
-def test_inspect_answers_each_selected_board_and_the_proposals(
-    world: _World, boards: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    items = [_repo(API, boards=[7, 10])]
-    asyncio.run(app.handle_knowledge_source_add(_add(key, items=items, kind_options=RULES)))
-    state = source_boards.BoardsState(
+def _held_state() -> source_boards.BoardsState:
+    """A board state as turns left it: two proposals, one since approved, and two boards,
+    one no item selects any more."""
+    return source_boards.BoardsState(
         v=1,
         proposed=[
             {
@@ -231,15 +247,34 @@ def test_inspect_answers_each_selected_board_and_the_proposals(
         },
     )
 
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The board state reads, by source name, each answered `_held_state()`."""
+    reads: list[str] = []
+
     async def read(org: str, namespace: str, name: str, **_: Any) -> Any:
-        return state
+        reads.append(name)
+        return _held_state()
 
     monkeypatch.setattr(source_boards, "read", read)
-    out = asyncio.run(
+    return reads
+
+
+def _inspect() -> Any:
+    return asyncio.run(
         app.handle_knowledge_source_inspect(
             KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="issues")
         )
     )
+
+
+def test_inspect_answers_each_selected_board_and_the_proposals(
+    world: _World, boards: FakeGitHub, key: tuple[str, Any], held: list[str]
+) -> None:
+    items = [_repo(API, boards=[7, 10])]
+    asyncio.run(app.handle_knowledge_source_add(_add(key, items=items, kind_options=RULES)))
+    out = _inspect()
     assert [(b.board, b.status, b.title) for b in out.boards] == [
         ("acme/7", "ok", "Roadmap"),
         ("acme/10", "pending", ""),
@@ -249,9 +284,26 @@ def test_inspect_answers_each_selected_board_and_the_proposals(
     assert out.proposals_capped == 2
 
 
+def test_inspect_answers_no_board_to_a_caller_not_shown_the_details(
+    world: _World,
+    boards: FakeGitHub,
+    key: tuple[str, Any],
+    held: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    items = [_repo(API, boards=[7, 10])]
+    asyncio.run(app.handle_knowledge_source_add(_add(key, items=items, kind_options=RULES)))
+
+    async def no_details(src: Any, caller: Any) -> tuple[bool, bool]:
+        return False, False
+
+    monkeypatch.setattr(app, "_source_access", no_details)
+    out = _inspect()
+    assert (out.boards, out.proposed_boards, out.proposals_capped) == ([], [], 0)
+    assert held == []
+
+
 def test_the_probe_options_carry_the_rules_to_the_probe() -> None:
     probed = app._probe_options("github", {}, (), board_rules=True)
     assert probed[source_probes.GITHUB_BOARD_RULES] is True
     assert app._probe_options("gdrive", {}, (), board_rules=True) == {}
-    assert github.BOARDS_PERMISSION == "organization_projects"
-    assert credential  # the fake's credential builder, as the probe reads it

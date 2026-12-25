@@ -25,9 +25,11 @@ GitHub does. An item those facts name in a private repository the installation d
 list is answered null, with a `FORBIDDEN` error at its path beside the rest of the
 answer, as GitHub answers an installation token. `boards[(owner, number)]` are an owner's
 boards: `board_list` pages the owner's boards `board_page_size` at a time, and a board's
-query pages its items as many at a time, an offset into them its cursor; an owner with no
-board and no repository, and a board it does not hold, answer null with `NOT_FOUND`, and a
-board read without `organization_projects` read is refused `FORBIDDEN`, as GitHub does.
+query pages its items as many at a time, an offset into them its cursor; an item of a
+private repository the installation does not list is answered with null content and a
+`FORBIDDEN` error at its path, an owner with no board and no repository, and a board it
+does not hold, answer null with `NOT_FOUND`, and a board read without
+`organization_projects` read is refused `FORBIDDEN`, as GitHub does.
 `queue(path, response)` answers the next request to `path` with `response` instead.
 """
 
@@ -513,16 +515,27 @@ class FakeGitHub:
             error = {"type": "NOT_FOUND", "message": "Could not resolve to a ProjectV2."}
             answer = {"repositoryOwner": {"projectV2": None}}
             return httpx.Response(200, json={"data": answer, "errors": [error]})
+        nodes, errors = [], []
+        for i, node in enumerate(board.items[start : start + size]):
+            content = node["content"] or {}
+            if self._hidden(content.get("repository", {}).get("nameWithOwner", "")):
+                node = {**node, "content": None}
+                path = ["repositoryOwner", "projectV2", "items", "nodes", i, "content"]
+                errors.append(_forbidden(path))
+            nodes.append(node)
         items = {
             "totalCount": len(board.items),
             "pageInfo": {
                 "hasNextPage": start + size < len(board.items),
                 "endCursor": str(start + size),
             },
-            "nodes": board.items[start : start + size],
+            "nodes": nodes,
         }
         found = {"title": board.title, "fields": {"nodes": board.fields}, "items": items}
-        return httpx.Response(200, json={"data": {"repositoryOwner": {"projectV2": found}}})
+        body: dict[str, Any] = {"data": {"repositoryOwner": {"projectV2": found}}}
+        if errors:
+            body["errors"] = errors
+        return httpx.Response(200, json=body)
 
     def _exist(self, v: dict[str, Any]) -> httpx.Response:
         name = f"{v['owner']}/{v['name']}"

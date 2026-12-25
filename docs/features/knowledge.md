@@ -5873,8 +5873,8 @@ Boards and board rules need the App's `organization_projects: read`. An add or u
 that sets either without it is refused with 422 `BAD_CONFIG`, reason
 `permission_missing`, naming `organization_projects:read`, and stores nothing; a
 projects write permission is refused as any permission beyond read is. A sync turn of a
-source whose installation lost it reads no board, removes nothing and shows each board
-`no_permission`.
+source whose installation lost it reads no board and shows each board `no_permission`; it
+removes nothing but the links of a board no item selects any more.
 
 A sync turn lists each selected board whole every 15 minutes at most, the board listed
 longest ago first, and the owners' boards for proposals every hour at most and at the
@@ -5891,9 +5891,11 @@ yet keeps its link. A board no item selects any more has its links removed at th
 turn.
 
 An item the installation may not see, or one of a repository outside it, is counted
-`withheld` and never fetched another way; a draft is counted in `drafts`, an issue of a
-repository the source does not hold, or a pull request of one whose item does not set
-`pulls`, in `not_indexed`, and one listed before the source stored it in `pending`.
+`withheld` and never fetched another way. A repository of the source counts as inside it
+until its status is `withdrawn_pending`, so a turn whose read of the repository failed
+keeps its items' links. A draft is counted in `drafts`, an issue of a repository the
+source does not hold, or a pull request of one whose item does not set `pulls`, in
+`not_indexed`, and one listed before the source stored it in `pending`.
 `knowledge.source.inspect` answers each selected board in `boards`, to a caller shown the
 source's details: its title, status (`ok`, `pending`, `no_permission`, `no_access`,
 `too_large` or `failed`), when its last complete listing started, its carried fields'

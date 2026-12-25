@@ -12,9 +12,9 @@ rate limit, the page bound or the pass cut short writes nothing and removes noth
 an item listed but not stored yet keeps its live link. A board no item selects any more
 has its links retracted and its entry dropped. A proposal lists the owners' boards, titles
 only, every PROPOSAL_REFRESH_S at most and at the first turn after the rules change: a
-proposed board's items are never read. Without
-the installation's organization projects read, nothing is read or removed and every
-selected board reads `no_permission`.
+proposed board's items are never read. Without the installation's organization projects
+read, no board is read, every selected board reads `no_permission`, and nothing is
+removed but the links of a board no item selects any more.
 
 The state of the boards is the source's own row (`store.source_boards`); whether it holds
 anything is kept in the sync state (HELD), so a source with no board reads no row.
@@ -29,7 +29,7 @@ from typing import Any, Final
 
 from server.clients import github_issues
 from server.clients.github_issues import Installation
-from server.core.ch import set_query_tag
+from server.core.ch import query_step_tag
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import OverloadedError
 from server.knowledge.app import item_links_read, item_links_write, link_targets
@@ -75,30 +75,34 @@ async def step(
     result: sync.TurnResult,
 ) -> None:
     """The turn's board step, after its repositories: `installed` are the repositories
-    the installation reads, `owner/name` lower-cased, and `detail` the sync state."""
+    the source reads, `owner/name` lower-cased, and `detail` the sync state. Its
+    statements are tagged as the turn's, with the step after the turn's id."""
     chosen = github_boards.selected(src.items)
     rules: tuple[str, ...] = tuple(kinds.option(src, github.BOARD_RULES.key) or ())
     if not chosen and not rules and not detail.get(HELD):
         return
-    set_query_tag("knowledge.github_boards")
-    state = await source_boards.read(src.org, src.namespace, src.name)
-    boards = state.setdefault("boards", {})
-    for b in chosen:
-        boards.setdefault(b.text(), {"status": "pending", "listed_at": ""})
-    # An approved board leaves the proposals now, not at their next listing.
-    taken = {b.text() for b in chosen}
-    state["proposed"] = [p for p in state["proposed"] if _proposal_key(p) not in taken]
-    if not rules:
-        state.update(BoardsState(proposed=[], proposals_capped=0, boards_unlisted=0))
-        state.update(BoardsState(proposal_rules=[], proposals_listed_at=""))
-    if not github.boards_readable(inst.permissions):
+    with query_step_tag("knowledge.github_boards"):
+        state = await source_boards.read(src.org, src.namespace, src.name)
+        boards = state.setdefault("boards", {})
         for b in chosen:
-            boards[b.text()]["status"] = "no_permission"
-        result.note = "; ".join(filter(None, [result.note, NO_PERMISSION_NOTE]))
-    else:
-        await _read(src, inst, installed, chosen, rules, state, run, result)
-    await _deselected(src, set(boards) - {b.text() for b in chosen}, state)
-    await source_boards.write(src.org, src.namespace, src.name, state)
+            boards.setdefault(b.text(), {"status": "pending", "listed_at": ""})
+        # An approved board leaves the proposals now, not at their next listing.
+        taken = {b.text() for b in chosen}
+        state["proposed"] = [p for p in state["proposed"] if _proposal_key(p) not in taken]
+        if not rules:
+            state.update(
+                BoardsState(
+                    proposed=[], proposals_capped=0, proposal_rules=[], proposals_listed_at=""
+                )
+            )
+        if not github.boards_readable(inst.permissions):
+            for b in chosen:
+                boards[b.text()]["status"] = "no_permission"
+            result.note = "; ".join(filter(None, [result.note, NO_PERMISSION_NOTE]))
+        else:
+            await _read(src, inst, installed, chosen, rules, state, run, result)
+        await _deselected(src, set(boards) - taken, state)
+        await source_boards.write(src.org, src.namespace, src.name, state)
     result.kind_state[HELD] = bool(state["boards"] or state.get("proposed"))
 
 
@@ -150,8 +154,9 @@ async def _propose(
     that no item selects, titles only, up to the room selection leaves
     (`knowledge_boards_per_source_max`); the rest are counted in `proposals_capped`. A
     board kept proposed keeps its `first_seen`. An owner the installation cannot see
-    proposes nothing; a failed list keeps the stored proposals for the next turn. False
-    when a rate limit ended the step."""
+    proposes nothing, and one with more boards than OWNER_LIST_PAGES pages proposes none
+    past them; a failed list keeps the stored proposals for the next turn. False when a
+    rate limit ended the step."""
     taken = set(chosen)
     found: list[tuple[BoardId, str, str]] = []
     unlisted = 0
@@ -176,6 +181,13 @@ async def _propose(
             log.info("github boards: %s/%s proposals: %s", src.namespace, src.name, e)
             return True
         unlisted += bool(after)
+    if unlisted:
+        log.info(
+            "github boards: %s/%s proposals: %d owners hold boards past the listing's bound",
+            src.namespace,
+            src.name,
+            unlisted,
+        )
     seen = {(p.get("owner"), p.get("number")): p.get("first_seen") for p in state["proposed"]}
     now = utc_now().isoformat()
     room = max(0, int(settings.knowledge_boards_per_source_max) - len(chosen))
@@ -190,8 +202,7 @@ async def _propose(
         for b, title, rule in sorted(found)[:room]
     ]
     state["proposals_capped"] = max(0, len(found) - room)
-    state["proposals_listed_at"], state["boards_unlisted"] = now, unlisted
-    state["proposal_rules"] = list(rules)
+    state["proposals_listed_at"], state["proposal_rules"] = now, list(rules)
     return True
 
 
