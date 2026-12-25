@@ -711,11 +711,13 @@ async def _rolled_back(cfg: RepoConfig) -> None:
     the entry's record (the statement rule 811 gives)."""
     await _older_build_read(cfg)
     assert await _titles(cfg) != FORKS_OWN
-    await get_client().execute(
-        "DELETE FROM loom.code_index_state WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND state_key = 'pr_history_source' SETTINGS lightweight_deletes_sync = 2",
-        params={"org": cfg.org, "ns": cfg.namespace},
-    )
+    with governance_journal.not_journalled("code.pr_history_source"):
+        await get_client().execute(
+            "DELETE FROM loom.code_index_state WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND state_key = 'pr_history_source'"
+            " SETTINGS lightweight_deletes_sync = 2",
+            params={"org": cfg.org, "ns": cfg.namespace},
+        )
 
 
 async def test_after_a_rollback_deleting_the_record_takes_the_step_again(
@@ -766,6 +768,7 @@ async def test_a_decision_the_worker_mines_names_its_author_from_the_start(
     from server.code.domain.pr_decisions import PrDecisionsState
     from server.code.workers import pr_decisions
     from server.llm import client as llm_client
+    from server.memory.app import speaker_decisions
     from server.settings import Settings
     from tests.integration.test_pr_decision_extract import BODY, _Model
 
@@ -810,7 +813,14 @@ async def test_a_decision_the_worker_mines_names_its_author_from_the_start(
     assert (await w.run_pass()).errors == []
     assert (await _titles(cfg))["code_pr_history"] == []
     assert list((await _decisions(cfg)).values()) == [["uid:github:fork"]]
-    await _erase(cfg, "org")
-    assert len(await _decisions(cfg)) == 1
-    await _erase(cfg, "fork")
-    assert await _decisions(cfg) == {}
+    [key] = await _decisions(cfg)
+
+    async def theirs(login: str) -> list[str]:
+        # What the erasure's step purges (`step_decisions`). The purge itself needs the
+        # sends of a stored memory landed, which no worker of this process does under Postgres.
+        found = await speaker_decisions.read_back(
+            cfg.org, cfg.namespace, set(), lambda _kind, ident: ident == login
+        )
+        return [k[4] for k in found]
+
+    assert (await theirs("org"), await theirs("fork")) == ([], [key])
