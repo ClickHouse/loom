@@ -229,6 +229,16 @@ def _call_label(params: dict[str, Any]) -> str:
     return name if name in (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME) else "tools/call"
 
 
+def _called_tool(params: dict[str, Any]) -> str:
+    """The tool a `tools/call` names, when a tool of that name exists: a name the client
+    made up could carry any text, so it stays off the span."""
+    name = params.get("name")
+    if not isinstance(name, str):
+        return ""
+    known = name in TOOLS_BY_NAME or name in (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME)
+    return name if known else ""
+
+
 # JSON-RPC errors that refuse a malformed or unsupported request.
 _PROTOCOL_REFUSALS = (INVALID_REQUEST, INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION)
 
@@ -293,7 +303,14 @@ async def _gate_and_observe(
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
     operation = _call_label(params)
-    with invocation.mcp_call(params, headers=headers, operation=operation, toolset=toolset) as span:
+    with invocation.mcp_call(
+        params,
+        headers=headers,
+        operation=operation,
+        toolset=toolset,
+        request_id=payload.get("id"),
+        tool=_called_tool(params),
+    ) as span:
         otel.stamp_token_identity(auth, operation)
         result = refusal if refusal is not None else await dispatch(payload)
         if result is not None:

@@ -100,6 +100,22 @@ def test_root_embeddings_are_dropped_but_request_ones_are_kept(
     assert proc.forwarded == 1
 
 
+def test_background_roots_are_dropped_but_their_children_are_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One unit of process background work is a root like a worker pass, with no
+    generation of its own; the generations it makes still arrive."""
+    proc, inner = _proc(monkeypatch)
+    root = _FakeSpan("background.retrieval-judge", parent=None)
+    child = _FakeSpan("background.retrieval-judge", parent="root")
+    for span in (root, child):
+        span.attributes = {"loom.root": "background"}  # type: ignore[attr-defined]
+    proc.on_end(root)
+    proc.on_end(child)
+    assert inner.ended == ["background.retrieval-judge"]
+    assert proc.dropped == 1
+
+
 def test_sampling_is_all_or_nothing_per_trace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

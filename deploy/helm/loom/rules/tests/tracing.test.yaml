@@ -1,0 +1,40 @@
+# promtool tests for rules/tracing.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records. At 116 minutes the hour holds 60 samples over 59 minutes, so the
+# one orphan reads as 1 x 60 / 59, which prints as 1: the count Health shows.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: one orphan root, held for 15 minutes, fires with its count
+    interval: 1m
+    input_series:
+      - series: loom_trace_orphan_roots_total{job="loom/loom.loom",instance="web-1",scope="loom.genai"}
+        values: 0x100 1x100
+    alert_rule_test:
+      - eval_time: 115m
+        alertname: LoomTraceOrphans
+        exp_alerts: []
+      - eval_time: 116m
+        alertname: LoomTraceOrphans
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              instance: web-1
+            exp_annotations:
+              summary: web-1 exported 1 orphan trace roots in the last hour
+              description: Spans that no request, worker pass or registered origin opened, counted per replica. /v1/health on that replica shows trace_orphans with the same count; in the backend the configured trace exporter sends to, each one carries loom.trace.orphan = true.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomtraceorphans
+  - name: no orphan root, and one that ages out of the hour
+    interval: 1m
+    input_series:
+      - series: loom_trace_orphan_roots_total{job="loom/loom.loom",instance="web-1",scope="loom.genai"}
+        values: 0x200
+      - series: loom_trace_orphan_roots_total{job="loom/loom.loom",instance="web-2",scope="other"}
+        values: 0x10 1x200
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LoomTraceOrphans
+        exp_alerts: []

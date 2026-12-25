@@ -1,0 +1,18 @@
+# Each entry point opens one trace root and declares its origin in loom.root; the FastAPI
+# server span is the transport envelope. Every other root a process exports is an orphan:
+# it carries loom.trace.orphan = true and counts in loom.trace.orphan_roots, per process.
+# The rule fires per instance on the last hour's count, which /v1/health on that instance
+# shows as trace_orphans.
+groups:
+  - name: loom-tracing
+    rules:
+      - alert: LoomTraceOrphans
+        expr: sum by (instance) (increase(loom_trace_orphan_roots_total{job="__JOB__"}[1h])) > __TRACE_ORPHANS_THRESHOLD__
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: '{{ $labels.instance }} exported {{ printf "%.0f" $value }} orphan trace roots in the last hour'
+          description: "Spans that no request, worker pass or registered origin opened, counted per replica. /v1/health on that replica shows trace_orphans with the same count; in the backend the configured trace exporter sends to, each one carries loom.trace.orphan = true."
+          runbook_url: __RUNBOOK_URL__#loomtraceorphans

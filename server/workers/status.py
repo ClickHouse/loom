@@ -324,13 +324,14 @@ def record_pass(name: str, *, trace_pass: bool = True) -> Iterator[_PassRecord]:
 
     A worker that can touch private sources omits its root span with
     ``trace_pass=False``: a span opened before that work cannot hide its duration.
+    Such a pass exports no span at all, so nothing opened inside it is an orphan root.
     """
     rec = _PassRecord()
     started = time.monotonic()
     wall_started = datetime.now(UTC)
     set_worker_identity(name, fresh=True)
     with pass_context.ensure_pass(name):
-        with _pass_span(name) if trace_pass else nullcontext() as span:
+        with _pass_span(name) if trace_pass else _untraced_pass() as span:
             try:
                 yield rec
             except Exception as e:
@@ -372,9 +373,17 @@ def _pass_span(name: str) -> Any:
 
         return _otel.worker_pass_span(name)
     except Exception:  # noqa: BLE001 — telemetry must never fail a pass
-        import contextlib
+        return nullcontext()
 
-        return contextlib.nullcontext()
+
+def _untraced_pass() -> Any:
+    """A pass whose spans are all dropped; it yields no span."""
+    try:
+        from server.observability import roots
+
+        return roots.untraced()
+    except Exception:  # noqa: BLE001 — telemetry must never fail a pass
+        return nullcontext()
 
 
 def _finish_span(

@@ -44,7 +44,7 @@ from server.llm import customer
 from server.memory.store import calibration as calibration_store
 from server.memory.store import pg_calibration
 from server.memory.store.rows import next_version
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -856,7 +856,8 @@ def start_refresh_loop() -> asyncio.Task[None]:
         while True:
             await asyncio.sleep(max(5.0, float(settings.calibration_refresh_seconds)))
             if not get_model_work_gate().closed:
-                await refresh_shared()
+                with roots.background("embedder_calibration"):
+                    await refresh_shared()
 
     from server.core.retirement import get_gate
 

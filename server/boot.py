@@ -1518,12 +1518,15 @@ async def probe_providers(ch: Any) -> None:
     report, the vector capabilities and the similarity gates; none while the model work
     gate is closed."""
     from server.core.model_work_gate import get_model_work_gate
+    from server.observability import roots
 
     if get_model_work_gate().closed:
         return
-    await provider_report()
-    await probe_vector_capabilities(ch)
-    await calibrate_similarity_gates()
+    # One unit of boot work, whose model calls belong to no request.
+    with roots.background("provider_probe"):
+        await provider_report()
+        await probe_vector_capabilities(ch)
+        await calibrate_similarity_gates()
 
 
 async def provider_report() -> None:

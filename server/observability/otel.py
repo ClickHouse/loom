@@ -23,6 +23,7 @@ ClickHouse exporters live in `otel_exporters`, the Langfuse span processor in
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from collections.abc import Iterator
 from typing import Any
@@ -31,7 +32,7 @@ from server.clients._http import SPAN_URL
 from server.core.ch_names import otel_table
 from server.core.diagnostics import public_only
 from server.core.naming import org_or_sentinel
-from server.observability import invocation
+from server.observability import invocation, roots
 from server.observability.metrics import TRANSPORTS
 from server.observability.otel_exporters import (
     _SPAN_SCHEDULE_DELAY_MS,
@@ -80,6 +81,24 @@ SERVICE_NAMESPACE = "loom"
 # setting says, they never go into a trace. `/worker-connect/` covers the two routes and
 # the dashboard address a worker profile's authorization server redirects to.
 _SIGN_IN_URLS = "/oauth/,/v1/connect/,/worker-connect/"
+# The same rule as a path pattern: the instrumentor reads each entry as a regex.
+_SIGN_IN_PATH = re.compile("|".join(_SIGN_IN_URLS.split(",")))
+
+
+class UntracedSignIn:
+    """ASGI middleware: a sign-in or provider-consent request runs untraced, so no span it
+    opens (a token exchange with an identity provider) reaches a trace either. The
+    instrumentor opens no server span for it, so each would be an orphan root."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and _SIGN_IN_PATH.search(scope["path"]):
+            with roots.untraced():
+                await self.app(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
 
 
 def _fastapi_excluded_urls() -> str:
@@ -191,9 +210,9 @@ def _exporter_mode() -> tuple[str | None, str]:
 
 
 def _start_tracing(exporter_mode: str, endpoint: str) -> tuple[Any, Any, Any] | None:
-    """Build the resource, the exporters and the TracerProvider (ClickHouse
-    processor, then Langfuse) and install it. Returns (provider, resource,
-    log exporter or None), or None when OTel is unavailable."""
+    """Build the resource, the exporters and the TracerProvider (the orphan-root
+    census, the ClickHouse processor, then Langfuse) and install it. Returns (provider,
+    resource, log exporter or None), or None when OTel is unavailable."""
     global _langfuse_processor
     try:
         from opentelemetry import trace
@@ -243,11 +262,14 @@ def _start_tracing(exporter_mode: str, endpoint: str) -> tuple[Any, Any, Any] | 
         log_exporter = None  # OTLP log exporter — wire when needed
         log.info("OTel SDK initialized — exporting via OTLP/HTTP to %s", endpoint)
 
-    provider = TracerProvider(resource=resource)
-    # 3000ms (vs the 5000ms default) bounds the span-loss window before
-    # SIGTERM while still batching enough per export to be efficient.
     from server.observability.otel_privacy import public_span_processor
 
+    # The sampler OTEL_TRACES_SAMPLER names, with nothing sampled under `roots.untraced()`.
+    provider = TracerProvider(resource=resource, sampler=roots.LoomSampler(roots.env_sampler()))
+    # First: an orphan root is marked before any exporter sees it.
+    roots.install(provider)
+    # 3000ms (vs the 5000ms default) bounds the span-loss window before
+    # SIGTERM while still batching enough per export to be efficient.
     provider.add_span_processor(
         public_span_processor(
             BatchSpanProcessor(
@@ -610,7 +632,8 @@ def worker_pass_span(name: str) -> Any:
     root anyway — this exists to give the pass a stable name and identity
     (`loom.worker`, `loom.operation=worker.<name>`) so the CH/LLM/embed spans
     it makes nest under something findable, and to skip the `model`
-    special-case that only request handlers need. Returns a context manager
+    special-case that only request handlers need. `loom.root = worker`, set when
+    it starts, registers it as a trace root. Returns a context manager
     yielding the span (a no-op span when OTel is disabled). Never raises.
     """
     import contextlib
@@ -623,7 +646,9 @@ def worker_pass_span(name: str) -> Any:
         @contextlib.contextmanager
         def _cm() -> Iterator[Any]:
             with invocation.bind({"origin": "worker", "caller_type": "worker"}):
-                with tracer.start_as_current_span(f"worker.{name}.pass") as span:
+                with tracer.start_as_current_span(
+                    f"worker.{name}.pass", attributes={"loom.root": "worker"}
+                ) as span:
                     try:
                         span.set_attribute("loom.worker", name)
                         span.set_attribute("loom.operation", f"worker.{name}")

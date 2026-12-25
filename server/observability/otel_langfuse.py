@@ -100,13 +100,14 @@ class _LangfuseSpanFilter:
         # ~97% of all span volume and belongs in a metric, not a trace UI.
         if name.startswith("embed.") and span.parent is None:
             return False
-        # Worker pass roots (`worker.<name>.pass`, from `record_pass`): 25
-        # workers, some on 5-30s intervals, each pass a one-span trace with no
+        # Worker pass roots (`worker.<name>.pass`, from `record_pass`) and
+        # background roots (`background.<name>`, one unit of process work): many
+        # workers run on 5-30s intervals, each pass a one-span trace with no
         # generation in it. They belong in the ClickStack waterfall and the
         # `loom.worker.*` metrics, not as Langfuse traces. The generations a
-        # pass DOES make still arrive, and carry `langfuse.trace.name =
-        # worker.<name>` plus loom.org/namespace from the worker identity.
-        if name.startswith("worker.") and name.endswith(".pass") and span.parent is None:
+        # pass or unit DOES make still arrive.
+        origin = (getattr(span, "attributes", None) or {}).get("loom.root")
+        if origin in ("worker", "background") and span.parent is None:
             return False
         if self.rate >= 1.0:
             return True

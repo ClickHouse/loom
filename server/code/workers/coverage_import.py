@@ -14,6 +14,7 @@ from server.code.app.index import erasing
 from server.code.app.index.coverage_import import CoverageImportResult, import_from_settings
 from server.core import org_registry
 from server.workers import pass_context
+from server.workers.status import record_pass
 
 log = logging.getLogger("loom.workers.code_coverage_import")
 
@@ -25,6 +26,13 @@ class CoverageImportPass:
 
 
 async def run_pass() -> CoverageImportPass:
+    # Recorded as every worker pass is: its fetches from the coverage source are spans of
+    # the pass's own trace root.
+    with record_pass("code_coverage_import"):
+        return await _import()
+
+
+async def _import() -> CoverageImportPass:
     from server.code.domain.index.repos import configured_repos
     from server.settings import settings
 

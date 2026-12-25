@@ -1087,6 +1087,14 @@ def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monke
     assert sorted(s.name for s in exported) == ["mcp.tool", "mcp.tool"]
 
 
+def test_a_bool_is_no_request_id(spans):
+    with invocation.mcp_call({}, {}, "tools/call", toolset="core", request_id=True):
+        pass
+    (root,) = call_roots(spans)
+    assert "jsonrpc.request.id" not in root.attributes
+    assert root.attributes["loom.root"] == "mcp"
+
+
 def test_a_caller_cannot_claim_the_worker_origin():
     headers = {"x-loom-call-origin": "worker", "x-loom-caller-type": "worker"}
     assert invocation.from_headers(headers) == {"origin": "unknown"}

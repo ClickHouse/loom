@@ -46,7 +46,7 @@ from server.knowledge.domain.extract import (
     refuse_past_source,
 )
 from server.knowledge.domain.media import MediaCapabilities, media_capabilities_of
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 logger = logging.getLogger("loom.knowledge.extractors")
@@ -495,7 +495,8 @@ async def capabilities_refresh_loop() -> None:
     set_query_tag("knowledge.extractor_capabilities")
     while True:
         try:
-            await refresh_hidden_text_routes()
+            with roots.background("extractor_capabilities"):
+                await refresh_hidden_text_routes()
         except Exception as e:  # noqa: BLE001 — the snapshot must outlive one bad refresh
             logger.warning("extractor capabilities refresh failed: %s", type(e).__name__)
         await asyncio.sleep(_CAPABILITIES_TTL_S)

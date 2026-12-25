@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.core import label_scope, naming
@@ -45,7 +45,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.llm import endpoint_posture
 from server.memory.domain.excerpt import readable_json
 from server.memory.domain.temporal_sql import served_status_sql
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -351,13 +351,20 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return float(dot / (na * nb)) if na and nb else 0.0
 
 
+async def _rooted[T](work: Awaitable[T]) -> T:
+    """A detached re-embed under a trace root of its own: it belongs to no request."""
+    with roots.background("profile_reembed"):
+        return await work
+
+
 def _queue_detached(org: str, rows: list[dict[str, Any]], embedder: Any) -> None:
     try:
         from server.core.background import detached_task, register_deferred_task
 
         register_deferred_task(
             detached_task(
-                queue_profile_reembed(org, rows, embedder=embedder), name="loom-profile-reembed"
+                _rooted(queue_profile_reembed(org, rows, embedder=embedder)),
+                name="loom-profile-reembed",
             )
         )
     except Exception as e:  # noqa: BLE001 — a missed heal costs one more stale read
@@ -450,7 +457,9 @@ def schedule_reembed_after_write(org: str, ident: Ident) -> None:
         from server.core.background import detached_task, register_deferred_task
 
         register_deferred_task(
-            detached_task(reembed_after_write(org, ident), name="loom-profile-reembed-write")
+            detached_task(
+                _rooted(reembed_after_write(org, ident)), name="loom-profile-reembed-write"
+            )
         )
     except Exception as e:  # noqa: BLE001 — a missed stub costs one stale read, then heals
         log.debug("profile re-embed not scheduled: %s", e)
