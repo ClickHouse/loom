@@ -42,7 +42,7 @@ import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { repoRoleWord } from "../lib/namespace";
-import { holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -3923,8 +3923,10 @@ export function AccessTab({
   const gateReason = restricted
     ? restrictedReason(grantRows, whoami, id, { name: repoName, adminWord: "maintainer", what: "its access" })
     : null;
-  // A scoped or delegated token's own role here, which the grant list does not carry.
-  const held = useNamespaceRoleRead(id.namespace).role;
+  // The role the token holds here by its claim, which the grant list does not carry: a scoped
+  // or delegated token's own, or a flat admin claim's where no grant row caps it.
+  const roleRead = useNamespaceRoleRead(id.namespace);
+  const held = roleRead.role;
   const canManage = holdsAdminGrant(whoami, myGrant, held) && gateReason === null;
   // A maintainer's controls stay in view for anyone else once the readers are read, with what
   // they need, named by the repository's label; grants.list is a viewer read.
@@ -3937,7 +3939,10 @@ export function AccessTab({
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
-    return manageLine(whoami, !!myGrant, true, repoName, held);
+    return (
+      claimGap(whoami, myGrant, roleRead, id.namespace, repoName, "a maintainer") ??
+      manageLine(whoami, !!myGrant, true, repoName, held)
+    );
   };
   const manageReason = manageNeeds();
   const active = (grants || []).filter((g) => g.status === "active");

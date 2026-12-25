@@ -3068,6 +3068,18 @@
           "type": "boolean",
           "description": "Fire-and-forget code_search_trace/code_search_outcome telemetry."
         },
+        "code_twin_purge_interval_seconds": {
+          "default": 21600,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`."
+        },
+        "code_twin_purge_min_ratio": {
+          "default": 1.5,
+          "exclusiveMinimum": 1.0,
+          "type": "number",
+          "description": "Rows per live key at which the ingest pass purges a namespace's prefix twin."
+        },
         "code_unit_risk_max_age_s": {
           "default": 864000,
           "type": "integer",

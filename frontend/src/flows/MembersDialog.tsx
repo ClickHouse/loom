@@ -8,7 +8,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { manageLine } from "../lib/callReason";
 import { invalidateShared } from "../lib/sharedReads";
@@ -300,8 +300,10 @@ export function MembersDialog({
   startAdding = false,
 }: Props) {
   const whoami = useStore((s) => s.whoami);
-  // A scoped or delegated token's own role here, which the grant list does not carry.
-  const held = useNamespaceRoleRead(namespace).role;
+  // The role the token holds here by its claim, which the grant list does not carry: a scoped
+  // or delegated token's own, or a flat admin claim's where no grant row caps it.
+  const roleRead = useNamespaceRoleRead(namespace);
+  const held = roleRead.role;
   const isCode = kind === "code";
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
   const isCollection = isCollectionName(namespace);
@@ -395,13 +397,8 @@ export function MembersDialog({
 
   // The person under every spelling a grant here or on a parent ties to whoami's.
   const me = mySpellings(whoami?.subject || "", [...(rows ?? []), ...(inherited ?? []).flatMap((p) => p.rows ?? [])]);
-  const canManage =
-    manage ??
-    holdsAdminGrant(
-      whoami,
-      rows?.find((r) => namesMe(r, me)),
-      held,
-    );
+  const myRow = rows?.find((r) => namesMe(r, me));
+  const canManage = manage ?? holdsAdminGrant(whoami, myRow, held);
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one.
   const copies = useImportedCopies(org, namespace, open && canManage);
@@ -409,18 +406,14 @@ export function MembersDialog({
   // by its address.
   const name = label ?? namespace;
   // A scoped token with no grant here may be an admin the client cannot see; a grant of its own caps it.
+  // A flat admin claim that no grant row caps is told why its role here is unknown, while it is.
   const manageReason =
     canManage || rows === null
       ? null
       : manage === false
         ? needsRole("admin", name, whoami)
-        : manageLine(
-            whoami,
-            rows.some((r) => namesMe(r, me)),
-            isCode,
-            name,
-            held,
-          );
+        : (claimGap(whoami, myRow, roleRead, namespace, name, isCode ? "a maintainer" : undefined) ??
+          manageLine(whoami, !!myRow, isCode, name, held));
 
   const onAdd = async () => {
     const subj = newSubject.trim();

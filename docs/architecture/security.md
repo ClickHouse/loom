@@ -597,7 +597,8 @@ lists the roles as minted in `roles` and the flat roles the checks count in `wie
 that holds `platform_admin` without wielding it is offered no platform page. Its `reads_org`
 says whether the gate admits the token in its own org past its claim and grants
 (`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*` claim in a
-tenant org); the dashboard then opens a link to a namespace its list does not hold.
+tenant org); the dashboard then opens a link to a namespace its list does not hold, and
+reads an admin claim of a token that is not delegated as admin on every namespace.
 `wielded_roles` and `reads_org` describe the identity a call sent with the request's
 `X-Loom-On-Behalf-Of` runs as, so a trusted caller acting for a subject sees its
 `platform_admin` counted as `writer` and no admin's reach. A refusal that turns on the role

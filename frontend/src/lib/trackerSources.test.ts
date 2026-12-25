@@ -592,12 +592,17 @@ describe("a tracker on Loom's store", () => {
     // each row is offered by its own role, not by another row of the same namespace
     const person: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] };
     expect(readNamespaceChoices(person, [row("team", { role: "viewer" }), row("team")], [])).toEqual(["team"]);
-    // an admin claim administers every namespace the list shows, a claim-only row too
-    const orgAdmin: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["org_admin"] };
+    // an org admin's own token, which the server admits past its claim and grants, administers
+    // every namespace the list shows, a claim-only row too
+    const orgAdmin: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["org_admin"], reads_org: true };
     const claimed = [row("team", { role: "jwt" }), row("ops", { role: "viewer" }), row("t", { kind: "qa" })];
     expect(readNamespaceChoices(orgAdmin, claimed, [])).toEqual(["ops", "team"]);
+    // a flat admin claim over named namespaces is read per row: its claim-only row, not a
+    // namespace where its subject holds a lower grant
+    const flat: WhoAmI = { ...orgAdmin, roles: ["admin"], namespaces: ["team"], reads_org: false };
+    expect(readNamespaceChoices(flat, claimed, [])).toEqual(["team"]);
     // a delegated token's admin claim is capped at its creator's grants, read per row
-    const delegated: WhoAmI = { ...orgAdmin, delegated: true };
+    const delegated: WhoAmI = { ...orgAdmin, delegated: true, reads_org: false };
     expect(
       readNamespaceChoices(
         delegated,

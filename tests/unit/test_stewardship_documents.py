@@ -49,6 +49,8 @@ class _Library:
         # The agents' drafts waiting on the documents, and the reads of them.
         self.drafts: list[OpenRow] = []
         self.drafts_asked: list[list[tuple[str, str]]] = []
+        # The sources whose newest row, a deleted one too, the label condition leaves out.
+        self.hidden: set[str] = set()
 
     def write(
         self, uri: str = URI, *, title: str = TITLE, content: str = TEXT, **fields: Any
@@ -78,24 +80,31 @@ class _Library:
         """The row as a build that stored no hash left it."""
         self.rows[uri]["content_sha256"] = ""
 
+    def delete(self, uri: str = URI) -> None:
+        """Store the document's deletion: its row, superseded."""
+        self.rows[uri]["superseded_at"] = "2026-01-02 00:00:00"
+
     async def heads(
         self, org: str, namespace: str, uris: list[str]
-    ) -> dict[str, documents_repo.DocumentHead]:
+    ) -> tuple[dict[str, documents_repo.DocumentHead], set[str]]:
+        """The live heads of `uris` the label condition keeps, and apart from them those
+        of `uris`, deleted or not, that it leaves out."""
         self.read.append(list(uris))
         assert (org, namespace) == (ORG, NS)
-        return {
+        live = {
             uri: documents_repo.DocumentHead(
                 row["version"], row["content_sha256"], row["user_id"], row["revision"]
             )
             for uri, row in self.rows.items()
-            if uri in uris and row["superseded_at"] is None
+            if uri in uris and row["superseded_at"] is None and uri not in self.hidden
         }
+        return live, self.hidden & set(uris)
 
 
 @pytest.fixture
 def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     held = _Library()
-    monkeypatch.setattr(document_reads, "document_heads", held.heads)
+    monkeypatch.setattr(document_reads, "document_heads_split", held.heads)
     monkeypatch.setattr(app.drafts, "open_rows_for", held.open_rows_for)
     held.write()
     return held

@@ -264,7 +264,14 @@ async function expectLabelledAndClean(name: string) {
 
 beforeEach(() => {
   useStore.setState({
-    whoami: { authenticated: true, subject: "op@example.com", org: "dev", roles: ["ADMIN"] },
+    whoami: {
+      authenticated: true,
+      subject: "op@example.com",
+      org: "dev",
+      roles: ["ADMIN"],
+      namespaces: ["*"],
+      reads_org: true,
+    },
     identity,
     myNamespaces: null,
   });
