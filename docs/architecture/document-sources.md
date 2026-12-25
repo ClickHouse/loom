@@ -3909,6 +3909,40 @@ requests. That design has to answer what this page found:
   connection, `connection.list` answers the dashboard link
   `<public base>/settings/connected-accounts?kind=<kind>` to hand back.
 
+## State notices
+
+A namespace webhook that names `source.state_changed` is told when a source shown to
+every reader of its namespace enters a failing sync state or leaves one
+([change webhooks](../features/memory/writing.md#change-webhooks)). A mirrored source
+sends none: a namespace's webhook must not learn of a source its readers do not all see.
+
+- **States.** A source's notice state is its shown status (`sync_of_state`, so a
+  governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`
+  for any other: never run, ok, importing, rate-limited, budget unavailable. A move
+  between two failing statuses is a transition too.
+- **Where.** Every write of a source's sync state that can move it stamps the detail it
+  writes (`server/knowledge/app/source_notices.py`): a native turn's `_write_state`, a
+  worker source's commit and `edit_sync_detail`. The stamp runs inside the sources lease,
+  against the detail read under it, and the event is announced once the write returned
+  and the lease is released: a write that fails sends nothing, and two writers never both
+  send one move.
+- **The record.** The detail keeps `notified: {state, at, sent}`, the state the last
+  notice was sent for, written in the same version as the status it describes. Each
+  write compares its notice state with `notified.state` (`ok` when there is none), not
+  with the previous status, so a move that one write held back is sent by the next.
+- **The window.** `sent` maps each transition (`ok>failed`) to when it was last sent. A
+  transition sent within `source_probe_interval_seconds` is not sent again and leaves the
+  record as it was, so a flapping source sends at most one notice of each direction per
+  interval, and the first write after it catches up. Entries older than the interval are
+  dropped at every write.
+- **The event.** Its id is the first 32 hex characters of the SHA-256 of the webhook id,
+  the event type, the source id, both states and the transition's time: a write path that
+  announces the same transition again keeps the id, and each webhook has its own. The
+  outbox row carries `source_id`, `source_state` and `previous_state` and no memory key,
+  so the delivery worker reads no memory history for it. The body names the source by its
+  id, which `knowledge.source.list` answers, and carries no name, error or upstream text.
+  A namespace erasure deletes the rows with the namespace's other outbox rows.
+
 ## Data model
 
 ClickHouse, additive migrations:

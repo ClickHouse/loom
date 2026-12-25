@@ -58,6 +58,10 @@ OUTBOX_COLS: tuple[str, ...] = (
     "request_id",
     "erasure_id",
     "occurred_at",
+    # A source's state notice: the source's id and its two states; '' on a memory event.
+    "source_id",
+    "source_state",
+    "previous_state",
 )
 
 ATTEMPT_COLS: tuple[str, ...] = (
@@ -355,14 +359,18 @@ async def namespace_deliveries(
         outer = "WHERE status = {status:String}"
         params["status"] = status
     scope = " AND ".join(where)
-    cols = "event_id, webhook_id, event_type, memory_key, memory_id, memory_version, occurred_at"
+    cols = (
+        "event_id, webhook_id, event_type, memory_key, memory_id, memory_version, "
+        "source_id, source_state, previous_state, occurred_at"
+    )
     return await ch.query_all(
         f"""
         SELECT * FROM (
             SELECT o.event_id AS event_id, o.webhook_id AS webhook_id,
                    o.event_type AS event_type, o.memory_key AS memory_key,
                    o.memory_id AS memory_id, o.memory_version AS memory_version,
-                   o.occurred_at AS occurred_at,
+                   o.source_id AS source_id, o.source_state AS source_state,
+                   o.previous_state AS previous_state, o.occurred_at AS occurred_at,
                    if(ifNull(a.event_id, '') = '' OR a.status = 'leased', 'pending', a.status)
                        AS status,
                    ifNull(a.attempts, 0) AS attempts,

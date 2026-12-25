@@ -400,6 +400,9 @@ export interface KnowledgeSource {
    *  or absent to anyone else. */
   rules?: RuleOut[] | null;
   name: string;
+  /** The source's id, as `source.state_changed` webhook events name it; absent from an
+   *  older server. */
+  source_id?: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,

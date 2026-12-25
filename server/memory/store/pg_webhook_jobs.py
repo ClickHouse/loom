@@ -5,7 +5,8 @@ one event of a webhook runs at a time, and its due events go oldest first. When 
 happened is the job's `created_at`.
 
 The event's type, ids and version are top-level payload keys, and the key, actor and
-request id are under `users[user_id]`, so a user's erasure finds the job. `memory.erased`
+request id are under `users[user_id]`, so a user's erasure finds the job. A source's state
+notice adds its source id and both states as top-level keys; its user is '-'. `memory.erased`
 names no user and acts in namespace '', its webhook's namespace a payload key, so it is
 no residue of that namespace and no later fence of it reaches it. The summary's
 `delivery` holds the POSTs counted against `memory_webhook_max_attempts` and the last HTTP
@@ -23,9 +24,12 @@ from uuid import UUID
 
 from server.core import jobs, pg
 from server.core.datetimes import as_aware_utc
+from server.memory.domain.webhook_events import SOURCE_EVENT_TYPES
 
 KIND = "webhook"
 ERASED = "memory.erased"
+# A source notice's own payload keys, absent from a memory event's.
+SOURCE_KEYS = ("source_id", "source_state", "previous_state")
 
 # A job's state as the event's status, and back.
 STATUS = {"ready": "pending", "running": "pending", "done": "delivered", "failed": "dead"}
@@ -89,6 +93,8 @@ def new_job(row: Mapping[str, Any], *, summary: Mapping[str, Any] | None = None)
         "erasure_id": str(row["erasure_id"]),
         "users": {},
     }
+    if row["event_type"] in SOURCE_EVENT_TYPES:
+        payload.update({k: str(row[k]) for k in SOURCE_KEYS})
     if erased:
         payload["namespace"] = str(row["namespace"])
     else:
@@ -138,6 +144,7 @@ def _event(
         "actor": who.get("actor", "-"),
         "request_id": who.get("request_id", ""),
         "erasure_id": payload["erasure_id"],
+        **{k: payload.get(k, "") for k in SOURCE_KEYS},
         "occurred_at": created_at,
     }
 

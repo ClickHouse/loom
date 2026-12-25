@@ -23709,6 +23709,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
 
 class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
+    source_id: NotRequired[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
@@ -40700,6 +40701,9 @@ class WebhookDelivery(TypedDict, total=False):
     memory_key: Required[str]
     memory_id: Required[str]
     version: Required[int]
+    source_id: NotRequired[str]
+    source_state: NotRequired[str]
+    previous_state: NotRequired[str]
     occurred_at: Required[str]  # date-time as ISO-8601 text
     status: Required[Literal["pending", "delivered", "dead"]]
     attempts: Required[int]
@@ -40739,6 +40743,7 @@ class WebhookInfo(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.state_changed",
             ]
         ]
     ]
@@ -40747,7 +40752,7 @@ class WebhookInfo(TypedDict, total=False):
 
 
 class WebhookRegisterInput(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes."
+    "Register a URL that is told when memory in the namespace changes, or when a source"
 
     org: Required[str]
     namespace: Required[str]
@@ -40762,13 +40767,14 @@ class WebhookRegisterInput(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.state_changed",
             ]
         ]
     ]
 
 
 class WebhookRegisterBody(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes."
+    "Register a URL that is told when memory in the namespace changes, or when a source"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -40783,6 +40789,7 @@ class WebhookRegisterBody(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.state_changed",
             ]
         ]
     ]

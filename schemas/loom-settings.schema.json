@@ -8538,7 +8538,7 @@
           "maximum": 86400,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between two scheduled probes: of one approved operation of a ready live source (the live_registration_check worker), and of one document source whose last turn failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass every 60 s and probe what this spacing makes due."
+          "description": "Seconds between two scheduled probes: of one approved operation of a ready live source (the live_registration_check worker), and of one document source whose last turn failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass every 60 s and probe what this spacing makes due. A source's state notice of one transition (source.state_changed) is sent at most once within it."
         },
         "sql_surface_pg_ca_pem": {
           "default": "",

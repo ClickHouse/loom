@@ -1,8 +1,10 @@
-"""Memory webhooks: the admin ops, and the outbox rows the write paths leave.
+"""Namespace webhooks: the admin ops, and the outbox rows the write paths leave.
 
-A write path calls `announce` after its rows are in. For every webhook of the
-row's namespace that takes the event, it inserts one outbox row — ids and the
-identity tuple, never content — and the memory_webhook_deliver worker POSTs it
+A write path calls `announce` after its rows are in: a memory write, or a source's
+state write that moved the source into or out of a failing state
+(`server/knowledge/app/source_notices.py`). For every webhook of the row's namespace
+that takes the event, it inserts one outbox row — ids and the identity tuple, never
+content — and the memory_webhook_deliver worker POSTs it
 later (server/memory/workers/webhook_deliver.py). No network call is made on
 the request path. A namespace with no webhook pays no outbox insert; the only
 cost is the registry read below, once per process per refresh interval, which
@@ -39,8 +41,10 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
+from server.auth import machines
 from server.core import jobs, pg, rmt_carry
 from server.core import webhooks as signed
+from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.logging_config import request_id_var
@@ -59,7 +63,11 @@ from server.memory.api.models_webhook import (
     WebhookRemoveOutput,
 )
 from server.memory.app import provenance
-from server.memory.domain.webhook_events import EventType
+from server.memory.domain.webhook_events import (
+    SOURCE_EVENT_TYPES,
+    SOURCE_NOTICE_MIGRATION,
+    EventType,
+)
 from server.memory.store import pg_webhook_jobs
 from server.memory.store import webhooks as store
 from server.memory.store.rows import next_version
@@ -147,12 +155,17 @@ async def namespaces_with_hooks(org: str) -> list[str]:
 
 
 def event_id(webhook_id: str, event: str, change: Mapping[str, Any]) -> str:
-    """One id per (webhook, event, memory id, version), or per (webhook, erasure)
-    for `memory.erased`: a write path that announces the same version again
-    (a delete_version check that runs twice) repeats the id, and the receiver
-    drops the repeat."""
-    what = change.get("erasure_id") or change.get("memory_id")
-    seed = "|".join((webhook_id, event, str(what), str(change.get("version", 0))))
+    """One id per (webhook, event, memory id, version), per (webhook, erasure) for
+    `memory.erased`, or per (webhook, source, previous state, state, transition time)
+    for a source's state notice: a write path that announces the same change again
+    (a delete_version check that runs twice) repeats the id, and the receiver drops
+    the repeat."""
+    if event in SOURCE_EVENT_TYPES:
+        parts = (change["source_id"], change["previous_state"], change["source_state"])
+        seed = "|".join((webhook_id, event, *map(str, parts), str(change["at"])))
+    else:
+        what = change.get("erasure_id") or change.get("memory_id")
+        seed = "|".join((webhook_id, event, str(what), str(change.get("version", 0))))
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
 
 
@@ -180,6 +193,9 @@ def _outbox_row(
         "actor": actor,
         "request_id": request_id,
         "erasure_id": str(change.get("erasure_id", "")),
+        "source_id": str(change.get("source_id", "")),
+        "source_state": str(change.get("source_state", "")),
+        "previous_state": str(change.get("previous_state", "")),
         "occurred_at": now,
     }
 
@@ -204,7 +220,9 @@ async def announce(
     namespace, agent, user_id, session_id, memory_key, memory_id and version (a memory
     version row is one). The event's actor and request id come from the call, never
     from the row: a version row's `actor` is its writer's, which a background pass or a
-    restore carries forward. `actor` and `request_id` override them. Never raises."""
+    restore carries forward. `actor` and `request_id` override them. A source's state
+    notice is a change with its source id, both states and the transition's time
+    (`webhook_events.source_change`). Never raises."""
     if not changes:
         return False
     rows: list[dict[str, Any]] = []
@@ -292,6 +310,11 @@ async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegiste
             f"{webhook_secret_org_prefix(input.org)}<letters and digits>, "
             "the name of an environment variable this org owns"
         )
+    # An older replica's delivery worker would send a source event shaped as a memory
+    # event, and its webhook.list could not read the type: a registration naming one
+    # waits until every live replica runs the outbox's source columns.
+    if any(e in SOURCE_EVENT_TYPES for e in input.events):
+        await machines.require_fleet(get_client(), SOURCE_NOTICE_MIGRATION)
     try:
         async with asyncio.timeout(settings.memory_webhook_ack_timeout_seconds):
             refusal = await url_refusal(input.url)
@@ -363,6 +386,9 @@ async def handle_webhook_deliveries(input: WebhookDeliveriesInput) -> WebhookDel
                 memory_key=str(r["memory_key"]),
                 memory_id=str(r["memory_id"]),
                 version=int(r["memory_version"]),
+                source_id=str(r["source_id"]),
+                source_state=str(r["source_state"]),
+                previous_state=str(r["previous_state"]),
                 occurred_at=r["occurred_at"],
                 status=r["status"],
                 attempts=int(r["attempts"]),
@@ -395,6 +421,9 @@ async def _job_deliveries(input: WebhookDeliveriesInput) -> WebhookDeliveriesOut
                 memory_key=r["memory_key"],
                 memory_id=r["memory_id"],
                 version=r["memory_version"],
+                source_id=r["source_id"],
+                source_state=r["source_state"],
+                previous_state=r["previous_state"],
                 occurred_at=to_naive_utc(r["occurred_at"]),
                 status=r["status"],
                 attempts=r["attempts"],

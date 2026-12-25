@@ -1,5 +1,5 @@
-// Settings → Memory's webhooks: a URL told of the namespace's memory changes, and its
-// deliveries.
+// Settings → Memory's webhooks: a URL told of the namespace's memory changes and of its
+// sources' moves into or out of a failing state, and its deliveries.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -23,8 +23,13 @@ export const WEBHOOK_EVENTS = [
   "memory.restored",
   "memory.redacted",
   "memory.erased",
+  "source.state_changed",
 ] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
+
+/** The memory events: what a new webhook subscribes to unless it names others, as the
+ *  server's default. */
+export const MEMORY_WEBHOOK_EVENTS = WEBHOOK_EVENTS.filter((e) => e.startsWith("memory."));
 
 /** Mirrors `server/memory/api/models_webhook.py::WebhookInfo`. */
 export interface Webhook {
@@ -60,6 +65,11 @@ export interface WebhookDelivery {
   event_id: string;
   event_type: string;
   memory_key: string;
+  /** A `source.state_changed` event's source id and its state before and after: "ok" or
+   *  a failing sync status. "" for a memory event, absent from an older server. */
+  source_id?: string;
+  source_state?: string;
+  previous_state?: string;
   occurred_at: string;
   status: "pending" | "delivered" | "dead";
   attempts: number;

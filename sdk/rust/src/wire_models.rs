@@ -56949,6 +56949,8 @@ pub enum KnowledgeSourceEntryParticipants {
 #[non_exhaustive]
 pub struct KnowledgeSourceEntry {
     pub name: String,
+    #[serde(default = "default_knowledge_source_entry_source_id")]
+    pub source_id: String,
     pub kind: String,
     #[serde(default = "default_knowledge_source_entry_credential_mode")]
     pub credential_mode: String,
@@ -118462,6 +118464,12 @@ pub struct WebhookDelivery {
     pub memory_key: String,
     pub memory_id: String,
     pub version: Integer,
+    #[serde(default = "default_webhook_delivery_source_id")]
+    pub source_id: String,
+    #[serde(default = "default_webhook_delivery_source_state")]
+    pub source_state: String,
+    #[serde(default = "default_webhook_delivery_previous_state")]
+    pub previous_state: String,
     pub occurred_at: String,
     pub status: WebhookDeliveryStatus,
     pub attempts: Integer,
@@ -118585,6 +118593,8 @@ pub enum WebhookInfoEventsItem {
     MemoryRedacted,
     #[serde(rename = "memory.erased")]
     MemoryErased,
+    #[serde(rename = "source.state_changed")]
+    SourceStateChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118672,6 +118682,8 @@ pub enum WebhookRegisterInputEventsItem {
     MemoryRedacted,
     #[serde(rename = "memory.erased")]
     MemoryErased,
+    #[serde(rename = "source.state_changed")]
+    SourceStateChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130044,6 +130056,9 @@ fn default_knowledge_source_inspect_output_withheld_n1() -> Option<Integer> {
 fn default_knowledge_source_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_entry_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
@@ -138923,6 +138938,15 @@ fn default_usage_org_dollars() -> Option<UsageLines> {
 }
 fn default_usage_org_total_usd() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_webhook_delivery_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_webhook_delivery_source_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_webhook_delivery_previous_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_webhook_deliveries_output_deliveries() -> Vec<WebhookDelivery> {
     serde_json::from_str("[]").expect("schema default")

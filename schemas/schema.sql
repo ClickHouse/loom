@@ -5785,7 +5785,10 @@ CREATE TABLE IF NOT EXISTS loom.memory_webhook_outbox
     `actor` String,
     `request_id` String,
     `erasure_id` String DEFAULT '',
-    `occurred_at` DateTime64(3)
+    `occurred_at` DateTime64(3),
+    `source_id` String DEFAULT '',
+    `source_state` LowCardinality(String) DEFAULT '',
+    `previous_state` LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toDate(occurred_at)

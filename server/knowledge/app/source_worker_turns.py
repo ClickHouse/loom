@@ -143,6 +143,7 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_notices,
     source_retirements,
     suppression,
     writes,
@@ -173,6 +174,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
+from server.knowledge.domain.source_notices import Notice
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -808,7 +810,9 @@ def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
 async def _commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> tuple[Turn, KnowledgeSourceWorkerCommitOutput]:
-    """Record the commit `input`: the turn it proved and the answer."""
+    """Record the commit `input`: the turn it proved and the answer. A commit that moved
+    the source into or out of a failing state sends its notice once the state is written
+    (`source_notices`)."""
     _check_commit(input)
     report = _reader_report(input)
     name = domain.normalize_name(input.name)
@@ -818,8 +822,7 @@ async def _commit(
         src = turn.src
         lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
         answer = KnowledgeSourceWorkerCommitOutput(status="ok", source_id=src.source_id)
-        detail = turn.detail
-        state = schedule.turn_state(detail)
+        state = schedule.turn_state(turn.detail)
         turn_id = _turn_id(src.version, turn.holder)
         now = utc_now()
         interval = source_ops.assigned_interval(turn.config, access=src.access)
@@ -830,7 +833,7 @@ async def _commit(
             # copies under it, and releases it when it is done.
             if not (state.status == schedule.REVOKED and state.decided_version == src.version):
                 await _release(lease_name, turn.holder)
-            answer.next_due_s = _next_due_s(detail, src.version, interval, now)
+            answer.next_due_s = _next_due_s(turn.detail, src.version, interval, now)
             return turn, answer
         if state.turn == turn_id and input.seq <= state.turn_seq:
             return turn, answer  # a replay: an older commit moves nothing back
@@ -864,7 +867,7 @@ async def _commit(
         held = await _queue_revoked(turn) if revoked else 0
         # Only a turn's last commit says it kept its cursor, so a turn counts once.
         after = schedule.cursor_noted(
-            _profile_read(detail, input, full=full, claimed_at=turn.claimed_at),
+            _profile_read(turn.detail, input, full=full, claimed_at=turn.claimed_at),
             kept=_same_registration(state, src.version) and input.checkpoint == state.checkpoint,
             held=input.done and input.held,
         )
@@ -909,6 +912,7 @@ async def _commit(
                 done=input.done,
                 now=now,
             )
+        notice = source_notices.stamp(src, after)
         await store.write_state(
             src.org,
             src.namespace,
@@ -925,7 +929,9 @@ async def _commit(
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
-    answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
+    answer.retired += await _past_lease(
+        turn, input, notice, held=held, revoked=revoked, whole=whole
+    )
     return turn, answer
 
 
@@ -976,13 +982,21 @@ def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
 
 
 async def _past_lease(
-    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, held: int, revoked: bool, whole: bool
+    turn: Turn,
+    input: KnowledgeSourceWorkerCommitInput,
+    notice: Notice | None,
+    *,
+    held: int,
+    revoked: bool,
+    whole: bool,
 ) -> int:
     """What a commit does outside the sources lease, which every write of the namespace's
-    sources waits for: a revoked turn's retirement, whose entry is queued and state
-    written, so the retirement worker finishes whatever this request's bound leaves; and
-    after the last commit of a whole listing, the fields of the copies it left, read
-    beside the request (`catalog_probe.record_fields`). The copies it retired."""
+    sources waits for: the state notice its write stamped (`source_notices`); a revoked
+    turn's retirement, whose entry is queued and state written, so the retirement worker
+    finishes whatever this request's bound leaves; and after the last commit of a whole
+    listing, the fields of the copies it left, read beside the request
+    (`catalog_probe.record_fields`). The copies it retired."""
+    await source_notices.send(turn.src, notice)
     retired = await _retire_revoked(turn, held) if revoked else 0
     if input.done and whole:
         catalog_probe.record_fields(turn.src, read=input.counts.listed)

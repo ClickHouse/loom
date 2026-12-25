@@ -1258,6 +1258,9 @@ _AUTHOR_TAG_TYPES = (
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
+    # The source's id, as source.state_changed webhook events name it; "" from a build
+    # that does not answer it.
+    source_id: str = ""
     # The source's kind (`gdrive`: a shared folder of docs, slides, spreadsheets, PDFs,
     # .pptx decks, .docx documents, .xlsx workbooks and Markdown, text, CSV and HTML
     # files; `linear`: a project tracker's project documents; `notion`: a

@@ -3534,6 +3534,12 @@ are excluded by their identity hashes; past 2,500 identities the cleanup uses ha
 command. A write above the cutoff keeps its memory and vectors. Counts and events include
 only tombstones confirmed as the current heads.
 
+A document source's state write announces `source.state_changed`
+([state notices](document-sources.md#state-notices)) the same way. Its outbox row carries
+`source_id`, `source_state` and `previous_state` and no memory key, so the worker checks
+no key history before sending it; under the Postgres authority its job's payload carries
+the three.
+
 The `memory_webhook_deliver` worker reads the registry, marks dead in one statement each
 the events of webhooks removed in the last `memory_webhook_removal_window_leases` lease
 lengths (an event of a removed webhook is never due, so later passes skip it), those that

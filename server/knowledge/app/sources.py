@@ -117,6 +117,7 @@ from server.knowledge.app import (
     source_access,
     source_draw,
     source_gates,
+    source_notices,
     source_probes,
     source_publication,
     source_titles,
@@ -1215,6 +1216,7 @@ async def handle_knowledge_source_list(
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
+                source_id=s.source_id,
                 kind=_wire_kind(s),
                 credential_mode=s.credential_mode,
                 access=s.access,
@@ -3678,7 +3680,9 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
     """Apply `edit` to the source's sync state detail, re-read under the sources lease as
     every write of it, keeping its stamp and every other key, and write it when `edit`
     returns True. False when nothing was written: the source is gone, replaced or a
-    worker source, or `edit` declined. A failed write raises."""
+    worker source, or `edit` declined. A failed write raises. An edit that moved the
+    source into or out of a failing state sends its notice once it is written
+    (`source_notices`)."""
     async with sources_lease(src.org, src.namespace):
         with sequential_reads():
             fresh = await current_native_source(src)
@@ -3688,7 +3692,9 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
         detail = domain.json_object(state.get("detail", ""))
         if not edit(detail):
             return False
+        notice = source_notices.stamp(fresh, detail)
         await _write_detail(fresh, state, detail)
+    await source_notices.send(fresh, notice)
     return True
 
 

@@ -1,8 +1,9 @@
 """webhook.register / list / remove / deliveries — wire models.
 
 A namespace admin registers a URL that is told when memory in the namespace
-changes. Each event carries ids and metadata, never content; the receiver reads
-the memory back with its own token.
+changes, or when one of its sources enters or leaves a failing state. Each event
+carries ids and metadata, never content; the receiver reads the memory or the
+source back with its own token.
 """
 
 from __future__ import annotations
@@ -12,13 +13,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.memory.domain.webhook_events import EVENT_TYPES, EventType
+from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES, EventType
 
 DeliveryStatus = Literal["pending", "delivered", "dead"]
 
 
 class WebhookRegisterInput(BaseModel):
-    """Register a URL that is told when memory in the namespace changes."""
+    """Register a URL that is told when memory in the namespace changes, or when a source
+    shared with the namespace enters or leaves a failing state."""
 
     org: str
     namespace: str
@@ -30,9 +32,10 @@ class WebhookRegisterInput(BaseModel):
     # `LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`, ORG the org id upper-cased with every byte
     # other than a-z and 0-9 as `_` plus two hex digits.
     secret_ref: str = Field(..., min_length=1, max_length=256)
-    # The event types to send; default every one.
+    # The event types to send; default every memory event. `source.state_changed` is sent
+    # once when a source shared with the namespace enters or leaves a failing state.
     events: list[EventType] = Field(
-        default_factory=lambda: list(EVENT_TYPES), min_length=1, fail_fast=True
+        default_factory=lambda: list(MEMORY_EVENT_TYPES), min_length=1, fail_fast=True
     )
 
 
@@ -99,6 +102,12 @@ class WebhookDelivery(BaseModel):
     memory_key: str
     memory_id: str
     version: int
+    # A `source.state_changed` event's source (`knowledge.source.list` entries carry the
+    # same `source_id`), the state it entered and the one it left: a failing status or
+    # `ok`. "" on a memory event.
+    source_id: str = ""
+    source_state: str = ""
+    previous_state: str = ""
     occurred_at: datetime
     # pending (waiting for its next try), delivered (a 2xx came back) or dead: out of
     # attempts, not delivered within 2.75 days, or never sendable (see last_error).

@@ -165,6 +165,7 @@ from server.knowledge.app import (
     source_controls,
     source_draw,
     source_gate,
+    source_notices,
     suite_checks,
     suppression,
     sync_health,
@@ -2909,7 +2910,9 @@ async def _write_state(
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
     A complete turn that served a request settles it (`_settle_request`). A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
-    turn resolved (`slack_follow.clear_follow_state`)."""
+    turn resolved (`slack_follow.clear_follow_state`). A turn that moved the source into
+    or out of a failing state sends its notice once the state is written
+    (`source_notices`)."""
     asked = json_object(read.get("detail", "")).get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
         with sequential_reads():
@@ -2950,6 +2953,7 @@ async def _write_state(
                 detail.pop("full", None)
                 if asked:
                     _settle_request(detail, turn, now, again=again)
+        notice = source_notices.stamp(fresh, detail)
         await store.write_state(
             src.org,
             src.namespace,
@@ -2958,6 +2962,7 @@ async def _write_state(
             state_value=stamp,
             detail=detail,
         )
+    await source_notices.send(fresh, notice)
 
 
 def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:

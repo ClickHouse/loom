@@ -695,9 +695,10 @@ _CENSUS: tuple[Substrate, ...] = (
         "delete_version_checks.delete",
         "delete_version_checks.delete",
     ),
-    # Memory webhook events: a row's identity, key and id, never its text; read for 3
-    # days, a day's part dropped within about 4 (the TTL drops whole parts). An
-    # erasure's own memory.erased announcements (no key, user '-') are not residue.
+    # Namespace webhook events: a memory row's identity, key and id, or a source's id and
+    # two states, never text; read for 3 days, a day's part dropped within about 4 (the
+    # TTL drops whole parts). An erasure's own memory.erased announcements (no key, user
+    # '-') are not residue.
     Substrate(
         "loom.memory_webhook_outbox",
         UID,

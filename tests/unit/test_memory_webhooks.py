@@ -149,14 +149,12 @@ def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
         "memory.restored",
         "memory.redacted",
         "memory.erased",
+        "source.state_changed",
     }
     with pytest.raises(PydanticValidationError):
         WebhookRegisterInput(
             org="acme", namespace="chat", url="https://x", secret_ref=REF, events=["memory.read"]
         )
-    assert WebhookRegisterInput(
-        org="acme", namespace="chat", url="https://x", secret_ref=REF
-    ).events == list(EVENT_TYPES)
 
 
 # ------------------------------------------------------------ the registry copy

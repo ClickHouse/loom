@@ -2,14 +2,19 @@ import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api/webhooks";
-import type { Webhook } from "../api/webhooks";
+import type { Webhook, WebhookDelivery } from "../api/webhooks";
+import { listKnowledgeSources } from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
+import { ROLLOUT_LINE } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
+import type { KnowledgeSourceList } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { WebhooksSection } from "./WebhooksSection";
 
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../api/knowledgeSources", () => ({ listKnowledgeSources: vi.fn() }));
 vi.mock("../api/webhooks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/webhooks")>();
   return {
@@ -130,7 +135,7 @@ describe("WebhooksSection", () => {
         expect.objectContaining(scope),
         "https://x.example.com/h",
         "LOOM_WEBHOOK_SECRET_ACME__X",
-        api.WEBHOOK_EVENTS.filter((e) => e !== "memory.written"),
+        api.MEMORY_WEBHOOK_EVENTS.filter((e) => e !== "memory.written"),
       ),
     );
     await waitFor(() => expect(api.listWebhooks).toHaveBeenCalledTimes(2));
@@ -239,5 +244,110 @@ describe("WebhooksSection", () => {
     expect(within(dialog).getByText("6 tries")).toBeInTheDocument();
     // The receiver's answer is why it died.
     expect(within(dialog).getByText("HTTP 500")).toBeInTheDocument();
+  });
+
+  it("words a webhook holding every event, and one holding the memory events", async () => {
+    // In another order, as a webhook registered with no events may hold them.
+    const events = [...api.MEMORY_WEBHOOK_EVENTS].reverse();
+    const memory = { ...HOOK, webhook_id: "w2", url: "https://hooks.example.com/memory", events };
+    vi.mocked(api.listWebhooks).mockResolvedValue({ webhooks: [HOOK, memory] });
+    render(<WebhooksSection />);
+    expect(await screen.findByText(memory.url)).toBeInTheDocument();
+    expect(api.WEBHOOK_EVENTS).toHaveLength(7);
+    expect(api.MEMORY_WEBHOOK_EVENTS).toHaveLength(6);
+    const line = (url: string) => screen.getByText(url).nextElementSibling;
+    expect(line(HOOK.url)).toHaveTextContent(/^every event ·/);
+    expect(line(memory.url)).toHaveTextContent(/^every memory event ·/);
+  });
+
+  it("offers the source event unchecked, and sends the memory events by default", async () => {
+    vi.mocked(api.listWebhooks).mockResolvedValueOnce({ webhooks: [] });
+    render(<WebhooksSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add webhook" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add webhook" });
+    expect(within(dialog).getByRole("checkbox", { name: "source.state_changed" })).not.toBeChecked();
+    await userEvent.type(within(dialog).getByLabelText("URL"), "https://x.example.com/h");
+    await userEvent.type(within(dialog).getByLabelText("Secret variable"), "LOOM_WEBHOOK_SECRET_ACME__X");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add webhook" }));
+    await waitFor(() =>
+      expect(api.registerWebhook).toHaveBeenCalledWith(
+        expect.objectContaining(scope),
+        "https://x.example.com/h",
+        "LOOM_WEBHOOK_SECRET_ACME__X",
+        api.MEMORY_WEBHOOK_EVENTS,
+      ),
+    );
+  });
+
+  // Fails if a registration refused while a server still runs the release before it loses
+  // the form, or is sent again.
+  it("words a source event registration refused during an upgrade, keeping the form", async () => {
+    vi.mocked(api.listWebhooks).mockResolvedValueOnce({ webhooks: [] });
+    vi.mocked(api.registerWebhook).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "Not every replica runs this version yet. Finish the rollout, then retry.",
+        detail: { reason: "rollout_incomplete", retry_after_s: 30, retryable: true, category: "capacity" },
+      }),
+    );
+    render(<WebhooksSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add webhook" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add webhook" });
+    await userEvent.type(within(dialog).getByLabelText("URL"), "https://x.example.com/h");
+    await userEvent.type(within(dialog).getByLabelText("Secret variable"), "LOOM_WEBHOOK_SECRET_ACME__X");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "source.state_changed" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add webhook" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
+    expect(within(dialog).getByRole("checkbox", { name: "source.state_changed" })).toBeChecked();
+    expect(within(dialog).getByLabelText("URL")).toHaveValue("https://x.example.com/h");
+    expect(api.registerWebhook).toHaveBeenCalledTimes(1);
+    expect(api.registerWebhook).toHaveBeenCalledWith(
+      expect.objectContaining(scope),
+      "https://x.example.com/h",
+      "LOOM_WEBHOOK_SECRET_ACME__X",
+      api.WEBHOOK_EVENTS,
+    );
+  });
+
+  const sourceEvent = (event_id: string, source_id: string, previous_state: string, source_state: string) =>
+    ({
+      event_id,
+      event_type: "source.state_changed",
+      memory_key: "",
+      source_id,
+      previous_state,
+      source_state,
+      occurred_at: "2000-01-01 00:00:00",
+      status: "delivered",
+      attempts: 1,
+      last_status: 200,
+      last_error: "",
+    }) satisfies WebhookDelivery;
+
+  it("names a source event's source from one list read, with its states in badge words", async () => {
+    vi.mocked(api.listWebhookDeliveries).mockResolvedValueOnce({
+      deliveries: [sourceEvent("e1", "s-docs", "ok", "failed"), sourceEvent("e2", "s-gone", "failed", "ok")],
+    });
+    vi.mocked(listKnowledgeSources).mockResolvedValueOnce({
+      sources: [{ name: "docs", source_id: "s-docs" }, { name: "old" }],
+      enabled: true,
+    } as KnowledgeSourceList);
+    render(<WebhooksSection />);
+    await userEvent.click(await screen.findByRole("button", { name: `Deliveries for ${HOOK.url}` }));
+    const dialog = await screen.findByRole("dialog", { name: "Deliveries" });
+    expect(await within(dialog).findByText("source docs: Synced → Sync failed")).toBeInTheDocument();
+    // A source no entry names, gone or answered by an older server, shows its id.
+    expect(within(dialog).getByText("source s-gone: Sync failed → Synced")).toBeInTheDocument();
+    expect(listKnowledgeSources).toHaveBeenCalledTimes(1);
+    expect(listKnowledgeSources).toHaveBeenCalledWith(expect.objectContaining(scope), expect.anything());
+  });
+
+  it("reads no source list for a page of memory events", async () => {
+    render(<WebhooksSection />);
+    await userEvent.click(await screen.findByRole("button", { name: `Deliveries for ${HOOK.url}` }));
+    const dialog = await screen.findByRole("dialog", { name: "Deliveries" });
+    expect(await within(dialog).findByText("deploy_window")).toBeInTheDocument();
+    expect(listKnowledgeSources).not.toHaveBeenCalled();
   });
 });

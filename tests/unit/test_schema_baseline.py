@@ -393,6 +393,7 @@ def test_the_journal_files() -> None:
         "358_run_reads.sql",
         "382_vector_staging_tables.sql",
         "396_memory_vector_key_leg.sql",
+        "409_webhook_source_events.sql",
     ]
 
 

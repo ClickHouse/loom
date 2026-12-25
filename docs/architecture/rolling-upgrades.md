@@ -452,7 +452,18 @@ in ClickHouse as before.
     they leave the disk within about 4 days (the outbox is read for 3 days and drops a
     day's part once its last row is 3 days old). Rolling forward again, N's worker sends
     none of an erased user's events, because it skips an event whose key has no history
-    left in `loom.memory_versions`, which every build's erasure deletes.
+    left in `loom.memory_versions`, which every build's erasure deletes. A source's
+    state notice (`source.state_changed`) is one more such side effect, of a type N-1
+    does not know: `webhook.register` refuses a registration that names it, 503
+    `OVERLOADED` with reason `rollout_incomplete`, until every live replica runs
+    migration 409 (`SOURCE_NOTICE_MIGRATION`, `machines.fleet_at`), which adds the
+    outbox's `source_id`, `source_state` and `previous_state` columns; the memory events
+    alone register as before. N-1 inserts memory rows that leave the three columns
+    empty, and its delivery worker selects its own columns. Before a rollback to N-1,
+    register every webhook that names `source.state_changed` again with the memory
+    events alone and let its pending source events go out: N-1's `webhook.list` cannot
+    answer a webhook that names the type, and its worker would send a source row in the
+    memory event's body.
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the
