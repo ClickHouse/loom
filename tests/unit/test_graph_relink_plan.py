@@ -428,11 +428,12 @@ async def test_a_first_write_claims_the_format_the_namespaces_links_allow_once(
 
 
 @pytest.mark.relink_cursor
-async def test_a_claim_that_fails_records_nothing_and_the_next_write_claims_again(
-    formats: _Formats, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+async def test_a_claim_that_fails_raises_and_records_nothing(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Fails when a claim that could not reach the store fails the write, or leaves the
-    # namespace read as keyed, or is never tried again.
+    # Fails when a claim that could not reach the store returns, so its caller writes a
+    # link into a namespace with no format, or leaves the namespace read as keyed, or is
+    # never tried again.
     from server.memory.store import graph_relink as relink_store
 
     tries: list[str] = []
@@ -444,10 +445,144 @@ async def test_a_claim_that_fails_records_nothing_and_the_next_write_claims_agai
         return False
 
     monkeypatch.setattr(relink_store, "holds_links", holds_links)
-    await graph_support.claim("acme", "n", ch=object())
-    assert "acme/n not recorded: ConnectionError" in caplog.text and formats.claims == []
+    with pytest.raises(ConnectionError, match="store down"):
+        await graph_support.claim("acme", "n", ch=object())
+    assert formats.claims == [] and not await graph_support.applies("acme", "n")
     await graph_support.claim("acme", "n", ch=object())
     assert len(tries) == 2 and len(formats.claims) == 1
+
+
+_LINK_TABLES = (
+    "loom.entity_triple_memories",
+    "loom.entity_triple_rows",
+    "loom.entity_edge_memories",
+    "loom.entity_edge_rows",
+)
+
+
+class _Links:
+    """A ClickHouse that keeps what a write inserts, and the probe of a namespace's links
+    (`graph_relink.holds_links`) answered from the link rows it holds."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, formats: _Formats) -> None:
+        from server.memory.store import graph_relink as relink_store
+
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        self.formats = formats
+        # The formats recorded when each link table first took a row.
+        self.recorded_at_first_link: dict[str, dict[str, int]] = {}
+        self.probe_fails = 0
+        monkeypatch.setattr(relink_store, "holds_links", self.holds_links)
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        if table in _LINK_TABLES:
+            self.recorded_at_first_link.setdefault(table, dict(self.formats.recorded))
+        self.rows.setdefault(table, []).extend(rows)
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        return []
+
+    async def holds_links(self, ch: object, *, org: str, namespace: str) -> bool:
+        if self.probe_fails:
+            self.probe_fails -= 1
+            raise ConnectionError("store down")
+        return any(
+            row["org"] == org and row["namespace"] == namespace
+            for table in _LINK_TABLES
+            for row in self.rows.get(table, [])
+        )
+
+    def links(self) -> int:
+        return sum(len(self.rows.get(table, [])) for table in _LINK_TABLES)
+
+
+def _stated(key: str, memory_id: str, **entry: Any) -> tuple[Any, list[Any]]:
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
+
+    write = MemoryBulkSetInput(
+        org="acme",
+        namespace="n",
+        agent="bot",
+        entries=[{"memory_key": key, "value": "My favourite city is Paris", **entry}],
+    )
+    return write, [_BulkSetResult(memory_key=key, version=1, memory_id=memory_id)]
+
+
+@pytest.mark.relink_cursor
+async def test_a_facet_written_first_claims_the_namespace_before_its_key_link(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a first write that makes a key link and no row link (a facet) records no
+    # format, so the next write finds that link and records the namespace as legacy.
+    from server.memory.app.projections import write_entity_triples
+    from server.memory.store import graph_projections
+
+    ch = _Links(monkeypatch, formats)
+    write, results = _stated("topic", "m1", topics=["travel"])
+    await write_entity_triples(write, results, ch=ch)
+    assert ch.rows["loom.entity_triple_memories"] and "loom.entity_triple_rows" not in ch.rows
+    write, results = _stated("city", "m2", relations=[("user", "favourite_city", "paris")])
+    await write_entity_triples(write, results, ch=ch)
+    assert ch.rows["loom.entity_triple_rows"]
+    keyed = {"n": graph_projections.LINK_FORMAT}
+    assert formats.claims == [("n", graph_projections.LINK_FORMAT)]
+    assert ch.recorded_at_first_link == {
+        "loom.entity_triple_memories": keyed,
+        "loom.entity_triple_rows": keyed,
+    }
+    assert await graph_support.applies("acme", "n")
+
+
+@pytest.mark.relink_cursor
+async def test_a_write_whose_claim_fails_writes_no_link_and_its_replay_claims_keyed(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a write whose claim failed still inserts its links: the next claim finds
+    # them in a namespace with no format and records it as legacy for good.
+    from server.memory.app.projection_errors import TriplesInsertFailed
+    from server.memory.app.projections import write_entity_edges, write_entity_triples
+    from server.memory.store import graph_projections
+
+    ch = _Links(monkeypatch, formats)
+    write, results = _stated(
+        "city", "m1", entities=["alice", "paris"], relations=[("user", "favourite_city", "paris")]
+    )
+    ch.probe_fails = 2
+    with pytest.raises(ConnectionError, match="store down"):
+        await write_entity_edges(write, results, ch=ch)
+    with pytest.raises(TriplesInsertFailed, match="ConnectionError: store down"):
+        await write_entity_triples(write, results, ch=ch)
+    assert ch.links() == 0 and formats.claims == []
+
+    # The replay runs the same writers over the links the store holds by then.
+    await write_entity_edges(write, results, ch=ch)
+    await write_entity_triples(write, results, ch=ch)
+    assert formats.claims == [("n", graph_projections.LINK_FORMAT)]
+    assert set(ch.recorded_at_first_link) == set(_LINK_TABLES)
+    assert all(
+        at == {"n": graph_projections.LINK_FORMAT} for at in ch.recorded_at_first_link.values()
+    )
+    assert await graph_support.applies("acme", "n")
+
+
+@pytest.mark.relink_cursor
+async def test_a_namespace_with_links_of_an_older_build_is_claimed_legacy_by_the_writer(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a recoverable claim reads links it did not write as keyed.
+    from server.memory.app.projection_errors import TriplesInsertFailed
+    from server.memory.app.projections import write_entity_triples
+    from server.memory.store import graph_projections
+
+    ch = _Links(monkeypatch, formats)
+    ch.rows["loom.entity_triple_memories"] = [{"org": "acme", "namespace": "n"}]
+    ch.probe_fails = 1
+    write, results = _stated("city", "m1", relations=[("user", "favourite_city", "paris")])
+    with pytest.raises(TriplesInsertFailed, match="store down"):
+        await write_entity_triples(write, results, ch=ch)
+    await write_entity_triples(write, results, ch=ch)
+    assert formats.claims == [("n", graph_projections.LEGACY)]
+    assert not await graph_support.applies("acme", "n")
 
 
 async def test_the_cursor_read_raises_where_a_loops_read_starts_afresh() -> None:

@@ -1237,13 +1237,13 @@ sweep of the relink worker that keys links has gone past it (`graph_support.swep
 read from the furthest of the worker's newest `loom.worker_status` rows and kept per
 process), or from its first link when every link of it carries its row's key
 (`graph_support.born_keyed`); before either it follows every open pair. The write path
-records a namespace's link format once, before its first row link
+records a namespace's link format once, before its first key link or row link
 (`graph_support.claim`): the current format when the namespace holds no key link or row
 link yet, legacy when it does. Every link this build writes carries its row's key, and
 no build that writes one without it serves beside this one
 ([rolling upgrades](rolling-upgrades.md), rule 825), so a namespace recorded at the
-current format needs no sweep. Of two first writes the first claim wins. A claim that fails records nothing,
-and the next write claims again. The format is one more key in `loom.graph_projections`
+current format needs no sweep. Of two first writes the first claim wins. A claim that fails fails the projection before it writes a link,
+and the projection's replay claims again, so a namespace with no format recorded holds no link of this build. The format is one more key in `loom.graph_projections`
 under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`
 row under the Postgres authority, and a process keeps a recorded format for good and the
 absence of one for 30 seconds. A legacy namespace waits for the sweep. A read of the

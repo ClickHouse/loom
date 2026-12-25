@@ -10,17 +10,13 @@ first row link (`claim`), as its link format (`store.graph_projections`)."""
 
 from __future__ import annotations
 
-import logging
 import time
 from typing import Any
 
-from server.core.error_summary import error_summary
 from server.memory.domain.graph_relink import WORKER, Cursor, furthest
 from server.memory.store import graph_projections
 from server.memory.store import graph_relink as relink_store
 from server.workers import status_store
-
-log = logging.getLogger(__name__)
 
 # Seconds one read of the worker's cursor, or of a namespace with no link format
 # recorded, is trusted for.
@@ -73,25 +69,22 @@ async def born_keyed(org: str, namespace: str) -> bool:
 
 
 async def claim(org: str, namespace: str, *, ch: Any) -> None:
-    """Record the namespace's link format before this process writes its first row link
-    there: `LINK_FORMAT` when the namespace holds no link yet, `LEGACY` when it does.
-    Every link this build writes carries its row's key, and no build that writes one
-    without it serves beside this one, so a namespace with no link has keyed links only
-    from then on. Of two first writes the first claim wins and both read its value. A
-    failure records nothing: the namespace reads as before the sweep, and the next write
-    claims again."""
+    """Record the namespace's link format before this process writes its first key link
+    or row link there: `LINK_FORMAT` when the namespace holds no link yet, `LEGACY` when
+    it does. Every link this build writes carries its row's key, and no build that
+    writes one without it serves beside this one, so a namespace with no link has keyed
+    links only from then on. Of two first writes the first claim wins and both read its
+    value. A failure raises, and the caller writes no link: a namespace with no format
+    recorded then holds only the links of builds before this one, so the next claim,
+    which the write's replay makes, probes it truly."""
     at = (org, namespace)
     if at in _recorded:
         return
-    try:
-        found = await graph_projections.link_format(org, namespace, ch=ch)
-        if found is None:
-            held = await relink_store.holds_links(ch, org=org, namespace=namespace)
-            value = graph_projections.LEGACY if held else graph_projections.LINK_FORMAT
-            found = await graph_projections.claim_link_format(org, namespace, value, ch=ch)
-    except Exception as e:  # noqa: BLE001 — a projection; an unrecorded namespace reads as before the sweep
-        log.warning("graph link format of %s/%s not recorded: %s", org, namespace, error_summary(e))
-        return
+    found = await graph_projections.link_format(org, namespace, ch=ch)
+    if found is None:
+        held = await relink_store.holds_links(ch, org=org, namespace=namespace)
+        value = graph_projections.LEGACY if held else graph_projections.LINK_FORMAT
+        found = await graph_projections.claim_link_format(org, namespace, value, ch=ch)
     _note(at, found)
 
 

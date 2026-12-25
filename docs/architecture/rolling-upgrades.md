@@ -19918,10 +19918,12 @@ in ClickHouse as before.
 
 825. **A namespace's graph link format** (`164_graph_writes_link_format.sql` under the
      Postgres authority; one more key per namespace in `loom.graph_projections` under
-     the ClickHouse authority, with no migration): before its first row link into a
-     namespace, N records the namespace's link format once, `LINK_FORMAT` when it holds
-     no key link or row link yet and `LEGACY` when it does
-     (`server/memory/app/graph_support.py`), and N's graph reads gated by rules 126 and
+     the ClickHouse authority, with no migration): before its first key link or row
+     link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
+     when it holds no key link or row link yet and `LEGACY` when it does
+     (`server/memory/app/graph_support.py`); a claim that fails fails the projection
+     before it writes a link, so a namespace with no format recorded holds no link N
+     wrote, and the projection's replay claims again. N's graph reads gated by rules 126 and
      199 test a namespace at `LINK_FORMAT` against its rows before a `graph_relink`
      sweep has gone past it. The premise is that no build writing a link without its
      row's sort key serves beside N: keyed links come with rule 199's migration, which

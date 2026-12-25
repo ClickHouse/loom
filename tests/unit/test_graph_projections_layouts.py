@@ -162,6 +162,22 @@ async def test_a_keeper_snapshot_reads_the_slots_and_the_write() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_keeper_claim_that_lost_and_reads_no_winner_raises() -> None:
+    # Fails when a claim whose insert lost answers a format the store does not show it,
+    # which its process would keep for good.
+    class _Unreadable(_Keeper):
+        async def query_one(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> dict[str, Any] | None:
+            return None
+
+    ch = _Unreadable()
+    ch.keys["o\x1fn\x1ff"] = (NOW, gp.LINK_FORMAT + 1)
+    with pytest.raises(LookupError, match="o/n is not readable"):
+        await gp.claim_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
+
+
+@pytest.mark.asyncio
 async def test_a_keeper_link_format_is_claimed_once_and_never_stored_as_a_slot_in_flight() -> None:
     # Fails when a second claim overwrites the first, answers its own value, or a format
     # is stored at 0, which the sweep of stale slots deletes.

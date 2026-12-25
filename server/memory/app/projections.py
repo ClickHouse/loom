@@ -224,8 +224,9 @@ async def write_entity_edges(
         # The row links land before the edges: a close that ends an edge looks for them
         # once its UPDATE is queued (`end_edges`). Waited, so they are readable when the
         # edges go in; a replay's repeat collapses in the ReplacingMergeTree.
+        # Before the first link, key links included: a failed claim writes none.
+        await graph_support.claim(input.org, input.namespace, ch=ch)
         if edge_rows:
-            await graph_support.claim(input.org, input.namespace, ch=ch)
             await ch.insert("loom.entity_edge_rows", edge_rows, settings=async_insert_settings())
         await asyncio.gather(
             ch.insert(
@@ -598,9 +599,10 @@ async def write_entity_triples(
     order_ended_before_dated(triples, ended)
 
     if inserted_at is None:
-        if triple_rows:
-            await graph_support.claim(input.org, input.namespace, ch=ch)
         try:
+            # Before the first link, a facet's key link included: a failed claim
+            # writes none, and the replay claims again.
+            await graph_support.claim(input.org, input.namespace, ch=ch)
             await _insert_triples(
                 triples, triple_memories, triple_rows, dedup_token=dedup_token, ch=ch
             )

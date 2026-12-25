@@ -209,6 +209,32 @@ async def test_a_namespace_with_legacy_links_reads_as_before_the_sweep(org, ch) 
     assert await _listed(org) == {knows, OWNED, DEPENDS}
 
 
+async def test_a_facet_written_first_leaves_the_namespace_keyed(org) -> None:
+    # Fails when a first write that makes a key link and no row link (a topic's facet)
+    # records no format: the next write then finds that link, records the namespace as
+    # legacy, and a deleted memory's relations are served until a sweep.
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
+    from server.memory.app import after_write
+    from server.memory.app.bulk_set import handle_memory_bulk_set
+    from server.memory.store import graph_projections
+
+    entry = _BulkSetEntry(memory_key="trip", value="Notes on the spring trip", topics=["travel"])
+    await handle_memory_bulk_set(
+        MemoryBulkSetInput(org=org, namespace=NS, agent="bot", entries=[entry])
+    )
+    await after_write.drain()
+    assert await _marker(org) == graph_projections.LINK_FORMAT
+
+    await _set(org, "note-1", SAID, ENTITIES, RELATIONS)
+    assert await _marker(org) == graph_projections.LINK_FORMAT
+    assert {OWNED, DEPENDS} <= await _listed(org)
+
+    await _delete(org, "note-1")
+    listed, walked, labeled = await _read(org)
+    assert not {OWNED, DEPENDS} & listed
+    assert walked == set() and labeled == set()
+
+
 async def test_two_first_writes_leave_one_marker(org) -> None:
     # Fails when two writes that race to a namespace's first link record two markers,
     # or a claim answers a value other than the one recorded.

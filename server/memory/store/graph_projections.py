@@ -128,12 +128,16 @@ class KeeperLayout:
         return int(row["finished"]) - 1 if row else None
 
     async def claim_link_format(self, ch: _CHClient, org: str, namespace: str, value: int) -> int:
-        """A strict insert: of two claims the first wins, and the other reads its value."""
+        """A strict insert: of two claims the first wins, and the other reads its value.
+        A winner's value this read does not find raises: no claim answers a format the
+        store does not hold."""
         key = self._format_key(org, namespace)
         if await self._insert(ch, org, namespace, key, finished=value + 1):
             return value
         found = await self.link_format(ch, org, namespace)
-        return LEGACY if found is None else found
+        if found is None:
+            raise LookupError(f"the link format claimed for {org}/{namespace} is not readable")
+        return found
 
     async def _read(self, ch: _CHClient, org: str, namespace: str) -> tuple[datetime, list[Any]]:
         keys = [self._slot(org, namespace, i) for i in range(SLOTS)]
