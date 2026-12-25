@@ -362,14 +362,13 @@ async def test_a_new_revision_of_the_same_text_keeps_or_refreshes_the_quote(
     await synced.again()
     after = synced.get("ferry")
     assert after["metadata"]["source_revision"] != before["metadata"]["source_revision"]
+    for doc in (before, after):
+        (section,) = doc["unfurled"]["sections"]
+        assert section["url"] == host.url("/text")
+        bounds = section["range"]
+        assert unfurl_host.TEXT in doc["content"][bounds["start"] : bounds["end"]]
     if batch:
         assert host.requests == ["/text", "/text"]
-        (section,) = after["unfurled"]["sections"]
-        assert section["url"] == host.url("/text")
-        assert (
-            unfurl_host.TEXT
-            in after["content"][section["range"]["start"] : section["range"]["end"]]
-        )
     else:
         assert host.requests == ["/text"]
         assert after["unfurled"] == before["unfurled"]
