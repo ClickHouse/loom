@@ -41,7 +41,7 @@ const POLL_MS = 10_000;
 
 // The one class and scope the status reports: the documents of the whole namespace.
 const CLASS = CLASS_LABEL.documents;
-const SCOPE = scopeLabel({ scope: "" });
+const SCOPE = scopeLabel("");
 
 // How the server counted a ready index's memory, after the figure; a server that does not
 // say is left unsaid.

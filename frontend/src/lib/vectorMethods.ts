@@ -132,19 +132,14 @@ export function phaseDetail(status: Pick<VectorSearchStatus, "method" | "state" 
 /** Whether the phase moves on by itself, so the status is read again. */
 export const moving = (phase: Phase): boolean => phase !== "ready" && phase !== "failed" && phase !== "off";
 
-/** A scope's name: its label where it has one (a repository's `repository@branch`), else
- *  the words for its id. A viewer reads another agent's scope as `agent#<n>`. */
-export function scopeLabel(s: { scope: string; label?: string }): string {
-  if (s.label) return s.label;
-  const { scope } = s;
+/** A scope's name, in words for its id. */
+export function scopeLabel(scope: string): string {
   if (scope === "") return "Whole namespace";
   if (scope === "private") return "Private memories";
   if (scope === "shared") return "Shared memories";
   if (scope === "chunks") return "Memory chunks";
   if (scope === "derived") return "Derived shadow";
   if (scope === "mirror") return "Mirrored sources";
-  if (scope.startsWith("agent:")) return `Agent ${scope.slice("agent:".length)}`;
-  if (scope.startsWith("agent#")) return `An agent's conversations (${scope.slice("agent#".length)})`;
   return scope;
 }
 
@@ -231,7 +226,7 @@ export function methodAlert(s: Evaluated, vectorClass: VectorClass, scope: strin
   const advice = recommended.length
     ? `Recommended: ${recommended.map((m) => METHOD_LABEL[m]).join(", ")}.`
     : noRecommendationText(scope, s.pending_build, s.graph_refused);
-  const head = `${CLASS_LABEL[vectorClass]} · ${scopeLabel({ scope })}: `;
+  const head = `${CLASS_LABEL[vectorClass]} · ${scopeLabel(scope)}: `;
   if (!past) {
     const why = bound && (s.binding === "filtered_share" || s.binding === "below_minimum") ? `: ${bound}` : "";
     return `${head}the graph is not helping its searches${why}. ${advice}`;

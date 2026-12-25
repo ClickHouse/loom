@@ -98,13 +98,11 @@ describe("vector method words", () => {
     expect(setInControl({ ...row, label: "repo@main" })).toBe(false);
   });
 
-  it("name each scope, or its label where it has one", () => {
-    expect(scopeLabel({ scope: "" })).toBe("Whole namespace");
-    expect(scopeLabel({ scope: "shared" })).toBe("Shared memories");
-    expect(scopeLabel({ scope: "derived" })).toBe("Derived shadow");
-    expect(scopeLabel({ scope: "mirror" })).toBe("Mirrored sources");
-    expect(scopeLabel({ scope: "agent#2" })).toBe("An agent's conversations (2)");
-    expect(scopeLabel({ scope: "", label: "repo@main" })).toBe("repo@main");
+  it("name each scope", () => {
+    expect(scopeLabel("")).toBe("Whole namespace");
+    expect(scopeLabel("shared")).toBe("Shared memories");
+    expect(scopeLabel("derived")).toBe("Derived shadow");
+    expect(scopeLabel("mirror")).toBe("Mirrored sources");
   });
 
   // Fails when the dashboard and the command line word a status's phase apart, or say a

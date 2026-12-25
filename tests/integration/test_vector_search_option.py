@@ -313,10 +313,20 @@ async def test_a_collections_method_is_read_and_set_on_its_address_through_its_g
     read = await ok(admin, status, col)
     assert (read["method"], read["state"]) == ("hnsw", "building"), read
 
-    # The command line prints the phase the op's status gives.
-    printed = await _cli_status(control_plane_url, admin, org, col)
+    # The command line prints the phase the op's status gives. A build worker of the server
+    # may move the phase on while the command starts, so the status is read on either side
+    # of it, and read again with the command until it prints one of the two.
+    async def printed_phase() -> list[str] | None:
+        before = await ok(admin, status, col)
+        printed = await _cli_status(control_plane_url, admin, org, col)
+        after = await ok(admin, status, col)
+        said = tuple(f"State: {vs_cli.PHASE_TEXT[vs_cli.phase(r)]}" for r in (before, after))
+        return printed if printed[1].startswith(said) else None
+
+    printed = await eventually(
+        printed_phase, max_wait=120.0, interval=1.0, description="the CLI's phase"
+    )
     assert printed[0].startswith("Method: hnsw"), printed
-    assert printed[1].startswith(f"State: {vs_cli.PHASE_TEXT[vs_cli.phase(read)]}"), printed
 
     # A viewer of the collection reads the method and may not set it.
     assert (await ok(viewer, status, col))["method"] == "hnsw"

@@ -151,7 +151,7 @@ export function VectorSearchChangeDialog({
     }
   };
 
-  const scope = scopeLabel({ scope: "" });
+  const scope = scopeLabel("");
   return (
     <Modal
       open

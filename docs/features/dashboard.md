@@ -745,18 +745,17 @@ vector search methods (a repository's namespace has the same tabs, with nothing 
 under Governance or Vector search). The namespace's row menu on Namespaces in your org
 offers **Settings** to anyone who holds a role on it, and anyone below admin reads one
 pane with no tab bar: General with every field locked and the reason, then the vector
-search methods with no change. A
-field the server does not return, as from a server a release behind, is read-only with
-"This server does not serve this setting yet." A shared collection's menu offers
-**Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
-it unavailable with the role it needs), on the same four tabs: General and Governance
-hold the same archive and opt-out fields as a namespace's, saved through
-`collection.settings_set`, Answers has nothing to set yet, and Vector search reads and
-sets the collection's methods on its address. A server
-without `collection.settings_set` is said: "This server does not serve collection settings
-yet." `/spaces?namespace=<namespace>&settings=open&settings_tab=<tab>` opens the page
-namespace's settings on a tab, and `/library?collection=<collection>&settings_tab=<tab>` a
-collection's; closing them drops the keys.
+search methods with no change. A field the server does not return, as from a server a
+release behind, is read-only with "This server does not serve this setting yet." A shared
+collection's menu offers **Settings…** before **Budget…**, to its admins and to platform
+admins (anyone else sees it unavailable with the role it needs), on the same four tabs:
+General and Governance hold the same archive and opt-out fields as a namespace's, saved
+through `collection.settings_set`, Answers has nothing to set yet, and Vector search
+reads and sets the collection's methods on its address. A server without
+`collection.settings_set` is said: "This server does not serve collection settings yet."
+`/spaces?namespace=<namespace>&settings=open&settings_tab=<tab>` opens the page
+namespace's settings on a tab, and `/library?collection=<collection>&settings_tab=<tab>`
+a collection's; closing them drops the keys.
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -2926,9 +2925,10 @@ workers**. **Details** opens a row's last pass:
 and the model. The section lists the newest 50 runs and says so when it holds that many.
 Under **This namespace's memory**, a line says when the namespace's documents are past
 their [vector search method's threshold](document-vector-search.md#threshold-reports), or
-their graph is not helping, with the methods recommended and a **Review in Vector search**
-link to the namespace's Vector search settings. Each row of **Recent extractions** says its status, and
-a failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
+their graph is not helping, with the methods recommended and a **Review in Vector
+search** link to the namespace's Vector search settings. Each row of **Recent
+extractions** says its status, and a failed or pending one that was tried also says the
+attempt, as in "failed · attempt 2".
 
 **Audit log** sends four filters to the server: the window (7, 30 or 90 days, a group of
 buttons named **Time window**),

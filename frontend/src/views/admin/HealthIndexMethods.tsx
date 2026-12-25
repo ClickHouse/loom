@@ -84,7 +84,7 @@ function row(e: VectorSearchReportEntry, everyOrg: boolean, org: string, home: s
     ...(everyOrg ? [{ label: e.org }] : []),
     { label: <span className="font-mono text-xs">{e.label || e.namespace}</span> },
     { label: CLASS_LABEL[e.vector_class] },
-    { label: scopeLabel({ scope: e.scope }) },
+    { label: scopeLabel(e.scope) },
     { label: <MethodCell e={e} />, overflowMode: "wrap" as const },
     { label: bindingText(e.binding, e.share, METHOD_SHORT[e.serving], e.filtered_share) },
     { label: <span className="tabular-nums">{percent(e.scan_cpu_share)}%</span> },

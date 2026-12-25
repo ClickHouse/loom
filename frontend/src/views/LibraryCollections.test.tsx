@@ -285,6 +285,17 @@ describe("LibraryCollections", () => {
       expect(toast).toHaveBeenCalledWith("Needs admin on col-plans. An admin of it can grant that.", "info");
       expect(new URLSearchParams(window.location.search).get("settings_tab")).toBeNull();
     });
+
+    // Fails when the key outlives a link to My files, so a later move opens settings unasked.
+    it("drops the key on My files, which has no settings", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "a@example.com", org: "acme", roles: ["writer"] } });
+      open(entry("col-me-1a2b", { personal: true }));
+      await settle();
+      expect(screen.queryByRole("dialog", { name: /^Settings/ })).toBeNull();
+      expect(toast).not.toHaveBeenCalled();
+      expect(new URLSearchParams(window.location.search).get("settings_tab")).toBeNull();
+      expect(new URLSearchParams(window.location.search).get("collection")).toBe("col-me-1a2b");
+    });
   });
 
   describe("the Regression suites item", () => {

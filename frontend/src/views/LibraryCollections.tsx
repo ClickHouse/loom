@@ -324,14 +324,15 @@ export function LibraryCollections({
   const settingsReason = (c: CollectionEntry) =>
     c.role === "admin" || hasPlatformAdminClaim(whoami) ? null : needsRole("admin", collectionTitle(c), whoami, c.role);
   // A link's `?settings_tab=` opens the shown collection's settings on that tab, once the
-  // list confirms the collection; one its settings stay shut for says why and drops the key.
+  // list confirms the collection. My files, which has no settings, and a collection whose
+  // settings stay shut drop the key, so a later move opens none unasked; the shut one says why.
   useEffect(() => {
     const linked = oneOf(SETTINGS_TABS, urlParam("settings_tab"));
-    if (!linked || !current || current.personal) return;
-    const reason = settingsReason(current);
-    if (reason) {
+    if (!linked || !current) return;
+    const reason = current.personal ? null : settingsReason(current);
+    if (current.personal || reason) {
       setViewParam("settings_tab", null);
-      toast(reason, "info");
+      if (reason) toast(reason, "info");
       return;
     }
     setSettingTab(linked);
