@@ -1711,7 +1711,8 @@ Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
 [secret policy and allow patterns](#secret-screening), its
 [`rate_budget`](#a-sources-upstream-rate), its
 [`discover_org_wide`](#org-wide-and-link-shared-copies-in-search), its
-[`group_evidence`](#org-identity-source) and, on a mirrored source, its `reads_as`. A
+[`group_evidence`](#org-identity-source), its [link profile](#link-profiles) and, on a
+mirrored source, its `reads_as`. A
 source worker's own registration takes only `paused`, its card and its secret policy and
 allow patterns. Any other change is refused: with the field's own refusal where one
 answers first (`BAD_CONFIG` for `mine_decisions: true`, for example), and otherwise with
@@ -1802,9 +1803,14 @@ answered and writes nothing
 
 A `put` or a `put_batch` entry may carry the links the document declares, up to 200
 objects of a `relation`, a `target` and optional string `attributes`, and its facets, up
-to 32 fields of string values. The copy keeps each well-formed link and up to 50 values
-a field in its metadata, as `entry_links` and `entry_facets`. The answer counts what was
-left out in `links_invalid` and `facets_invalid`, and the document is stored either way
+to 32 fields of string values. The copy's document row keeps each well-formed link and
+up to 50 values a field in its metadata, as `entry_links` and `entry_facets`, within 64
+KiB of links and 16 KiB of facets; its chunk rows keep neither. The answer counts what
+was left out in `links_invalid` and `facets_invalid`, and the document is stored either
+way; an answer that stores no copy, such as `too_large`, counts none. Under the source's
+profile, the copy's derive states each link as a `declared` link (asserter
+`field:links`, trust origin `entry` and field `links`), checked against the relation
+registry, and reads each facet field by the facet rule of its id
 ([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)).
 
 A `put` of new text under an address a
@@ -3240,8 +3246,12 @@ profile that fails once the source is stored leaves `profile` out of the answer,
 `knowledge.source.inspect` answers the stored `profile` with every default and its
 `profile_version`, the form `--profile-file` takes; a stored row it cannot decode, or a
 read that fails, leaves both out, and `degraded` names `profile_unread`. A dry run or an
-apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A worker
-source takes no profile. The dashboard edits
+apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A source
+worker's own registration takes no profile; a source assigned to a worker subject does,
+with no backfill: each copy takes it when it is next written, with the links and facets
+its row declares
+([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)). The
+dashboard edits
 it in a source's details → **Content** → **Link profile**, and the server CLI with
 `loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
 rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).

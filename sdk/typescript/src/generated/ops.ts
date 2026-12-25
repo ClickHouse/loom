@@ -14316,7 +14316,7 @@ export interface KnowledgeSourceInspectOutput {
   access_stale?: number | null;
   /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
   withheld_n1?: number | null;
-  /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a wor */
+  /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a sou */
   profile?: SourceProfile | null;
   /** The stored link profile's version, 0 while none is stored; absent with `profile`. */
   profile_version?: number | null;

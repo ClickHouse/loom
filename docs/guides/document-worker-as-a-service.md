@@ -1101,28 +1101,44 @@ check fails, 1 when one does, and 2 when the profile file cannot be read or `--i
 not one of the profile's items.
 
 Each turn runs the checks from `connect` to `clock` before its first read, and
-`unique_id` before each full listing, which a per-document source runs every turn. The last commit of each turn reports the profile's
-contract and what the checks found. The source's Contract section shows the contract
-to the namespace's admin, with the failed check and its finding.
+`unique_id` before each full listing, which a per-document source runs every turn. The
+last commit of each turn reports the profile's contract and what the checks found. The
+source's Contract section shows the contract to the namespace's admin, with the failed
+check and its finding.
 
 ### Links and facets
 
 A table may give each row the links its document declares and its facets, in the
-`links` and `facets` columns. A link names a `relation`, a `target` the row writes as
-it likes, such as an address or another document's id, and optional string
-`attributes`. An upload keeps at most 200 links and 32 facet fields of 50 values each;
-the copy holds them with its metadata. A link without a relation or a target, a link
-holding `NaN`, `Infinity` or an escaped half of a surrogate pair, a value that is no
-string, text past its bound and a `links` value that is not a JSON array are left out,
-and each is counted: `links_invalid` and `facets_invalid` in the turn's counts. The row
-is still uploaded with what was kept. A revision must change when a row's links or
-facets do, or the change is not read until the revision changes.
+`links` and `facets` columns. A link names a `relation`, a `target`, the address it
+points at, such as a web address, and optional string `attributes`. An upload keeps at
+most 200 links and 32 facet fields of 50 values each, within 64 KiB of links and 16 KiB
+of facets; the copy's document row holds them with its metadata. A link without a
+relation or a target, a link holding `NaN`, `Infinity` or an escaped half of a surrogate
+pair, a value that is no string, text past its bound, an entry past the copy's size and
+a `links` value that is not a JSON array are left out, and each is counted:
+`links_invalid` and `facets_invalid` in the turn's counts. The row is still uploaded
+with what was kept. A revision must change when a row's links or facets do, or the
+change is not read until the revision changes.
+
+The copy's links and facets take effect under the source's
+[profile](source-profiles.md), which a namespace admin sets on an assigned source with
+`knowledge.source.update` and `profile` alone. Until one is set, a copy derives no link
+and no facet. Once one is, its other rules read the copy too, as they read any source's
+item. Under one with `link_edges` on, each declared link is a `declared` link
+from the copy, asserted as `field:links`, checked against the namespace's relation
+registry: an unknown relation, an attribute of another type or a target that is no
+address is counted on the copy's derivation record and not stored. A trust entry with
+`rule: entry` and `field: links` makes them strong where the relation's class lets it.
+A facet field is read by the profile's facet rule of the same id, which types its
+values; a value the type cannot read is counted `facets_dropped`, and a field no rule's
+id names is counted `facet:undeclared`, a value at a time. A copy takes a new profile
+when it is next written, once its row's revision changes: no backfill derives the
+source's copies again.
 
 A server of the release before this one stores neither: a put names `links` and `facets`
 among its ignored fields, a batch drops them from each entry, and the copy is uploaded
-without them. A copy stored by
-such a server keeps no links or facets until the worker uploads its row again, as it
-does once the row's revision changes.
+without them. A copy stored by such a server keeps no links or facets until the worker
+uploads its row again, as it does once the row's revision changes.
 
 ### What a table turn does
 

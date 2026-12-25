@@ -40,6 +40,7 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
 from server.knowledge.app import extractors, ingest_lane, legal_holds, screening, writes
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, screen
 from server.knowledge.domain import sources as domain
@@ -215,15 +216,20 @@ def test_each_answered_entry_counts_the_links_and_facets_its_copy_left_out(
     world: ops._World, lane: ops._Library
 ) -> None:
     """Fails when a batch entry's copy keeps a malformed link or facet value, leaves out
-    a well-formed one, or its result counts other than what it left out."""
+    a well-formed one, its result counts other than what it left out, or one whose text
+    is too large to store counts any, as a put's does not."""
     src = world.assign()
     claim = ops._claim().claim
     link = {"relation": "cites", "target": "https://acme.example.com/a"}
-    declared = _entry("page-1", links=[link, {"relation": "cites"}], facets={"team": [3]})
-    answer = _batch(claim, declared, _entry("page-2"))
+    entries = {"links": [link, {"relation": "cites"}], "facets": {"team": [3]}}
+    declared = _entry("page-1", **entries)
+    over = "a" * (MAX_LIVE_TEXT_BYTES + 1)
+    large = _entry("page-3", over, payload=ops._gzip(over), payload_encoding="gzip", **entries)
+    answer = _batch(claim, declared, _entry("page-2"), large)
     assert [(r.status, r.links_invalid, r.facets_invalid) for r in answer.results] == [
         ("stored", 1, 1),
         ("stored", 0, 0),
+        ("too_large", 0, 0),
     ]
     metadata = json.loads(lane.docs[assigned_uri(src.source_id, "page-1")]["metadata"])
     assert metadata["entry_links"] == [{**link, "attributes": {}}]

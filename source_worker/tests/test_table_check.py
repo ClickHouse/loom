@@ -276,6 +276,20 @@ def test_access_columns_a_namespace_profile_would_read_past_fail(
         assert (code, lines[5]) == (int(found.startswith("FAIL")), found)
 
 
+def test_an_access_column_a_namespace_profile_ignores_is_not_judged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], password: Path
+) -> None:
+    """Fails when a namespace profile that maps access columns under `acl_columns:
+    ignore`, which no statement reads, fails `columns` for one the table dropped or
+    retyped."""
+    held = document(password, *ACCESS_COLUMNS, acl_columns="ignore")
+    table = Table([Row("row-1", START_MS)])
+    table.described = {**described_of(held), "acl_emails": "String"}
+    del table.described["acl_checked_at"]
+    code, lines, _ = _check(monkeypatch, capsys, table, held)
+    assert (code, lines[4]) == (0, "PASS columns: 5 mapped columns have admitted types")
+
+
 def test_a_container_table_is_checked_over_the_item_it_is_asked_for(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], password: Path
 ) -> None:
@@ -352,3 +366,15 @@ def test_every_column_a_profile_maps_has_its_admitted_types() -> None:
         ("acl_anyone", "Nullable(UInt8)"),
     ):
         assert not table_kit.admitted(logical, found), (logical, found)
+
+
+def test_a_snapshot_count_that_cannot_be_read_says_which() -> None:
+    """Fails when an unread count is printed as a value, or the two counts are told
+    apart wrongly."""
+    assert [
+        table_kit.judge_snapshot(*counts).line() for counts in ((None, 3), (3, None), (3, 4))
+    ] == [
+        "FAIL snapshot_count: the listing's count could not be read",
+        "FAIL snapshot_count: count() could not be read",
+        "FAIL snapshot_count: the listing's count 3 differs from count() 4",
+    ]

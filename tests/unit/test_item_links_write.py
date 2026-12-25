@@ -1084,9 +1084,9 @@ async def test_pushed_documents_are_not_derived(
 
 
 async def test_a_worker_copy_derives_no_link_of_its_text(links: Store) -> None:
-    """A worker source takes no profile and its items are its worker's: its copy's text
-    states no link, where a synced item's does under the defaults, and the copy still
-    takes its current record."""
+    """A worker source's items are its worker's: while its source has no profile stored,
+    its copy's text states no link, where a synced item's does under the defaults, and
+    the copy still takes its current record."""
     text = "The guide is at https://docs.example.com/guide."
     synced = doc("kb://docs/n.md", content=text)
     copy = doc(assigned_uri(SID, "doc-1"), content=text, tags=("source:helper",))

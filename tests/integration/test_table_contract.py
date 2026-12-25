@@ -5,7 +5,9 @@ holds is retired at the end of a whole listing, unless the share guard holds the
 until it is accepted; and a per-document table's row is read only by the people its own
 list names, while that list is fresh. The source's row shows the contract its turn
 checked, and a user granted more than reading blocks the source, with the refused grant
-shown to a namespace admin alone.
+shown to a namespace admin alone. The links and facets a row declares reach its copy
+under the profile its source was given: a link of a known relation is served, one of an
+unknown relation is not, and a facet value the profile's rule reads is found by a filter.
 
 Who reads a per-document copy is checked where the server requires sign-in, so that
 case skips elsewhere and runs in CI's auth-on step. That no other principal sees a
@@ -30,6 +32,7 @@ from loom_source_worker.loom_client import HttpLoom
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 
+from tests.integration._eventually import wait_until
 from tests.integration._resources import auth_on_sync, seed_namespaces, unique_org
 from tests.integration.fixtures.access import READER, Principal, session
 from tests.integration.test_service_worker_turn import (
@@ -400,6 +403,108 @@ async def test_the_contract_a_turn_checked_and_a_refused_grant_reach_the_source_
                 refused = _post(base, other, op, {**at, **more})
                 assert refused.status_code in (403, 404), refused.text[:300]
                 assert "table_contract" not in refused.text and "INSERT" not in refused.text
+        finally:
+            await loom.aclose()
+            await backend.aclose()
+    finally:
+        records.drop()
+
+
+# The facet rule the source's profile declares: a row's `priority` facet is read by it.
+_PRIORITY = {
+    "id": "priority",
+    "field": "priority",
+    "type": "enum",
+    "values": ["high", "low"],
+    "rule": {"kind": "field", "path": "priority"},
+}
+_LINKED = "https://wiki.example.com/runbook"
+_UNKNOWN = "https://wiki.example.com/other"
+
+
+async def test_the_links_and_facets_a_row_declares_reach_its_copy_under_the_profile(
+    control_plane_url: str,
+    mint_test_token: Any,
+    worker_source_org: Any,
+    ch_client: Any,
+    tmp_path: Path,
+) -> None:
+    """Fails when a row's declared link of a known relation is not served as a link of
+    its copy, one of a relation the namespace does not know is served, a declared facet
+    value the source's rule reads is not found by a facet filter, or one the rule cannot
+    read is stored."""
+    base = control_plane_url
+    org = worker_source_org(unique_org("table-links"))
+    records = _Records(ch_client, tmp_path)
+    try:
+        ch_client.command(
+            f"ALTER TABLE {records.table} ADD COLUMN links String, "
+            "ADD COLUMN facets Map(String, Array(String))"
+        )
+        declared = [
+            {"relation": "references", "target": _LINKED},
+            {"relation": "no_such_relation", "target": _UNKNOWN},
+        ]
+        records.write(
+            1,
+            f"The {_WORDS[0]} pump is primed before each shift.",
+            minute=1,
+            links=json.dumps(declared),
+            facets={"priority": ["high", "urgent!"]},
+        )
+        columns = {**records.profile()["columns"], "links": "links", "facets": "facets"}
+        profile = parse_profile(json.dumps({**records.profile(), "columns": columns}).encode())
+        backend = ServiceBackend([profile])
+        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        _assign(base, administrator, org, profile)
+        at = {"org": org, "namespace": DOCS}
+        # The source's profile, which its copies take when they are written.
+        stated = _post(
+            base,
+            administrator,
+            "knowledge.source.update",
+            {**at, "name": NAME, "profile": {"facets": [_PRIORITY]}},
+        )
+        assert stated.status_code == 200, stated.text[:300]
+        loom = _service(base, mint_test_token, org, tmp_path)
+        reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
+
+        def hits(**facets: str) -> list[dict[str, Any]]:
+            """The search hits of the row's copy, with its facets, under `facets`."""
+            search = {
+                **at,
+                "query": f"{_WORDS[0]} pump",
+                "top_k": 5,
+                "fields": ["source_uri", "synced_from", "facets"],
+                **({"facets": facets} if facets else {}),
+            }
+            answer = _post(base, reader, "knowledge.search", search)
+            assert answer.status_code == 200, answer.text[:300]
+            return [
+                hit
+                for hit in answer.json()["results"]
+                if (hit.get("synced_from") or {}).get("document_id") == f"{REPOSITORY}#1"
+            ]
+
+        def edges(copy: str) -> list[tuple[str, str, str]]:
+            """The links of the copy at `copy`, strong and leads, as a reader is served."""
+            got = _post(
+                base,
+                reader,
+                "knowledge.get",
+                {**at, "source_uri": copy, "links": {"authority": "all"}},
+            )
+            assert got.status_code == 200, got.text[:300]
+            return [(e["from"], e["relation"], e["to"]) for e in got.json()["graph"]["edges"]]
+
+        try:
+            await _until_idle(loom, backend)
+            assert _entry(base, reader, org)["sync"]["status"] == "ok"
+            (hit,) = wait_until(lambda: hits(priority="high"), max_wait=60)
+            assert hit["facets"] == {"priority": ["high"]}, hit
+            copy = hit["source_uri"]
+            linked = wait_until(lambda: edges(copy), max_wait=60)
+            assert linked == [(copy, "references", _LINKED)], linked
         finally:
             await loom.aclose()
             await backend.aclose()

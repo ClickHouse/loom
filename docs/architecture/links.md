@@ -904,8 +904,17 @@ bytes and an email in a query value is most often encoded (`ada%40example.com`).
 contact rule is broad on purpose, so a path that pins a version after an `@`
 (`pkg@1.2.3`) is dropped as one. Neither writes a link end that holds a contact in
 clear, and both read the stored row only. A worker's copy, at an assigned source's copy
-address, derives with `link_edges` off: its source takes no profile, and its items are
-its worker's.
+address, derives with `link_edges` off while its source has no profile stored, since its
+items are its worker's; once a namespace admin applies one, under that profile alone,
+with no kind rule. Its row may declare its own links and facet values, which the put
+keeps in the copy's metadata (`entry_links`, `entry_facets`): the `entry_links`
+contributor states each link as a `declared` one from the copy, asserter `field:links`,
+under the trust origin `entry` with field `links`, holding back a target that holds a
+contact or, while `person_edges` is off, names a person, as for a field rule; the write
+checks the rest against the registry. The facets contributor reads a declared field by
+the facet rule whose id it names, through a `field` rule over the declared values, and
+counts a field no rule's id names `facet:undeclared`, a value at a time. A copy takes a
+profile change when it is next written: no backfill runs over an assigned source.
 
 **Kind rules.** A source kind may ship default rules (`KindSpec.default_profile`), which
 a derive applies under the source's own (`source_profile.with_defaults`, never stored),

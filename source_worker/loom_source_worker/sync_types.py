@@ -129,7 +129,10 @@ class SyncDocument:
     `facets`); a put carries neither. `entry_links` are the link objects the upstream
     declares for it (`relation`, `target`, optional `attributes`) and `entry_facets` its
     field values by field, which its put carries and the server checks; `links_invalid`
-    and `facets_invalid` count those the reader could not read, which are not sent."""
+    and `facets_invalid` count those the reader could not read, which are not sent. The
+    table reader fills the `entry_*` pair alone: a row's link objects carry attributes,
+    which a `LinkOut` does not hold, and the server, not the reader, checks them against
+    its relation registry and the source's profile."""
 
     id: str
     title: str

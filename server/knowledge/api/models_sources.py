@@ -3324,7 +3324,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     goes on from its stored cursor. Beside `paused`, a worker source takes only its card
     and its secret policy and allow patterns (`secret_policy`, `secret_allow_patterns`),
     and one assigned to a worker subject also `rate_budget`, `discover_org_wide`,
-    `group_evidence` and, where it is mirrored, `reads_as`. A source worker's
+    `group_evidence`, `profile`, which each copy takes when it is next written, and,
+    where it is mirrored, `reads_as`. A source worker's
     registration is paused or resumed by its owner, with writer, or by a namespace
     admin, and a source assigned to a worker subject by the subject that assigned it
     (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin and
@@ -4155,8 +4156,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="The source's stored link profile, every key of this server's profile "
         "with its defaults, in the form `profile` on knowledge.source.update takes; absent "
-        "for a worker source, and when a stored profile could not be read (`degraded` names "
-        "profile_unread).",
+        "for a source worker's own registration, and when a stored profile could not be "
+        "read (`degraded` names profile_unread).",
     )
     profile_version: int | None = Field(
         default=None,

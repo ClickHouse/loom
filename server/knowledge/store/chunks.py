@@ -30,6 +30,7 @@ from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk, embed_input_digest, embedding_text
 from server.knowledge.domain.discussion import loom_titled
+from server.knowledge.domain.entry_links import without_entries
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.live_chunks import (
     SUPERSESSIONS_TABLE,
@@ -197,8 +198,9 @@ def build_chunk_rows(
 ) -> list[ChunkInsertRow]:
     """One ingestion's loom.chunks rows, every column set: each chunk with its
     context (`chunk_context`) and vector, the sha256 of the text the vector was
-    computed from (`embedding_text`), the document's tags and metadata (JSON),
-    its own section metadata with the document revision and format it is written
+    computed from (`embedding_text`), the document's tags and metadata (JSON) but
+    the keys its row alone keeps (`entry_links.DOCUMENT_ONLY_KEYS`), its own section
+    metadata with the document revision and format it is written
     as (what a search hit and a citation name), exact keys and content hash (what
     upsert's duplicate count and the dedup report match on), and the document's
     provenance (`author`: agent, user_id, session_id, source_class) that search
@@ -218,7 +220,11 @@ def build_chunk_rows(
     carries (none: the defaults)."""
     marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
     kinds = author_kinds if author_kinds is not None else [""] * len(chunks)
-    labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
+    meta = json_object(metadata)
+    labels = _noise_labels(title, chunks, loom_titled=loom_titled(meta))
+    # The links and facets a worker's row declares are its document row's alone.
+    if (kept := without_entries(meta)) is not None:
+        metadata = json.dumps(kept, sort_keys=True)
     counted: dict[str, object] = {"hidden_spans": hidden_spans} if hidden_spans > 0 else {}
     head_label = label_scope.carried(head or {}, label_scope.DEPENDENT_COLUMNS)
     return [

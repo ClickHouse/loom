@@ -2269,16 +2269,17 @@ def test_a_put_keeps_the_links_and_facets_it_can_and_counts_the_rest(
     world: _World, library: _Library
 ) -> None:
     """Fails when a put does not keep a well-formed link or facet value with its copy,
-    keeps a malformed one, refuses the document for one, or answers counts that differ
-    from what it left out; a put that declares none keeps no key."""
+    keeps a malformed one, refuses the document for one, answers counts that differ
+    from what it left out, or counts any for a text too large to store; a put that
+    declares none keeps no key."""
     src = world.assign()
     claim = _claim().claim
     link = {"relation": "cites", "target": "https://acme.example.com/a"}
-    sent = _upload(
-        links=[link, {"relation": " ", "target": "x"}, {**link, "attributes": {"k": 1}}],
-        facets={"team": ["core", "core", 3], " padded": ["a"], "region": "emea"},
-    )
-    answer = _put(claim, sent)
+    declared: dict[str, Any] = {
+        "links": [link, {"relation": " ", "target": "x"}, {**link, "attributes": {"k": 1}}],
+        "facets": {"team": ["core", "core", 3], " padded": ["a"], "region": "emea"},
+    }
+    answer = _put(claim, _upload(**declared))
     assert (answer.status, answer.links_invalid, answer.facets_invalid) == ("stored", 2, 3)
     metadata = json.loads(library.docs[assigned_uri(src.source_id, "page-1")]["metadata"])
     assert metadata["entry_links"] == [{**link, "attributes": {}}]
@@ -2288,6 +2289,10 @@ def test_a_put_keeps_the_links_and_facets_it_can_and_counts_the_rest(
     assert (answer.links_invalid, answer.facets_invalid) == (0, 0)
     metadata = json.loads(library.docs[assigned_uri(src.source_id, "page-2")]["metadata"])
     assert not {"entry_links", "entry_facets"} & metadata.keys()
+    over = "a" * (MAX_LIVE_TEXT_BYTES + 1)
+    large = _upload("page-3", over, payload=_gzip(over), payload_encoding="gzip", **declared)
+    answer = _put(claim, large)
+    assert (answer.status, answer.links_invalid, answer.facets_invalid) == ("too_large", 0, 0)
     # More entries than a put takes, or a link that is no object, are refused by the
     # op's model, before any write.
     for many in (

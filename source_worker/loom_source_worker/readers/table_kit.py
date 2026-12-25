@@ -253,7 +253,10 @@ def judge_unique(rows: Sequence[Mapping[str, Any]]) -> Finding:
 
 
 def judge_snapshot(listed: int | None, counted: int | None) -> Finding:
-    if listed is not None and listed == counted:
+    if listed is None or counted is None:
+        unread = "the listing's count" if listed is None else "count()"
+        return Finding("snapshot_count", "FAIL", f"{unread} could not be read")
+    if listed == counted:
         return Finding("snapshot_count", "PASS", f"the listing's count and count() agree: {listed}")
     return Finding(
         "snapshot_count",

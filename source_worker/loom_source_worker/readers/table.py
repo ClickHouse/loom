@@ -141,13 +141,13 @@ RESERVED_TAG_PREFIXES = ("source:", "source-id:", "source-kind:")
 REQUEST_TIMEOUT_S = 30.0
 # The longest `links` text a row's links are read from, in bytes.
 LINKS_TEXT_BYTES = 65_536
-# The put's bounds on one copy's links, on its facet fields, on a field's values and on
+# The put's bounds on one upload's links, on its facet fields, on a field's values and on
 # the characters of a field's name and of a value: the rest are counted.
-MAX_LINKS = 200
-MAX_FACETS = 32
-MAX_FACET_VALUES = 50
-MAX_FACET_NAME_CHARS = 64
-MAX_FACET_VALUE_CHARS = 256
+PUT_LINKS_MAX = 200
+PUT_FACETS_MAX = 32
+PUT_FACET_VALUES_MAX = 50
+PUT_FACET_NAME_CHARS_MAX = 64
+PUT_FACET_VALUE_CHARS_MAX = 256
 # The rows a grant statement, and the columns statement, may answer.
 GRANT_ROWS = 1000
 COLUMN_ROWS = 10_000
@@ -625,6 +625,10 @@ class _Session:
             if isinstance(row.get("name"), str) and isinstance(row.get("type"), str)
         }
         mapped = config.columns.model_dump(exclude_none=True)
+        if config.access == "namespace":
+            # Mapped only under `acl_columns: ignore`, and read by no statement: a change
+            # to one changes nothing a turn reads.
+            mapped = {k: v for k, v in mapped.items() if k not in ACCESS_COLUMNS}
         return [
             *judge_columns(mapped, described),
             judge_access_columns(config.access, config.acl_columns, described),
@@ -805,10 +809,11 @@ def _sendable(entry: dict[str, Any]) -> bool:
 
 
 def entry_links(value: object) -> tuple[tuple[dict[str, Any], ...], int]:
-    """A row's `links` text as the link objects a put carries, at most MAX_LINKS, and how
-    many were counted invalid: an element that is no object or that JSON cannot send,
-    one past the bound, or 1 for a text that is no JSON array, is no UTF-8 or is longer
-    than LINKS_TEXT_BYTES. NULL and '' are no links. The server checks each object."""
+    """A row's `links` text as the link objects a put carries, at most PUT_LINKS_MAX,
+    and how many were counted invalid: an element that is no object or that JSON cannot
+    send, one past the bound, or 1 for a text that is no JSON array, is no UTF-8 or is
+    longer than LINKS_TEXT_BYTES. NULL and '' are no links. The server checks each
+    object."""
     if value is None or value == "":
         return (), 0
     if not isinstance(value, str) or (size := utf8_size(value)) is None or size > LINKS_TEXT_BYTES:
@@ -820,7 +825,7 @@ def entry_links(value: object) -> tuple[tuple[dict[str, Any], ...], int]:
     if not isinstance(found, list):
         return (), 1
     sent = (entry for entry in found if isinstance(entry, dict) and _sendable(entry))
-    kept = tuple(itertools.islice(sent, MAX_LINKS))
+    kept = tuple(itertools.islice(sent, PUT_LINKS_MAX))
     return kept, len(found) - len(kept)
 
 
@@ -832,11 +837,12 @@ def _keepable(value: object, most: int) -> bool:
 
 def entry_facets(value: object) -> tuple[dict[str, tuple[str, ...]], int]:
     """A row's `facets` map as a put carries it, and how many values were counted
-    invalid. It keeps at most MAX_FACETS fields and MAX_FACET_VALUES distinct values a
-    field, each name and value UTF-8 within the put's length; a value named twice is
-    sent once, as the put keeps it. Counted: each value left out, every value of a field
-    left out (at least 1 a field), and 1 for a value that is no map. NULL is no facet.
-    The server checks each value."""
+    invalid. It keeps at most PUT_FACETS_MAX fields and PUT_FACET_VALUES_MAX distinct
+    values a field, each name and value UTF-8 within the put's length; a value named
+    twice is sent once, as the put keeps it, and a field with no value to send is left
+    out, as the put leaves it. Counted: each value left out, every value of a field left
+    out (at least 1 a field), and 1 for a value that is no map. NULL is no facet. The
+    server checks each value."""
     if value is None:
         return {}, 0
     if not isinstance(value, dict):
@@ -846,13 +852,14 @@ def entry_facets(value: object) -> tuple[dict[str, tuple[str, ...]], int]:
     for name, values in value.items():
         if not isinstance(values, list):
             invalid += 1
-        elif len(kept) == MAX_FACETS or not _keepable(name, MAX_FACET_NAME_CHARS):
+        elif len(kept) == PUT_FACETS_MAX or not _keepable(name, PUT_FACET_NAME_CHARS_MAX):
             invalid += max(1, len(values))
         else:
-            texts = [one for one in values if _keepable(one, MAX_FACET_VALUE_CHARS)]
+            texts = [one for one in values if _keepable(one, PUT_FACET_VALUE_CHARS_MAX)]
             distinct = tuple(dict.fromkeys(texts))
-            invalid += len(values) - len(texts) + max(0, len(distinct) - MAX_FACET_VALUES)
-            kept[name] = distinct[:MAX_FACET_VALUES]
+            invalid += len(values) - len(texts) + max(0, len(distinct) - PUT_FACET_VALUES_MAX)
+            if distinct:
+                kept[name] = distinct[:PUT_FACET_VALUES_MAX]
     return kept, invalid
 
 

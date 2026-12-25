@@ -171,7 +171,8 @@ def _kind_contribution(inp: DeriveInput) -> Contribution:
 # The writers a derive runs over each stored source item, in rule order: the links the
 # source profile's field rules declare, the URLs the text states, the matches of the
 # profile's reference extractors, the links and aliases the source's kind derives, the
-# profile's facet values, which assert no link, then the links its machine blocks state.
+# profile's facet values, which assert no link, the links its machine blocks state, then
+# the links a worker's row declares itself.
 _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("field:",), declared_links.declared),
     Contributor("links", ("stated:",), declared_links.stated),
@@ -179,6 +180,7 @@ _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("field:",), _kind_contribution),
     Contributor("facets", (), facet_rules.facets_contributor),
     Contributor("blocks", ("block:",), machine_blocks.block_links),
+    Contributor("links", (declared_links.ENTRY_LINKS_ASSERTER,), declared_links.entry_links),
 )
 # The profile classes only the write path brings current: they change the stored chunks,
 # which a derive from a stored row does not rewrite. A derive stamps one from the write
@@ -206,8 +208,9 @@ State = Literal["current", "retracted", "pending"]
 
 # The profile of an item no stored profile governs: the defaults.
 _DEFAULT_PROFILE: Final = StoredProfile(SourceProfile())
-# The profile of a worker's copy: its source takes none (`sources._set_profile`) and its
-# items are its worker's, so no link of theirs is derived from their fields or text.
+# The profile of a worker's copy while its source has none stored: its items are its
+# worker's, so no link of theirs is derived from their fields or text until a namespace
+# admin applies one (`sources._set_profile`).
 _WORKER_COPY_PROFILE: Final = StoredProfile(SourceProfile(link_edges=False))
 # The columns of a stored row whose values a moved item's aliases carry.
 _IDENTITY: Final = ("source_class", "agent", "user_id", "session_id")
@@ -1152,6 +1155,12 @@ async def _contribute_beside[T](
     return await anchoring.off_loop(sum(len(i.title) + len(i.text) for i in inputs), every)
 
 
+def _worker_profile(stored: StoredProfile | None) -> StoredProfile:
+    """The profile a worker's copy derives under: its source's, once a namespace admin
+    stored one, else `_WORKER_COPY_PROFILE`."""
+    return stored if stored is not None and stored.version else _WORKER_COPY_PROFILE
+
+
 def _with_blocks(inp: DeriveInput) -> DeriveInput:
     """`inp` with its machine blocks read under its profile's block rules, once for every
     contributor that reads them; as it is for a profile with none. They are read over
@@ -1375,7 +1384,8 @@ async def _derive(
     """Derive the source items of `pairs` (row, actor) from the text a read serves of each
     stored row (`served_text`) under their source's profile, a namespace at a time, with
     `current` records that hold the profile's version and class digests; a worker's
-    copy, at an assigned source's address, under `_WORKER_COPY_PROFILE`. `keyed`: the
+    copy, at an assigned source's address, under its source's stored profile alone, with
+    no kind rule (`_worker_profile`). `keyed`: the
     `keys` digest each item's stored chunks were keyed or checked under, by (namespace,
     source_uri); an item it does not name keeps its record's `keys` part. The sources
     derived, (registration namespace, name), for the caller's `_after_removal` once its
@@ -1390,7 +1400,7 @@ async def _derive(
     # a mirrored copy's registration id is known, so only a name-keyed one's is read
     ids = {d.source: d.source_id for d in items if d.source_id}
     # a profile is read only for a registered contributor to apply
-    stored = await source_profile.for_sources(org, named - workers, ids=ids) if classes else {}
+    stored = await source_profile.for_sources(org, named, ids=ids) if classes else {}
     # with its kind's default rules and own derive: one row a source names the kind its
     # sync wrote, and each kind's gate read once, its one answer for both
     rows = {d.source: d.row for d in items}
@@ -1400,7 +1410,7 @@ async def _derive(
         # a derive under either answer would retract what the other asserts
         raise rollout_refusal()
     rules = {
-        s: source_profile.KindRules(_WORKER_COPY_PROFILE)
+        s: source_profile.KindRules(_worker_profile(stored.get(s)))
         if s in workers
         else source_profile.kind_rules(
             stored.get(s, _DEFAULT_PROFILE), kind_of[s], links=gates[kind_of[s]] is True

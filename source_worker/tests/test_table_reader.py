@@ -278,11 +278,12 @@ async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
 
 def test_a_rows_links_and_facets_are_read_as_a_put_carries_them() -> None:
     """Fails when a link object or a facet value a put can carry is left out, when one
-    it cannot is sent, or when what was left out is not counted."""
+    it cannot is sent, when what was left out is not counted, or when a field with no
+    value to send is sent or spends one of the fields a put carries."""
     link = {"relation": "cites", "target": "https://acme.example.com/a"}
     assert table_reader.entry_links(json.dumps([link, 7, "x", link])) == ((link, link), 2)
-    many = json.dumps([link] * (table_reader.MAX_LINKS + 3))
-    assert table_reader.entry_links(many) == ((link,) * table_reader.MAX_LINKS, 3)
+    many = json.dumps([link] * (table_reader.PUT_LINKS_MAX + 3))
+    assert table_reader.entry_links(many) == ((link,) * table_reader.PUT_LINKS_MAX, 3)
     for none in (None, ""):
         assert table_reader.entry_links(none) == ((), 0)
     long = json.dumps([{"target": "x" * table_reader.LINKS_TEXT_BYTES}])
@@ -292,21 +293,19 @@ def test_a_rows_links_and_facets_are_read_as_a_put_carries_them() -> None:
     assert table_reader.entry_facets(None) == ({}, 0)
     assert table_reader.entry_facets(["team"]) == ({}, 1)
     found = {"team": ["core", 3], "region": ["emea"], "bad": "x", "none": []}
-    assert table_reader.entry_facets(found) == (
-        {"team": ("core",), "region": ("emea",), "none": ()},
-        2,
-    )
-    wide = {f"f{n}": ["a", "b"] for n in range(table_reader.MAX_FACETS + 1)}
-    kept, invalid = table_reader.entry_facets(wide)
-    assert (len(kept), invalid) == (table_reader.MAX_FACETS, 2)
-    most = table_reader.MAX_FACET_VALUES
+    assert table_reader.entry_facets(found) == ({"team": ("core",), "region": ("emea",)}, 2)
+    wide = {f"f{n}": ["a", "b"] for n in range(table_reader.PUT_FACETS_MAX + 1)}
+    kept, invalid = table_reader.entry_facets({"empty": [], "unsent": [3], **wide})
+    assert (len(kept), invalid) == (table_reader.PUT_FACETS_MAX, 3)
+    assert "f0" in kept and "empty" not in kept
+    most = table_reader.PUT_FACET_VALUES_MAX
     values = [f"v{n}" for n in range(most + 3)]
     assert table_reader.entry_facets({"team": ["v0", *values]}) == (
         {"team": tuple(values[:most])},
         3,
     )
-    long = "x" * (table_reader.MAX_FACET_VALUE_CHARS + 1)
-    named = "n" * (table_reader.MAX_FACET_NAME_CHARS + 1)
+    long = "x" * (table_reader.PUT_FACET_VALUE_CHARS_MAX + 1)
+    named = "n" * (table_reader.PUT_FACET_NAME_CHARS_MAX + 1)
     assert table_reader.entry_facets({"team": ["core", long], named: ["a", "b"]}) == (
         {"team": ("core",)},
         3,

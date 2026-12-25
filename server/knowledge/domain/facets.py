@@ -100,9 +100,11 @@ DROP_REASONS: Final = (
     "dictionary_unavailable",
 )
 # Counted per item beside the drops: a template rule whose item matched no generation,
-# and a stored rule of a kind this build does not read.
+# a stored rule of a kind this build does not read, and a value a worker's row declares
+# under a field no rule's id names.
 TEMPLATE_UNMATCHED: Final = "template_unmatched"
 RULE_UNKNOWN: Final = "rule_unknown"
+UNDECLARED: Final = "undeclared"
 # The prefix of an item's facet counts on its derivation record (`facet:<reason>`) and
 # of its facet drops in a profile preview (`facet:<rule id>:<reason>`).
 COUNT_PREFIX: Final = "facet:"

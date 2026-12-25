@@ -109,6 +109,12 @@ _DEPENDENCY = (
     PostgresUnavailableError,
     HoldsUnreadableError,
 )
+# The results that count no declared link or facet value of their entry: a failed or
+# unattempted one is sent again and counts them then, and one whose text was not read,
+# too large or with no extraction, stores no copy for them, as a put's `too_large`.
+_UNCOUNTED = frozenset(
+    {"failed", "not_attempted", "too_large", "no_extractor", "extraction_failed"}
+)
 
 
 class Answered(Exception):
@@ -208,15 +214,13 @@ class _Lane:
 
     def output(self) -> KnowledgeSourceWorkerPutBatchOutput:
         """One result an entry. An entry answered once its upload was checked counts its
-        declared links and facet values not kept, and one answered before (such as
-        `access_missing`) counts none; one that failed or was not attempted is sent
-        again, and counts them then."""
+        declared links and facet values not kept, unless its result is `_UNCOUNTED`, and
+        one answered before (such as `access_missing`) counts none."""
         results = []
         for i, r in enumerate(self.results):
             if r is None or i > self.stop:
-                results.append(Result(status="not_attempted"))
-                continue
-            if r.status != "failed" and i in self.invalid:
+                r = Result(status="not_attempted")
+            elif r.status not in _UNCOUNTED and i in self.invalid:
                 links, facets = self.invalid[i]
                 r = r.model_copy(update={"links_invalid": links, "facets_invalid": facets})
             results.append(r)

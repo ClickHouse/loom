@@ -3,16 +3,18 @@ put runs before it keeps them with the source's copy.
 
 A table or push source's row may declare links (`relation`, `target` and optional
 string `attributes`) and facets (field name to values). The put keeps each well-formed
-entry in the copy's metadata, under ENTRY_LINKS_KEY and ENTRY_FACETS_KEY, and counts the
-rest, so one malformed entry costs a count and never the document. The relation registry
-and the source's profile are not read here.
+entry in the copy's document row, under ENTRY_LINKS_KEY and ENTRY_FACETS_KEY of its
+metadata, and counts the rest, so one malformed entry costs a count and never the
+document. The relation registry and the source's profile are read by the copy's derive
+(`declared_links.entry_links`, `facet_rules.facets_contributor`), not here.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Final
+from dataclasses import asdict, dataclass, field
+from typing import Any, Final
 
 # The copy's metadata keys of the kept entries.
 ENTRY_LINKS_KEY: Final = "entry_links"
@@ -28,6 +30,13 @@ ATTRIBUTE_KEY_CHARS_MAX: Final = 64
 ATTRIBUTE_VALUE_CHARS_MAX: Final = 512
 FACET_NAME_CHARS_MAX: Final = 64
 FACET_VALUE_CHARS_MAX: Final = 256
+# Not settings: the characters a copy's kept links, and its kept facets, take as its
+# metadata stores them (ASCII JSON), each entry's text counted, so the entries stay
+# small beside the row's own fields. The entries past them, in order, are not kept.
+ENTRY_LINKS_CHARS_MAX: Final = 65_536
+ENTRY_FACETS_CHARS_MAX: Final = 16_384
+# The metadata keys a copy's document row alone keeps: no chunk row needs them.
+DOCUMENT_ONLY_KEYS: Final = frozenset({ENTRY_LINKS_KEY, ENTRY_FACETS_KEY})
 
 
 @dataclass(frozen=True)
@@ -77,22 +86,36 @@ def _link(entry: object) -> EntryLink | None:
     return EntryLink(relation, target, kept)
 
 
+def _chars(value: Any) -> int:
+    """The characters `value` takes in a copy's metadata, which stores ASCII JSON."""
+    return len(json.dumps(value))
+
+
 def clean_links(raw: Sequence[object]) -> tuple[list[EntryLink], int]:
     """The links of `raw` to keep, in order, and how many were not: each object with a
     relation and a target within their bounds and string attributes within theirs is
-    kept. A link is not checked against the relation registry."""
-    kept = [link for link in map(_link, raw) if link is not None]
+    kept while the kept ones take at most ENTRY_LINKS_CHARS_MAX. A link is not checked
+    against the relation registry."""
+    kept: list[EntryLink] = []
+    spent = 0
+    for link in map(_link, raw):
+        if link is not None:
+            spent += _chars(asdict(link))
+            if spent <= ENTRY_LINKS_CHARS_MAX:
+                kept.append(link)
     return kept, len(raw) - len(kept)
 
 
 def clean_facets(raw: Mapping[str, object]) -> tuple[dict[str, list[str]], int]:
     """The facet values of `raw` to keep, by field, and how many values were not: each
     string value within its bound is kept once, in order, up to ENTRY_FACET_VALUES_MAX a
-    field. A dropped value counts once; a field whose name is blank, padded or over its
-    bound, or whose values are no list, counts each of its values, at least 1. A field
-    with no value kept is left out."""
+    field, while the kept names and values take at most ENTRY_FACETS_CHARS_MAX. A
+    dropped value counts once; a field whose name is blank, padded or over its bound, or
+    whose values are no list, counts each of its values, at least 1. A field with no
+    value kept is left out."""
     kept: dict[str, list[str]] = {}
     dropped = 0
+    spent = 0
     for name, values in raw.items():
         if _text(name, FACET_NAME_CHARS_MAX) != name or not isinstance(values, list):
             dropped += max(1, len(values)) if isinstance(values, list) else 1
@@ -100,19 +123,37 @@ def clean_facets(raw: Mapping[str, object]) -> tuple[dict[str, list[str]], int]:
         held = [_text(value, FACET_VALUE_CHARS_MAX) for value in values]
         unique = list(dict.fromkeys(value for value in held if value is not None))
         dropped += held.count(None) + max(0, len(unique) - ENTRY_FACET_VALUES_MAX)
-        if unique:
-            kept[name] = unique[:ENTRY_FACET_VALUES_MAX]
+        spent += _chars(name)
+        fits = []
+        for value in unique[:ENTRY_FACET_VALUES_MAX]:
+            spent += _chars(value)
+            if spent <= ENTRY_FACETS_CHARS_MAX:
+                fits.append(value)
+        dropped += min(len(unique), ENTRY_FACET_VALUES_MAX) - len(fits)
+        if fits:
+            kept[name] = fits
     return kept, dropped
+
+
+def without_entries(metadata: Mapping[str, Any]) -> dict[str, Any] | None:
+    """`metadata` without DOCUMENT_ONLY_KEYS; None when it holds neither."""
+    if metadata.keys().isdisjoint(DOCUMENT_ONLY_KEYS):
+        return None
+    return {key: value for key, value in metadata.items() if key not in DOCUMENT_ONLY_KEYS}
 
 
 __all__ = [
     "ATTRIBUTES_MAX",
+    "DOCUMENT_ONLY_KEYS",
+    "ENTRY_FACETS_CHARS_MAX",
     "ENTRY_FACETS_KEY",
     "ENTRY_FACETS_MAX",
     "ENTRY_FACET_VALUES_MAX",
+    "ENTRY_LINKS_CHARS_MAX",
     "ENTRY_LINKS_KEY",
     "ENTRY_LINKS_MAX",
     "EntryLink",
     "clean_facets",
     "clean_links",
+    "without_entries",
 ]
