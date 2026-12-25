@@ -46,6 +46,13 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   regular plurals and tenses count as the word), no differing values and the same
   negations on both sides ("doesn't", "does not" and "never" count as the same
   negation), is a **duplicate**; a value update or a negation falls through to the conflict check.
+  So does a text that replaces one span of the other and keeps the rest, at least half of
+  the shorter text, however short both are: "dark_mode is enabled" / "dark_mode is
+  disabled", "theme: dark" / "theme: light", `skill:repo-edits` / `skill:repo-sync`. A
+  synonym in that span ("likes tea" / "enjoys tea") reads as a new value too. A text that
+  only adds words stays a duplicate. The test reads words, not meaning: the same words in
+  another order ("tea over coffee" / "coffee over tea") and short texts that differ in more
+  than one place can still be a duplicate.
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.

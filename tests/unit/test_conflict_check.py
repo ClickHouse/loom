@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.app import bulk_set
 from server.memory.app import conflicts as cf
 from server.memory.domain import conflicts as conflict_rules
 from server.memory.domain.conflicts import ConflictPeer
@@ -466,6 +467,98 @@ async def test_a_negation_above_the_duplicate_gate_is_a_conflict(
     env.rows[:] = [_row(_P1, "old_key", old, dist=0.02)]
     res = await _check(new)
     assert (res.verdict, [p.memory_id for p in res.peers]) == ("conflict", [_P1])
+
+
+# One span replaced: a changed value, though most of these pairs share under half of their
+# content words or differ in words too short to count.
+_CHANGED_VALUES = [
+    ("dark_mode is enabled", "dark_mode is disabled"),
+    ("The repo is public", "The repo is private"),
+    ("The user lives in Berlin", "The user lives in Munich"),
+    ("The user lives in Berlin", "Alice lives in Berlin"),
+    ("The API is written in Go", "The API is written in Rust"),
+    # function words and words under three letters are no content words
+    ("Feature flag new_checkout is on", "Feature flag new_checkout is off"),
+    ("Dark mode is on for mobile", "Dark mode is off for mobile"),
+    ("The login bug is P1", "The login bug is P2"),
+    ("Priority P1 applies to the login bug", "Priority P2 applies to the login bug"),
+    ("The deploy region is us", "The deploy region is eu"),
+    # two words, and names whose parts a mark joins
+    ("theme: dark", "theme: light"),
+    ("status: active", "status: inactive"),
+    ("tool:mailbox:read", "tool:mailbox:write"),
+    ("skill:repo-edits", "skill:repo-sync"),
+    # scripts written without spaces between words
+    ("用户住在柏林", "用户住在慕尼黑"),
+    ("ユーザーは東京に住んでいます", "ユーザーは大阪に住んでいます"),
+    ("ผู้ใช้อาศัยอยู่ในเบอร์ลิน", "ผู้ใช้อาศัยอยู่ในมิวนิก"),
+    # a synonym cannot be told from a new value: the conflict check judges it
+    ("The user likes tea", "The user enjoys tea"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["memory.set", "memory.bulk_set"])
+@pytest.mark.parametrize(("old", "new"), _CHANGED_VALUES)
+async def test_a_changed_value_above_the_duplicate_gate_is_a_conflict(
+    env: NS, old: str, new: str, write: str
+) -> None:
+    for stored, written in ((old, new), (new, old)):
+        env.rows[:] = [_row(_P1, "old_key", stored, dist=0.02)]
+        res = await (_check(written) if write == "memory.set" else _check_in_bulk(written))
+        assert (res.verdict, [p.memory_id for p in res.peers]) == ("conflict", [_P1])
+
+
+async def _check_in_bulk(value: str) -> Any:
+    entry = NS(memory_type="semantic", memory_key="new_key")
+    out = await bulk_set._bulk_conflict_verdicts(
+        NS(org="o", namespace="n", agent="ag", user_id="-", session_id="-"),
+        [{"memory_type": "semantic"}],
+        [(entry, value, [], None, None)],
+        [(0, value, value, "new key")],
+        [[0.1, 0.2, 0.3]],
+        floors={"semantic": (0.85, 0.85)},
+        ns_row=None,
+    )
+    return out[0]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # one side only adds words
+        ("The user lives in Berlin", "The user lives in Berlin, Germany"),
+        ("The user has a dog", "The user has a big dog"),
+        ("The importer relied on the manifest", "The importer relies upon the manifest"),
+        ("用户住在柏林", "用户住在柏林市中心"),
+        # another spacing or spelling of the same characters
+        ("The run is 10 km", "The run is 10km"),
+        ("The user lives in the US", "The user lives in the U.S."),
+        # only words too short to count, or a noun the other text repeats
+        ("I'm allergic to nuts", "I am allergic to nuts"),
+        ("I live in Berlin", "The user lives in Berlin"),
+        ("The user fixed a bug in login", "The user fixed the bug in login"),
+        (
+            "The job runs nightly and the job posts to Slack",
+            "The job runs nightly and it posts to Slack",
+        ),
+    ],
+)
+def test_a_replaced_span_that_says_the_same_is_no_changed_value(old: str, new: str) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    assert same_content_words(old, new) and same_content_words(new, old)
+
+
+def test_the_calibration_paraphrases_keep_their_reading() -> None:
+    from server.memory.app.embedder_calibration import PARAPHRASE_PAIRS
+    from server.memory.domain.conflicts import same_content_words
+
+    # the pair that differs by one span shares over half of its words, so its words alone
+    # already keep it apart
+    replaced = [p for p in PARAPHRASE_PAIRS if conflict_rules._value_replaced(*p, set())]
+    assert replaced == [("User's car is a Tesla Model 3.", "The user drives a Tesla Model 3.")]
+    assert sum(same_content_words(*p) for p in PARAPHRASE_PAIRS) == 16
 
 
 def test_later_valid_peers_needs_both_dates() -> None:

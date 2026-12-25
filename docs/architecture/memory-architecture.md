@@ -210,7 +210,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
       each side states a value the other lacks (`values_differ`) or the two sides state
       different negations (`merge_guard.negations`: every negation word counts as one
       "not", a form of stop or quit as that word), compared with an "(updated from …)"
-      aside dropped and again on the main clauses: `duplicate`;
+      aside dropped and again on the main clauses, or one side states other words in one
+      span of the other and keeps the rest, at least half of the shorter text
+      (`replaced_span`; two texts of one word each are compared by character): `duplicate`;
     - any other close peer: `conflict`.
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in

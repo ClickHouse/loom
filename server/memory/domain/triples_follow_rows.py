@@ -157,6 +157,35 @@ def _named(words: Sequence[str], entity: str) -> bool:
     )
 
 
+def _shared_ends(a: Sequence[str], b: Sequence[str]) -> tuple[int, int]:
+    """How many items `a` and `b` share at their start, and at their end after it."""
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    j = 0
+    while j < min(len(a), len(b)) - i and a[-1 - j] == b[-1 - j]:
+        j += 1
+    return i, j
+
+
+def replaced_span(old: str, new: str) -> tuple[str, str] | None:
+    """The span of `old` that `new` replaces and what replaces it ("theme: dark" /
+    "theme: light" → ("dark", "light")), where the start and the end they share are at least
+    half of the shorter text and two words, or one word of two texts of two. None when one
+    text only adds to the other. Two texts of one word each are compared by character, which
+    reads a script written without spaces. Such a span can start inside a name, so the
+    triple plane, which writes a span as an object, takes `substituted_spans`."""
+    a, b = _tokens(old), _tokens(new)
+    sep = " "
+    if len(a) == len(b) == 1:
+        a, b, sep = list(a[0]), list(b[0]), ""
+    i, j = _shared_ends(a, b)
+    shorter, longer = sorted((len(a), len(b)))
+    if i + j == shorter or 2 * (i + j) < shorter or i + j < min(2, longer - 1):
+        return None
+    return sep.join(a[i : len(a) - j]), sep.join(b[i : len(b) - j])
+
+
 def substituted_spans(old: str, new: str) -> tuple[str, str] | None:
     """The one span that differs between two statements of the same shape:
     ("the chairperson of fatah is mahmoud abbas", "… is moshe kahlon") →
@@ -166,12 +195,7 @@ def substituted_spans(old: str, new: str) -> tuple[str, str] | None:
     a, b = _tokens(old), _tokens(new)
     if not a or not b or a == b:
         return None
-    i = 0
-    while i < min(len(a), len(b)) and a[i] == b[i]:
-        i += 1
-    j = 0
-    while j < min(len(a), len(b)) - i and a[-1 - j] == b[-1 - j]:
-        j += 1
+    i, j = _shared_ends(a, b)
     # The shape is shared when the common frame is at least half the shorter
     # text and the fills are short spans — an entity name, a value — not a
     # rewritten clause ("was born in the city of London" / "born and raised
