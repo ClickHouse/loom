@@ -12,6 +12,7 @@ from bench.relied_on_sweep import (
     cluster_keys,
     compare,
     document_keys,
+    elsewhere_labels,
     ips_recall,
     per_question,
     run_arm,
@@ -167,6 +168,27 @@ def test_a_document_sweep_searches_documents_and_keys_each_hit_by_its_uri() -> N
     }
     [row] = scores.rows
     assert (row.returned, row.hit_rank) == (["runbooks/a.md", "runbooks/b.md"], 2)
+
+
+def test_the_gold_credited_elsewhere_is_scored_alone_on_its_questions() -> None:
+    """Fails when a question with no gold credited elsewhere enters the comparison, or a
+    hit on gold only the asking run credited counts there."""
+    questions = [
+        {"gold_keys": ["a.md", "b.md"], "gold_credited_elsewhere": ["b.md"]},
+        {"gold_keys": ["c.md"], "gold_credited_elsewhere": []},
+        {"gold_keys": ["d.md"], "gold_credited_elsewhere": ["d.md"]},
+    ]
+    rows = [
+        score_one(_resp(["a.md", "x.md"]), ["a.md", "b.md"]),
+        score_one(_resp(["c.md"]), ["c.md"]),
+        score_one(_resp(["x.md", "d.md"]), ["d.md"]),
+    ]
+    labels = elsewhere_labels(ArmScores({}, rows), questions, k=2)
+    assert labels == {"0": ["WRONG"], "2": ["CORRECT"]}
+    assert elsewhere_labels(ArmScores({}, rows), questions, k=1) == {
+        "0": ["WRONG"],
+        "2": ["WRONG"],
+    }
 
 
 def test_document_keys_keep_each_document_once_at_its_first_hit() -> None:

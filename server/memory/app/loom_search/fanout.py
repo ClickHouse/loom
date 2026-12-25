@@ -953,7 +953,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             # After the trimming: only a knowledge hit the answer serves stands for its issue.
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
         # After every step that drops hits: the prior reorders only the served ones.
-        await _apply_citation_prior(plan, knowledge, payload["knowledge"])
+        await _apply_citation_prior(plan, knowledge, payload["knowledge"], deadline)
         read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         page = plan.input.page.strip()
@@ -985,14 +985,16 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
 
 
 async def _apply_citation_prior(
-    plan: SearchPlan, knowledge: SectionResult | None, section: dict[str, Any]
+    plan: SearchPlan, knowledge: SectionResult | None, section: dict[str, Any], deadline: Deadline
 ) -> None:
     """The knowledge section's served hits reordered by the request's citation prior, the
-    hits an open mark ranked lower keeping their slots; untouched at a prior of 0."""
+    hits an open mark ranked lower keeping their slots; untouched at a prior of 0. The
+    credits are read within what is left of the search's `deadline`: past it, the
+    served order stands."""
     prior = plan.input.citation_prior
     if prior > 0 and knowledge is not None and (hits := section.get("results")):
         section["results"] = await citation_prior.apply_to_dicts(
-            plan.org, hits, prior, lowered=knowledge.lowered
+            plan.org, hits, prior, lowered=knowledge.lowered, within_s=deadline.left()
         )
 
 

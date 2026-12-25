@@ -47,7 +47,7 @@ Search every plane of the caller's Loom content in one call.
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
 | `page` | `str` | `''` | A `memory.next_page` handle from an earlier answer, to read the memory leg's next page; empty = the first page. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat knowledge hit, up to 20; default false. |
-| `citation_prior` | `float` | `0.0` | Raise each served knowledge hit by the distinct people and agents who cited and checked its document lately, 0 to 1: 0 (the default) reads no citation and keeps the order exactly. |
+| `citation_prior` | `float` | `0.0` | Raise each served knowledge hit by the distinct people and agents who cited its document within the read receipts' retention, 0 to 1: 0 (the default) reads no citation and keeps the order exactly. |
 | `sections` | `list[Literal['memory', 'knowledge', 'profile', 'conversations', 'tracker']] \| None` | `None` | The corpora to search, each named once; unset searches every one. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every leg, source and namespace; default `summary`. |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How knowledge hits of archived sources and namespaces rank, as on knowledge.search: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them… |
@@ -60,7 +60,7 @@ Search every plane of the caller's Loom content in one call.
 | `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits; absent unless the optional live leg answered. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |
 | `memory` | `SearchSection` | The `memory.search` result plus the scoped repository's decisions, rendered as a reader block, without the hits the calibration flagged below its threshold (unless every hit is flagged). |
-| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, hits below the knowledge similarity floor (`min_similarity`) dropped and counted in `below_floor_dropped` (absent when none was), a literal match never among them. |
+| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, ordered as that op orders hits (`citation_prior` included); hits below `min_similarity` are dropped and counted in `below_floor_dropped`, never a literal match. |
 | `profile` | `dict[str, Any]` | Profile sections whose label or text matches the query words, then by meaning. |
 | `conversations` | `dict[str, Any]` | The `conversation.search` hits under `results`. |
 

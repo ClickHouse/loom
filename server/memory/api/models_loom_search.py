@@ -168,10 +168,10 @@ class SearchInput(ReplyChars, AudienceInput):
     page: str = Field(default="", max_length=120)
     # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
     include_turns: bool = False
-    # Raise each served knowledge hit by the distinct people and agents who cited and
-    # checked its document lately, 0 to 1: 0 (the default) reads no citation and keeps the
-    # order exactly. It reorders only the hits served, never which hits. Not with a time
-    # field.
+    # Raise each served knowledge hit by the distinct people and agents who cited its
+    # document within the read receipts' retention, 0 to 1: 0 (the default) reads no
+    # citation and keeps the order exactly. It reorders only the hits served, never which
+    # hits. Not with a time field.
     citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
     # The corpora to search, each named once; unset searches every one. A corpus left
     # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
@@ -337,10 +337,10 @@ class SearchOutput(AudienceEcho):
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
-    # The `knowledge.search` result plus the scoped repository's documents, hits below
-    # the knowledge similarity floor (`min_similarity`) dropped and counted in
-    # `below_floor_dropped` (absent when none was), a literal match never among them.
-    # Its coverage is the answer's `knowledge` leg.
+    # The `knowledge.search` result plus the scoped repository's documents, ordered as
+    # that op orders hits (`citation_prior` included); hits below `min_similarity` are
+    # dropped and counted in `below_floor_dropped`, never a literal match. That count is
+    # absent when none was dropped. Its coverage is the answer's `knowledge` leg.
     knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)

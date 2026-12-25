@@ -973,14 +973,21 @@ python bench/relied_on_sweep.py --op knowledge.search \
   --out docs/benchmarks/citation-prior-sweep.json
 ```
 
+Each question's gold document was credited by the run that asked it, and the prior counts
+that credit, so on every question the bound favours the prior
+([sources of bias](#sources-of-bias)). The set therefore names, per question, the gold
+documents a run that did not ask it credited too (`gold_credited_elsewhere`), and the sweep
+compares each arm again on those questions, scored against that gold alone
+(`credited_elsewhere` beside `gate` in the arm's entry, and `credited_elsewhere_share`, the
+share of questions it covers, in the report).
+
 The report is committed as `docs/benchmarks/citation-prior-sweep.json`. A default above 0
 needs that report to name `knowledge.search` and `top_k` 10, and to hold an arm at the new
-default whose comparison is not withheld and whose paired lower bound on hit@10
-(`gate.lb_pp`) is above 0; `tests/unit/test_citation_prior_default.py` fails otherwise,
-and when the two ops' defaults differ. Each question's gold document was credited by its
-own run, and that credit counts toward the prior, so the bound favours the prior
-([sources of bias](#sources-of-bias)): quote the share of questions whose gold document
-another citer credited too beside it.
+default whose two comparisons, `gate` and `credited_elsewhere`, are not withheld and have a
+paired lower bound on hit@10 (`lb_pp`) above 0; `tests/unit/test_citation_prior_default.py`
+fails otherwise, and when the two ops' defaults differ. A gold document credited elsewhere
+still carries its asking run's credit, so that bound leans toward the prior too, though
+less.
 
 ## When two numbers compare
 
@@ -1093,7 +1100,7 @@ raises `ValueError`.
 | Judge leniency           | An LLM judge passes topical-but-wrong answers at some rate                                   | `judge_calibration.py` TPR/FPR, `--second-judge-model`                                                                                  |
 | Judge and reader drift   | A provider revision behind a pinned name changes labels                                      | Pinned snapshots where the dataset names one; run both arms together                                                                    |
 | Self-reinforcement       | Crediting reads reinforce what the next pass ranks                                           | Evaluation reads by default                                                                                                             |
-| Labels that are credits  | A document set's gold was credited by its own run, and the citation prior counts that credit | The prior's default moves on a paired bound, with the share of gold documents other citers credited quoted beside it                    |
+| Labels that are credits  | A document set's gold was credited by its own run, and the citation prior counts that credit | The prior's default also needs its paired bound above 0 on the gold a run that did not ask the question credited                        |
 | Excluded errors          | If failures cluster on hard items, the ratio rises                                           | Error counts printed; the gate prints the excluded count and withholds above `--gate-failure-limit`; `quality.py` aborts on any failure |
 | Leakage in agent benches | An agent finds the fix through the network or git history                                    | The ablation's exclusion ledger drops such cells, fail-closed                                                                           |
 | Saturation               | Categories most systems ace cannot rank arms                                                 | Per-category results; the stable-only pair                                                                                              |

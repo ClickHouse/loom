@@ -570,8 +570,8 @@ carrying every one of several tags there too.
 with a `coding` or `tasks` part does not list it; a call that sends it is served.
 
 `citation_prior` reorders the document hits by how many distinct callers cited each
-document in a check that found the quote
-([citation prior](../features/unified-search.md#citation-prior)). No listing names it; a
+document ([citation credits](../architecture/read-receipts.md#citation-credits),
+[citation prior](../features/unified-search.md#citation-prior)). No listing names it; a
 call that sends it is served.
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer

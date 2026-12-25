@@ -719,10 +719,10 @@ class KnowledgeSearchInput(ReplyChars, AudienceInput):
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # Raise each served hit by the distinct people and agents who cited and checked its
-    # document lately, 0 to 1: 0 (the default) reads no citation and keeps the order
-    # exactly. It reorders only the hits served, never which hits. Not with
-    # `order: "recent"` or `known_as_of`.
+    # Raise each served hit by the distinct people and agents who cited its document
+    # within the read receipts' retention, 0 to 1: 0 (the default) reads no citation and
+    # keeps the order exactly. It reorders only the hits served, never which hits. Not
+    # with `order: "recent"` or `known_as_of`.
     citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("live_sources")
@@ -809,12 +809,13 @@ class GlossaryResult(BaseModel):
 
 
 class KnowledgeSearchOutput(AudienceEcho):
-    # Hits best first (empty when nothing matched): when `reranked_by` is set, the
-    # reranked head in the reranker's order, then the rest by `score`; else by `score`
-    # (then similarity). With `knowledge_noise_filter` on, noise sections then move
-    # below the hits close to the query. With `order: "recent"`: one hit per document,
-    # newest first by the document's date, then namespace and `source_uri` descending.
-    # With `glossary`, the passages it adds follow, each with its `glossary_name`.
+    # Hits best first: the reranked head in the reranker's order when `reranked_by` is
+    # set, the rest by `score` (then similarity); with `citation_prior`, then reordered
+    # by their documents' citers within their slots and literal runs. Empty when nothing
+    # matched. With `knowledge_noise_filter` on, noise sections move below the hits close
+    # to the query. With `order: "recent"`: one hit per document, newest first by the
+    # document's date, then namespace and `source_uri` descending. With `glossary`, the
+    # passages it adds follow, each with its `glossary_name`.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.

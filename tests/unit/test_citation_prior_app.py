@@ -1,8 +1,8 @@
 """The citation prior on the two searches: a prior of 0 reads nothing and serves the very
 hits, a credited hit moves and gains the match reason last, a placed hit keeps its slot,
-an unread credit store keeps the order with a note, the dumped hits of `search.query`
-move as the models of `knowledge.search` do, and each op refuses the prior where it reads
-no credit."""
+an unread credit store and one that answers past the search's deadline keep the order with
+a note, the dumped hits of `search.query` move as the models of `knowledge.search` do, and
+each op refuses the prior where it reads no credit."""
 
 from __future__ import annotations
 
@@ -54,15 +54,16 @@ def _lowered(hit: _SearchHit) -> _SearchHit:
 
 
 class _Credits:
-    """`credit_counts` answering `counts`, recording each read."""
+    """`credit_counts` answering `counts` after `delay_s` seconds, recording each read."""
 
-    def __init__(self, counts: dict[str, int] | BaseException) -> None:
-        self.counts, self.reads = counts, []
+    def __init__(self, counts: dict[str, int] | BaseException, delay_s: float = 0.0) -> None:
+        self.counts, self.delay_s, self.reads = counts, delay_s, []
 
     async def __call__(
         self, org: str, items: Sequence[tuple[str, str, str]], *, days: int, **_: Any
     ) -> dict[tuple[str, str, str], int]:
         self.reads.append((org, list(items), days))
+        await asyncio.sleep(self.delay_s)
         if isinstance(self.counts, BaseException):
             raise self.counts
         return {("document", NS, uri): n for uri, n in self.counts.items()}
@@ -70,8 +71,8 @@ class _Credits:
 
 @pytest.fixture
 def credits(monkeypatch: pytest.MonkeyPatch) -> Any:
-    def install(counts: dict[str, int] | BaseException) -> _Credits:
-        read = _Credits(counts)
+    def install(counts: dict[str, int] | BaseException, delay_s: float = 0.0) -> _Credits:
+        read = _Credits(counts, delay_s)
         monkeypatch.setattr(credits_store, "credit_counts", read)
         return read
 
@@ -130,6 +131,14 @@ async def test_an_unread_credit_store_keeps_the_order_and_says_so(credits: Any) 
     hits = [_hit("a", 0.5), _hit("b", 0.4)]
     assert await citation_prior.apply_to_models(ORG, hits, 0.5) is hits
     assert degradations.current() == ["citation_prior: order_kept (ConnectionError)"]
+
+
+async def test_a_credit_read_past_its_time_keeps_the_order_and_says_so(credits: Any) -> None:
+    credits({"b": 2}, delay_s=60)
+    degradations.begin()
+    hits = [h.model_dump() for h in (_hit("a", 0.5), _hit("b", 0.5))]
+    assert await citation_prior.apply_to_dicts(ORG, hits, 0.5, within_s=0.05) is hits
+    assert degradations.current() == ["citation_prior: order_kept (TimeoutError)"]
 
 
 async def test_no_credit_keeps_the_very_hits(credits: Any) -> None:
@@ -233,6 +242,39 @@ async def test_search_query_reorders_its_knowledge_section_and_keeps_a_lowered_h
         assert read.reads == []
     else:
         assert served == [("b", "citation_prior"), ("lowered", "meaning"), ("a", "meaning")]
+
+
+class _Left:
+    """A deadline `left_s` seconds away whenever it is read."""
+
+    def __init__(self, left_s: float) -> None:
+        self.left_s = left_s
+
+    def left(self) -> float:
+        return self.left_s
+
+
+async def test_search_query_reads_credits_within_its_deadline(
+    credits: Any, documents: list[_SearchHit]
+) -> None:
+    """Fails when the credit read, the one step after the sections' deadline, waits on a
+    slow store past it."""
+    credits({"b": 2}, delay_s=60)
+    documents.extend([_hit("a", 0.6), _hit("b", 0.6)])
+    plan = await search_plan(
+        org=ORG,
+        namespace=NS,
+        query="q",
+        namespace_scope="this",
+        uri_prefix=["docs/"],
+        min_similarity=0.0,
+        citation_prior=0.5,
+    )
+    degradations.begin()
+    async with asyncio.timeout(30):
+        payload, _ = await fanout.search_sections(plan, _Left(0.5))
+    assert [h["source_uri"] for h in payload["knowledge"]["results"]] == ["a", "b"]
+    assert "citation_prior: order_kept (TimeoutError)" in degradations.current()
 
 
 @pytest.mark.parametrize("value", [-0.1, 1.1])

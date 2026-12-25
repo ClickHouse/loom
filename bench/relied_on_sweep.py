@@ -23,6 +23,11 @@ document`), whose gold keys are source URIs: a hit's key is its document's
         --dataset bench/datasets/relied_on_documents/<org>__<namespace>.json \\
         --top-k 10 --arms '[{}, {"citation_prior": 0.25}, {"citation_prior": 0.5}]'
 
+A document set's gold was credited by the run that asked each question, and the
+citation prior counts that credit. On such a set every arm's comparison is made
+again on the questions whose gold a run that did not ask them credited too,
+scored against that gold alone (`credited_elsewhere` in the report).
+
 Questions from the same trace agent (or the same `cluster` field, when the
 dataset carries one) are resampled together so correlated questions do not
 narrow the interval.
@@ -53,6 +58,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bench._gate import (
+    GateResult,
     add_gate_arguments,
     gate_from_args,
     identical_share,
@@ -199,6 +205,26 @@ def hit_labels(scores: ArmScores, k: int) -> dict[str, list[str]]:
     }
 
 
+# A document question's gold keys that a run which did not ask it credited too
+# (`relied_on_set.py --kind document`).
+ELSEWHERE = "gold_credited_elsewhere"
+
+
+def elsewhere_labels(
+    scores: ArmScores, questions: list[dict[str, Any]], k: int
+) -> dict[str, list[str]]:
+    """hit@k as `hit_labels` gives it, on the questions whose gold a run that did not ask
+    them credited too, each scored against that gold alone (substring match, as
+    `score_one`). The citation prior counts the asking run's own credit of its gold, so
+    on the other questions a lift can be that label read back."""
+    out: dict[str, list[str]] = {}
+    for i, (row, q) in enumerate(zip(scores.rows, questions, strict=True)):
+        if gold := q.get(ELSEWHERE):
+            hit = any(g in key for key in row.returned[:k] for g in gold)
+            out[str(i)] = ["CORRECT" if hit else "WRONG"]
+    return out
+
+
 # The ops a sweep searches with: memory rows keyed by `memory_key`, documents by their
 # `source_uri`.
 OPS = ("memory.search", "knowledge.search")
@@ -336,6 +362,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     qs = dataset["questions"]
     clusters = cluster_keys(qs)
+    documents = any(ELSEWHERE in q for q in qs)
+    elsewhere = [str(i) for i, q in enumerate(qs) if q.get(ELSEWHERE)]
     shapes = dataset.get("_label_shapes") or []
     propensity: dict[str, float] = dict(dataset.get("_propensity_by_rank") or {})
     print(
@@ -348,6 +376,8 @@ def main(argv: list[str] | None = None) -> int:
             "  NOTE: every label came from ONE retrieval shape; an arm that reproduces that "
             "shape's ordering is favoured by construction (see the dataset _caveat)."
         )
+    if documents:
+        print(f"  gold credited elsewhere: {len(elsewhere)} of {len(qs)} questions")
     if propensity:
         lo = min(propensity.items(), key=lambda kv: int(kv[0]))
         hi = max(propensity.items(), key=lambda kv: int(kv[0]))
@@ -397,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
         "n": len(qs),
         "arms": [],
     }
+    if documents:
+        report["credited_elsewhere_share"] = round(len(elsewhere) / len(qs), 4)
     base = scored[0]
     cl = {str(i): c for i, c in enumerate(clusters)} if clusters else None
     # Gate verdict on hit@k (a 0/1 label per question), each arm against the
@@ -414,6 +446,22 @@ def main(argv: list[str] | None = None) -> int:
         )
         for s in scored[1:]
     ]
+    # The same comparisons on a document set's questions whose gold was credited elsewhere.
+    held = [
+        gate_from_args(
+            args,
+            elsewhere_labels(base, qs, args.top_k),
+            elsewhere_labels(s, qs, args.top_k),
+            clusters=cl,
+            seed=args.seed,
+            expected=elsewhere,
+            broken_a={i: "request_error" for i in elsewhere if base.rows[int(i)].error},
+            broken_b={i: "request_error" for i in elsewhere if s.rows[int(i)].error},
+        )
+        if documents
+        else None
+        for s in scored[1:]
+    ]
 
     def score_line(s: ArmScores, over: str) -> str:
         return (
@@ -422,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     last_lb = None
-    for s, g in zip(scored, [None, *gates], strict=True):
+    for s, g, h in zip(scored, [None, *gates], [None, *held], strict=True):
         # The scores an arm shows: the baseline's over the requests it
         # answered, another arm's over the questions the gate paired. A
         # withheld pair shows none, and the baseline none when every pair is.
@@ -483,6 +531,14 @@ def main(argv: list[str] | None = None) -> int:
                     for m, br in res.items()
                 }
                 last_lb = res["mrr"].lb
+        if h is not None:
+            entry["credited_elsewhere"] = h.as_dict()
+            print(f"  on the {len(elsewhere)} question(s) whose gold was credited elsewhere:")
+            for line in printed_lines(h, args):
+                print("    " + line)
+            if isinstance(h, GateResult) and not getattr(args, "gate", False):
+                interval = f"95% CI [{h.lb_pp:+.2f}, {h.ub_pp:+.2f}]"
+                print(f"    hit@{args.top_k} delta {h.delta_pp:+.2f} pp  {interval}  n={h.n}")
         if repeats > 1:
             entry["identical_over_repeats"] = identical_rates[len(report["arms"])]
         report["arms"].append(entry)

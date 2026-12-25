@@ -176,6 +176,46 @@ def test_a_document_pair_needs_a_question_and_min_relied_credits() -> None:
     assert dropped == 1
 
 
+def test_a_document_question_names_the_gold_a_run_that_did_not_ask_it_credited() -> None:
+    """Fails when the asking runs' own credits read as credits elsewhere, so a citation
+    prior's lift would be read again on the label it counts."""
+    queries = {"r1": "refund window?", "r2": "refund window?", "r3": "who approves?"}
+    served = [
+        _served("r1", ["kb://acme/a.md", "kb://acme/b.md"]),
+        _served("r2", ["kb://acme/a.md", "kb://acme/c.md"], dt=5),
+        _served("r3", ["kb://acme/c.md"], dt=9),
+    ]
+    credited = [
+        _credited("r1", ["kb://acme/a.md", "kb://acme/b.md"]),
+        _credited("r2", ["kb://acme/a.md", "kb://acme/c.md"]),
+        _credited("r3", ["kb://acme/c.md"]),
+    ]
+    # Credited by a: the two runs that asked it; b: r1 and a run outside the file; c: r2
+    # and r3, which asked another question.
+    runs = {("kb", "kb://acme/a.md"): 2, ("kb", "kb://acme/b.md"): 2, ("kb", "kb://acme/c.md"): 2}
+    by_ns, _ = document_pairs(queries, served, credited, crediting_runs=runs)
+    assert [p.credited_elsewhere for p in by_ns["kb"]] == [
+        ["kb://acme/b.md"],
+        ["kb://acme/c.md"],
+        ["kb://acme/c.md"],
+    ]
+    [refund, who] = dedupe_pairs(by_ns["kb"])
+    assert refund.relied_keys == ["kb://acme/a.md", "kb://acme/b.md", "kb://acme/c.md"]
+    assert refund.credited_elsewhere == ["kb://acme/b.md", "kb://acme/c.md"]
+    assert who.credited_elsewhere == ["kb://acme/c.md"]
+    ds = to_dataset(
+        NamespaceSet("acme", "kb", [refund, who]),
+        instrument={"kind": "document"},
+        window_seconds=0,
+        days=7,
+        kind="document",
+    )
+    assert [q["gold_credited_elsewhere"] for q in ds["questions"]] == [
+        ["kb://acme/b.md", "kb://acme/c.md"],
+        ["kb://acme/c.md"],
+    ]
+
+
 def test_the_queries_file_keeps_the_last_question_of_each_run(tmp_path: Path) -> None:
     path = tmp_path / "runs.jsonl"
     path.write_text(
