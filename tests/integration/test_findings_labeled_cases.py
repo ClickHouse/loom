@@ -120,7 +120,7 @@ class _Ns:
 async def _claims(ns: _Ns) -> None:
     """Plain, readable claims: the background every case writes."""
     for i, claim in enumerate(_CLAIMS):
-        await ns.set(f"team/fact/{i}", claim)
+        await ns.set(f"team/fact/{i}", claim, wait_for_verdict=True)
 
 
 async def clean(ns: _Ns) -> None:

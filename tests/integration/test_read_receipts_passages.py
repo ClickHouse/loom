@@ -91,7 +91,8 @@ def _passage(hit: dict[str, Any]) -> tuple[str, int, int]:
 
 async def _memory(agent: Any, key: str, value: str, **fields: Any) -> str:
     """Store a memory and return its id once a read serves it."""
-    await _read(agent, "memory.set", memory_key=key, value=value, memory_type="semantic", **fields)
+    fact = {"memory_key": key, "value": value, "memory_type": "semantic"}
+    await _read(agent, "memory.set", **fact, wait_for_verdict=True, **fields)
 
     whose = {"user_id": fields["user_id"]} if "user_id" in fields else {}
 

@@ -414,10 +414,11 @@ async def test_a_plain_save_over_a_note_meets_the_pins_of_its_own_scope(team: _T
 async def test_a_note_is_judged_beside_its_own_teams_notes_only(team: _Team) -> None:
     """The same text as a memory of the home is no duplicate of it, and notes of two teams
     that contradict each other are both served."""
-    await team.ok("ann", "memory.set", **_note(private=False, namespace=HOME, memory_key="own"))
+    judged = {"wait_for_verdict": True}
+    own = _note(private=False, namespace=HOME, memory_key="own")
+    await team.ok("ann", "memory.set", **own, **judged)
     at = {"namespace": HOME, "owner_email": ANN, "conflict_threshold": 0.5}
     await team.ok("ann", "namespace.register", **at)
-    judged = {"wait_for_verdict": True}
     same = await team.note(memory_key="for-payments", **judged)
     other = await team.note(memory_key="for-audit", value=CLOSE, namespace="audit", **judged)
     assert (same["conflict_verdict"], other["conflict_verdict"]) == ("clear", "clear")
@@ -652,7 +653,7 @@ async def test_a_text_the_team_holds_for_another_repository_stands_for_no_note(
     """Automatic recall leaves the team's memory out in the note's repository, so the note is
     not retired behind it; under another key both are served."""
     elsewhere = _note(private=False, agent="b", tags=["repo:aaaaaaaaaa"])
-    await team.ok("bob", "memory.set", **elsewhere)
+    await team.ok("bob", "memory.set", **elsewhere, wait_for_verdict=True)
     await team.note(tags=["repo:bbbbbbbbbb"])
     await team.refused("ann", "memory.move_to_team", 409, "KEY_TAKEN", memory_key=KEY)
     assert (await team.head(HOME)).tombstoned_at is None

@@ -502,7 +502,8 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
             out = await _call(admin, "memory.bulk_set", agent="-", entries=entries)
             assert len(out["written"]) == len(entries), "every definition was written"
         finance = await _disputed(admin, _filled(THIRTY, "thirty"), _filled(NINETY, "ninety"))
-        await bot.memory.set("on_call", "The on-call shift starts on Monday")
+        shift = "The on-call shift starts on Monday"
+        await bot.memory.set("on_call", shift, wait_for_verdict=True)
         await _marked(bot)
 
         tag = f"ceiling-{uuid.uuid4().hex[:8]}"

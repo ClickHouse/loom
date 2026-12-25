@@ -177,7 +177,7 @@ async def test_user_id_erasure_scrubs_agent_events(admin_agent, ch_client) -> No
         agent="dwaine",
         base_url=admin_agent.transport._base_url,
     ) as a:
-        await a.memory.set("k", 1, memory_type="semantic", user_id=target)
+        await a.memory.set("k", 1, memory_type="semantic", user_id=target, wait_for_verdict=True)
 
     # Poll briefly for agent_events flush (100ms emitter cadence)
     import asyncio

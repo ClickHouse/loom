@@ -1481,7 +1481,8 @@ def test_a_bulk_proposal_that_contradicts_a_fact_records_it_and_flags_no_fact(
     """Fails when the proposal does not hold the fact's id in `conflict_with`, when the
     fact's row changed, or when accepting the proposal does not land it `conflicted`."""
     said = "Logs are retained for 30 days in the primary region."
-    assert space.set("facts/retention", said, "alice").status_code == 200
+    waited = space.set("facts/retention", said, "alice", wait_for_verdict=True)
+    assert waited.status_code == 200, waited.text
     fact = space.serves("facts/retention", said)
     space.turn("independent")
     out = _bulk(
@@ -1526,7 +1527,8 @@ def test_a_covered_batch_rewrites_no_other_row(space: _Space, ch_client: Any) ->
     which retires nothing as a proposal, does not record the fact it contradicts."""
     assert space.register(default_conflict_policy="newest_wins").status_code == 200
     stored = "The capital of the northern province of the old kingdom is Aldmere."
-    assert space.set("facts/capital", stored, "alice").status_code == 200
+    waited = space.set("facts/capital", stored, "alice", wait_for_verdict=True)
+    assert waited.status_code == 200, waited.text
     fact = space.serves("facts/capital", stored)
     turned = space.register(default_conflict_policy="newest_wins", review_policy="independent")
     assert turned.status_code == 200, turned.text
@@ -2451,7 +2453,7 @@ async def _apply_merge(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     freeze = [f"facts/freeze-{n}" for n in range(2)]
     for n, key in enumerate(freeze):
         text = f"Deploys freeze on Friday afternoons, note {n}"
-        assert space.set(key, text, "alice").status_code == 200
+        assert space.set(key, text, "alice", wait_for_verdict=True).status_code == 200
         await asyncio.to_thread(space.serves, key, text)
     merge = {"agent": AGENT, "min_age_seconds": 0, "similarity_threshold": 0.5}
 

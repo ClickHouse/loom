@@ -217,7 +217,7 @@ async def test_a_batch_repeat_of_a_merged_entry_meets_what_applies_everywhere(
     await _ok(client, "memory.pin", _body(me, memory_key="indent", value=rule), {})
     await _recalled(client, me, {}, rule)
     theirs = {"agent": "codex", "memory_key": "indent_on_x", "value": close}
-    await _set(client, me, ON_X, **theirs, only_for="branch")
+    await _set(client, me, ON_X, **theirs, only_for="branch", wait_for_verdict=True)
     await _recalled(client, me, ON_X, close)
     entry = {"memory_key": KEY, "value": close}
     batch = [{**entry, "only_for": "branch"}, {**entry, "sensitivity": "medium"}]

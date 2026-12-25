@@ -45,7 +45,8 @@ async def test_a_bots_run_for_a_person_reads_and_writes_its_working_namespace(
     assert claims["ns_roles"] == {w.k: "viewer", w.r: "viewer"}
     assert claims["ns_working"] == {w.w: "writer"}
 
-    stored = await w.ok(token, "memory.set", {**note(w), "value": "Ship the rota on Monday."})
+    rota = {**note(w), "value": "Ship the rota on Monday.", "wait_for_verdict": True}
+    stored = await w.ok(token, "memory.set", rota)
     assert stored["namespace"] == w.w, stored
     assert await _found(w, token) is True
 

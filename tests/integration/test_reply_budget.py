@@ -47,6 +47,7 @@ async def _seed_memories(http: httpx.AsyncClient, me: dict[str, str], n: int) ->
                 "memory_key": f"note-{i:02d}",
                 "memory_type": "preference",
                 "value": f"budget ledger entry {i}: " + _WORDS * 12,
+                "wait_for_verdict": True,
             },
         )
         assert response.status_code == 200, response.text

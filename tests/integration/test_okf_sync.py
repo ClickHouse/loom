@@ -145,6 +145,7 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
                 "memory_key": k,
                 "memory_type": "semantic",
                 "value": f"{k}: the test fails when the part count passes {len(k) * 100}.",
+                "wait_for_verdict": True,
                 "tags": ["lesson"],
                 "entities": ["MergeTree"],
                 # Compared through memory.bulk_get rather than memory.list.
@@ -688,7 +689,8 @@ def test_a_text_two_users_hold_is_copied_with_its_pin(
     ]
     for user, key, value, pinned in rows:
         row = {"agent": "claude", "user_id": user, "memory_key": key, "value": value}
-        _op(url, token, org, "memory.set", {"namespace": src, **row, "pinned": pinned})
+        row |= {"namespace": src, "pinned": pinned, "wait_for_verdict": True}
+        _op(url, token, org, "memory.set", row)
 
     bundle = str(tmp_path / "bundle")
     _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
@@ -799,6 +801,7 @@ def test_a_conflict_settled_at_the_source_fails_no_copy_and_carries_no_retired_p
     ids: dict[str, str] = {}
     for key, value in ((pinned, rule.format(3)), (won, rule.format(5))):
         row = {"namespace": src, "agent": "claude", "memory_key": key, "value": value}
+        row["wait_for_verdict"] = True
         ids[key] = _op(url, token, org, "memory.set", row)["memory_id"]
     held = {"namespace": src, "agent": "claude", "memory_key": pinned, "value": rule.format(3)}
     _op(url, token, org, "memory.pin", held)
@@ -1336,7 +1339,8 @@ class _Machine:
     def state(self, key: str, value: str, agent: str = "", **more: Any) -> None:
         """`memory.set` of a fact, under this machine's own agent unless one is named."""
         body = {"agent": agent or self.agent, "memory_key": key, "memory_type": "semantic"}
-        assert self.op("memory.set", **(body | more), value=value)["status"] == "active"
+        body |= {"value": value, "wait_for_verdict": True}
+        assert self.op("memory.set", **(body | more))["status"] == "active"
 
     def row(self, agent: str, key: str) -> dict[str, Any]:
         """The row `agent` holds at `key`. memory.get answers another agent's row of the
